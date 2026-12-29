@@ -47,12 +47,12 @@ PENDING_TASKS = {
 PENDING_CLASSES: dict[str, str] = {
     # Empty from `LocalSpeaker` (closed at M3b: the thing that speaks at the
     # machine now exists and `app.build_proactive_tick` constructs it) through the
-    # tool-grant work below - worth writing down because that work *is*
-    # unreachable and this dict cannot say so on its own: it is not a class. A
+    # tool-grant work - worth writing down because that work *was*
+    # unreachable and this dict could not say so on its own: it is not a class. A
     # grant is rows plus methods on `Store`, which `app.py` already constructs -
     # so `_constructed` finds it and reports the whole thing wired. The
-    # `tool_grant` entries in `PENDING_WIRING` below are the both-directions
-    # declaration instead. Same blind spot `WakeGate`'s comment describes: this
+    # `tool_grant` entries `PENDING_WIRING` held until they were wired were the
+    # both-directions declaration instead. Same blind spot `WakeGate`'s comment describes: this
     # file asks whether something *calls* a name, never with what.
     #
     # The voice tool frame was the other half of that, until PR-2b. `send_tool_response`
@@ -91,34 +91,9 @@ PENDING_WIRING = {
     # `daemon/voice/conversation.py` calls it, and `test_declared_wiring_gaps_are_still_gaps`
     # failing on it was the reminder to delete the entry. That is the file working.
     #
-    # The three write/read surfaces of the grant table, none of them called from
-    # daemon/ yet. `tool_grants` (the read the policy makes) is deliberately absent:
-    # it *is* wired, through `policy.py:_granted`, which is the point of the both-
-    # directions check. All three below are built and tested (test_tools.py) and
-    # reachable from nothing, which is exactly the state this dict exists to name -
-    # tracking only the write path would have been the same inconsistency, one layer
-    # down, that PENDING_CLASSES' comment warns about.
-    "add_tool_grant": (
-        "M1c+ / PR-2b - the surface an owner grants a whole tool through. M1c",
-        ("store.py",),
-    ),
-    "remove_tool_grant": (
-        "M1c+ / PR-2b - revocation, the `daemon tools forget` of grants. M1c",
-        ("store.py",),
-    ),
-    "all_tool_grants": (
-        # This is the one the reviewer was right to single out. CONTRACTS rule 12:
-        # a capability reported nowhere is the silent state this project keeps being
-        # bitten by, and `_tools_check` in cli.py reads config only - so once
-        # something writes a grant, a granted tool runs without asking while
-        # `daemon doctor` still says runs-without-asking=nothing. `all_tool_grants`
-        # is *how* doctor would show them, so leaving it untracked is how PR-2b could
-        # wire `add_tool_grant` and forget visibility with every test still green.
-        # Tracked here so wiring the write path and wiring the view are two conscious
-        # acts, not one that silently drops the other.
-        "M1c+ / PR-2b - the read `daemon doctor` needs so a grant is visible (rule 12). M1c",
-        ("store.py",),
-    ),
+    # The grant table's write, view and revocation were here until 2026-12-30:
+    # `daemon setup` writes one for `desktop`, `daemon doctor` lists them and
+    # `daemon tools forget` removes them.
 }
 """Built, tested, and called by nothing - declared the way PENDING_CLASSES declares
 an unbuilt class, because these are functions and that dict only holds types.

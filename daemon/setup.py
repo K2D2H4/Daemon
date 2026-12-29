@@ -54,8 +54,8 @@ around `input()`.
 Every side effect is a seam - stdin/stdout (`Prompt`), the network probes
 (`Checks`, including the `/health` one the residency step reads), the OS service
 (`service_factory`), the sleep between liveness polls (`sleep`), the browser
-(`opener`), the file path (`env_path`) - so the tests need no network, no keys,
-no browser and no `launchctl`.
+(`opener`), System Settings (`runner`), the file path (`env_path`) - so the tests need
+no network, no keys, no browser and no `launchctl`.
 """
 
 from __future__ import annotations
@@ -63,6 +63,7 @@ from __future__ import annotations
 import getpass
 import json
 import re
+import sqlite3
 import subprocess
 import sys
 import time
@@ -78,6 +79,7 @@ from pydantic import ValidationError
 
 from daemon.config import (
     ANTHROPIC,
+    DESKTOP_VOICE_MODELS,
     ENV_FILE,
     GEMINI,
     HOSTED_PROVIDERS,
@@ -90,9 +92,10 @@ from daemon.config import (
     providers_for,
 )
 from daemon.fs import secure_dir, write_private_replace
-from daemon.macapp import build_resident_service, grant_after_install
+from daemon.macapp import APP_DIR, build_resident_service, grant_after_install
 from daemon.service import SUPPORTED as SERVICE_PLATFORMS
-from daemon.service import Service, ServiceError
+from daemon.service import Runner, Service, ServiceError, subprocess_runner
+from daemon.tools.schema import DESKTOP_TOOL_NAME
 from daemon.tui import (
     Choice,
     Row,
@@ -133,6 +136,18 @@ ANTHROPIC_KEYS_URL = "https://console.anthropic.com/settings/keys"
 OPENAI_KEYS_URL = "https://platform.openai.com/api-keys"
 AI_STUDIO_URL = "https://aistudio.google.com/apikey"
 BOTFATHER_URL = "https://t.me/BotFather"
+
+ACCESSIBILITY_PANE = (
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+)
+"""Opened with `open` and not `webbrowser`, which hands anything but http to the default
+browser."""
+
+DESKTOP_COST = (
+    "While a voice session is open, a picture of every connected display is sent to Google "
+    "each time you start speaking and after each action."
+)
+"""docs/superpowers/specs/2026-12-29-desktop-control-design.md §3."""
 
 OPENAI_MODELS_URL = "https://api.openai.com/v1/models"
 """Duplicated from daemon/llm/providers/openai.py rather than imported: nothing
@@ -178,7 +193,7 @@ difference being a chain of thought that is discarded unread. A fresh install
 should land on the usable side of that."""
 DEFAULT_EMBED_MODEL = "bge-m3"
 DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
-DEFAULT_GEMINI_LIVE_MODEL = "gemini-live-2.5-flash-preview"
+DEFAULT_GEMINI_LIVE_MODEL = "gemini-live-1"
 DEFAULT_OPENAI_MODEL = "gpt-5.1"
 """Offered, then checked against the account's own model list before it is
 written - so a default that goes stale is a sentence here and a hint naming the
@@ -1873,6 +1888,10 @@ class Wizard:
     sleep: Callable[[float], None] = time.sleep
     """Between liveness polls. Injected as a no-op in tests so the failure path
     does not actually wait ten seconds."""
+    runner: Runner = subprocess_runner
+    """Opens System Settings. Injected so no test does."""
+    _desktop_turned_on: bool = field(default=False, init=False)
+    """In this run, so that keeping it on does not open System Settings again."""
     bot_handle: str = field(default="", init=False)
     """The bot's `@username`, kept from verifying the token so the pairing step
     can say which bot to message."""
@@ -1938,6 +1957,8 @@ class Wizard:
             value = self._fill(need, {**merged, **updates})
             if value:
                 updates[need.key] = value
+        # After the Live model id, which decides whether it can be offered.
+        self._choose_desktop({**merged, **updates}, updates)
 
         # The answered provider, not a default, and `{**merged, **updates}` rather
         # than `merged`: both of `_wants_local_chat_model`'s inputs can have been
@@ -2300,6 +2321,130 @@ class Wizard:
         self.prompt.say()
         return enabled
 
+    def _choose_desktop(self, env: Mapping[str, str], updates: dict[str, str]) -> None:
+        """Whether a voice session may work this Mac. `env` holds this run's answers.
+
+        Asked only where the answer could be yes: a Mac, tools and voice on, Gemini's
+        voice. What it sends is said before the question, because the switch is also a
+        decision about what leaves the machine.
+        """
+        voice_provider = env.get("DAEMON_VOICE_PROVIDER") or _settings_default(
+            "DAEMON_VOICE_PROVIDER"
+        )
+        if (
+            not _is_macos()
+            or not _truthy(env.get("DAEMON_TOOLS_ENABLED", ""))
+            or not _truthy(env.get("DAEMON_VOICE_ENABLED", ""))
+            or voice_provider != GEMINI
+        ):
+            return
+        say = self.prompt.say
+        theme = self.prompt.theme
+        raw = env.get("DAEMON_DESKTOP_ENABLED", "")
+        was = _truthy(raw)
+        model = env.get("DAEMON_GEMINI_LIVE_MODEL", "")
+        say(f"{theme.bold('desktop control')} {theme.dim('(DAEMON_DESKTOP_ENABLED)')}")
+        if model not in DESKTOP_VOICE_MODELS:
+            self._prose(
+                f"Not on offer: DAEMON_GEMINI_LIVE_MODEL={model or '<unset>'} cannot drive "
+                f"it. It needs one of {', '.join(sorted(DESKTOP_VOICE_MODELS))}."
+                + (" The switch in .env does nothing until then." if was else "")
+            )
+            say()
+            return
+        self._prose(
+            "By voice, Daemon can open apps, click, scroll, press keys and type on this "
+            "Mac. It asks first before a step that looks like deleting or paying, and just "
+            "does the rest. It cannot tell who is speaking: whoever it hears during a voice "
+            "session can use it."
+        )
+        self._prose(DESKTOP_COST)
+        if raw:
+            say(f"  Currently {'on' if was else 'off'}. {KEEP_HINT}")
+        enabled = self.prompt.ask_yes_no("Let it control the desktop by voice", default=was)
+        if enabled != was:
+            updates["DAEMON_DESKTOP_ENABLED"] = str(enabled).lower()
+        if enabled:
+            self._desktop_turned_on = not was
+            if not _truthy(env.get("DAEMON_SCREEN_ENABLED", "")):
+                # `Settings` refuses the one without the other.
+                updates["DAEMON_SCREEN_ENABLED"] = "true"
+                self._prose(
+                    "DAEMON_SCREEN_ENABLED goes on with it, because it has to see the "
+                    "screen. That also lets text chat take a screenshot when you ask."
+                )
+            if not _truthy(env.get("DAEMON_WAKE_ENABLED", "")):
+                self._prose(
+                    "It works only in the conversation the wake word opens, and "
+                    "DAEMON_WAKE_ENABLED is off. `daemon wake calibrate` sets a wake word."
+                )
+            if env.get("DAEMON_TOOLS_MODE", "").strip() == "off":
+                self._prose(
+                    "DAEMON_TOOLS_MODE=off refuses every desktop action. The pictures are "
+                    "sent all the same, so change the mode or leave this off."
+                )
+        say()
+
+    def _grant_desktop(self, settings: Settings) -> None:
+        """Offer the standing grant without which this tool mode refuses every action.
+
+        `ask` as well as `allowlist`: a spoken turn has nowhere to put the question, so
+        `daemon/app.py` runs voice under `allowlist` then.
+        """
+        if (
+            not _is_macos()
+            or not settings.desktop_enabled
+            or settings.tools_mode not in ("allowlist", "ask")
+            or desktop_granted(settings)
+        ):
+            return
+        from daemon import clock
+        from daemon.app import DB_FILENAME
+        from daemon.memory.store import Store
+
+        say = self.prompt.say
+        theme = self.prompt.theme
+        self._prose(
+            f"DAEMON_TOOLS_MODE={settings.tools_mode} refuses desktop control until the "
+            "tool itself is granted. The grant is for the whole tool, not for one action.",
+            indent=0,
+        )
+        if not self.prompt.ask_yes_no("Grant it", default=True):
+            say(status(theme, "warn", "Not granted: every desktop action will be refused."))
+            say()
+            return
+        try:
+            secure_dir(settings.data_dir)
+            store = Store.open(settings.data_dir / DB_FILENAME)
+            try:
+                store.add_tool_grant(DESKTOP_TOOL_NAME, now=clock.now())
+            finally:
+                store.close()
+        except (OSError, sqlite3.Error, RuntimeError) as exc:
+            say(status(theme, "fail", f"Could not write the grant: {exc}"))
+        else:
+            say(status(theme, "ok", "Granted. `daemon tools forget desktop` takes it back."))
+        say()
+
+    def _open_accessibility(self) -> None:
+        """Last, because the app to add there is built by the residency step."""
+        if not self._desktop_turned_on:
+            return
+        say = self.prompt.say
+        try:
+            opened = self.runner(("open", ACCESSIBILITY_PANE)).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            opened = False
+        say()
+        say("One thing only you can do for desktop control:")
+        self._prose(
+            f"{'Opening ' if opened else 'Open '}System Settings > Privacy & Security > "
+            f"Accessibility. Add {APP_DIR} there (`daemon install` creates it), and allow it "
+            "under Screen Recording too. Then restart Daemon: `daemon log` should show "
+            "`desktop: accessibility trusted=True`."
+        )
+        say()
+
     def _fill(self, need: Need, env: Mapping[str, str]) -> str:
         if need.silent:
             return need.default
@@ -2563,6 +2708,7 @@ class Wizard:
                 say(status(self.prompt.theme, "ok", "Telegram is already paired."))
                 say("`daemon pairing list` shows who, and adds anyone else.")
                 say()
+            self._grant_desktop(settings)
         except (Cancelled, KeyboardInterrupt):
             # Both files are written atomically or not at all, so there is nothing
             # half-done to repair - and run()'s handler must not see this, because
@@ -2575,7 +2721,9 @@ class Wizard:
                 say(line)
             say()
 
-        return self._offer_residency(settings)
+        code = self._offer_residency(settings)
+        self._open_accessibility()
+        return code
 
     # --- residency: keep it running ------------------------------------------
 
@@ -3018,6 +3166,40 @@ def _has_owner(settings: Settings) -> bool:
         store.close()
 
 
+def _is_macos() -> bool:
+    return sys.platform == "darwin"
+
+
+def desktop_granted(settings: Settings) -> bool:
+    return DESKTOP_TOOL_NAME in granted_tools(settings)
+
+
+def granted_tools(settings: Settings) -> list[str]:
+    """The tools with a standing grant, one that is for a single channel with its name
+    beside it. Never creates the database."""
+    from daemon.app import DB_FILENAME
+    from daemon.memory.store import Store
+    from daemon.tools.policy import ANY_CHANNEL
+
+    path = settings.data_dir / DB_FILENAME
+    if not path.exists():
+        return []
+    try:
+        store = Store.open(path)
+    except (OSError, sqlite3.Error, RuntimeError):
+        # RuntimeError is Store.open refusing a schema written by a newer build.
+        return []
+    try:
+        return [
+            row["tool"]
+            if row["channel"] == ANY_CHANNEL
+            else f"{row['tool']} ({row['channel']} only)"
+            for row in store.all_tool_grants()
+        ]
+    finally:
+        store.close()
+
+
 def _all_needs() -> list[Need]:
     """Every key any configuration can require, deduplicated: used to decide
     whether a value may be printed, and to list what `--check` found already set.
@@ -3076,6 +3258,7 @@ def run(
     opener: Callable[[str], object] = webbrowser.open,
     service_factory: Callable[[Settings], Service] = build_resident_service,
     sleep: Callable[[float], None] = time.sleep,
+    runner: Runner = subprocess_runner,
 ) -> int:
     path = Path(env_path) if env_path is not None else Path.cwd() / ENV_FILE
     prompt = Prompt(stdin, stdout)
@@ -3089,6 +3272,7 @@ def run(
             opener=opener,
             service_factory=service_factory,
             sleep=sleep,
+            runner=runner,
         ).run()
     except Cancelled as exc:
         prompt.say()

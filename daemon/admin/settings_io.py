@@ -105,6 +105,7 @@ BOOL_FIELDS: dict[str, str] = {
     "tools_enabled": "DAEMON_TOOLS_ENABLED",
     "tools_shell": "DAEMON_TOOLS_SHELL",
     "screen_enabled": "DAEMON_SCREEN_ENABLED",
+    "desktop_enabled": "DAEMON_DESKTOP_ENABLED",
     "wake_enabled": "DAEMON_WAKE_ENABLED",
     "voice_barge_in": "DAEMON_VOICE_BARGE_IN",
     "proactive_enabled": "DAEMON_PROACTIVE_ENABLED",

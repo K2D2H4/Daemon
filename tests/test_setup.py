@@ -23,7 +23,7 @@ import httpx
 import pytest
 
 from daemon import cli, setup, tui
-from daemon.service import ServiceAction, ServiceError, ServiceStatus
+from daemon.service import RunResult, ServiceAction, ServiceError, ServiceStatus
 from daemon.setup import EXPAND, Checks, HealthState, Need, OllamaState, Updates, Verdict
 
 
@@ -35,6 +35,9 @@ def _sandbox(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         if name.startswith(("DAEMON_", "TELEGRAM_")) or name.endswith("_API_KEY"):
             monkeypatch.delenv(name, raising=False)
     monkeypatch.chdir(tmp_path)
+    # Desktop control is a question only on a Mac. Off here so that a script of answers is
+    # the same length on every machine; its own tests turn it on.
+    monkeypatch.setattr(setup, "_is_macos", lambda: False)
 
 
 GOOD_KEY = "sk-ant-api03-REALKEY9999"
@@ -74,6 +77,11 @@ def no_pull(model: str) -> bool:
     turns that into a named failure instead.
     """
     raise AssertionError("a test reached the real ollama pull")
+
+
+def no_runner(command: Sequence[str]) -> RunResult:
+    """The default runner: the real one would open System Settings."""
+    raise AssertionError(f"a test reached the real {command[0]}")
 
 
 def working_checks() -> Checks:
@@ -164,6 +172,7 @@ def drive(
     stdout: io.TextIOBase | None = None,
     tty: bool = False,
     service_factory: Callable[[Any], Any] | None = None,
+    runner: Callable[[Sequence[str]], RunResult] = no_runner,
 ) -> Run:
     """Run the whole wizard against `answers`, one per prompt.
 
@@ -200,6 +209,7 @@ def drive(
         checks=checks if checks is not None else working_checks(),
         opener=opener if opener is not None else (lambda url: True),
         sleep=lambda _seconds: None,
+        runner=runner,
         **kwargs,
     )
     return Run(code, out.getvalue(), env_path)
@@ -4764,3 +4774,215 @@ def test_check_health_is_not_ok_on_a_non_200(monkeypatch: pytest.MonkeyPatch) ->
     state = setup.check_health("http://127.0.0.1:8787")
 
     assert not state.ok
+
+
+# --- desktop control ---------------------------------------------------------
+
+ACCESSIBILITY_PANE = (
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+)
+
+DESKTOP_COST = (
+    "While a voice session is open, a picture of every connected display is sent to Google "
+    "each time you start speaking and after each action."
+)
+"""The sentence the owner has to see, from the design's section 3."""
+
+
+@pytest.fixture
+def on_a_mac(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
+    """Desktop control is on the table, and what would have been run."""
+    monkeypatch.setattr(setup, "_is_macos", lambda: True)
+    return []
+
+
+def voice_install(*extra: str, model: str = "gemini-live-1") -> str:
+    """A file with every question already answered but desktop control's."""
+    return "\n".join(
+        [
+            "DAEMON_PROVIDER=gemini",
+            "DAEMON_PROACTIVE_JUDGE_LOCAL=false",
+            "DAEMON_VOICE_ENABLED=true",
+            f"GEMINI_API_KEY={GOOD_GEMINI}",
+            f"DAEMON_GEMINI_LIVE_MODEL={model}",
+            "DAEMON_GEMINI_MODEL=gemini-2.5-flash",
+            *extra,
+            "",
+        ]
+    )
+
+
+VOICE_KEPT = [KEEP] * 7
+"""Tools, provider, background, voice, Live id, text id, no Telegram token. Desktop
+control's question is next."""
+
+
+def recording(ran: list[tuple[str, ...]], code: int = 0) -> Callable[[Sequence[str]], RunResult]:
+    def run(command: Sequence[str]) -> RunResult:
+        ran.append(tuple(command))
+        return RunResult(code)
+
+    return run
+
+
+def grants(tmp_path: Path) -> list[str]:
+    store = open_store(tmp_path)
+    try:
+        return store.tool_grants("desktop")
+    finally:
+        store.close()
+
+
+def test_turning_desktop_control_on_says_what_it_sends_and_opens_accessibility(
+    tmp_path: Path, on_a_mac: list[tuple[str, ...]]
+) -> None:
+    result = drive(
+        tmp_path,
+        [*VOICE_KEPT, "y", "y", "", "", ""],
+        existing=voice_install(),
+        runner=recording(on_a_mac),
+    )
+
+    assert result.code == 0
+    assert DESKTOP_COST in flat(result.out)
+    # Before the answer, not after it.
+    before, _, _ = result.out.partition("Let it control the desktop")
+    assert DESKTOP_COST in flat(before)
+    assert "DAEMON_DESKTOP_ENABLED=true" in result.written
+    # `Settings` refuses desktop without screen, so the one answer writes both, and says so.
+    assert "DAEMON_SCREEN_ENABLED=true" in result.written
+    assert "DAEMON_SCREEN_ENABLED" in result.out.split("Review")[0]
+    assert on_a_mac == [("open", ACCESSIBILITY_PANE)]
+    assert grants(tmp_path) == [], "mode=full needs no grant"
+
+
+def test_desktop_control_is_off_unless_it_is_asked_for(
+    tmp_path: Path, on_a_mac: list[tuple[str, ...]]
+) -> None:
+    result = drive(
+        tmp_path, [*VOICE_KEPT, KEEP, "y", "", "", ""], existing=voice_install(), runner=no_runner
+    )
+
+    assert result.code == 0
+    assert "DAEMON_DESKTOP_ENABLED" not in result.written
+
+
+def test_desktop_control_can_be_turned_off_again(
+    tmp_path: Path, on_a_mac: list[tuple[str, ...]]
+) -> None:
+    existing = voice_install("DAEMON_SCREEN_ENABLED=true", "DAEMON_DESKTOP_ENABLED=true")
+
+    result = drive(
+        tmp_path, [*VOICE_KEPT, "n", "y", "", "", ""], existing=existing, runner=no_runner
+    )
+
+    assert result.code == 0
+    assert "DAEMON_DESKTOP_ENABLED=false" in result.written
+    assert "DAEMON_SCREEN_ENABLED=true" in result.written
+
+
+def test_keeping_desktop_control_on_does_not_open_settings_again(
+    tmp_path: Path, on_a_mac: list[tuple[str, ...]]
+) -> None:
+    existing = voice_install("DAEMON_SCREEN_ENABLED=true", "DAEMON_DESKTOP_ENABLED=true")
+
+    result = drive(
+        tmp_path, [*VOICE_KEPT, KEEP, "y", "", "", ""], existing=existing, runner=no_runner
+    )
+
+    assert result.code == 0
+    assert "DAEMON_DESKTOP_ENABLED=true" in result.written
+    assert "DAEMON_DESKTOP_ENABLED" not in result.out.split("Review")[1]
+
+
+def test_desktop_control_is_refused_on_a_model_that_cannot_drive_it(
+    tmp_path: Path, on_a_mac: list[tuple[str, ...]]
+) -> None:
+    model = "gemini-3.1-flash-live-preview"
+
+    result = drive(
+        tmp_path,
+        [*VOICE_KEPT, "y", "", "", ""],
+        existing=voice_install(model=model),
+        runner=no_runner,
+    )
+
+    assert result.code == 0
+    assert "Let it control the desktop" not in result.out
+    said = flat(result.out)
+    assert f"DAEMON_GEMINI_LIVE_MODEL={model} cannot drive it" in said
+    assert "gemini-live-1" in said
+    assert "DAEMON_DESKTOP_ENABLED" not in result.written
+
+
+@pytest.mark.parametrize("mode", ["allowlist", "ask"])
+def test_desktop_control_offers_the_grant_the_tool_mode_needs(
+    tmp_path: Path, on_a_mac: list[tuple[str, ...]], mode: str
+) -> None:
+    result = drive(
+        tmp_path,
+        [*VOICE_KEPT, "y", "y", "", "", "", "y"],
+        existing=voice_install(f"DAEMON_TOOLS_MODE={mode}"),
+        runner=recording(on_a_mac),
+    )
+
+    assert result.code == 0
+    assert grants(tmp_path) == ["*"]
+    assert on_a_mac == [("open", ACCESSIBILITY_PANE)]
+
+
+def test_a_declined_grant_is_not_written_and_is_said(
+    tmp_path: Path, on_a_mac: list[tuple[str, ...]]
+) -> None:
+    result = drive(
+        tmp_path,
+        [*VOICE_KEPT, "y", "y", "", "", "", "n"],
+        existing=voice_install("DAEMON_TOOLS_MODE=allowlist"),
+        runner=recording(on_a_mac),
+    )
+
+    assert result.code == 0
+    assert grants(tmp_path) == []
+    assert "every desktop action will be refused" in flat(result.out)
+
+
+def test_desktop_control_under_mode_off_says_it_will_be_refused(
+    tmp_path: Path, on_a_mac: list[tuple[str, ...]]
+) -> None:
+    result = drive(
+        tmp_path,
+        [*VOICE_KEPT, "y", "y", "", "", ""],
+        existing=voice_install("DAEMON_TOOLS_MODE=off"),
+        runner=recording(on_a_mac),
+    )
+
+    assert result.code == 0
+    assert "DAEMON_TOOLS_MODE=off refuses every desktop action" in flat(result.out)
+
+
+def test_settings_that_would_not_open_is_a_sentence(
+    tmp_path: Path, on_a_mac: list[tuple[str, ...]]
+) -> None:
+    result = drive(
+        tmp_path,
+        [*VOICE_KEPT, "y", "y", "", "", ""],
+        existing=voice_install(),
+        runner=recording(on_a_mac, code=1),
+    )
+
+    assert result.code == 0
+    assert "Privacy & Security > Accessibility" in flat(result.out)
+
+
+def test_nobody_is_asked_about_the_desktop_without_a_gemini_voice(
+    tmp_path: Path, on_a_mac: list[tuple[str, ...]]
+) -> None:
+    result = drive(tmp_path, answers_for(pairing=["n"]), runner=no_runner)
+
+    assert result.code == 0
+    assert "desktop" not in result.out.lower()
+
+
+def test_the_suggested_live_model_can_drive_the_desktop() -> None:
+    assert setup.DEFAULT_GEMINI_LIVE_MODEL == "gemini-live-1"
+    assert setup.DEFAULT_GEMINI_LIVE_MODEL in setup.DESKTOP_VOICE_MODELS

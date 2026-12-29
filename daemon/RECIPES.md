@@ -29,6 +29,15 @@ normalises either into `ToolResult.images`, which `loop.py` carries onto its own
 session-scoped tool that needs a live collaborator (the screen-share pair need a `VoiceSession`) is
 registered through a keyword-only param on `app._build_tools` (`screen_share=...`) that only
 `run_voice` passes; the global text registry passes none, so it never offers that tool at all.
+**Give it a flat schema if voice should have it.** `Companion.specs` drops a nested one from a voice
+session without a word, and the model then explains convincingly why it cannot do the thing.
+`desktop` is the only exception ([ADR 0023](../docs/adr/0023-the-daemon-touches-the-screen.md)).
+
+**A live model for `desktop`.** Run `python3 -m evals.voice_desktop_control_spike` with
+`--api-model <id>` and read two arms: `nested` (does it fill the tool in) and `flat-xy` (does it
+click where it says). Only then add the id to `DESKTOP_VOICE_MODELS` in `daemon/config.py`. If a
+declaration with no `behavior` means `NON_BLOCKING` on it, it belongs in `ASYNC_BY_DEFAULT_MODELS` in
+`daemon/voice/gemini_live.py` too: the voice loop is built on calls that block.
 
 **A new background job.** Register it on the scheduler in `daemon/app.py`'s lifespan
 and copy the reflection job or the proactivity tick: `timezone=None` to fire on *local*

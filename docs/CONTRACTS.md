@@ -33,7 +33,11 @@ daemon/
                       `system_state` delegates to proactivity/presence.py - one
                       implementation of the machine probes, not two.
     mcp.py            MCP client; the only file that imports the `mcp` package
+    desktop.py        the `desktop` tool: voice only, nested by name (below)
     runner.py         ToolRunner: decide -> execute -> audit, in that order
+  desktop/            the engine under tools/desktop.py: takes a checked batch, returns
+                      what happened. Knows nothing of the model, the voice session or
+                      the tool registry. Only app.py imports macos.py, the real driver.
   tui.py              terminal presentation: colours, boxes, CJK-aware widths
   memory/
     schema.sql        storage contract. FROZEN.
@@ -63,6 +67,19 @@ silent. Both directions measured; the numbers are in
 `daemon/voice/base.py:VoiceSession.send_images` and `daemon/MEASURED.md`, and
 `evals/screen_frame_arrival_spike.py` reproduces them. `send_frame` stays: it is the
 live-share pump's transport, which has no tool round in it.
+
+**A voice session is offered flat tool schemas only, with one exception: `desktop`**
+([ADR 0023](adr/0023-the-daemon-touches-the-screen.md)). `Companion.specs` filters with
+`daemon/tools/schema.py:is_flat_schema`, because a live model has been measured faking a
+nested call instead of making it. Whether it does depends on the model and on the tool, so
+the exception is admitted by name and registered only on the models in
+`DESKTOP_VOICE_MODELS`, which were measured filling it. A second one needs its own
+measurement on its own schema. (`delegate_task` is admitted by name too, but it is flat:
+its name is there to keep it off the text surface.)
+
+A voice session that has `desktop` is not offered `see_screen`, `start_screen_share` or
+`stop_screen_share`, and no frame pump is built for it: another kind of picture in the
+session costs the model its aim.
 
 ## Non-negotiables
 
@@ -142,7 +159,8 @@ live-share pump's transport, which has no tool round in it.
     - **Voice trusts the room.** A spoken turn is recorded as `owner` without asking who
       spoke. The speech gate tells a voice from noise, not one person from another, so a
       guest, a television or a video call heard during an open session gets what the
-      owner gets.
+      owner gets. That includes `desktop`, and the spoken yes it waits for before it
+      deletes or pays ([ADR 0023](adr/0023-the-daemon-touches-the-screen.md)).
     - **A forward is still in the window on the owner's next turn**, and that turn is
       offered tools. An `untrusted` row is therefore replayed inside a nonce-marked
       `relayed-message` block that says it is not the owner's own words

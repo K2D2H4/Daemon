@@ -145,6 +145,37 @@ never offers them. Starting a share always speaks an acknowledgement (the explic
 rule); a frame actually landing on Gemini Live's socket is implemented, not yet confirmed
 against a live connection.
 
+A voice session with desktop control has neither path. It sees as described next.
+
+## Desktop control data flow
+
+`desktop` clicks, types and opens things on this Mac, by voice only, behind
+`DAEMON_DESKTOP_ENABLED` (which needs `DAEMON_TOOLS_ENABLED` and `DAEMON_SCREEN_ENABLED`).
+Why, and what it costs: [ADR 0023](adr/0023-the-daemon-touches-the-screen.md).
+
+`app._build_desktop` builds it once, for the runtime the wake word's sessions share, and
+only on a live model in `DESKTOP_VOICE_MODELS`, with Accessibility granted to the resident
+and with a local speech gate. Otherwise the log names the reason and the tool is not
+registered. `daemon voice` and the text registry never have it.
+
+1. **A look.** When the session opens, and whenever the speech gate opens on a new
+   utterance, `daemon/voice/conversation.py` asks for one: `daemon/desktop/look.py` captures every display and draws a number on up to
+   40 controls of each (`daemon/desktop/marks.py`). It goes out through
+   `VoiceSession.send_images` without ending the turn. A look at unchanged screens is not
+   sent again, and none is taken while a batch runs or a question waits for its answer.
+2. **A batch.** The model calls `desktop` with 1 to 8 steps. `daemon/desktop/plan.py` checks
+   it whole and cuts it where a click would need a new picture.
+3. **The question.** If a step pays or deletes, nothing is sent: `daemon/desktop/confirm.py`
+   holds the batch and the model asks. It runs when the model sends the same steps with
+   `confirmed: true`, within a minute, with the same window in front, after the owner has
+   begun a new utterance. Whether what they said was a yes is the model's judgement.
+4. **The steps.** `daemon/desktop/runner.py` sends each at most once through the
+   `DesktopDriver` protocol, and stops before the next one if the owner speaks, uses the
+   keyboard or a mouse button, or the window changes.
+5. **The result**, as text, then a new look.
+
+It is `guarded`, so the policy and the audit row are `ToolRunner`'s as for any other tool.
+
 ## The nightly pass
 
 `daemon/reflection.py` runs at **04:00 local time** — not UTC, because "overnight" is a
@@ -398,6 +429,7 @@ otherwise speaking is its own excuse to speak.
 | `Cursor` | `daemon/channels/base.py` | `memory.store.Store` |
 | `MemoryWriter` · `Recall` | `daemon/memory/base.py` | `FileMemoryWriter` · `MemoryRecall` |
 | `VoiceSession` · `AudioIO` | `daemon/voice/base.py` | `GeminiLiveSession` · `SoundDeviceAudio` |
+| `DesktopDriver` | `daemon/desktop/driver.py` | `MacDesktopDriver` (`daemon/desktop/macos.py`) |
 | `Presence` | `daemon/proactivity/base.py` | `MachinePresence` — macOS probes, unknown elsewhere |
 | `Judgement` · `Speaker` | `daemon/proactivity/base.py` | `Judge` · a local speaker |
 | `Reflection`'s collaborators | `daemon/reflection.py` | `CuratedMemory` (`daemon/memory/curated.py`) · `EntityNotes` (`daemon/memory/entities.py`) |

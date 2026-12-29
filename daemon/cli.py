@@ -44,6 +44,7 @@ from daemon.config import (
 from daemon.fs import DIR_MODE
 from daemon.proactivity.base import Reading
 from daemon.service import Service, ServiceAction, ServiceError, ServiceStatus, service_for
+from daemon.tasks import Task
 
 OK = 0
 PROBLEM = 1
@@ -346,8 +347,10 @@ def build_parser() -> argparse.ArgumentParser:
     tools_sub.add_parser("list", help="the tools that are loaded, and the policy in force")
     tools_sub.add_parser("log", help="recent tool calls, including the refused ones")
     tools_sub.add_parser("pending", help="approvals waiting on an answer")
-    forget = tools_sub.add_parser("forget", help="drop a standing approval granted with 'always'")
-    forget.add_argument("pattern", help="the command pattern to stop trusting, e.g. 'git status'")
+    forget = tools_sub.add_parser("forget", help="drop a standing approval or a tool's grant")
+    forget.add_argument(
+        "pattern", help="the command pattern or tool to stop trusting, e.g. 'git status'"
+    )
 
     parser.epilog = _grouped_commands(groups)
     # Read by `daemon help <command>` and by the test that checks no command
@@ -1228,14 +1231,20 @@ def _tools(settings: Settings, args: Any) -> int:
             print("\nApprovals are answered in the conversation, not here: reply /approve <code>.")
             return OK
 
+        if store.remove_tool_grant(args.pattern):
+            print(f"forgotten. The tool {args.pattern!r} is no longer granted.")
+            return OK
         removed = store.remove_tool_allowlist_entry(args.pattern)
         if not removed:
             standing = store.all_tool_allowlist()
+            grants = store.all_tool_grants()
             print(f"daemon: nothing standing matches {args.pattern!r}", file=sys.stderr)
-            if standing:
+            if standing or grants:
                 print("granted:", file=sys.stderr)
                 for row in standing:
                     print(f"  {row['pattern']}  ({row['tool']})", file=sys.stderr)
+                for row in grants:
+                    print(f"  {row['tool']}  (the whole tool)", file=sys.stderr)
             return USAGE
         print(f"forgotten. {args.pattern!r} will be asked about again.")
         return OK
@@ -1669,7 +1678,11 @@ def _tools_check(settings: Settings) -> Check:
         # The allowlist is what runs without a prompt under `ask`/`allowlist`. Under
         # `full` *everything* does, so naming the (usually empty) allowlist there
         # reads as the exact opposite of the truth.
-        allowed = ", ".join(settings.tools_allowlist) or "nothing"
+        from daemon.setup import granted_tools
+
+        # `off` refuses a granted tool as well.
+        granted = granted_tools(settings) if settings.tools_mode != "off" else []
+        allowed = ", ".join((*settings.tools_allowlist, *granted)) or "nothing"
         detail += f" runs-without-asking={allowed}"
     if extras:
         detail += " " + " ".join(extras)
@@ -1756,9 +1769,11 @@ def _screen_check(settings: Settings) -> Check:
 
 
 def _desktop_check(settings: Settings) -> Check:
-    """Whether Daemon may control the desktop: the switch, the platform, a voice
-    provider and live model that can drive it, and the Accessibility grant - which
-    macOS otherwise withholds without an error, so this is where it gets said.
+    """Whether Daemon may control the desktop: the switch, the platform, a wake-word
+    session to offer it in, a voice provider and live model that can drive it, a local
+    speech gate, a tool mode that lets it run, and the Accessibility grant - which macOS
+    otherwise withholds without an error, so this is where it gets said. What the
+    resident itself asks before it registers the tool is `app._build_desktop`.
 
     The grant is read for the process running doctor, usually a terminal, and not
     for the resident; the wording must not claim more than that.
@@ -1767,12 +1782,22 @@ def _desktop_check(settings: Settings) -> Check:
         return Check("desktop", True, "off (DAEMON_DESKTOP_ENABLED=true to turn it on)")
     if platform.system() != "Darwin":
         return Check("desktop", False, "on, but desktop control is macOS-only")
-    if settings.voice_provider != "gemini":
+    if not (settings.voice_enabled and settings.wake_enabled):
+        return Check(
+            "desktop",
+            False,
+            "on, but nothing offers it - desktop control is only in the conversation the "
+            f"wake word opens: DAEMON_VOICE_ENABLED={str(settings.voice_enabled).lower()} "
+            f"DAEMON_WAKE_ENABLED={str(settings.wake_enabled).lower()}",
+        )
+    # The resolved route, like the resident: DAEMON_ROUTE_OVERRIDES can move voice.
+    provider = settings.route_for(Task.CHAT_VOICE).provider
+    if provider != "gemini":
         return Check(
             "desktop",
             False,
             "on, but desktop control needs the Gemini voice provider - "
-            f"DAEMON_VOICE_PROVIDER={settings.voice_provider}",
+            f"voice is routed to {provider}",
         )
     if settings.gemini_live_model not in DESKTOP_VOICE_MODELS:
         return Check(
@@ -1782,8 +1807,32 @@ def _desktop_check(settings: Settings) -> Check:
             f"cannot drive it - use one of {', '.join(sorted(DESKTOP_VOICE_MODELS))}",
         )
 
+    from daemon.app import _speech_vad
     from daemon.desktop.access import accessibility_trusted
+    from daemon.setup import desktop_granted
 
+    if _speech_vad() is None:
+        return Check(
+            "desktop",
+            False,
+            "on, but there is no local voice activity detection, so you could neither stop "
+            "it by voice nor say yes to a delete - install the voice extra",
+        )
+    # Before Accessibility, whose answer is only this process's and would hide this one.
+    if settings.tools_mode != "full" and (
+        settings.tools_mode == "off" or not desktop_granted(settings)
+    ):
+        why = f"DAEMON_TOOLS_MODE={settings.tools_mode}"
+        fix = ""
+        if settings.tools_mode != "off":
+            why += " and `desktop` is not granted"
+            fix = " - `daemon setup` offers the grant"
+        return Check(
+            "desktop",
+            False,
+            f"on, but refused by the tool mode ({why}): every action is refused, while the "
+            "voice session still sends its pictures and has no other screen tools" + fix,
+        )
     if not accessibility_trusted():
         return Check(
             "desktop",
@@ -1796,7 +1845,7 @@ def _desktop_check(settings: Settings) -> Check:
         "desktop",
         True,
         "on, Accessibility granted to this process "
-        "(the resident reports its own at voice start)",
+        "(the resident logs its own answer when it starts)",
     )
 
 

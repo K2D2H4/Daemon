@@ -766,14 +766,14 @@ def test_relaxed_opens_on_a_short_run_and_restores_on_exit(): ...
 
 **Files:**
 - Modify: `daemon/cli.py`, `daemon/setup.py`, `docs/PLAN.md` (§10.5), `docs/CONTRACTS.md`, `docs/ARCHITECTURE.md`, `daemon/CLAUDE.md` (the table), `daemon/RECIPES.md`, `daemon/MEASURED.md`
-- Create: `docs/adr/0022-the-daemon-touches-the-screen.md`
+- Create: `docs/adr/0023-the-daemon-touches-the-screen.md`
 - Test: `tests/test_setup.py`, `tests/test_cli.py`, `tests/test_check_docs.py` (via `scripts/check_docs.py`)
 
 - [ ] **Step 1: Failing tests.** `daemon setup`: turning desktop control on (a) states, in one sentence the owner must see, that a picture of every connected display is sent to Google each time the owner starts speaking and after each action, for the length of every voice session; (b) opens `x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility` through the injected runner; (c) when `DAEMON_TOOLS_MODE=allowlist`, offers to write the `desktop` grant; (d) refuses to turn it on when the live model is not in `DESKTOP_VOICE_MODELS`, naming the model. `doctor`: a fourth state, "on, but refused by the tool mode (DAEMON_TOOLS_MODE=off)". And the live model `daemon setup` suggests for the Gemini API-key transport becomes `gemini-live-1` (find the current suggestion with `grep -rn "flash-live" daemon/`; `evals/m0_voice_spike.py:RECOMMENDED_MODEL` changes with it) — an existing install's configured model is never rewritten.
 
 - [ ] **Step 2–3: Implement, tests pass.**
 
-- [ ] **Step 4: Documents.** ADR 0022 in the house form: the decision of §10.5 it reverses, the measurement that overturned it (the table from the spec), what was *not* taken from Opensky and why (its approval prompt; its fixed app list), and what would reverse this ADR. `docs/PLAN.md` §10.5: replace "클릭·입력·이동은 일부러 없다" with a pointer to the ADR. `docs/CONTRACTS.md`: the voice surface's flat-schema rule names its one exception. `daemon/MEASURED.md`: the spike table and Task 2's tables.
+- [ ] **Step 4: Documents.** ADR 0023 in the house form: the decision of §10.5 it reverses, the measurement that overturned it (the table from the spec), what was *not* taken from Opensky and why (its approval prompt; its fixed app list), and what would reverse this ADR. `docs/PLAN.md` §10.5: replace "클릭·입력·이동은 일부러 없다" with a pointer to the ADR. `docs/CONTRACTS.md`: the voice surface's flat-schema rule names its one exception. `daemon/MEASURED.md`: the spike table and Task 2's tables.
 
 - [ ] **Step 5:** `python3 scripts/check_docs.py`; full `python3 -m pytest`; `python3 -m ruff check .`
 

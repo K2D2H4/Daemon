@@ -1189,8 +1189,16 @@ def _desktop_settings(monkeypatch: pytest.MonkeyPatch, model: str) -> Settings:
     monkeypatch.setenv("DAEMON_SCREEN_ENABLED", "true")
     monkeypatch.setenv("DAEMON_DESKTOP_ENABLED", "true")
     monkeypatch.setenv("DAEMON_GEMINI_LIVE_MODEL", model)
+    # Only the wake word's session is offered it.
+    monkeypatch.setenv("DAEMON_VOICE_ENABLED", "true")
+    monkeypatch.setenv("DAEMON_WAKE_ENABLED", "true")
+    monkeypatch.setenv("DAEMON_WAKE_ALIASES", "bella")
+    monkeypatch.setenv("GEMINI_API_KEY", "AIzaSy-fake")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-fake")
+    monkeypatch.setenv("DAEMON_OPENAI_REALTIME_MODEL", "gpt-realtime")
     # Pinned so the suite asserts the same states on Linux CI.
     monkeypatch.setattr(cli.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr("daemon.app._speech_vad", object)
     return Settings()
 
 
@@ -1214,7 +1222,7 @@ def test_doctor_desktop_on_without_grant_fails(monkeypatch: pytest.MonkeyPatch) 
     assert "the process running doctor" in check.detail
 
 
-def test_doctor_desktop_off_macos_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_doctor_desktop_on_another_platform_fails(monkeypatch: pytest.MonkeyPatch) -> None:
     settings = _desktop_settings(monkeypatch, "gemini-live-1")
     monkeypatch.setattr(cli.platform, "system", lambda: "Linux")
 
@@ -1256,8 +1264,107 @@ def test_doctor_desktop_on_and_granted_is_ok(monkeypatch: pytest.MonkeyPatch) ->
         "desktop",
         True,
         "on, Accessibility granted to this process "
-        "(the resident reports its own at voice start)",
+        "(the resident logs its own answer when it starts)",
     )
+
+
+@pytest.mark.parametrize("name", ["DAEMON_WAKE_ENABLED", "DAEMON_VOICE_ENABLED"])
+def test_doctor_desktop_with_no_wake_word_session_fails(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """Only the runtime the resident builds for the wake word has the tool, so with either
+    switch off nothing is ever offered it."""
+    monkeypatch.setattr("daemon.desktop.access.accessibility_trusted", lambda: True)
+    _desktop_settings(monkeypatch, "gemini-live-1")
+    monkeypatch.setenv("DAEMON_WAKE_ENABLED", "false")
+    monkeypatch.setenv(name, "false")
+
+    check = cli._desktop_check(Settings())
+
+    assert check.ok is False
+    assert f"{name}=false" in check.detail
+
+
+def test_doctor_desktop_follows_a_route_override(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The resident decides on the resolved voice route, so doctor has to as well."""
+    monkeypatch.setattr("daemon.desktop.access.accessibility_trusted", lambda: True)
+    monkeypatch.setenv("DAEMON_ROUTE_OVERRIDES", '{"chat_voice": "openai"}')
+
+    check = cli._desktop_check(_desktop_settings(monkeypatch, "gemini-live-1"))
+
+    assert check.ok is False
+    assert "openai" in check.detail
+
+
+def test_doctor_desktop_without_a_local_speech_gate_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("daemon.desktop.access.accessibility_trusted", lambda: True)
+    settings = _desktop_settings(monkeypatch, "gemini-live-1")
+    monkeypatch.setattr("daemon.app._speech_vad", lambda: None)
+
+    check = cli._desktop_check(settings)
+
+    assert check.ok is False
+    assert "voice activity detection" in check.detail
+
+
+@pytest.mark.parametrize("mode", ["off", "allowlist", "ask"])
+def test_doctor_desktop_refused_by_the_tool_mode_fails(
+    monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """`ask` too: a spoken turn has nowhere to put the question, so voice runs it as
+    `allowlist`."""
+    monkeypatch.setattr("daemon.desktop.access.accessibility_trusted", lambda: True)
+    monkeypatch.setenv("DAEMON_TOOLS_MODE", mode)
+
+    check = cli._desktop_check(_desktop_settings(monkeypatch, "gemini-live-1"))
+
+    assert check.ok is False
+    assert f"on, but refused by the tool mode (DAEMON_TOOLS_MODE={mode}" in check.detail
+    assert "no other screen tools" in check.detail
+    assert ("daemon setup" in check.detail) is (mode != "off")
+
+
+@pytest.mark.parametrize(("mode", "ok"), [("off", False), ("allowlist", True), ("ask", True)])
+def test_doctor_desktop_grant_counts_except_when_the_mode_is_off(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mode: str, ok: bool
+) -> None:
+    monkeypatch.setattr("daemon.desktop.access.accessibility_trusted", lambda: True)
+    monkeypatch.setenv("DAEMON_TOOLS_MODE", mode)
+    (tmp_path / "data").mkdir()
+    store = Store.open(tmp_path / "data" / daemon_app.DB_FILENAME)
+    store.add_tool_grant("desktop", now=NOW)
+    store.close()
+
+    check = cli._desktop_check(_desktop_settings(monkeypatch, "gemini-live-1"))
+
+    assert check.ok is ok
+
+
+def test_a_grant_is_visible_in_doctor_and_can_be_forgotten(
+    monkeypatch: pytest.MonkeyPatch,
+    data_dir: Path,
+    reachable_ollama: None,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """`daemon setup` writes one for `desktop`. A tool that runs without asking and is
+    listed nowhere is what CONTRACTS 12 is about."""
+    monkeypatch.setenv("DAEMON_TOOLS_MODE", "allowlist")
+    store = Store.open(data_dir / daemon_app.DB_FILENAME)
+    store.add_tool_grant("desktop", now=NOW)
+    store.close()
+
+    cli.main(["doctor"])
+    assert "runs-without-asking=desktop" in capsys.readouterr().out
+
+    assert cli.main(["tools", "forget", "nothing"]) == cli.USAGE
+    assert "desktop" in capsys.readouterr().err
+
+    assert cli.main(["tools", "forget", "desktop"]) == 0
+    capsys.readouterr()
+    cli.main(["doctor"])
+    assert "runs-without-asking=nothing" in capsys.readouterr().out
 
 
 def test_doctor_explains_a_config_it_cannot_even_load(

@@ -1120,8 +1120,10 @@ AppleScript가 실행된다.
 | `list_tabs` | 없음 | 열려 있는 탭의 제목·URL |
 | `read_page` | Chrome 설정 1회 | 보고 있는 페이지의 본문 |
 
-**클릭·입력·이동은 일부러 없다.** 그건 Playwright MCP 서버의 일이고, 거기서는 `guarded`로
-유저가 명시적으로 켠 뒤에 쓴다.
+**이 세 도구는 읽기만 한다. 클릭·입력은 `desktop`이 한다**
+([ADR 0023](adr/0023-the-daemon-touches-the-screen.md), 2026-12-30). 원래 여기에는 화면을
+만지는 일을 일부러 넣지 않았다고 적혀 있었고, 유저가 그 결정을 뒤집었다. `desktop`은
+브라우저만이 아니라 맥 전체를 음성으로 조작하고, 기본은 꺼짐(`DAEMON_DESKTOP_ENABLED`)이다.
 
 #### 10.5.1 격리 — 이 파일에서 가장 위험한 것들이다
 

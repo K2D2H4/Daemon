@@ -1181,3 +1181,59 @@ it returns. It only ever *extends* the deadline: during a long answer `_on_audio
 already pushed it past the speaker's playing time, and resetting to `now + 30 s`
 there would undo that fix.
 
+## Which live model can work the desktop, and how it has to be shown the screen
+
+2026-12-29. `evals/voice_desktop_control_spike.py`: one painted window, a spoken request that
+never names the target's label, about 70 other tools declared, 8 sessions an arm, a bare
+session. Correct calls, and the median from the last voiced sample to the `ToolCall`:
+
+| arm | 3.1-flash-live | Vertex 2.5 native | 3.8-live | gemini-live-1 |
+|---|---|---|---|---|
+| flat `press_control(name)` | 8/8, 1668 ms | 8/8, 2065 ms | 8/8, 1512 ms | 8/8, 1500 ms |
+| nested `steps` | 8/8, 1670 ms | **0/8**, 2184 ms | 8/8, 1282 ms | 8/8, 1502 ms |
+| `click_at(x, y)` | **4/8**, 1666 ms | 8/8, 2022 ms | 8/8, 1282 ms | 7/8, 1506 ms |
+
+- **"Voice cannot fill a nested schema" was too wide.** It was measured on 3.1 with
+  `notion-create-pages` (0/4, August). 3.1 fills this one 8/8 and Vertex 2.5 fills it wrong
+  every time (p = 0.0002 against flat). It is a fact about one model and one tool, so
+  measure the pair.
+- **3.1 says "눌렀어요" about a button it did not press**: three of its four coordinate misses.
+- **`gemini-live-1` speaks before it calls** (39/40), and said the result aloud in 6 of 16
+  sessions when the tool answered a bare ok.
+
+**Speaking first broke a rule of the voice loop.** The microphone was held during a tool
+round only if nothing was being generated yet. `evals/voice_live1_loop_spike.py`, through the
+real `VoiceConversation`, a 1.5 s tool, 8 sessions an arm:
+
+| | result spoken, quiet | with a voice in the room | calls the server cancelled |
+|---|---|---|---|
+| the loop as it was | 8/8 | **3/8** (p = 0.026) | 0/8 and 5/8 |
+| microphone held for the whole tool | 8/8 | 8/8 | 0/8 and 0/8 |
+
+**Any other picture in the session costs the aim.** `evals/voice_multi_display_spike.py`,
+`gemini-live-1`, three synthetic displays, clicks inside the target:
+
+| what it was shown | hits |
+|---|---|
+| one display, still | 9/9 |
+| three displays as video, every layout tried, default resolution | 0/9 or 1/9 |
+| one display whose content changed before the request | **1/9** |
+| three stills as image parts when speech starts | 16/18, against 13/18 for one still display on the same scenes |
+
+- High media resolution does not rescue the changing display (2/9).
+- Over three requests in one session: a number drawn on each control 53/54, coordinates 41/54
+  (p = 0.0009). Names equal numbers on single requests (34/36 and 35/36) and were not run over
+  several.
+- Only the display that changed: 27/27 with the target on it, 12/27 without. Send them all.
+- More numbers cost accuracy: 28/36 with 40 on a display, 21/36 with 80. Hence the cap of 40.
+- A number that is no longer on the screen lands on a real control 18 times in 144, so numbers
+  are never reused within a session.
+
+**What a look costs on a real desktop**, `evals/desktop_look_timing.py`, three displays,
+Apple M4 Max: 415-591 ms for a whole look over four runs, most of it listing the controls.
+Capturing all three through ScreenCaptureKit took 103-126 ms in the spike, against 657-849 ms
+for the `screencapture` and `sips` path `see_screen` uses.
+
+**Not measured:** any of the desktop tool end to end through the real voice loop; the model
+on real screens, whose JPEGs are about five times larger; a bare "응" as an answer; how often
+the model confirms after a refusal.
