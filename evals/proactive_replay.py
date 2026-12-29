@@ -7,13 +7,13 @@ Run it from the directory that holds the daemon's `.env`:
 
 The wake, its schedule, its context, its tools, the delivery and the outcome pass are
 the product's own. What is replaced is the edges: messages are recorded instead of
-sent, presence is scripted (at the keyboard all day; in a call inside `--meeting`),
+sent, presence is scripted from the day (below),
 and the clock is the stepped `now`. Everything runs on a throwaway copy of `--source`,
 which is only ever read.
 
 Presence comes from the day (`_Presence`): away with the screen locked inside each
 `--away` window; otherwise idle since the later of the owner's last message so far and
-the end of the last away window.
+the end of the last away window. Inside `--meeting` the owner is there, in a call.
 
 `check` catches the anti-goals a string can catch. Whether a message was worth
 saying is for the person reading the report.
@@ -154,8 +154,8 @@ class _Presence:
     Inside an `away` window the screen is locked and idle grows from the window's
     start, already past `AT_KEYBOARD_SECONDS`. Outside one, idle is the time since the
     later of the owner's last message up to `now` and the end of the last away window,
-    so they are at the keyboard for `AT_KEYBOARD_SECONDS` after either. `meeting` adds
-    a busy mic and Zoom in front.
+    so they are at the keyboard for `AT_KEYBOARD_SECONDS` after either. Inside `meeting`
+    they are there whatever the rest says: idle 0, unlocked, a busy mic, Zoom in front.
     """
 
     def __init__(
@@ -172,7 +172,9 @@ class _Presence:
     async def read(self) -> Reading:
         busy = _inside(self.now, self._meeting)
         window = next((w for w in self._away if _inside(self.now, w)), None)
-        if window is None:
+        if busy:
+            idle = 0.0
+        elif window is None:
             idle = (self.now - self._last_seen()).total_seconds()
         else:
             idle = AT_KEYBOARD_SECONDS + (self.now - _on(self.now, window[0])).total_seconds()
@@ -183,7 +185,7 @@ class _Presence:
             mic_busy=busy,
             output_busy=False,
             output_muted=False,
-            screen_locked=window is not None,
+            screen_locked=window is not None and not busy,
             headphones=False,
         )
 
@@ -464,7 +466,7 @@ async def _run_configured(args: argparse.Namespace) -> tuple[str, ReplayReport]:
             f"voice {'on' if settings.voice_enabled else 'off'}\n"
             f"presence: away {spans} (screen locked, idle from the window start); "
             "otherwise idle since the later of the owner's last message and the end of an "
-            "away window; meeting adds a busy mic and zoom.us; speaker free, not muted"
+            "away window; in a meeting idle 0, unlocked, mic busy, zoom.us; speaker free, not muted"
         )
         return conditions, report
     finally:

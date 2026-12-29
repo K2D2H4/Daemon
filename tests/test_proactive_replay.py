@@ -193,6 +193,8 @@ async def test_a_hold_and_journals_from_the_source_are_not_copied(source, tmp_pa
 async def test_nothing_is_voiced_inside_the_meeting_window(source, tmp_path: Path) -> None:
     data, store = source
     say_to(store, at(11, 59), "자리에 있어")
+    # At the keyboard at 14:00 too, so only the meeting is in the way of a voice.
+    say_to(store, at(13, 59), "곧 회의야")
 
     def voice(text: str) -> ToolCall:
         return call("say", text=text, channel="voice", why="w", grounds=["m:1"])
@@ -244,6 +246,11 @@ async def test_presence_is_away_at_four_and_at_the_keyboard_after_a_message(sour
     assert (before.at_keyboard, before.idle_seconds) == (False, 2 * 3600)
     meeting = await read(at(14))
     assert (meeting.mic_busy, meeting.foreground_app) == (True, "zoom.us")
+    assert (meeting.at_keyboard, meeting.screen_locked) == (True, False)
+    # Inside the night with nothing said since: a meeting still means they are there.
+    presence = _Presence(store, (time(3), time(4)), ((time(1), time(9)),))
+    early = await read(at(3))
+    assert (early.at_keyboard, early.screen_locked, early.mic_busy) == (True, False, True)
 
 
 async def test_the_wake_is_shown_the_presence_of_the_hour(source, tmp_path: Path) -> None:
