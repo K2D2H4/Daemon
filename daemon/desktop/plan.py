@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 ACTIONS = (
@@ -33,6 +33,7 @@ _SHOWN_CHARS = 80
 _CLICKS = frozenset({"click", "double_click", "right_click"})
 _INPUTS = _CLICKS | {"type", "press", "scroll", "open"}
 """What can change the screen, so that a later click needs a new picture."""
+_TARGET = ("mark", "name", "x", "y")
 
 _FIELDS: dict[str, frozenset[str]] = {
     "open": frozenset({"text"}),
@@ -172,12 +173,12 @@ def desktop_parameters() -> dict[str, Any]:
             "mark": {
                 "type": "integer",
                 "minimum": 1,
-                "description": "Clicks only: the number on the control's yellow tag in the "
-                "newest pictures. Prefer this to name, x and y.",
+                "description": "Clicks, and type, which then clicks it first: the number on "
+                "the control's yellow tag in the newest pictures. Prefer this to name, x and y.",
             },
             "name": {
                 "type": "string",
-                "description": "Clicks only, when the control has no number: its visible label; "
+                "description": "As mark, when the control has no number: its visible label; "
                 "prefer this over x and y when the label is visible.",
             },
             "x": {
@@ -194,7 +195,7 @@ def desktop_parameters() -> dict[str, Any]:
                 "type": "integer",
                 "minimum": 1,
                 "maximum": MAX_DISPLAYS,
-                "description": "Clicks and move only: which display x and y are on, as labelled "
+                "description": "Which display x and y are on, as labelled "
                 "in the pictures. 1, the main one, when left out.",
             },
             "dy": {
@@ -233,7 +234,9 @@ def desktop_parameters() -> dict[str, Any]:
 
 def parse_batch(arguments: Mapping[str, Any]) -> tuple[Step, ...]:
     """Every step, or `PlanError` - one bad step means nothing is sent. A step sent
-    flat, without "steps" around it, is a batch of one: the model does that sometimes."""
+    flat, without "steps" around it, is a batch of one: the model does that sometimes.
+    `type` with a target becomes a click on it and then the typing; a display that comes
+    with `type` or `press` and no target says nothing and is dropped."""
     if isinstance(arguments, Mapping) and "action" in arguments and "steps" not in arguments:
         arguments = {"steps": [arguments]}
     steps = arguments.get("steps") if isinstance(arguments, Mapping) else None
@@ -241,7 +244,29 @@ def parse_batch(arguments: Mapping[str, Any]) -> tuple[Step, ...]:
         raise PlanError(f'send only "steps", a list such as [{_EXAMPLES["click"]}]')
     if not 1 <= len(steps) <= MAX_STEPS:
         raise PlanError(f"send 1 to {MAX_STEPS} steps, not {len(steps)}")
-    return tuple(_parse_step(raw, number) for number, raw in enumerate(steps, start=1))
+    parsed: list[Step] = []
+    for number, raw in enumerate(steps, start=1):
+        if isinstance(raw, Mapping) and raw.get("action") in ("type", "press"):
+            raw = dict(raw)
+            takes = _TARGET if raw["action"] == "type" else ()
+            target = {key: raw.pop(key) for key in takes if key in raw}
+            display = {"display": raw.pop("display")} if "display" in raw else {}
+            if target:
+                click = {"action": "click", "effect": "none", **target, **display}
+                first = _parse_step(click, number)
+                # Already clicked by the step before: once more would wait for a new picture.
+                if not (parsed and _same_click(parsed[-1], first)):
+                    parsed.append(first)
+        parsed.append(_parse_step(raw, number))
+    return tuple(parsed)
+
+
+def _same_click(before: Step, click: Step) -> bool:
+    if before.action != "click":
+        return False
+    if click.mark is not None:
+        return before.mark == click.mark
+    return replace(before, effect="none") == click
 
 
 def _parse_step(raw: Any, number: int) -> Step:

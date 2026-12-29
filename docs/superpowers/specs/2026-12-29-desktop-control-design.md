@@ -165,8 +165,8 @@ and a required `effect`.
 | `move` | `x`, `y` | move the pointer and leave it (hover menus) |
 | `click`, `double_click`, `right_click` | `mark`, or `name`, and/or `x`, `y` with `display` | `mark` is a number drawn on the newest look (§3) |
 | `scroll` | `dy` | integer −3000…3000, positive is down |
-| `press` | `text` | one chord: modifiers + exactly one key |
-| `type` | `text` | up to 5000 characters |
+| `press` | `text` | one chord: modifiers + exactly one key; a `display` is ignored |
+| `type` | `text`, and optionally a click's target | up to 5000 characters; with a target, that control is clicked first, unless the step before just clicked it; a `display` without a target is ignored |
 | `wait` | — | 400 ms |
 
 `effect` is one of `none | pay | delete | send | move | run | agree`.

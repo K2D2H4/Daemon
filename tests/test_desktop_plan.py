@@ -133,6 +133,67 @@ def test_display_goes_with_clicks_and_move_only():
     _rejected(action="move", x=1, y=1, mark=2)
 
 
+def _batch(*steps: dict[str, object]) -> tuple[Step, ...]:
+    return parse_batch({"steps": [{"effect": "none", **step} for step in steps]})
+
+
+@pytest.mark.parametrize(
+    ("target", "click"),
+    [
+        ({"mark": 7}, Step("click", "none", mark=7)),
+        ({"mark": 7, "x": 491, "y": 142, "display": 1}, Step("click", "none", mark=7)),
+        ({"name": "주소창"}, Step("click", "none", name="주소창")),
+        (
+            {"x": 5, "y": 6, "display": 2},
+            Step("click", "none", x=5, y=6, display=2),
+        ),
+    ],
+)
+def test_type_with_a_target_clicks_it_first(target, click):
+    typed = Step("type", "send", text="회의록")
+    assert _batch({"action": "type", "effect": "send", "text": "회의록", **target}) == (
+        click,
+        typed,
+    )
+
+
+def test_type_on_the_control_just_clicked_does_not_click_it_again():
+    """A second click would wait for a new picture, and the text with it."""
+    click = {"action": "click", "mark": 7, "x": 1, "y": 2}
+    typed = {"action": "type", "text": "회의록", "mark": 7}
+    steps = _batch(click, typed)
+    assert steps == (Step("click", "none", mark=7), Step("type", "none", text="회의록"))
+    assert cut_for_fresh_look(steps) == (steps, 0)
+    # Another control, or something in between, and it is clicked.
+    assert len(_batch(click, {**typed, "mark": 8})) == 3
+    assert len(_batch(click, {"action": "press", "text": "tab"}, typed)) == 4
+
+
+def test_a_target_of_type_is_checked_like_that_of_a_click():
+    for wrong in ({"mark": 0}, {"name": " "}, {"x": 1}, {"x": 1, "y": 1001}):
+        assert "step 1" in _rejected(action="type", text="x", **wrong)
+
+
+def test_a_target_of_type_named_like_delete_asks():
+    assert asks_first(_batch({"action": "type", "text": "x", "name": "삭제"})[0], None)
+
+
+@pytest.mark.parametrize("action", ["type", "press"])
+def test_a_display_without_a_target_changes_nothing(action):
+    """The model puts the display of the click before it on these too."""
+    step = {"action": action, "text": "a"}
+    assert _batch({**step, "display": 2}) == _batch(step)
+
+
+def test_the_same_display_on_every_step_is_one_batch():
+    steps = _batch(
+        {"action": "click", "mark": 108, "x": 835, "y": 153, "display": 1},
+        {"action": "type", "text": "회의록", "display": 1},
+        {"action": "click", "mark": 111, "x": 905, "y": 207, "display": 1},
+    )
+    assert cut_for_fresh_look(steps) == (steps[:2], 1)
+
+
 def test_a_flat_step_is_a_batch_of_one():
     assert parse_batch({"action": "click", "effect": "none", "mark": 7})[0].mark == 7
     with pytest.raises(PlanError):
@@ -191,7 +252,7 @@ def test_press_needs_a_chord_that_parses():
     "step",
     [
         {"action": "wait", "text": "x"},
-        {"action": "type", "text": "x", "name": "주소창"},
+        {"action": "press", "text": "enter", "mark": 3},
         {"action": "scroll", "dy": 1, "x": 1, "y": 1},
         {"action": "open", "text": "메모", "name": "메모"},
         {"action": "click", "name": "저장", "button": "left"},
