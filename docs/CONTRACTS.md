@@ -33,7 +33,7 @@ daemon/
                       fact's status outside reflection (adr/0022). Ends a fact,
                       never creates or edits one.
     proactive_tool.py quiet_until, proactive_preference: the owner turns her down, up
-                      or off in words. Owner turns only; the second writes an
+                      or off in words. Owner turns, wake mode only; the second writes an
                       origin=owner rule under `## 먼저 말 걸 때` in learned.md.
     browser.py        fetch_page, list_tabs, read_page. Read the module docstring.
                       `system_state` delegates to proactivity/presence.py - one

@@ -287,6 +287,28 @@ async def test_a_wake_reads_the_rules_about_speaking_first_as_of_its_own_now(
     assert "- 안부 인사는 하지 않는다" in after
 
 
+@pytest.mark.parametrize(("mode", "offered"), [("pipeline", False), ("wake", True)])
+async def test_the_owners_word_about_speaking_first_is_offered_only_in_wake_mode(
+    tmp_path: Path, mode: str, offered: bool
+) -> None:
+    """The old pipeline reads neither the hold nor the rules. Offered there, she
+    would tell the owner she will be quiet while the tick went on speaking."""
+    from daemon.app import _build_tools
+
+    settings = _settings(tmp_path, tools_enabled=True, mcp_enabled=False, proactive_mode=mode)
+    with open_store(settings) as store:
+        runner, _bridge, _status = await _build_tools(settings, store)
+        assert runner is not None
+        try:
+            names = {spec.name for spec in runner.specs()}
+        finally:
+            await runner.aclose()
+
+    assert ({"quiet_until", "proactive_preference"} <= names) is offered
+    assert names.isdisjoint({"quiet_until", "proactive_preference"}) is not offered
+    assert "correct_memory" in names
+
+
 # --- how her messages landed --------------------------------------------------
 
 NIGHT = datetime(2026, 8, 3, 19, 0, tzinfo=UTC)

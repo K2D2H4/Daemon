@@ -19,6 +19,10 @@ a rule. And the turn's own row is checked with the code `correct_memory` uses
 (`memory_tool.owner_turn_row`), for the one thing the gate cannot see: an owner
 turn whose message was set aside as overheard.
 
+Registered in wake mode only (`daemon/app.py:_build_tools`): the old pipeline reads
+neither the hold nor the rules, and a tool that says "quiet until midnight" while
+the tick keeps speaking is a promise nothing keeps.
+
 `risk = "safe"` and flat schemas, for `correct_memory`'s reasons: a "그만" said aloud
 has nowhere to wait for an approval, and a voice session is only offered flat tools.
 The worst a wrong call does is a hold the owner lifts with a word, or one line in a
@@ -34,6 +38,7 @@ from typing import TYPE_CHECKING, Any
 
 from daemon import clock
 from daemon.llm.base import ToolSpec
+from daemon.persona.evolve import _narrow_key
 from daemon.persona.rules import LearnedFileDiverged, Proposal
 from daemon.proactivity.judge import has_url
 from daemon.proactivity.outcomes import mark_stopped
@@ -237,15 +242,16 @@ class ProactivePreference:
             tool=PREFERENCE_TOOL_NAME,
             rule="A preference is only learned this way from the owner's own words",
         )
-        raw_key = arguments.get("key")
-        key = _one_line(raw_key).lower() if isinstance(raw_key, str) else ""
+        # The weekly pass's own narrowing, so a key means the same rule whichever
+        # of the two wrote it.
+        key = _narrow_key(arguments.get("key"))
         try:
             added = await self._rules.add(
                 [
                     Proposal(
                         body=body,
                         evidence=(),
-                        supersession_key=key or None,
+                        supersession_key=key,
                         scope="proactive",
                         origin="owner",
                     )

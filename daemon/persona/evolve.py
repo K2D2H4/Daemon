@@ -272,6 +272,25 @@ class PersonaEvolution:
         proposals, problems = _clean(raw, unconsumed_ids)
         proposed = len(proposals)
 
+        # The owner's word wins (design 2, rail 1). A proposal keyed like a rule
+        # the owner spoke would retire it in `LearnedRules.add`, so it is dropped
+        # here - before the caps, so it spends no room - and reported.
+        owner_keys = {
+            (row["scope"], row["supersession_key"])
+            for row in active_rows
+            if row["origin"] == "owner" and row["supersession_key"]
+        }
+        standing = []
+        for proposal in proposals:
+            if (proposal.scope, proposal.supersession_key) in owner_keys:
+                problems.append(
+                    f"proposal keyed {proposal.supersession_key!r} dropped: the owner "
+                    f"said a rule with that key themselves, and it stands: {proposal.body!r}"
+                )
+                continue
+            standing.append(proposal)
+        proposals = standing
+
         # Rate limit, per scope: at most that scope's `max_new` this cycle, and
         # never past its `max_active`. Gate 3 guarantees room in at least one.
         allowed = {

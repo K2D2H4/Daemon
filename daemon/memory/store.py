@@ -1156,6 +1156,14 @@ class Store:
         rows.reverse()
         return rows
 
+    def newest_message(self, *, until: datetime) -> sqlite3.Row | None:
+        """The last message written at or before `until`, whoever wrote it. The
+        bound is for a replay, which steps the clock over a log that runs on."""
+        return self.conn.execute(
+            "SELECT * FROM messages WHERE ts <= ? ORDER BY ts DESC, id DESC LIMIT 1",
+            (utc_iso(until),),
+        ).fetchone()
+
     def messages_by_ids(self, ids: Sequence[int]) -> dict[int, sqlite3.Row]:
         """Rows for a set of ids, keyed by id. The vector lane produces ids and
         needs the text and timestamp back; returning a mapping keeps the caller

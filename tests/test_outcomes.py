@@ -207,6 +207,23 @@ def test_a_reply_after_now_is_not_seen(store: Store) -> None:
     assert row(store)["reply_latency_s"] == 1800
 
 
+def test_a_turn_is_open_as_of_now_not_as_of_the_end_of_the_log(store: Store) -> None:
+    """A replay's log already holds her answer, written seconds after the moment
+    being replayed. As of `now` the owner's message is still the newest row, so the
+    turn is open and nothing is concluded - the same as it was live."""
+    sent(store)
+    said = SPOKEN + timedelta(minutes=3)
+    wrote(store, said, text="그만")
+    wrote(store, said + timedelta(seconds=5), text="네, 조용히 할게요.", role="assistant",
+          origin="agent")
+
+    assert settle(store, said + timedelta(seconds=2)) == {"replied": 0, "ignored": 0}
+    assert row(store)["outcome"] is None
+
+    # Once `now` has passed her answer the turn is over.
+    assert settle(store, said + timedelta(seconds=6)) == {"replied": 1, "ignored": 0}
+
+
 def test_a_message_sent_after_now_is_not_settled(store: Store) -> None:
     sent(store, at=SPOKEN + timedelta(hours=1))
     wrote(store, SPOKEN + timedelta(hours=1, minutes=1))

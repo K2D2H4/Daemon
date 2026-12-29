@@ -74,7 +74,7 @@ def settle(store: Store, now: datetime) -> dict[str, int]:
 
 def _turn_is_open(store: Store, message: sqlite3.Row, now: datetime) -> bool:
     """Whether the turn `message` opened may still be running: it is the newest
-    row in the log and younger than `OPEN_TURN`.
+    row in the log as of `now`, and younger than `OPEN_TURN`.
 
     The owner's "그만" is an owner message like any other, and the loop writes it
     down before the model is called - seconds before `quiet_until` reaches
@@ -90,8 +90,9 @@ def _turn_is_open(store: Store, message: sqlite3.Row, now: datetime) -> bool:
     """
     if message["session_kind"] == "voice" or now - from_iso(message["ts"]) >= OPEN_TURN:
         return False
-    newest = store.recent(1)
-    return bool(newest) and newest[0]["id"] == message["id"]
+    # Newest as of `now`: a replay's log runs on past the moment being replayed.
+    newest = store.newest_message(until=now)
+    return newest is not None and newest["id"] == message["id"]
 
 
 def mark_stopped(store: Store, now: datetime) -> int:

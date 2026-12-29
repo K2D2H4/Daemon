@@ -34,6 +34,12 @@ weekly change cap, while a rule she inferred herself does not. That difference d
 the cap counts, so it cannot live in the text of `learned.md`, where the model that writes
 rules could write the marker too.
 
+The cost of that is a known loss on rebuild. `daemon reindex` restores `scope` from the
+`## 먼저 말 걸 때` heading, but `origin` is not in the file, so a rule the owner spoke comes
+back `origin='agent'` with no supersession key: it then counts toward the proactive budget
+and is no longer protected from a weekly proposal that reuses its key (the pass drops such
+a proposal while the row still says `owner`). The rule itself and its scope survive.
+
 ### 2. The origin gate: one named exception, and one gap closed
 
 CONTRACTS non-negotiable 10 said no tool runs on a turn that is not the owner's, and

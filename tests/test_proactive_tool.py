@@ -277,6 +277,21 @@ async def test_a_later_preference_replaces_the_one_with_its_key(
     ]
 
 
+@pytest.mark.parametrize("raw", ["Morning Time!", "morning-time", "  morning   time ", None, 7])
+async def test_a_key_is_narrowed_the_way_the_weekly_pass_narrows_it(
+    preference: ProactivePreference, store: Store, raw: Any
+) -> None:
+    """One spelling of a key, whichever of the two wrote the rule - or the weekly
+    pass could not tell that the owner had already spoken on it."""
+    from daemon.persona.evolve import _narrow_key
+
+    await preference.run({"rule": "아침엔 말 걸지 않는다", "key": raw})
+
+    [row] = store.active_persona_rules()
+    assert row["supersession_key"] == _narrow_key(raw)
+    assert row["supersession_key"] == ("morning_time" if isinstance(raw, str) else None)
+
+
 async def test_preference_is_outside_the_weekly_cap(
     preference: ProactivePreference, store: Store, data_dir: Path
 ) -> None:

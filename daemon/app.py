@@ -4829,21 +4829,25 @@ async def _build_tools(
         logger.error("correct_memory could not be built, continuing without it: %s", exc)
 
     # Beside it, and on every surface for the same reason: "그만" and "좀 덜 말해"
-    # are how the owner turns her down, up or off (rail 1). Offered whichever
-    # proactive mode is on - the hold and the rules are files a wake reads, and
-    # setting them ahead of the switch costs nothing. The shared connection is
-    # enough here: neither tool leaves anything uncommitted across an await.
-    try:
-        from daemon.persona.rules import LearnedRules
-        from daemon.proactivity.journal import Quiet
-        from daemon.tools.proactive_tool import ProactivePreference, QuietUntil
+    # are how the owner turns her down, up or off (rail 1). In wake mode only.
+    # The hold and the rules are files a wake reads and the old pipeline's tick
+    # does not, so offered there she would tell the owner "조용히 할게요" and the
+    # tick would go on speaking. The shared connection is enough here: neither
+    # tool leaves anything uncommitted across an await.
+    if settings.proactive_mode == "wake":
+        try:
+            from daemon.persona.rules import LearnedRules
+            from daemon.proactivity.journal import Quiet
+            from daemon.tools.proactive_tool import ProactivePreference, QuietUntil
 
-        registry.register(QuietUntil(Quiet(settings.data_dir), store))
-        registry.register(
-            ProactivePreference(LearnedRules(settings.data_dir, store), store)
-        )
-    except Exception as exc:
-        logger.error("the proactive tools could not be built, continuing without them: %s", exc)
+            registry.register(QuietUntil(Quiet(settings.data_dir), store))
+            registry.register(
+                ProactivePreference(LearnedRules(settings.data_dir, store), store)
+            )
+        except Exception as exc:
+            logger.error(
+                "the proactive tools could not be built, continuing without them: %s", exc
+            )
 
     if delegate_wake is not None:
         # Voice-only: a spoken turn has no direct path to a nested-schema tool

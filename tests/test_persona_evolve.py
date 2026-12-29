@@ -263,6 +263,57 @@ def test_the_prompt_says_what_a_proactive_rule_is() -> None:
     assert "먼저 말" in SYSTEM
 
 
+async def test_an_owner_rule_is_not_retired_by_a_proposal_with_its_key(
+    data_dir: Path, store: Store
+) -> None:
+    """The owner's word wins: what they said in words stands until they say
+    otherwise, whatever key the weekly pass happens to choose."""
+    add_observations(store, 10)
+    [owner_id] = await LearnedRules(data_dir, store).add(
+        [
+            Proposal(
+                body="아침엔 말 걸지 않는다",
+                evidence=(),
+                supersession_key="morning",
+                scope="proactive",
+                origin="owner",
+            )
+        ],
+        now=NOW,
+    )
+    reply = json.dumps(
+        {
+            "rules": [
+                {
+                    "body": "아침에 말 걸면 답이 빠르다",
+                    "evidence": [1, 2],
+                    "key": "Morning",
+                    "scope": "proactive",
+                },
+                {"body": "기술 소식엔 반응이 좋다", "evidence": [3], "scope": "proactive"},
+                # Same key in the other scope is another rule altogether.
+                {"body": "아침엔 짧게 말한다", "evidence": [4], "key": "morning"},
+            ]
+        },
+        ensure_ascii=False,
+    )
+
+    result = await pass_for(data_dir, store, reply, min_observations=5).run(now=NOW)
+
+    assert result.proposed == 3
+    assert result.added == 2
+    assert result.retired == 0
+    assert any("'morning'" in problem and "owner" in problem for problem in result.problems)
+    assert store.retired_persona_rules() == []
+    assert [(int(row["id"]), row["body"]) for row in store.active_persona_rules("proactive")] == [
+        (owner_id, "아침엔 말 걸지 않는다"),
+        (owner_id + 1, "기술 소식엔 반응이 좋다"),
+    ]
+    assert "아침에 말 걸면 답이 빠르다" not in learned_path(data_dir).read_text(encoding="utf-8")
+    # Its evidence was not spent on a rule that never landed.
+    assert {int(row["id"]) for row in store.unconsumed_observations()} >= {1, 2}
+
+
 # --- the happy path -----------------------------------------------------
 
 

@@ -264,8 +264,8 @@ WIRED_CLASSES = (
     "SendMessage",
 
     # How the owner turns her down, up or off in words (`_build_tools`, beside
-    # `correct_memory`, on every surface): the hold a wake obeys and the rules
-    # about speaking first that it reads.
+    # `correct_memory`, when `DAEMON_PROACTIVE_MODE=wake`): the hold a wake obeys
+    # and the rules about speaking first that it reads.
     "QuietUntil",
     "ProactivePreference",
 
