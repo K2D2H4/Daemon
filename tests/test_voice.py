@@ -1528,6 +1528,52 @@ async def test_non_blocking_is_expressible_for_the_spike_that_measures_it() -> N
     assert declared["behavior"] == "NON_BLOCKING"
 
 
+async def declared_behaviors(model: str, **kwargs: Any) -> list[str | None]:
+    """The `behavior` of each declaration in the setup `model` was sent, `None`
+    where the field is absent."""
+    other = ToolSpec(name="notify", description="Say something.", parameters={})
+    connection = FakeConnection(SETUP_COMPLETE)
+    async with GeminiLiveSession(
+        KEY, model, connect=connector(connection), tools=[READ_FILE, other], **kwargs
+    ):
+        pass
+
+    (group,) = connection.messages("setup")[0]["tools"]
+    return [d.get("behavior") for d in group["functionDeclarations"]]
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        "gemini-live-1",
+        "models/gemini-4-live",
+        "projects/p/locations/us-central1/publishers/google/models/gemini-3.8-live",
+    ],
+)
+async def test_an_async_by_default_model_declares_every_tool_blocking(model: str) -> None:
+    """No `behavior` means NON_BLOCKING on these, so blocking has to be asked for."""
+    assert await declared_behaviors(model) == ["BLOCKING", "BLOCKING"]
+
+
+async def test_3_1_still_sends_no_behavior_field() -> None:
+    assert await declared_behaviors("models/gemini-3.1-flash-live-preview") == [None, None]
+
+
+async def test_an_explicit_behavior_wins_on_live_1() -> None:
+    declared = await declared_behaviors("gemini-live-1", tool_behavior="NON_BLOCKING")
+
+    assert declared == ["NON_BLOCKING", "NON_BLOCKING"]
+
+
+def test_blocking_is_an_accepted_value_and_warns_about_nothing(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level(logging.WARNING):
+        GeminiLiveSession(KEY, "gemini-live-1", tools=[READ_FILE], tool_behavior="BLOCKING")
+
+    assert caplog.text == ""
+
+
 def test_asking_for_non_blocking_says_it_was_measured_inert(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -1554,7 +1600,7 @@ def test_the_default_configuration_warns_about_nothing(
     assert caplog.text == ""
 
 
-@pytest.mark.parametrize("behavior", ["non_blocking", "BLOCKING", "nonsense"])
+@pytest.mark.parametrize("behavior", ["non_blocking", "blocking", "nonsense"])
 def test_an_unknown_behavior_is_refused_at_construction(behavior: str) -> None:
     """Checked here rather than left to the server, for the reason the
     sensitivities are: the server's answer is a 1007 close, classified permanent,
