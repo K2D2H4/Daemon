@@ -89,10 +89,22 @@ def keys(text: str) -> dict[str, Any]:
     return {"steps": [{"action": "press", "effect": "none", "text": text}]}
 
 
-async def yes(it: Rig, said: str = "응, 지워") -> Any:
-    """What the audited path does with an answer, without the audit."""
-    arguments = it.tool.owner_answered(said)
-    return None if arguments is None else await it.tool.run(arguments)
+def confirmed(arguments: dict[str, Any]) -> dict[str, Any]:
+    return {**arguments, "confirmed": True}
+
+
+async def yes(it: Rig, arguments: dict[str, Any]) -> Any:
+    """The owner begins to answer, and the model takes it for a yes."""
+    it.tool.new_request()
+    return await it.tool.run(confirmed(arguments))
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.at = 1000.0
+
+    def __call__(self) -> float:
+        return self.at
 
 
 # --- a batch ------------------------------------------------------------------
@@ -214,9 +226,9 @@ async def test_a_delete_step_holds_the_whole_batch_and_sends_nothing():
     assert out.images == () and it.looker.looks == []
     assert out.content == (
         'Not sent. This would press "a"; press "cmd+backspace". Ask the owner, in one short '
-        "sentence, whether to go ahead, and then wait. Do not call desktop again for this: "
-        "it will be done when they say yes. When they answer, do not say it is done: the "
-        "result will be sent to you, and only then say what happened."
+        "sentence, whether to go ahead, and then wait. If they clearly say yes, call desktop "
+        "again with the same steps and confirmed set to true. If they say no, or anything "
+        "unclear, do not call: tell them nothing was done."
     )
 
 
@@ -234,43 +246,150 @@ async def test_a_number_on_a_delete_control_holds_and_the_question_names_it():
     assert 'This would click #2 "휴지통 비우기". Ask' in out.content
 
 
-async def test_owner_answered_yes_runs_the_held_batch():
+async def test_a_confirmed_call_after_the_owner_spoke_runs_the_held_batch_once():
     it = rig("삭제")
     await it.tool.run(click("삭제", "delete"))
-    held = await yes(it)
-    assert it.driver.pressed == ["삭제"] and held.images
+    out = await yes(it, click("삭제", "delete"))
+    assert it.driver.pressed == ["삭제"]
+    assert "Sent: pressed '삭제'" in out.content and NOTE in out.content
+    assert [image.data for image in out.images] == [b"one", b"two"]
     assert not it.tool.confirmation_pending()
-    assert await yes(it) is None
+    again = await yes(it, click("삭제", "delete"))
+    assert again.content.startswith("Not sent. This would") and it.driver.pressed == ["삭제"]
 
 
-async def test_owner_answered_no_runs_nothing():
+async def test_a_single_step_sent_flat_is_confirmed_the_same_way():
     it = rig("삭제")
-    await it.tool.run(click("삭제", "delete"))
-    assert await yes(it, "아니") is None
-    assert await yes(it) is None
-    assert it.driver.pressed == []
+    flat = click("삭제", "delete")["steps"][0]
+    await it.tool.run(flat)
+    assert "Sent: pressed '삭제'" in (await yes(it, flat)).content
 
 
-async def test_a_yes_covers_one_run_and_not_the_model_asking_again():
+async def test_a_confirmed_call_with_nothing_held_is_held_and_asked_about():
+    it = rig("삭제")
+    it.tool.new_request()
+    out = await it.tool.run(confirmed(click("삭제", "delete")))
+    assert out.content.startswith("Not sent. This would") and "confirmed set to true" in out.content
+    assert it.driver.pressed == [] and it.tool.confirmation_pending()
+
+
+async def test_the_model_cannot_confirm_its_own_question():
+    """No new utterance since the ask-first result: it is held again, and asked again."""
     it = rig("삭제")
     call = click("삭제", "delete")
     await it.tool.run(call)
-    it.tool.owner_answered("응")
-    assert (await it.tool.run(call)).content.startswith("Not sent. This would")
+    for _ in range(2):
+        out = await it.tool.run(confirmed(call))
+        assert out.content.startswith("Not sent. This would")
+        assert it.driver.pressed == [] and it.tool.confirmation_pending()
+    assert "Sent: pressed '삭제'" in (await yes(it, call)).content
+
+
+async def test_the_utterance_that_asked_for_it_is_not_the_answer():
+    """The request's own words began before the hold, so nothing marks it."""
+    it = rig("삭제")
+    call = click("삭제", "delete")
+    it.tool.new_request()  # "이 파일 지워 줘"
+    await it.tool.run(call)
+    assert (await it.tool.run(confirmed(call))).content.startswith("Not sent. This would")
     assert it.driver.pressed == []
-    arguments = it.tool.owner_answered("응")
-    await it.tool.run(arguments)
+
+
+@pytest.mark.parametrize("began", ["before the call", "during the call"])
+async def test_words_still_being_said_when_it_was_held_are_not_the_answer(began):
+    """The conversation hands those words on as a new request once the result is out. They
+    began before the question could be asked."""
+    it = rig("삭제")
+    call = click("삭제", "delete")
+    if began == "before the call":
+        it.tool.owner_spoke()
+    else:
+        it.driver.on["controls"] = it.tool.owner_spoke  # while the names are looked up
+    await it.tool.run(call)
+    it.driver.on.clear()
+    it.tool.new_request()  # the rest of those words
+    assert it.tool.confirmation_pending()
+    assert (await it.tool.run(confirmed(call))).content.startswith("Not sent. This would")
+    assert it.driver.pressed == []
+    assert "Sent: pressed '삭제'" in (await yes(it, call)).content, "the next utterance is"
+
+
+async def test_words_that_began_while_the_result_was_going_out_are_not_the_answer():
+    it = rig("삭제")
+    call = click("삭제", "delete")
+    await it.tool.run(call)
+    it.tool.owner_spoke()  # the conversation is still sending the result
     it.tool.new_request()
-    assert (await it.tool.run(arguments)).content.startswith("Not sent. This would")
-    assert it.driver.pressed == ["삭제"]
+    assert (await it.tool.run(confirmed(call))).content.startswith("Not sent. This would")
+    assert it.driver.pressed == []
+
+
+async def test_an_answer_the_model_does_not_take_for_a_yes_runs_nothing_and_the_hold_lapses():
+    now = Clock()
+    it = rig("삭제", now=now)
+    call = click("삭제", "delete")
+    await it.tool.run(call)
+    it.tool.new_request()  # "아니"
+    assert it.driver.pressed == [] and it.tool.confirmation_pending()
+    now.at += 61
+    assert not it.tool.confirmation_pending()
+
+
+async def test_a_confirmed_call_after_a_minute_is_held_and_asked_about_again():
+    now = Clock()
+    it = rig("삭제", now=now)
+    call = click("삭제", "delete")
+    await it.tool.run(call)
+    now.at += 61
+    out = await yes(it, call)
+    assert out.content.startswith("Not sent. This would") and it.driver.pressed == []
+    assert it.tool.confirmation_pending()
+    now.at += 59
+    assert "Sent: pressed '삭제'" in (await yes(it, call)).content
+
+
+async def test_a_confirmed_call_with_other_steps_is_a_new_hold_for_those_steps():
+    it = rig("삭제", "휴지통 비우기")
+    await it.tool.run(click("삭제", "delete"))
+    out = await yes(it, click("휴지통 비우기", "delete"))
+    assert 'This would click "휴지통 비우기" [delete]. Ask' in out.content
+    assert it.driver.pressed == [] and it.tool.confirmation_pending()
+    # The first is no longer held, and the owner has not spoken since the second was.
+    assert (await it.tool.run(confirmed(click("삭제", "delete")))).content.startswith("Not sent.")
+    assert it.driver.pressed == []
+    await it.tool.run(click("휴지통 비우기", "delete"))
+    await yes(it, click("휴지통 비우기", "delete"))
+    assert it.driver.pressed == ["휴지통 비우기"]
+
+
+@pytest.mark.parametrize("held", [True, False])
+async def test_confirmed_on_a_batch_that_needs_no_yes_is_ignored(held):
+    it = rig("삭제", "저장")
+    if held:
+        await it.tool.run(click("삭제", "delete"))
+    out = await it.tool.run(confirmed(click("저장")))
+    assert "Sent: pressed '저장'" in out.content and out.images
+    assert it.driver.pressed == ["저장"] and not it.tool.confirmation_pending()
+
+
+@pytest.mark.parametrize("value", ["true", 1, "yes", None, False])
+async def test_only_true_confirms(value):
+    it = rig("삭제")
+    call = click("삭제", "delete")
+    await it.tool.run(call)
+    it.tool.new_request()
+    out = await it.tool.run({**call, "confirmed": value})
+    assert out.content.startswith("Not sent. This would") and it.driver.pressed == []
 
 
 async def test_a_new_batch_while_one_is_held_drops_the_hold():
     it = rig("삭제", "저장")
     await it.tool.run(click("삭제", "delete"))
+    it.tool.new_request()
     await it.tool.run(click("저장"))
     assert not it.tool.confirmation_pending()
-    assert await yes(it) is None
+    out = await it.tool.run(confirmed(click("삭제", "delete")))
+    assert out.content.startswith("Not sent. This would")
     assert it.driver.pressed == ["저장"]
 
 
@@ -288,7 +407,8 @@ async def test_a_refused_batch_drops_the_hold_too(refused):
         assert (await it.tool.run(keys("a"))).content.startswith("Not sent: ")
         it.tool._running = False
     assert not it.tool.confirmation_pending()
-    assert await yes(it) is None and it.driver.acts() == []
+    out = await it.tool.run(confirmed(click("삭제", "delete")))
+    assert out.content.startswith("Not sent") and it.driver.acts() == []
 
 
 @pytest.mark.parametrize(
@@ -305,7 +425,7 @@ async def test_a_yes_does_nothing_once_another_window_is_in_front(steps, front):
     it = rig()
     await it.tool.run({"steps": steps})
     it.driver.window = front
-    out = await yes(it)
+    out = await yes(it, {"steps": steps})
     assert out.content == (
         "Not done: the window in front changed while waiting. Nothing was sent."
     )
@@ -316,14 +436,16 @@ async def test_a_yes_does_nothing_once_another_window_is_in_front(steps, front):
 async def test_a_yes_with_the_same_window_in_front_runs():
     it = rig()
     await it.tool.run(keys("cmd+backspace"))
-    assert "Sent: pressed the keys cmd+backspace" in (await yes(it)).content
+    out = await yes(it, keys("cmd+backspace"))
+    assert "Sent: pressed the keys cmd+backspace" in out.content
 
 
 async def test_a_window_that_comes_in_front_just_after_the_yes_gets_nothing():
     it = rig()
     await it.tool.run(keys("cmd+backspace"))
     it.driver.fronts = [Front(1, "Finder", 7), Front(2, "Mail", 9)]
-    assert "Stopped: what the steps were aimed at changed" in (await yes(it)).content
+    out = await yes(it, keys("cmd+backspace"))
+    assert "Stopped: what the steps were aimed at changed" in out.content
     assert it.driver.acts() == []
 
 
@@ -339,20 +461,14 @@ async def test_nothing_is_held_when_the_window_in_front_cannot_be_read():
     assert not it.tool.confirmation_pending()
 
 
-async def test_the_owner_answering_is_a_new_request_and_keeps_the_hold():
-    it = rig("삭제")
-    await it.tool.run(click("삭제", "delete"))
-    it.tool.new_request()
-    assert await yes(it) is not None and it.driver.pressed == ["삭제"]
-
-
 async def test_the_owner_starting_to_answer_does_not_make_the_held_number_old():
     it = rig("삭제")
     await it.tool.look_for_speech()
     await it.tool.run(mark(1, "delete"))
+    it.tool.new_request()
     assert await it.tool.look_for_speech() is None
-    await yes(it)
-    assert it.driver.pressed == ["삭제"]
+    out = await it.tool.run(confirmed(mark(1, "delete")))
+    assert it.driver.pressed == ["삭제"] and "older picture" not in out.content
 
 
 # --- numbers from an older picture --------------------------------------------
@@ -488,34 +604,8 @@ def test_it_is_a_guarded_tool_whose_preview_is_its_steps():
         'press "cmd+s"; click "저장" [send]'
     )
     assert "unknown action" in tool.preview({"steps": [{"action": "drag"}]})
-
-
-async def test_the_held_batch_leaves_its_own_audit_row(tmp_path: Path):
-    it = rig("삭제")
-    store = Store.open(tmp_path / "daemon.sqlite3")
-    registry = Registry()
-    registry.register(it.tool)
-    policy = ToolPolicy(store, mode="full")
-    companion = Companion(
-        None, data_dir=tmp_path, tools=ToolRunner(registry, policy, store)  # type: ignore[arg-type]
-    )
-    who = {"origin": "owner", "channel": "voice", "sender_id": None}
-    try:
-        call = ToolCall(id="1", name=DESKTOP_TOOL_NAME, arguments=click("삭제", "delete"))
-        await companion.run_tools([call], **who)
-        assert await companion.run_held_desktop(it.tool, "아니", **who) is None
-        assert len(store.recent_tool_calls()) == 1
-
-        await companion.run_tools([call], **who)
-        result = await companion.run_held_desktop(it.tool, "응", **who)
-        rows = store.recent_tool_calls()
-    finally:
-        store.close()
-    assert it.driver.pressed == ["삭제"]
-    assert result.ok and result.images and result.name == DESKTOP_TOOL_NAME
-    assert len(rows) == 3
-    ran = [row for row in rows if "Sent: pressed '삭제'" in (row["output_excerpt"] or "")]
-    assert len(ran) == 1 and ran[0]["ran"] and ran[0]["preview"] == 'click "삭제" [delete]'
+    assert tool.preview(confirmed(keys("cmd+s"))) == 'press "cmd+s"'
+    assert tool.spec.parameters["properties"]["confirmed"]["type"] == "boolean"
 
 
 @asynccontextmanager
@@ -533,12 +623,34 @@ async def audited(it: Rig, path: Path) -> AsyncIterator[tuple[Companion, Store]]
 OWNER = {"origin": "owner", "channel": "voice", "sender_id": None}
 
 
+async def test_the_confirmed_run_leaves_the_ordinary_audit_row(tmp_path: Path):
+    it = rig("삭제")
+    arguments = click("삭제", "delete")
+    async with audited(it, tmp_path) as (companion, store):
+        first = ToolCall(id="1", name=DESKTOP_TOOL_NAME, arguments=arguments)
+        await companion.run_tools([first], **OWNER)
+        it.tool.new_request()
+        second = ToolCall(id="2", name=DESKTOP_TOOL_NAME, arguments=confirmed(arguments))
+        (result,) = (await companion.run_tools([second], **OWNER)).results
+        rows = store.recent_tool_calls()
+    assert it.driver.pressed == ["삭제"]
+    assert result.ok and result.images and result.name == DESKTOP_TOOL_NAME
+    assert len(rows) == 2 and all(row["tool"] == DESKTOP_TOOL_NAME for row in rows)
+    ran = [row for row in rows if "Sent: pressed '삭제'" in (row["output_excerpt"] or "")]
+    assert len(ran) == 1 and ran[0]["ran"] and ran[0]["preview"] == 'click "삭제" [delete]'
+    assert not hasattr(Companion, "run_held_desktop"), "there is one way in"
+
+
 async def test_a_yes_for_a_window_that_is_gone_leaves_a_row(tmp_path: Path):
     it = rig()
     async with audited(it, tmp_path) as (companion, store):
         await it.tool.run(keys("cmd+backspace"))
         it.driver.window = Front(2, "Mail", 9)
-        result = await companion.run_held_desktop(it.tool, "응", **OWNER)
+        it.tool.new_request()
+        call = ToolCall(
+            id="1", name=DESKTOP_TOOL_NAME, arguments=confirmed(keys("cmd+backspace"))
+        )
+        (result,) = (await companion.run_tools([call], **OWNER)).results
         (row,) = store.recent_tool_calls()
     assert result.content == row["output_excerpt"]
     assert row["output_excerpt"].startswith("Not done: the window in front changed")
@@ -611,21 +723,17 @@ async def test_a_batch_cancelled_before_anything_was_sent_claims_nothing(tmp_pat
     assert "Sent" not in row["output_excerpt"] and it.driver.pressed == []
 
 
-async def test_a_yes_that_is_not_the_owners_runs_nothing(tmp_path: Path):
+async def test_a_confirmed_call_that_is_not_the_owners_runs_nothing(tmp_path: Path):
     it = rig("삭제")
-    store = Store.open(tmp_path / "daemon.sqlite3")
-    registry = Registry()
-    registry.register(it.tool)
-    companion = Companion(
-        None,  # type: ignore[arg-type]
-        data_dir=tmp_path,
-        tools=ToolRunner(registry, ToolPolicy(store, mode="full"), store),
-    )
-    try:
+    async with audited(it, tmp_path) as (companion, _store):
         await it.tool.run(click("삭제", "delete"))
-        result = await companion.run_held_desktop(
-            it.tool, "응", origin="untrusted", channel="voice", sender_id=None
+        it.tool.new_request()
+        call = ToolCall(
+            id="1", name=DESKTOP_TOOL_NAME, arguments=confirmed(click("삭제", "delete"))
         )
-    finally:
-        store.close()
+        (result,) = (
+            await companion.run_tools(
+                [call], origin="untrusted", channel="voice", sender_id=None
+            )
+        ).results
     assert not result.ok and it.driver.pressed == []

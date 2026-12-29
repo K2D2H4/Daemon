@@ -12,7 +12,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import Any, Protocol
 
-from daemon.desktop.confirm import Confirmations
+from daemon.desktop.confirm import Confirmations, Held
 from daemon.desktop.look import Look, Looker
 from daemon.desktop.plan import (
     PlanError,
@@ -30,9 +30,9 @@ from daemon.tools.schema import DESKTOP_TOOL_NAME
 
 _ASK_FIRST = (
     "Not sent. This would {what}. Ask the owner, in one short sentence, whether to go "
-    "ahead, and then wait. Do not call desktop again for this: it will be done when they "
-    "say yes. When they answer, do not say it is done: the result will be sent to you, and "
-    "only then say what happened."
+    "ahead, and then wait. If they clearly say yes, call desktop again with the same steps "
+    "and confirmed set to true. If they say no, or anything unclear, do not call: tell them "
+    "nothing was done."
 )
 _OLD_NUMBER = "Not sent: that number is from an older picture."
 _NEW_PICTURES = "These are the screens now. Use a number drawn on them."
@@ -47,9 +47,6 @@ _REPEATED = (
 )
 
 
-_HeldCall = tuple[Mapping[str, Any], tuple[int, int]]
-
-
 class DesktopControl(Protocol):
     """What the voice conversation is handed."""
 
@@ -59,16 +56,12 @@ class DesktopControl(Protocol):
         ...
 
     def new_request(self) -> None:
-        """The owner has asked for something new. A held batch stays held: the answer to
-        its question is itself a new turn."""
+        """The owner has begun a new utterance, or the words that stopped a batch are being
+        handed on (then after `owner_spoke`). A held batch stays held, and only the former
+        is taken for the owner having spoken since it was asked about."""
         ...
 
     def confirmation_pending(self) -> bool: ...
-    def owner_answered(self, utterance: str) -> Mapping[str, Any] | None:
-        """On a yes, the arguments of the held batch, good for one run. None otherwise,
-        and nothing is held any more. Go through `Companion.run_held_desktop`, which runs
-        them and leaves the audit row."""
-        ...
 
     async def look_for_speech(self) -> Look | None:
         """What to show the model when the owner starts to speak; None when it has
@@ -97,11 +90,9 @@ class DesktopTool:
         self._max_batches = max_batches
         self._running = False
         self._owner_spoke = False
-        # The held batch as it was called, with the (pid, window) that was in front, and
-        # the one the owner said yes to. The latter is known by identity, so no call the
-        # model makes can be taken for it.
-        self._held: _HeldCall | None = None
-        self._approved: _HeldCall | None = None
+        # Whether `owner_spoke` has been called since the last `new_request`: the next one
+        # is then for words that were already being said, and no answer to a held batch.
+        self._words_ran_on = False
         # Of this spoken request.
         self._batches = 0
         self._last_sent: tuple[Step, ...] | None = None
@@ -119,45 +110,48 @@ class DesktopTool:
 
     def preview(self, arguments: Mapping[str, Any]) -> str:
         try:
-            return "; ".join(describe(step) for step in parse_batch(arguments))
+            return "; ".join(describe(step) for step in parse_batch(_plan(arguments)))
         except PlanError as error:
             return f"desktop, not a valid batch: {error}"
 
     async def run(self, arguments: Mapping[str, Any]) -> ToolOutput:
-        approved, self._approved = self._approved, None
-        if approved is None or arguments is not approved[0]:
-            approved = None
-            # Before anything can refuse this call: the owner's next "응" would be to what
-            # the model says about the refusal.
-            self._drop_hold()
+        # Before anything can refuse this call: the owner's next "응" would be to what the
+        # model says about the refusal. Only a call that says `confirmed` can run what was
+        # held, and only this once.
+        held = self._confirmations.take()
+        if not (isinstance(arguments, Mapping) and arguments.get("confirmed") is True):
+            held = None
         if self._running:
             return ToolOutput(_BUSY)
         self._running = True
         try:
-            return await self._run(arguments, approved[1] if approved else None)
+            return await self._run(_plan(arguments), held)
         finally:
             # Cleared here and not at the start, where it would forget an owner who was
             # already speaking.
             self._running = self._owner_spoke = False
 
-    async def _run(
-        self, arguments: Mapping[str, Any], held_front: tuple[int, int] | None
-    ) -> ToolOutput:
-        """`held_front` is given for the batch the owner said yes to."""
-        if held_front is None:
-            self._batches += 1
-            if self._batches > self._max_batches:
-                return ToolOutput(
-                    f"Not sent: that is {self._max_batches} batches for one request. Stop, "
-                    "tell the owner how far you got, and ask how to go on."
-                )
+    async def _run(self, arguments: Mapping[str, Any], held: Held | None) -> ToolOutput:
+        """`held` is what was waiting when the model called with `confirmed`. It is the
+        owner's yes only for the same steps, and only if they have begun to speak since
+        they were asked: the model cannot answer its own question. Anything else is a new
+        request, which is held and asked about like any other."""
+        self._batches += 1
+        if self._batches > self._max_batches:
+            return ToolOutput(
+                f"Not sent: that is {self._max_batches} batches for one request. Stop, "
+                "tell the owner how far you got, and ask how to go on."
+            )
         try:
             batch = parse_batch(arguments)
         except PlanError as error:
             raise ToolError(str(error)) from error
         steps, waiting = cut_for_fresh_look(batch)
 
-        if held_front is not None:
+        yes = held is not None and held.spoken_since and held.steps == steps
+        held_front = held.front if held is not None and yes else None
+        if held_front is not None:            # Not `has_old_number`: nothing has looked since these were held, and if
+            # something did the runner stops at that step.
             front = await self._runner.front()
             if front != held_front:
                 return ToolOutput(_FRONT_UNREAD if front is None else _FRONT_CHANGED)
@@ -177,8 +171,7 @@ class DesktopTool:
                 if front is None:
                     return ToolOutput(_FRONT_UNREAD)
                 what = _what(steps, names)
-                self._confirmations.hold(steps, what)
-                self._held = dict(arguments), front
+                self._confirmations.hold(steps, what, front)
                 return ToolOutput(_ASK_FIRST.format(what=what))
         try:
             return await self._send(batch, steps, waiting, held_front)
@@ -233,9 +226,13 @@ class DesktopTool:
         return ToolOutput(f"{text}\n{look.note}", images=images)
 
     def owner_spoke(self) -> None:
-        self._owner_spoke = True
+        self._owner_spoke = self._words_ran_on = True
 
     def new_request(self) -> None:
+        held = self._confirmations.pending()
+        if held is not None and not self._words_ran_on:
+            held.spoken_since = True
+        self._words_ran_on = False
         self._batches = self._old_numbers = 0
         self._last_sent = None
         self._owner_spoke = False  # for a call that never reached `run`
@@ -243,21 +240,15 @@ class DesktopTool:
     def new_session(self) -> None:
         """A new voice session: its model has seen no pictures and asked no question."""
         self._looker.reset()
-        self._drop_hold()
-        self._approved = None
+        self._confirmations.take()
         self.new_request()
 
     def confirmation_pending(self) -> bool:
         return self._confirmations.pending() is not None
 
-    def owner_answered(self, utterance: str) -> Mapping[str, Any] | None:
-        held, self._held = self._held, None
-        self._approved = held if self._confirmations.answer(utterance) is not None else None
-        return self._approved[0] if self._approved is not None else None
-
     async def look_for_speech(self) -> Look | None:
         # A look ends the numbers before it: those of a batch being sent, whose own look
-        # follows it, and those of the held batch this may be the owner's yes to.
+        # follows it, and those of the held batch, which a yes has to name again.
         if self._running or self.confirmation_pending():
             return None
         return await self._looker.look()
@@ -267,9 +258,12 @@ class DesktopTool:
         self._runner.close()
         self._looker.close()
 
-    def _drop_hold(self) -> None:
-        self._confirmations.answer("")
-        self._held = None
+
+def _plan(arguments: Mapping[str, Any]) -> Mapping[str, Any]:
+    """Without `confirmed`, which is no part of what would be sent."""
+    if not isinstance(arguments, Mapping):
+        return arguments
+    return {key: value for key, value in arguments.items() if key != "confirmed"}
 
 
 def _what(steps: Sequence[Step], names: Sequence[str | None]) -> str:

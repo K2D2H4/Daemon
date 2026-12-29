@@ -220,7 +220,12 @@ def desktop_parameters() -> dict[str, Any]:
                 "items": step,
                 "description": "1 to 8 steps, in order. A click after an input waits for a new "
                 "picture, so end the batch before it.",
-            }
+            },
+            "confirmed": {
+                "type": "boolean",
+                "description": "true only when a result told you to ask the owner first, "
+                "and they have since clearly said yes to exactly these steps.",
+            },
         },
         "required": ["steps"],
     }

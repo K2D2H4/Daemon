@@ -173,20 +173,6 @@ def test_open_reports_the_state_for_the_caller() -> None:
     assert g.open is False
 
 
-def test_relaxed_opens_on_a_short_run_and_restores_on_exit() -> None:
-    g = gate(open_after_frames=12)
-    with g.relaxed(4):
-        feed_all(g, [SPEECH] * 3)
-        assert g.open is False
-        feed_all(g, [SPEECH])
-        assert g.open is True
-    g.reset()
-    feed_all(g, [SPEECH] * 11)
-    assert g.open is False
-    feed_all(g, [SPEECH])
-    assert g.open is True
-
-
 def test_speaking_ends_with_the_speech_and_not_with_the_hangover() -> None:
     g = gate()
     feed_all(g, [SPEECH] * 3)
@@ -195,27 +181,3 @@ def test_speaking_ends_with_the_speech_and_not_with_the_hangover() -> None:
     assert g.speaking is True
     feed_all(g, [ROOM])
     assert g.open is True and g.speaking is False
-
-
-def test_quiet_counts_the_frames_since_the_last_speech() -> None:
-    g = gate()
-    feed_all(g, [ROOM] * 3)
-    assert g.quiet_frames == 3
-    feed_all(g, [SPEECH])
-    assert g.quiet_frames == 0
-    feed_all(g, [ROOM] * 2)
-    assert g.quiet_frames == 2
-    g.reset()
-    assert g.quiet_frames == 0, "nothing is known about what was not heard"
-    feed_all(g, [SPEECH] * 4 + [ROOM] * 5)
-    assert g.open is True and g.quiet_frames == 5
-
-
-def test_forgetting_what_came_before_the_quiet_keeps_the_quiet() -> None:
-    g = gate(density_window_frames=8, density_open_frames=5)
-    quiet = [bytes([0x02, i]) * (FRAME_BYTES // 2) for i in range(2)]
-    feed_all(g, [ROOM] + [SPEECH] * 3 + quiet)
-    g.forget_before_quiet()
-    assert g.quiet_frames == 2
-    assert feed_all(g, [SPEECH] * 3) == [ZEROS] * 3, "the old speech still counts as density"
-    assert split(feed_all(g, [SPEECH])) == quiet + [SPEECH] * 4

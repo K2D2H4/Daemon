@@ -43,7 +43,7 @@
 | `daemon/desktop/driver.py` | `DesktopDriver` protocol and its value types |
 | `daemon/desktop/runner.py` | `BatchRunner`: executes a validated batch against a driver |
 | `daemon/desktop/macos.py` | the one real driver: Accessibility + CGEvent via pyobjc |
-| `daemon/desktop/confirm.py` | `Confirmations`: the held batch and the local yes/no judgement |
+| `daemon/desktop/confirm.py` | `Confirmations`: the held batch (the model judges the yes: spec §5) |
 | `daemon/tools/desktop.py` | `DesktopTool` (the `Tool`) and the `DesktopControl` protocol the voice loop sees |
 | `daemon/tools/schema.py` | gains `DESKTOP_TOOL_NAME = "desktop"` |
 | `daemon/voice/gemini_live.py` | accepts `BLOCKING`; declares it by default on async-default models |
@@ -680,7 +680,7 @@ def test_the_text_tool_layer_never_registers_desktop(): ...
 
 - [ ] **Step 5: Implement.**
   - `DesktopTool.run`: parse → cut → `runner.names()` → if any step `asks_first`, `confirmations.hold(...)` and return the ask-first text (no image) → else run with `should_stop` reading the flag `owner_spoke()` sets → sleep `settle_seconds` → `capture()` → `ToolOutput(report.text() + cut note, images=(ImageBlock jpeg,))`. `PlanError` becomes `ToolError`.
-  - The ask-first text, exactly: `"Not sent. This would {what}. Ask the owner, in one short sentence, whether to go ahead, and then wait. Do not call desktop again for this: it will be done when they say yes. When they answer, do not say it is done: the result will be sent to you, and only then say what happened."`
+  - The ask-first text, exactly: `"Not sent. This would {what}. Ask the owner, in one short sentence, whether to go ahead, and then wait. If they clearly say yes, call desktop again with the same steps and confirmed set to true. If they say no, or anything unclear, do not call: tell them nothing was done."`
   - `Companion.specs`: admit `spec.name == DESKTOP_TOOL_NAME` on the voice surface; exclude it on text, the way `DELEGATE_TOOL_NAME` is excluded.
   - `DESKTOP_CONTRACT` in `daemon/companion.py`: the five bullets of the spec's §7 as prose in the file's existing register; appended to the voice instruction only when the tool is registered.
   - `_build_tools(..., desktop: Any = None)`: registers it when passed. `_build_voice_runtime` builds `MacDesktopDriver` → `BatchRunner` → `DesktopTool` when the three conditions hold, with `capture` bound to `capture_display(long_edge=settings.screen_max_px)`; stores the tool on `VoiceRuntime.desktop`.

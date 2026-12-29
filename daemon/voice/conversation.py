@@ -71,7 +71,6 @@ from daemon import clock
 # position to start from: the wire has no role that means "reference material", so
 # the block arrives as a *user* turn.
 from daemon.companion import Companion
-from daemon.desktop.confirm import is_no
 from daemon.face import MOOD_TOOL, FaceBus, Mood, SpeechClock
 from daemon.llm.base import ToolCall
 from daemon.memory.base import LoggedMessage, RecalledItem
@@ -325,28 +324,6 @@ STOP_SPEECH_SECONDS = 5.0
 """How much of what the owner says during a `desktop` batch is kept for the model, the
 newest last. The batch stops before its next step, so it is rarely this long."""
 
-ANSWER_OPEN_FRAMES = 4
-"""Speech frames (128 ms) that open the gate while a yes or no is awaited: a bare "응" is
-shorter than `speech_gate.OPEN_AFTER_FRAMES`. The daemon's own voice leaks in runs of up
-to 8, so this holds only once its question has been heard to the end."""
-
-ANSWER_QUIET_FRAMES = 10
-"""Quiet frames (320 ms) after the question before anything can be an answer to it. Speech
-that began under the question reaches the server without its first word, and "안 해" is then
-"해". Longer than the pause inside such an answer; chosen, not measured."""
-
-NOT_CONFIRMED = "The owner did not confirm; nothing was done."
-UNCLEAR = (
-    "It was not clear whether the owner said yes, so nothing was done: if they still want it, "
-    'call desktop again with the same steps, and ask them to answer with "응" or "아니".'
-)
-"""For an answer that was neither, and for one that did not count. The batch is no longer
-held, so asking again without the call would leave their "응" with nothing to run."""
-TOO_LATE = (
-    "The held desktop batch had waited more than a minute for a yes and was dropped before "
-    "the owner's last words; nothing was sent."
-)
-
 OPENING_LOOK_SECONDS = 0.6
 """How long after the opening audio a look may still go out. The server takes about 800 ms of
 silence for the end of the owner's turn and then composes, and a picture cuts that off."""
@@ -567,20 +544,6 @@ class VoiceConversation:
         self._spoke_over = False
         """Whether they did, until they finish speaking."""
         self._stop_speech = bytearray()
-
-        self._question: str | None = None
-        """How far the daemon's question about a held batch has got: "owed" once the
-        ask-first result is out, "begun" with the first audio after it, "asked" when that
-        turn is over. By then the transcript of the request itself has been released, so it
-        cannot be taken for the answer. "lapsed" when the hold ran out before an answer.
-        None when nothing is held."""
-        self._answer_counts: bool | None = None
-        """About the speech since the ask-first result: whether all of it began after the
-        question was heard to its end and a moment of quiet. None when there was none."""
-        self._answer: str | None = None
-        """What the owner answered, until the turn is over and the batch can run. Empty for
-        speech that does not count, which no yes can be made of."""
-        self._relaxed: contextlib.AbstractContextManager[None] | None = None
 
         self._playback_until = 0.0
         """Loop-clock instant the speaker runs dry, so the idle budget can start
@@ -969,8 +932,6 @@ class VoiceConversation:
         loop = asyncio.get_running_loop()
         produced = answered = False
         stream = session.receive()
-        if self._answer is not None:
-            stream = self._settle_while_waiting(session, stream)
         try:
             async for item in stream:
                 produced = True
@@ -1021,16 +982,10 @@ class VoiceConversation:
         # socket died before it answered - would leave the flag armed, and the first
         # thing the *owner* got an answer to would vanish from the log instead.
         self._skip_opening_record = False
-        if self._question == "begun":
-            self._question = "asked"
         await self._flush_deferred(session)
         if answered:
             await self._send_look(session)
         self.ended = getattr(session, "ended", None)
-        # Not once the session is over, when nobody could be told how it went, and not at an
-        # empty boundary before the answer to a tool round, which it would cut off.
-        if self.ended is None and not self._owes_tool_answer():
-            await self._settle_answer(session)
         if produced:
             self.turns += 1
         return produced
@@ -1147,7 +1102,6 @@ class VoiceConversation:
                     # activity detection then sees silence instead of -57 dBFS of
                     # room and the canceller's leaks, which 2.5 answers as if the
                     # owner had spoken (daemon/voice/speech_gate.py).
-                    self._tune_gate()
                     was_open = self._speech_gate.open
                     chunk = self._speech_gate.feed(chunk)
                     if self._speech_gate.open:
@@ -1250,8 +1204,6 @@ class VoiceConversation:
         # The answer has started, so the microphone goes back to the room.
         self._answer_hold_until = 0.0
         self._tool_hold_until = None
-        if self._question == "owed":
-            self._question = "begun"
         first_chunk = self._first_audio_at is None
         if first_chunk:
             self._first_audio_at = at
@@ -1376,9 +1328,6 @@ class VoiceConversation:
                 # same authority - and for the same reason - as the `listening`
                 # publisher in `_forward_microphone`.
                 self._face.set_activity("thinking")
-            if self._answer_counts is not None and transcript.text.strip():
-                self._answer = transcript.text if self._answer_counts else ""
-                self._forget_question()
             await self._settle_recall(session, transcript.text)
         await self._record(transcript)
 
@@ -1734,10 +1683,6 @@ class VoiceConversation:
             return
         async with self._batch(session):
             await self._run_and_answer(session, call)
-            if self._desktop.confirmation_pending():
-                self._question = "owed"
-                # They spoke on through the call: whatever that is, it answers no question.
-                self._answer_counts = False if self._spoke_over else None
 
     async def _run_and_answer(self, session: VoiceSession, call: ToolCall) -> None:
         self._tool_running = True
@@ -1786,13 +1731,6 @@ class VoiceConversation:
             return
         self._desktop.new_request()
         self._look_until = 0.0
-        if self._answer is not None:
-            self._answer = ""  # they went on, perhaps to take it back
-        if self._question is not None:
-            # Relaxed means the question was over and the room quiet. Only the first speech
-            # can count: the transcript comes at the turn boundary and may hold one utterance
-            # of two, so a second may be the "아니" after a "응", or the "응" after a "안 해".
-            self._answer_counts = self._relaxed is not None and self._answer_counts is None
         if self._look is None or self._look.done():
             self._look = asyncio.create_task(self._look_now(session), name="voice-look")
 
@@ -1839,10 +1777,6 @@ class VoiceConversation:
         reaches the model once the result has."""
         assert self._desktop is not None
         gate = self._speech_gate
-        # Any batch drops the one that was held, so an answer still on its way is to a
-        # question that is gone.
-        self._forget_question()
-        self._answer = None
         self._batch_running = gate is not None
         if gate is not None and gate.speaking:
             self._stop_batch()
@@ -1881,126 +1815,6 @@ class VoiceConversation:
         assert self._desktop is not None
         self._spoke_over = True
         self._desktop.owner_spoke()
-
-    def _question_heard(self) -> bool:
-        return (
-            self._question == "asked"
-            and not self._generating
-            and asyncio.get_running_loop().time() >= self._playback_until
-        )
-
-    def _tune_gate(self) -> None:
-        """Let a bare "응" through, but only while one is awaited and the daemon is quiet."""
-        if self._question is None:
-            return
-        assert self._desktop is not None and self._speech_gate is not None
-        gate = self._speech_gate
-        if not self._desktop.confirmation_pending():
-            self._question = "lapsed"  # a minute has passed
-            self._tighten_gate()
-        elif not self._question_heard():
-            self._tighten_gate()
-        elif not gate.open and gate.quiet_frames >= ANSWER_QUIET_FRAMES:
-            # Every time, or a cough would send what is still kept of an earlier "안 해".
-            gate.forget_before_quiet()
-            if self._relaxed is None:
-                self._relaxed = gate.relaxed(ANSWER_OPEN_FRAMES)
-                self._relaxed.__enter__()
-
-    def _tighten_gate(self) -> None:
-        relaxed, self._relaxed = self._relaxed, None
-        if relaxed is not None:
-            relaxed.__exit__(None, None, None)
-
-    def _forget_question(self) -> None:
-        self._question = self._answer_counts = None
-        self._tighten_gate()
-
-    async def _settle_while_waiting(
-        self, session: VoiceSession, stream: AsyncIterator[Any]
-    ) -> AsyncIterator[Any]:
-        """A turn that begins with an answer postponed for a tool round. If nothing arrives
-        by the end of the hold, no answer to that round is coming and no boundary after it
-        either, so the owner's answer is acted on now.
-
-        Here, in the loop that also runs the tool calls, and not in a task of its own: a
-        call that arrives meanwhile waits in the stream, as it does at a turn boundary, so
-        two batches cannot overlap."""
-        first = asyncio.ensure_future(anext(stream, None))
-        try:
-            left = (self._tool_hold_until or 0.0) - asyncio.get_running_loop().time()
-            await asyncio.wait({first}, timeout=max(0.0, left))
-            if not first.done():
-                await self._settle_answer(session)
-            item = await first
-            if item is not None:
-                yield item
-                async for item in stream:
-                    yield item
-        finally:
-            first.cancel()
-            await asyncio.gather(first, return_exceptions=True)
-            await _aclose(stream)
-
-    async def _settle_answer(self, session: VoiceSession) -> None:
-        """Act on the owner's answer to a held batch, at the turn boundary: what this sends
-        would interrupt an answer still being spoken."""
-        answer, self._answer = self._answer, None
-        if answer is None or self._desktop is None:
-            return
-        self._defer_idle_close()
-        if not self._desktop.confirmation_pending():
-            try:
-                await self._tell(session, TOO_LATE)
-            except Exception:
-                logger.exception("voice: could not say that the held batch had lapsed")
-            return
-        self._spoke_over = False
-        assert self._speech_gate is not None
-        talking = self._speech_gate.open  # `_batch` shuts it in a pause between words
-        async with self._batch(session):
-            self._tool_running = True
-            try:
-                result = await self._companion.run_held_desktop(
-                    self._desktop, answer, origin="owner", channel=self._channel, sender_id=None
-                )
-            finally:
-                self._tool_running = False
-            try:
-                if result is None:
-                    await self._tell(
-                        session, NOT_CONFIRMED if is_no(answer) else UNCLEAR, talking=talking
-                    )
-                else:
-                    await self._tell_outcome(session, result)
-            except Exception:
-                logger.exception("voice: could not say how the confirmed batch went")
-        self._defer_idle_close()
-
-    async def _tell(
-        self, session: VoiceSession, text: str, *, talking: bool = False
-    ) -> None:
-        """Have the model say it: the owner may have been told already that it was done.
-        While they are talking it only reads it, and what they are saying gets the answer."""
-        assert self._speech_gate is not None
-        if talking or self._spoke_over or self._speech_gate.open:
-            await session.send_context(text)
-            return
-        self._awaiting_since = asyncio.get_running_loop().time()
-        self._hold_for_answer()
-        await session.send_text(text)
-
-    async def _tell_outcome(self, session: VoiceSession, result: ToolResult) -> None:
-        outcome = f"The owner said yes to the held desktop batch. Its result: {result.content}"
-        if not result.images:
-            await self._tell(session, outcome)
-            return
-        await session.send_context(outcome)
-        await self._deliver_images(session, [result], turn_complete=not self._spoke_over)
-        self._unsent_look = None  # these are newer
-        if not self._spoke_over:
-            self._awaiting_since = asyncio.get_running_loop().time()
-            self._hold_for_answer()
 
     async def _deliver_images(
         self,

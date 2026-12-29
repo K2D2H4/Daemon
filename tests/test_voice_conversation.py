@@ -17,6 +17,7 @@ import base64
 import contextlib
 import json
 import pathlib
+import threading
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -4358,7 +4359,6 @@ async def test_a_tool_answer_that_does_not_come_gives_the_microphone_back(
 
 # --- desktop control (docs/superpowers/specs/2026-12-29-desktop-control-design.md) ------
 
-from daemon.desktop.confirm import is_yes  # noqa: E402
 from daemon.desktop.look import Look  # noqa: E402
 from daemon.llm.base import ImageBlock  # noqa: E402
 from daemon.tools.base import ToolOutput  # noqa: E402
@@ -4378,7 +4378,6 @@ class _Desktop:
 
     def __init__(self) -> None:
         self.calls: list[str] = []
-        self.answered: list[str] = []
         self.started = asyncio.Event()
         self.release = asyncio.Event()
         self.release.set()
@@ -4393,18 +4392,16 @@ class _Desktop:
         self.look_gate = asyncio.Event()
         self.look_gate.set()
         self.held: Any = None
-        self.approved: Any = None
 
     def preview(self, arguments: Any) -> str:
         return "a batch"
 
     async def run(self, arguments: Any) -> ToolOutput:
-        approved, self.approved = self.approved, None
         self.held = None
         self.calls.append("run")
         self.started.set()
         await self.release.wait()
-        if self.asks and arguments is not approved:
+        if self.asks and not arguments.get("confirmed"):
             self.held = arguments
             return ToolOutput(_ASK)
         return self.output
@@ -4417,12 +4414,6 @@ class _Desktop:
 
     def confirmation_pending(self) -> bool:
         return self.held is not None
-
-    def owner_answered(self, utterance: str) -> Any:
-        self.answered.append(utterance)
-        held, self.held = self.held, None
-        self.approved = held if is_yes(utterance) else None
-        return self.approved
 
     async def look_for_speech(self) -> Look | None:
         if not self.starts:
@@ -4468,15 +4459,20 @@ def _said(text: str, role: str = "user") -> Transcript:
     return Transcript(text=text, role=role, final=True)
 
 
-async def _ask_the_owner(it: _Room, request: str = "이 파일 지워 줘") -> None:
-    """The request, the batch that waits for a yes, the question heard to its end, and the
-    moment of quiet before an answer."""
-    it.desktop.asks = True
+def _confirmed(call_id: str) -> ToolCall:
+    arguments = {**_batch().arguments, "confirmed": True}
+    return ToolCall(id=call_id, name="desktop", arguments=arguments)
+
+
+async def _ask_the_owner(
+    it: _Room, request: str = "이 파일 지워 줘", *, asks: bool = True
+) -> None:
+    """The request, the batch that waits for a yes, and the question heard to its end."""
+    it.desktop.asks = asks
     await _hear(it.audio, *_TALK, *_HANGOVER)
     await it.session.say(_batch(), b"\0" * 48, _said(request), _said("지울까요?", "assistant"))
     await it.session.say(it.session.END)
     await asyncio.sleep(0.01)
-    await _hear(it.audio, *[_ROOM] * 10)
     it.session.order.clear()
 
 
@@ -4738,129 +4734,6 @@ async def test_the_request_itself_does_not_stop_its_own_batch(db: Any) -> None:
         await it.session.say()
 
 
-# The answer to "지울까요?"
-
-
-@pytest.mark.parametrize("barge_in", [True, False])
-async def test_a_yes_runs_the_held_batch_and_tells_the_model(db: Any, barge_in: bool) -> None:
-    it = _room(db, barge_in=barge_in)
-    async with _talking(it.conv):
-        # The request's own transcript arrives after the hold it caused.
-        await _ask_the_owner(it, "지워 줘")
-        assert it.desktop.answered == [] and it.desktop.confirmation_pending()
-
-        # A bare "응" is shorter than the 12 frames the gate wants otherwise.
-        await _hear(it.audio, *[_SPEECH_FRAME] * 4)
-        assert it.conv._speech_gate.open
-        await _hear(it.audio, *_HANGOVER)
-        it.session.order.clear()
-        await it.session.say(b"\0" * 48, _said("응"), _said("네.", "assistant"))
-        assert it.desktop.answered == [], "not before the turn is over"
-        await it.session.say(it.session.END)
-
-        assert it.desktop.answered == ["응"] and it.desktop.calls.count("run") == 2
-        assert it.session.order == ["context", "images"]
-        assert "Sent: 1 step." in it.session.contexts[-1]
-        assert it.session.images[-1][0] == [b"after"] and it.session.image_turns[-1] is True
-    rows = it.store.recent_tool_calls(limit=10)
-    assert [row["ran"] for row in rows if row["tool"] == "desktop"] == [1, 1]
-
-
-async def test_speech_stops_a_batch_the_owner_said_yes_to(db: Any) -> None:
-    it = _room(db)
-    async with _talking(it.conv):
-        await _ask_the_owner(it)
-        await _hear(it.audio, *_TALK, *_HANGOVER)
-        it.desktop.release.clear()
-        it.desktop.started.clear()
-        it.session.wire.put_nowait(_said("응"))
-        it.session.wire.put_nowait(it.session.END)
-        await it.desktop.started.wait()
-        it.session.sent.clear()
-        await _hear(it.audio, *_TALK)
-        assert it.desktop.calls[-1] == "owner_spoke" and it.session.sent == []
-        it.desktop.release.set()
-        while not it.session.sent:  # noqa: ASYNC110
-            await asyncio.sleep(POLL)
-        assert _frames(it.session.sent) == _TALK and it.session.image_turns == [False]
-
-
-async def test_a_no_tells_the_model_it_was_not_done(db: Any) -> None:
-    it = _room(db)
-    async with _talking(it.conv):
-        await _ask_the_owner(it)
-        await _hear(it.audio, *_TALK, *_HANGOVER)
-        await it.session.say(_said("아니 그거 말고"), it.session.END)
-        assert it.desktop.answered == ["아니 그거 말고"]
-        assert it.session.texts == ["The owner did not confirm; nothing was done."]
-        assert it.desktop.calls.count("run") == 1 and it.session.images == []
-
-
-async def test_a_yes_that_sent_nothing_is_said_out_loud(db: Any) -> None:
-    """No picture follows it to ask for an answer, and the model has just said "네"."""
-    it = _room(db)
-    it.desktop.output = ToolOutput("Not done: the window in front changed while waiting.")
-    async with _talking(it.conv):
-        await _ask_the_owner(it)
-        await _hear(it.audio, *_TALK, *_HANGOVER)
-        await it.session.say(_said("응"), it.session.END)
-        assert "the window in front changed" in it.session.texts[-1]
-        assert it.session.images == []
-
-
-async def test_a_word_over_the_question_is_not_a_yes_and_ends_the_hold(db: Any) -> None:
-    """It may be a "no" the transcript garbled. Left held, the delete would go out on the
-    owner's next "응", which is to something else."""
-    it = _room(db)
-    it.desktop.asks = True
-    async with _talking(it.conv):
-        await it.session.say(_batch(), b"\0" * 48_000)  # one second of question
-        await _hear(it.audio, *_TALK, *_HANGOVER)
-        await it.session.say(_said("지워 줘"), it.session.END)
-        assert it.desktop.answered == [""] and it.desktop.calls.count("run") == 1
-        (text,) = it.session.texts
-        assert "not clear whether" in text and "nothing was done" in text
-
-
-@pytest.mark.parametrize("over", ["the speaker", "an answer cut off"])
-async def test_only_speech_after_the_question_was_heard_can_be_a_yes(
-    db: Any, over: str
-) -> None:
-    """The turn can be over with the question still in the speaker. And cut off, it is over
-    in the speaker before the transcript of the request has been released: that one is the
-    request, and the batch stays held."""
-    it = _room(db)
-    it.desktop.asks = True
-    async with _talking(it.conv):
-        await it.session.say(_batch(), b"\0" * 48_000)
-        await it.session.say(it.session.END if over == "the speaker" else Interrupted())
-        assert not it.conv._question_heard()
-        await _hear(it.audio, *_TALK, *_HANGOVER)
-        await it.session.say(_said("지워 줘"), it.session.END)
-        assert it.desktop.answered == ([""] if over == "the speaker" else [])
-        assert it.desktop.calls.count("run") == 1
-
-
-async def test_words_that_ran_on_through_the_call_do_not_answer_it(db: Any) -> None:
-    it = _room(db)
-    it.desktop.asks = True
-    async with _talking(it.conv):
-        await _hear(it.audio, *_TALK, _SPEECH_FRAME)
-        await it.session.say(_batch(), b"\0" * 48, _said("지워 줘"), it.session.END)
-        assert it.desktop.answered == [""] and not it.desktop.confirmation_pending()
-
-
-async def test_the_gate_tightens_again_whenever_the_daemon_speaks(db: Any) -> None:
-    it = _room(db)
-    async with _talking(it.conv):
-        await _ask_the_owner(it)
-        await _hear(it.audio, _ROOM)
-        assert it.conv._speech_gate._open_after == 4
-        await it.session.say(b"\0" * 48_000, it.session.END)
-        await _hear(it.audio, _ROOM)
-        assert it.conv._speech_gate._open_after == 12
-
-
 async def test_the_rest_of_the_words_that_stopped_a_batch_are_heard_in_half_duplex(
     db: Any,
 ) -> None:
@@ -4874,338 +4747,175 @@ async def test_the_rest_of_the_words_that_stopped_a_batch_are_heard_in_half_dupl
         assert _frames(it.session.sent) == [_SPEECH_FRAME]
 
 
-@pytest.mark.parametrize("transcript_first", [True, False])
-async def test_a_yes_does_not_confirm_a_batch_held_after_it_was_said(
-    db: Any, transcript_first: bool
-) -> None:
-    """The model may call again on hearing "응", before the turn it was said in is over."""
-    it = _room(db)
-    async with _talking(it.conv):
-        await _ask_the_owner(it)
-        await _hear(it.audio, *_TALK, *_HANGOVER)
-        both = [_said("응"), _batch("d2")]
-        await it.session.say(*(both if transcript_first else both[::-1]), it.session.END)
-        assert it.desktop.answered == [] and it.desktop.confirmation_pending()
-
-
-async def test_no_pending_confirmation_means_transcripts_are_not_consulted(db: Any) -> None:
-    it = _room(db)
-    async with _talking(it.conv):
-        await _hear(it.audio, *_TALK, *_HANGOVER)
-        await it.session.say(_said("응"), it.session.END)
-        await _ask_the_owner(it)
-        await _hear(it.audio, *_TALK, *_HANGOVER)
-        assert it.session.texts == []
-
-
-@pytest.mark.parametrize("while_speaking", [True, False])
-async def test_an_answer_that_comes_too_late_is_told_so(db: Any, while_speaking: bool) -> None:
-    """The model heard "응" and was told that a yes would do it."""
-    it = _room(db)
-    async with _talking(it.conv):
-        await _ask_the_owner(it)
-        if while_speaking:
-            await _hear(it.audio, *_TALK)
-        it.desktop.held = None  # a minute has passed
-        await _hear(it.audio, *_TALK, *_HANGOVER)
-        await it.session.say(_said("응"), it.session.END)
-        assert it.desktop.answered == [] and it.desktop.calls.count("run") == 1
-        (text,) = it.session.texts
-        assert "more than a minute" in text and "nothing was sent" in text
-        await _hear(it.audio, *_TALK, *_HANGOVER)
-        await it.session.say(_said("날씨 어때"), it.session.END)
-        assert len(it.session.texts) == 1, "once"
+# The answer to "지울까요?": the model hears it, and says yes by calling again
 
 
 @pytest.mark.parametrize("barge_in", [True, False])
-@pytest.mark.parametrize("under", [1, 3, 6, 8, 11, 20])
-@pytest.mark.parametrize("after", [6, 14])
-async def test_speech_that_began_under_the_question_is_never_a_yes(
-    db: Any, barge_in: bool, under: int, after: int
-) -> None:
-    """"안 해", begun a moment early: the server may hear only "해"."""
-    it = _room(db, barge_in=barge_in)
-    it.desktop.asks = True
-    async with _talking(it.conv):
-        await it.session.say(_batch(), b"\0" * 9600, _said("지워 줘"), it.session.END)
-        await _hear(it.audio, *[_SPEECH_FRAME] * under)  # 200 ms of question
-        await asyncio.sleep(0.21)
-        # A pause inside the words is not the quiet before an answer.
-        await _hear(it.audio, *[_SPEECH_FRAME] * after, *[_ROOM] * 5, *[_SPEECH_FRAME] * 4)
-        await _hear(it.audio, *_HANGOVER)
-        await it.session.say(_said("해"), it.session.END)
-        assert it.desktop.calls.count("run") == 1
-        assert "해" not in it.desktop.answered
-        if after == 14:
-            assert it.desktop.answered == [""] and len(it.session.texts) == 1
-
-
-@pytest.mark.parametrize("barge_in", [True, False])
-async def test_a_bare_yes_after_the_question_runs_it(db: Any, barge_in: bool) -> None:
-    it = _room(db, barge_in=barge_in)
-    it.desktop.asks = True
-    async with _talking(it.conv):
-        await it.session.say(_batch(), b"\0" * 9600, _said("지워 줘"), it.session.END)
-        await _hear(it.audio, *[_ROOM] * 5)
-        await asyncio.sleep(0.21)
-        await _hear(it.audio, *[_ROOM] * 10, *[_SPEECH_FRAME] * 4, *_HANGOVER)
-        await it.session.say(_said("응"), it.session.END)
-        assert it.desktop.answered == ["응"] and it.desktop.calls.count("run") == 2
-
-
-@pytest.mark.parametrize("barge_in", [True, False])
-async def test_speech_from_before_the_quiet_never_reaches_the_server(
+async def test_the_models_yes_is_an_ordinary_call_and_leaves_the_ordinary_row(
     db: Any, barge_in: bool
 ) -> None:
-    """"안" under the question, "해" too short to open the gate, and then a cough that does:
-    the second of audio kept from before an opening must not hand over the old "해"."""
-    early = b"\x10\x07" * (_VAD_FRAME_BYTES // 2)
-    quiet = [bytes([0x02, i]) * (_VAD_FRAME_BYTES // 2) for i in range(12)]
     it = _room(db, barge_in=barge_in)
-    it.desktop.asks = True
     async with _talking(it.conv):
-        await it.session.say(_batch(), b"\0" * 9600, _said("지워 줘"), it.session.END)
-        await _hear(it.audio, *[early] * 3)
-        await asyncio.sleep(0.21)
-        await _hear(it.audio, *[early] * 6, *quiet)
-        await _hear(it.audio, *[_SPEECH_FRAME] * 4, _ROOM)
-        sent = _frames(it.session.sent)
-        assert sent.count(_SPEECH_FRAME) == 4, "the cough did open it"
-        assert early not in sent
-        at = sent.index(_SPEECH_FRAME)
-        assert sent[at - 10 : at] == quiet[-10:], "the start of an answer may be in there"
+        await _ask_the_owner(it)
+        assert it.desktop.confirmation_pending()
+        await _hear(it.audio, *_TALK, *_HANGOVER)  # "응"
+        assert it.desktop.calls[-2:] == ["new_request", "look"]
+        await it.session.say(_said("응"), _confirmed("d2"))
+        assert it.desktop.calls.count("run") == 2 and not it.desktop.confirmation_pending()
+        assert it.session.order[-2:] == ["response", "images"]
+        assert it.session.tool_responses[-1][0].content.startswith("Sent: 1 step.")
+        assert it.session.images[-1][0] == [b"after"] and it.session.image_turns[-1] is True
+        assert it.session.texts == [] and "context" not in it.session.order
+    rows = it.store.recent_tool_calls(limit=10)
+    assert [row["ran"] for row in rows if row["tool"] == "desktop"] == [1, 1]
 
 
-@pytest.mark.parametrize("barge_in", [True, False])
-async def test_a_later_answer_is_never_sent_without_its_start(db: Any, barge_in: bool) -> None:
-    """The gate is relaxed already: "안", a gap, "해", neither long enough to open it, and
-    then a cough when only the "해" would still be in the audio kept."""
-    words = [bytes([0x10, i]) * (_VAD_FRAME_BYTES // 2) for i in (7, 8)]
-    for room in (21, 24):
-        it = _room(db, barge_in=barge_in)
-        async with _talking(it.conv):
-            await _ask_the_owner(it)
-            await _hear(it.audio, *[words[0]] * 3, *[_ROOM] * 3, *[words[1]] * 3)
-            await _hear(it.audio, *[_ROOM] * room, *[_SPEECH_FRAME] * 4)
-            sent = _frames(it.session.sent)
-            assert sent[-4:] == [_SPEECH_FRAME] * 4, "the cough did open it"
-            assert not set(words) & set(sent)
-
-
-@pytest.mark.parametrize("said", ["지워", "해", "날씨 어때"])
-async def test_an_unclear_answer_is_asked_for_again(db: Any, said: str) -> None:
-    """Nothing is held any more, so an "응" to a question the model just repeats would do
-    nothing: the batch has to be held again first."""
+@pytest.mark.parametrize("said", ["응", "응, 지워", "아니", "안 해", "날씨 어때"])
+async def test_the_daemon_reads_no_transcript_for_a_yes_or_a_no(db: Any, said: str) -> None:
+    """Whatever the owner answered, nothing runs and nothing is said until the model calls."""
     it = _room(db)
     async with _talking(it.conv):
         await _ask_the_owner(it)
         await _hear(it.audio, *_TALK, *_HANGOVER)
-        await it.session.say(_said(said), it.session.END)
-        assert it.desktop.answered == [said] and it.desktop.calls.count("run") == 1
-        (text,) = it.session.texts
-        assert "nothing was done" in text and "call desktop again" in text
-        assert '"응"' in text and '"아니"' in text
-        await it.session.say(_batch("d2"), b"\0" * 48, it.session.END)
-        await asyncio.sleep(0.01)
-        await _hear(it.audio, *[_ROOM] * 10, *_TALK, *_HANGOVER)
-        await it.session.say(_said("응, 지워"), it.session.END)
-        assert it.desktop.answered[-1] == "응, 지워" and it.desktop.calls.count("run") == 3
-
-
-async def _postpone_a_yes(it: _Room) -> None:
-    """"응", the model's "네", a tool, and both boundaries before the hold is over."""
-    await _ask_the_owner(it)
-    await _hear(it.audio, *_TALK, *_HANGOVER)
-    await it.session.say(b"\0" * 48, ToolCall(id="c1", name="held", arguments={}))
-    await it.session.say(_said("응"), it.session.END, it.session.END)
-    assert it.desktop.answered == [], "the answer to the tool round may still come"
-
-
-async def test_a_postponed_yes_runs_when_no_answer_comes(db: Any, short_hold: None) -> None:
-    it = _room(db)
-    async with _talking(it.conv):
-        await _postpone_a_yes(it)
-        await asyncio.sleep(0.1)
-        assert it.desktop.answered == ["응"] and it.desktop.calls.count("run") == 2
-        assert [jpegs for jpegs, _ in it.session.images] == [[b"after"]]
-        await it.session.say(b"\0" * 48, it.session.END)
-        await asyncio.sleep(0.1)
-        assert it.desktop.calls.count("run") == 2, "once"
-
-
-async def test_a_postponed_yes_waits_for_the_answer_that_does_come(
-    db: Any, short_hold: None
-) -> None:
-    it = _room(db)
-    async with _talking(it.conv):
-        await _postpone_a_yes(it)
-        await it.session.say(b"\0" * 48)
-        await asyncio.sleep(0.1)
-        assert it.desktop.answered == [], "the model is speaking"
+        await it.session.say(b"\0" * 48, _said(said), _said("네.", "assistant"), it.session.END)
         await it.session.say(it.session.END)
-        assert it.desktop.answered == ["응"] and it.desktop.calls.count("run") == 2
-        await asyncio.sleep(0.1)
-        assert it.desktop.calls.count("run") == 2, "once"
-
-
-async def test_a_call_during_a_postponed_yes_waits_for_it(db: Any, short_hold: None) -> None:
-    """Two batches at once would share one microphone and one hold."""
-    it = _room(db)
-    async with _talking(it.conv):
-        await _postpone_a_yes(it)
-        it.desktop.release.clear()
-        await asyncio.sleep(0.1)
-        assert it.desktop.calls.count("run") == 2
-        it.session.wire.put_nowait(_batch("d2"))
-        await asyncio.sleep(0.02)
-        assert it.desktop.calls.count("run") == 2
-        it.desktop.release.set()
-        await it.session.say(it.session.END)
-        assert it.desktop.calls.count("run") == 3 and it.desktop.answered == ["응"]
-
-
-@pytest.mark.parametrize("how", ["cancelled", "closed"])
-async def test_a_postponed_yes_does_not_outlive_the_session(
-    db: Any, short_hold: None, how: str
-) -> None:
-    it = _room(db)
-    before = asyncio.all_tasks()
-    task = asyncio.create_task(it.conv.run())
-    async with asyncio.timeout(RUN_LIMIT):
-        await _postpone_a_yes(it)
-        if how == "cancelled":
-            task.cancel()
-        else:
-            it.session.ended = "closed"
-            it.session.wire.put_nowait(it.session.END)
-        await asyncio.gather(task, return_exceptions=True)
-        await asyncio.sleep(0.1)
-    assert it.desktop.answered == [] and it.desktop.calls.count("run") == 1
-    assert asyncio.all_tasks() == before
-
-
-async def test_a_new_hold_discards_a_postponed_yes(db: Any, short_hold: None) -> None:
-    """That yes was to another question."""
-    it = _room(db)
-    async with _talking(it.conv):
-        await _postpone_a_yes(it)
-        await it.session.say(_batch("d2"), it.session.END)
-        await asyncio.sleep(0.1)
-        assert it.desktop.answered == [] and it.desktop.calls.count("run") == 2
-        assert it.desktop.confirmation_pending() and it.session.texts == []
-
-
-async def test_a_second_utterance_before_the_transcript_takes_the_yes_back(db: Any) -> None:
-    """Gemini releases transcripts at the turn boundary, and this one only has the "응"."""
-    it = _room(db)
-    async with _talking(it.conv):
-        await _ask_the_owner(it)
-        await _hear(it.audio, *[_SPEECH_FRAME] * 5, *_HANGOVER)
-        await _hear(it.audio, *[_SPEECH_FRAME] * 6, *_HANGOVER)  # "아니"
-        await it.session.say(_said("응"), it.session.END)
-        assert it.desktop.answered == [""] and it.desktop.calls.count("run") == 1
-        (text,) = it.session.texts
-        assert "not clear whether" in text
-
-
-async def test_a_cough_before_a_yes_costs_a_spoken_refusal(db: Any) -> None:
-    """The accepted price of the test above: the two look the same from here."""
-    it = _room(db)
-    async with _talking(it.conv):
-        await _ask_the_owner(it)
-        await _hear(it.audio, *[_SPEECH_FRAME] * 4, *_HANGOVER)
-        await it.session.say(it.session.END)  # nothing to transcribe
-        assert it.desktop.answered == [] and it.session.texts == []
-        await _hear(it.audio, *_TALK, *_HANGOVER)
-        await it.session.say(_said("응"), it.session.END)
-        assert it.desktop.answered == [""] and it.desktop.calls.count("run") == 1
-        assert "not clear whether" in it.session.texts[-1]
-
-
-@pytest.mark.parametrize("lapsed", [True, False])
-async def test_a_refusal_waits_for_the_answer_to_a_tool_round(db: Any, lapsed: bool) -> None:
-    """"아니, 날씨 알려 줘": an empty boundary comes between the response and the answer, and
-    a prompt sent there would cut the answer off."""
-    it = _room(db)
-    async with _talking(it.conv):
-        await _ask_the_owner(it)
-        if lapsed:
-            it.desktop.held = None
-        await _hear(it.audio, *_TALK, *_HANGOVER)
-        await it.session.say(ToolCall(id="c1", name="held", arguments={}))
-        assert it.session.tool_responses
-        await it.session.say(_said("아니, 날씨 알려 줘"), it.session.END)
-        assert it.session.texts == [], "the answer to the tool round was still to come"
-        await it.session.say(b"\0" * 48)
+        assert it.desktop.calls.count("run") == 1 and it.desktop.confirmation_pending()
+        assert len(it.session.tool_responses) == 1
+        assert set(it.session.order) <= {"audio"}, "the microphone, and nothing of its own"
         assert it.session.texts == []
-        await it.session.say(it.session.END)
-        (text,) = it.session.texts
-        assert ("more than a minute" if lapsed else "did not confirm") in text
 
 
-@pytest.mark.parametrize("lapsed", [True, False])
-async def test_a_refusal_does_not_go_out_in_a_pause_between_words(db: Any, lapsed: bool) -> None:
-    it = _room(db)
+async def test_the_microphone_is_the_same_whether_or_not_a_batch_is_held(db: Any) -> None:
+    """No shorter opening for a bare "응", no quiet to wait for, nothing forgotten."""
+    early = b"\x10\x07" * (_VAD_FRAME_BYTES // 2)
+    answer = [
+        *[_SPEECH_FRAME] * 4,  # too short to open the gate, held batch or not
+        *[_ROOM] * 12,
+        *[early] * 3,
+        *[_ROOM] * 3,
+        *_TALK,
+        *_HANGOVER,
+        _ROOM,
+    ]
+    heard = []
+    for asks in (True, False):
+        it = _room(db)
+        gate = it.conv._speech_gate
+        async with _talking(it.conv):
+            await _ask_the_owner(it, asks=asks)
+            assert it.desktop.confirmation_pending() is asks
+            it.session.sent.clear()
+            for frame in answer:
+                await _hear(it.audio, frame)
+                assert gate._open_after == 12
+            await _hear(it.audio, *[_SPEECH_FRAME] * 4)
+            assert not gate.open
+            heard.append(_frames(it.session.sent))
+    assert heard[0] == heard[1]
+    assert early in heard[0], "what was kept from before the opening is sent as ever"
+    assert heard[0][-4:] == [_SILENCE] * 4
+
+
+def _mac_room(db: Any, *names: str) -> tuple[_Room, Any]:
+    """The real `desktop` tool in the loop, over a Mac that is not there."""
+    from tests.test_desktop_tool import rig
+
+    mac = rig(*names)
+    session, audio, store = _LiveSession(), _FedAudio(), Store(db)
+    registry = Registry()
+    registry.register(mac.tool)
+    runner = ToolRunner(registry, ToolPolicy(store, mode="full"), store)
+    conv = conversation(session, audio, tools=runner, vad=_GateVad(), desktop=mac.tool)
+    return _Room(mac.tool, session, audio, conv, store), mac
+
+
+def _delete(call_id: str, step: dict[str, Any], *, confirmed: bool = False) -> ToolCall:
+    arguments: dict[str, Any] = {"steps": [{"action": "click", "effect": "delete", **step}]}
+    if confirmed:
+        arguments["confirmed"] = True
+    return ToolCall(id=call_id, name="desktop", arguments=arguments)
+
+
+async def _question(it: _Room) -> None:
+    """The daemon asks, to the end, and the room is quiet."""
+    await it.session.say(b"\0" * 48, _said("지울까요?", "assistant"), it.session.END)
+    await asyncio.sleep(0.01)
+
+
+def _result(it: _Room) -> str:
+    return it.session.tool_responses[-1][0].content
+
+
+@pytest.mark.parametrize("by", ["name", "number"])
+async def test_a_confirmed_call_runs_only_once_the_owner_has_spoken_again(
+    db: Any, by: str
+) -> None:
+    it, mac = _mac_room(db, "삭제")
     async with _talking(it.conv):
-        await _ask_the_owner(it)
-        await _hear(it.audio, *_TALK, *_HANGOVER)
-        await it.session.say(_said("아니"))
-        if lapsed:
-            it.desktop.held = None
-        await _hear(it.audio, *_TALK, _ROOM)
-        await it.session.say(it.session.END)
-        assert it.session.texts == [] and "nothing was" in it.session.contexts[-1]
+        await _hear(it.audio, *_TALK, *_HANGOVER)  # "이 파일 지워 줘", and a look
+        step = {"name": "삭제"} if by == "name" else {"mark": mac.looker._marks._highest}
+        await it.session.say(_delete("d1", step))
+        assert _result(it).startswith("Not sent. This would")
+
+        # In the same breath as its own question: nobody has answered.
+        await it.session.say(_delete("d2", step, confirmed=True), _said("이 파일 지워 줘"))
+        assert _result(it).startswith("Not sent. This would") and mac.driver.pressed == []
+        assert it.desktop.confirmation_pending()
+
+        await _question(it)
+        looks = len(mac.looker.looks)
+        await _hear(it.audio, *_TALK, *_HANGOVER)  # "응"
+        assert len(mac.looker.looks) == looks, "a look would make the held number an old one"
+        await it.session.say(_said("응"), it.session.END)
+        assert mac.driver.pressed == [], "the daemon does not take the word for it"
+
+        await it.session.say(_delete("d3", step, confirmed=True))
+        assert mac.driver.pressed == ["삭제"] and not it.desktop.confirmation_pending()
+        assert "Sent: pressed '삭제'" in _result(it)
+        assert it.session.order[-2:] == ["response", "images"]
+        assert it.session.texts == []
+        assert not any("desktop" in text for text in it.session.contexts)
+    rows = it.store.recent_tool_calls(limit=10)
+    assert [(row["tool"], row["ran"]) for row in rows] == [("desktop", 1)] * 3
 
 
-async def test_later_speech_does_not_vouch_for_an_answer_that_did_not_count(db: Any) -> None:
-    """The transcript of the first is still on its way when the second begins."""
-    it = _room(db)
-    it.desktop.asks = True
+@pytest.mark.parametrize("began", ["before the call", "during the call"])
+async def test_words_still_being_said_when_a_batch_is_held_are_not_its_answer(
+    db: Any, began: str
+) -> None:
+    """The owner is still on the request, or on the next thing, when the question is put.
+    Those words are handed on as a new request, and they are not an answer to it."""
+    it, mac = _mac_room(db, "삭제")
+    release = threading.Event()
+    started = asyncio.Event()
+    loop = asyncio.get_running_loop()
+
+    def wait() -> None:
+        loop.call_soon_threadsafe(started.set)
+        release.wait(5)
+
     async with _talking(it.conv):
-        await it.session.say(_batch(), b"\0" * 9600, _said("지워 줘"), it.session.END)
-        await _hear(it.audio, *_TALK)
-        await asyncio.sleep(0.21)
-        await _hear(it.audio, *_TALK, *_HANGOVER, *_TALK, *_HANGOVER)
-        await it.session.say(_said("해"), it.session.END)
-        assert it.desktop.answered == [""] and it.desktop.calls.count("run") == 1
+        if began == "before the call":
+            await _hear(it.audio, *_TALK, _SPEECH_FRAME)
+            await it.session.say(_delete("d1", {"name": "삭제"}))
+        else:
+            mac.driver.on["controls"] = wait  # while the names are looked up
+            it.session.wire.put_nowait(_delete("d1", {"name": "삭제"}))
+            await asyncio.wait_for(started.wait(), 5)
+            await _hear(it.audio, *_TALK, _SPEECH_FRAME)
+            release.set()
+            mac.driver.on.clear()
+            await it.session.say()
+        assert _result(it).startswith("Not sent. This would")
+        await _hear(it.audio, _SPEECH_FRAME, *_HANGOVER)  # the rest of those words
 
+        await it.session.say(_delete("d2", {"name": "삭제"}, confirmed=True))
+        assert _result(it).startswith("Not sent. This would") and mac.driver.pressed == []
 
-async def test_a_refusal_waits_for_the_owner_to_finish_talking(db: Any) -> None:
-    """What they are saying gets the answer, which has then read it."""
-    it = _room(db)
-    async with _talking(it.conv):
-        await _ask_the_owner(it)
-        await _hear(it.audio, *_TALK, *_HANGOVER)
-        await it.session.say(_said("아니"))
-        await _hear(it.audio, *_TALK)
-        await it.session.say(it.session.END)
-        assert it.session.texts == [] and "nothing was done" in it.session.contexts[-1]
-
-
-async def test_speech_after_the_yes_and_before_it_is_acted_on_takes_it_back(db: Any) -> None:
-    it = _room(db)
-    async with _talking(it.conv):
-        await _ask_the_owner(it)
-        await _hear(it.audio, *_TALK, *_HANGOVER)
-        await it.session.say(_said("응"))
-        await _hear(it.audio, *_TALK, *_HANGOVER)  # "아니 잠깐"
-        await it.session.say(it.session.END)
-        assert it.desktop.answered == [""] and it.desktop.calls.count("run") == 1
-        assert "not clear whether" in it.session.texts[-1]
-
-
-async def test_a_yes_the_socket_did_not_outlive_runs_nothing(db: Any) -> None:
-    """Nobody could be told how it went."""
-    it = _room(db)
-    async with _talking(it.conv):
-        await _ask_the_owner(it)
-        await _hear(it.audio, *_TALK, *_HANGOVER)
-        await it.session.say(_said("응"))
-        it.session.ended = "closed"
-        it.session.wire.put_nowait(it.session.END)
-        while it.conv.ended is None:  # noqa: ASYNC110
-            await asyncio.sleep(0)
-        assert it.desktop.answered == []
+        await _question(it)
+        await _hear(it.audio, *_TALK, *_HANGOVER)  # "응"
+        await it.session.say(_delete("d3", {"name": "삭제"}, confirmed=True))
+        assert mac.driver.pressed == ["삭제"]
 
 
 async def test_the_hold_runs_from_the_pictures_and_not_from_the_response(
@@ -5284,33 +4994,6 @@ async def test_without_desktop_control_a_session_takes_no_look() -> None:
     conv = conversation(session, vad=_GateVad(), opening_audio=b"opening")
     await run(conv)
     assert conv._look is None and session.images == []
-
-
-@pytest.mark.parametrize("ends", ["answered", "expired"])
-async def test_the_gate_is_relaxed_only_while_a_confirmation_is_pending(
-    db: Any, ends: str
-) -> None:
-    it = _room(db)
-    gate = it.conv._speech_gate
-    it.desktop.asks = True
-    async with _talking(it.conv):
-        assert gate._open_after == 12
-        await it.session.say(_batch(), b"\0" * 4800)  # 100 ms of question
-        await _hear(it.audio, *[_SPEECH_FRAME] * 8)
-        assert gate._open_after == 12, "the daemon's own voice runs to 8 frames"
-        await it.session.say(_said("지울까요?", "assistant"), it.session.END)
-        await asyncio.sleep(0.12)
-        await _hear(it.audio, _SPEECH_FRAME, *[_ROOM] * 10)
-        assert gate._open_after == 12, "not before a moment of quiet"
-        await _hear(it.audio, _ROOM)
-        assert gate._open_after == 4
-        if ends == "answered":
-            await _hear(it.audio, *[_SPEECH_FRAME] * 4, *_HANGOVER)
-            await it.session.say(_said("응"), it.session.END)
-        else:
-            it.desktop.held = None
-            await _hear(it.audio, _ROOM)
-        assert gate._open_after == 12
 
 
 async def test_desktop_reaches_the_conversation_through_voice_attempts(

@@ -481,6 +481,17 @@ def test_the_schema_says_what_the_parser_accepts():
     assert not is_flat_schema(schema), "nested: Task 6 admits it to voice by name"
 
 
+def test_confirmed_is_an_optional_flag_beside_the_steps_and_no_business_of_the_parser():
+    schema = desktop_parameters()
+    assert set(schema["properties"]) == {"steps", "confirmed"}
+    assert schema["properties"]["confirmed"]["type"] == "boolean"
+    assert "confirmed" in gemini_schema(schema)["properties"]
+    step = {"action": "wait", "effect": "none"}
+    for arguments in ({"steps": [step], "confirmed": True}, {**step, "confirmed": True}):
+        with pytest.raises(PlanError):
+            parse_batch(arguments)
+
+
 def test_mark_and_display_are_in_the_schema():
     fields = gemini_schema(desktop_parameters())["properties"]["steps"]["items"]["properties"]
     mark, display = fields["mark"], fields["display"]

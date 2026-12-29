@@ -33,8 +33,6 @@ owner says after.
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Iterator
-from contextlib import contextmanager
 
 from daemon.voice.base import VoiceActivityDetector
 
@@ -98,26 +96,12 @@ class SpeechGate:
         self._speech_run = 0
         self._silence_run = 0
         self.open = False
-        self.quiet_frames = 0
-        """Non-speech frames since the last speech, open or shut. Zero after a `reset`:
-        nothing is known about what was not heard."""
 
     @property
     def speaking(self) -> bool:
         """Open, and the last frame was speech: false through the hangover, which is
         `open` for 800 ms after the last word."""
         return self.open and self._silence_run == 0
-
-    @contextmanager
-    def relaxed(self, open_after_frames: int) -> Iterator[None]:
-        """Opens on a shorter run while entered. For a bare "응", and only where the
-        daemon's own voice cannot be in the room: `OPEN_AFTER_FRAMES` is what keeps that
-        out."""
-        usual, self._open_after = self._open_after, max(1, open_after_frames)
-        try:
-            yield
-        finally:
-            self._open_after = usual
 
     def feed(self, block: bytes) -> bytes:
         """Audio to send for the frames this block completed. Empty when none did."""
@@ -132,7 +116,6 @@ class SpeechGate:
 
     def _frame(self, frame: bytes) -> bytes:
         speech = float(self.vad.probability(frame)) >= self._threshold
-        self.quiet_frames = 0 if speech else self.quiet_frames + 1
         if self.open:
             if speech:
                 self._silence_run = 0
@@ -157,18 +140,10 @@ class SpeechGate:
             return head
         return bytes(len(frame))
 
-    def forget_before_quiet(self) -> None:
-        """Drop what is kept from before the last `quiet_frames`, so that the next opening
-        cannot send it. The quiet itself stays: the VAD can be late on the start of a word."""
-        while len(self._pre_roll) > self.quiet_frames:
-            self._pre_roll.popleft()
-        self._recent.clear()
-
     def reset(self) -> None:
         """Forget what came before: the pre-roll, a run in progress, the VAD's
         context. Called whenever the caller drops microphone audio, so the gate does
         not open on the far side of a gap with the audio from before it."""
-        self.quiet_frames = 0
         if not (self.open or self._pre_roll or self._pending or self._speech_run):
             return
         self.open = False

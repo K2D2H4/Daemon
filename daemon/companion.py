@@ -34,7 +34,6 @@ import secrets
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 from daemon import clock, timesense
 from daemon.llm.base import ToolCall, ToolSpec
@@ -46,9 +45,6 @@ from daemon.tools.mcp import NAME_SEPARATOR, google_authenticated_email
 from daemon.tools.policy import Claimed, Command
 from daemon.tools.runner import Outcome, ToolRunner, TurnContext
 from daemon.tools.schema import DELEGATE_TOOL_NAME, DESKTOP_TOOL_NAME, is_flat_schema
-
-if TYPE_CHECKING:
-    from daemon.tools.desktop import DesktopControl
 
 logger = logging.getLogger(__name__)
 
@@ -588,27 +584,6 @@ class Companion:
         return await self._tools.execute(
             calls, TurnContext(origin=origin, channel=channel, sender_id=sender_id)
         )
-
-    async def run_held_desktop(
-        self,
-        desktop: DesktopControl,
-        utterance: str,
-        *,
-        origin: str,
-        channel: str,
-        sender_id: str | None,
-    ) -> ToolResult | None:
-        """The owner's answer to a held `desktop` batch. On a yes, the batch runs like any
-        call the model makes, audit row included (docs/CONTRACTS.md 12), and this is its
-        result. None when it was not a yes: nothing ran and nothing is held any more."""
-        arguments = desktop.owner_answered(utterance)
-        if arguments is None:
-            return None
-        call = ToolCall(id="confirmed", name=DESKTOP_TOOL_NAME, arguments=arguments)
-        outcome = await self.run_tools(
-            [call], origin=origin, channel=channel, sender_id=sender_id
-        )
-        return outcome.results[0]
 
     def claim(self, command: Command, *, sender_id: str) -> Claimed | None:
         """Spend an approval code."""
