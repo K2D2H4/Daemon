@@ -147,6 +147,9 @@ SYSTEM = """너는 하루치 대화를 정리하는 역할이다. 아래 규칙�
   kind 는 셋 중 하나다. "trait": 잘 변하지 않는 것 (이름, 가족, 반려동물, 생일).
   "state": 지금은 참이지만 바뀔 것 (구직 중, 진행 중인 일, 계획).
   "event": 한 번 일어난 일 (회의, 비행, 만남). 헷갈리면 "state".
+  아직 일어나지 않은 일은 일어난 것처럼 쓰지 않는다. 계획은 계획으로 적는다:
+  '도쿄에 산다' 가 아니라 '도쿄로 이사할 예정이다', '~하려고 한다'. 날짜를 말했으면
+  그 날짜를 valid_until 에 적는다. 농담이나 가정으로 한 말은 사실이 아니니 넣지 않는다.
   valid_until 은 그 사실이 끝나는 날짜가 근거로 든 말에 실제로 나올 때만
   "YYYY-MM-DD" 로 적는다 (예: 마감일, 출국일). 아니면 null. 날짜를 추측하지 않는다.
 - entities: 사람 / 장소 / 프로젝트 / 주제. note 는 그 대상에 대해 알게 된 것
@@ -168,9 +171,12 @@ VERIFY_SYSTEM = """너는 기억 후보를 검증하는 역할이다. 후보(fac
 이 사람의 말(said)이 한 글자도 바꾸지 않고 주어진다. said 에 적힌 말만 보고
 판정한다. 네가 아는 것, 그럴듯함, 후보 문장 자체는 근거가 아니다.
 
-- "supported": said 가 그 사실을 실제로, 진지하게 말하고 있다.
-- "plan_or_joke": said 가 그 내용을 계획·바람·가정·농담으로만 말한다
-  (아직 일어나지 않았거나 진심이 아니다).
+- "supported": said 가 그 사실을 실제로, 진지하게 말하고 있다. 후보가 계획을
+  계획으로 적었고 ('~할 예정이다', '~하려고 한다') said 가 그 계획을 진지하게
+  말하고 있으면 이것도 "supported" 다.
+- "plan_or_joke": 후보는 이미 그렇다고 적었는데 said 는 그것을 계획·바람·가정으로만
+  말한다 (아직 일어나지 않았다). 또는 said 가 농담이다 - 농담은 후보가 어떻게
+  적혀 있든, 날짜가 있든 여기다.
 - "unsupported": said 에서 그 사실이 나오지 않는다. 말이 끊겼거나, 뜻이 통하지
   않거나, 잘못 받아 적힌 소리·다른 언어의 잡음 같거나, 이름 한 마디뿐이어서
   사실을 말했다고 볼 수 없는 경우도 여기다.
@@ -734,7 +740,11 @@ def _stated_dates(text: str, said: date) -> set[str]:
     if _YEAR_END_RE.search(text):
         found.add(date(said.year, 12, 31))
 
-    return {day.isoformat() for day in found}
+    # Nothing before the day it was said. The relative forms cannot produce one,
+    # but a written-out date can ("2025년 3월 2일에 입사했어"), and what this set is
+    # for is an *end* date: one already past when the sentence was spoken would
+    # expire the fact on the same write that stores it.
+    return {day.isoformat() for day in found if day >= said}
 
 
 def _usable(row: sqlite3.Row) -> bool:
@@ -773,6 +783,7 @@ def _check_evidence(
     (`_stated_dates`). A past `valid_until` expires a fact on the next write, so
     a date nobody said is a way for the model to make a true fact disappear; the
     fact is kept without it rather than dropped, since its body is still cited.
+    A fact whose `valid_until` does survive is a `state` from here on.
     """
     usable = {int(row["id"]): row for row in rows if _usable(row)}
     kept = []
@@ -803,41 +814,62 @@ def _check_evidence(
                     f"kept without it: {fact.body}"
                 )
                 fact = replace(fact, valid_until=None)
+            else:
+                # Whatever the model called it. Something with an end date is
+                # true for now by definition, and a `trait` is injected with no
+                # age at all - the two cannot both be said of one fact.
+                fact = replace(fact, kind="state")
         kept.append(fact)
     return tuple(kept)
 
 
-def _verdicts(raw: dict[str, object] | None, count: int, problems: list[str]) -> dict[int, str]:
-    """The verifier's rulings by fact index, or nothing at all.
+def _verdicts(
+    raw: dict[str, object] | None, count: int, problems: list[str]
+) -> dict[int, str] | None:
+    """One ruling per fact, by index - or None, meaning the reply rules on nothing.
 
-    Every way this can be misread resolves to "no ruling", which `_verify` turns
-    into "not stored": a reply with no `verdicts` list, an index that is not an
-    integer or names no fact (`True` is 1, as in `_updates`), a word outside
-    `VERDICTS`, and an index ruled on twice with different words - which of the
-    two the model meant is not something to guess in favour of storing.
+    All or nothing, and that is the point. A verdict is tied to its fact by an
+    index the model wrote and by nothing else, so there is no such thing as a
+    reply that is wrong about one entry and trustworthy about the rest. The case
+    that settled it (review of the first version, which read entry by entry): a
+    verifier numbering from 1 answers `[{"i": 1, …}, {"i": 2, …}]` for facts 0
+    and 1. Entry `2` names no fact and was skipped; entry `1` is in range, so
+    fact 1 was stored on the verdict the model gave fact 0. Each entry looked
+    fine on its own. Only the list as a whole shows the numbering is off.
+
+    So any of these voids the whole reply: no `verdicts` list, an entry that is
+    not an object, an index that is not an integer or names no fact (`True` is
+    1, as in `_updates`), a word outside `VERDICTS`, an index ruled on twice -
+    even identically, since a duplicate is how a shifted list looks when it
+    shifts into range - and a fact left without a ruling.
     """
     listed = raw.get("verdicts") if raw is not None else None
     if not isinstance(listed, list):
-        return {}
+        return None
     ruled: dict[int, str] = {}
-    conflicted: set[int] = set()
+    sound = True
     for item in listed:
         if not isinstance(item, dict):
             problems.append("an entry in verdicts was not an object")
+            sound = False
             continue
         index, verdict = item.get("i"), item.get("verdict")
         if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < count:
             problems.append(f"a verdict named no fact: {index!r}")
-            continue
-        if not isinstance(verdict, str) or verdict not in VERDICTS:
+            sound = False
+        elif not isinstance(verdict, str) or verdict not in VERDICTS:
             problems.append(f"a verdict was not one of the three: {verdict!r}")
-            continue
-        if ruled.setdefault(index, verdict) != verdict:
-            conflicted.add(index)
-    for index in conflicted:
-        problems.append(f"fact {index} was ruled on twice, differently")
-        del ruled[index]
-    return ruled
+            sound = False
+        elif index in ruled:
+            problems.append(f"fact {index} was ruled on twice")
+            sound = False
+        else:
+            ruled[index] = verdict
+    if len(ruled) != count:
+        missing = sorted(set(range(count)) - set(ruled))
+        problems.append(f"no verdict for fact(s) {', '.join(map(str, missing))}")
+        sound = False
+    return ruled if sound else None
 
 
 MAX_TRIGGERS = 4
@@ -1159,11 +1191,13 @@ class Reflection:
         supports nothing, and this is where it is read.
 
         **A reply that cannot be read fails closed, at every level.** Not JSON,
-        or no `verdicts` list: no fact is kept. One fact with no usable ruling:
-        that fact is not kept, the others stand on their own. The refused facts
-        are named in `problems`, which the artifact prints, so the night reads as
-        "these were proposed and not verified" rather than as a night with
-        nothing to say. The day is still marked done - the verifier answered,
+        no `verdicts` list, or a list that is not exactly one clean ruling per
+        fact: no fact is kept, not even the ones whose own entry looks fine
+        (`_verdicts` says why - a verdict is tied to its fact only by an index
+        the model wrote). The refused facts are named in `problems`, which the
+        artifact prints, so the night reads as "these were proposed and not
+        verified" rather than as a night with nothing to say. The day is still
+        marked done - the verifier answered,
         entity notes and observations were never its to rule on - and `daemon
         reflect --force` is how such a night is redone.
 
@@ -1175,10 +1209,16 @@ class Reflection:
         mark the day done and lose every fact stated on it to anything short of
         `--force`.
 
-        `plan_or_joke` is kept only as a dated plan: `kind='state'` with the
-        `valid_until` the owner stated, never a trait. Undated, it is a wish or a
-        joke with no way to age out, which is how "로또 되면 제주도 가서 살 거야"
-        becomes where the owner lives.
+        **Only `supported` is stored** (§3, which outranks the plan's earlier
+        "a dated `plan_or_joke` becomes a state"). `plan_or_joke` is refused with
+        or without a date: "11월 22일에 화성 갈 거야 ㅋㅋ" has a date and is a joke, and
+        "도쿄에 산다" resting on "이사 갈 거야" is false today however real the date.
+        A plan reaches the tier the honest way instead - `SYSTEM` asks for it to
+        be *worded* as a plan ("도쿄로 이사할 예정이다"), which is a sentence the
+        owner's words do support, and its `valid_until` then travels the ordinary
+        path. The cost, stated: such a fact's expiry rides entirely on that date.
+        A plan worded as a plan with no date said is an undated state, which
+        never expires on its own and waits for consolidation (§4) to question it.
 
         No call at all when nothing survived `_check_evidence`, for the reason
         `_tool_facts` gives: this runs every night.
@@ -1219,20 +1259,19 @@ class Reflection:
             return refuse_all(f"{completion.model} did not return verdicts")
 
         ruled = _verdicts(raw, len(facts), problems)
+        if ruled is None:
+            return refuse_all(
+                f"{completion.model}'s verdicts did not rule on each fact exactly once"
+            )
         kept = []
         for index, fact in enumerate(facts):
-            verdict = ruled.get(index)
+            verdict = ruled[index]
             if verdict == "supported":
                 kept.append(fact)
             elif verdict == "plan_or_joke":
-                if fact.valid_until is None:
-                    problems.append(f"a plan or a joke with no date, not stored: {fact.body}")
-                else:
-                    kept.append(replace(fact, kind="state"))
-            elif verdict == "unsupported":
-                problems.append(f"the cited words do not say this, not stored: {fact.body}")
+                problems.append(f"a plan or a joke, not stored: {fact.body}")
             else:
-                problems.append(f"not verified, not stored: {fact.body}")
+                problems.append(f"the cited words do not say this, not stored: {fact.body}")
         return tuple(kept)
 
     def _known_for_tools(self, pending: tuple[Fact, ...]) -> tuple[str, set[str]]:
