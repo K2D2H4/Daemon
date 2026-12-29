@@ -117,6 +117,11 @@ async def test_a_batch_runs_and_returns_the_new_pictures():
     assert [image.data for image in out.images] == [b"one", b"two"]
     assert {image.media_type for image in out.images} == {"image/jpeg"}
     assert out.images_in_result
+    assert out.content.endswith(
+        "These are the owner's screens now. Say what happened, and do nothing more unless "
+        "the owner asked for more."
+    )
+    assert "next step" not in out.content
     assert it.looker.looks == [True]
 
 
@@ -559,6 +564,7 @@ async def test_an_old_number_gets_one_fresh_look_and_then_the_owner_is_asked():
     )
     assert len(out.images) == 2 and it.looker.looks == [True]
     assert not out.images_in_result, "only the look after a batch was measured there"
+    assert "do nothing more" not in out.content, "the step it was refused is still to be done"
 
     assert (await it.tool.run(mark(1))).images == ()
     again = await it.tool.run(mark(1))

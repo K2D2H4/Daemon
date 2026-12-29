@@ -267,8 +267,11 @@ owner's decision: the model sees every connected display, at the least delay.*
   is not measured, and for the fresh look after an old number, it is the way the first
   version already described —
   tool response first, as text, then the pictures (`_deliver_images`; 0/20 → 19/20 for
-  this ordering). The note with them is Opensky's: what was sent, do not repeat it, answer in one
-  short sentence if nothing is left, otherwise do the next step.
+  this ordering). The result says what was sent, that these are the screens now, to say what
+  happened, and to do nothing more unless the owner asked for more. Opensky's own note ends
+  with "otherwise do the next step": with it the model pressed an OK nobody had asked for in
+  19 of 20 runs, with a neutral note in 2 of 10, and with the pictures inside the
+  result in 0 of 30, whichever note was there. This exact wording has not been run live.
 - **Nothing is sent when nothing changed**: a look whose pixels equal the last one
   sent is dropped. (A 64×36 thumbnail misses a changed label; compare the pictures.)
   One exception, `controls_coming`: for up to 5 s after an Electron or Chromium

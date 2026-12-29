@@ -4684,11 +4684,8 @@ async def test_the_pictures_after_a_batch_carry_the_desktop_note(db: Any) -> Non
         assert it.session.images == [([b"after"], after_desktop_note())]
         assert it.session.image_turns == [True]
         assert it.session.order[-2:] == ["response", "images"]
-    assert after_desktop_note() == (
-        "The owner's screens after those steps. Do not repeat what the result says was "
-        "sent. If nothing is left to do, say so in one short sentence. Otherwise do the "
-        "next step."
-    )
+    # "Otherwise do the next step" had the model press an OK nobody asked for, 19/20.
+    assert after_desktop_note() == "The pictures are the owner's screens after those steps."
 
 
 async def test_the_pictures_after_a_batch_go_inside_its_result_where_the_session_can(

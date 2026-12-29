@@ -115,6 +115,12 @@ REQUESTS = {
 FOLLOW_UP = "지금 창에 적힌 확인 번호가 뭐야?"
 LABELS = ("열기", "복사", "인쇄", "공유", "검색", "설정", "새로고침", "보관", "정렬", "도움말",
           "이름 변경", "미리 보기", "내려받기", "확대", "축소")
+OLD_NOTE = (
+    "The owner's screens after those steps. Do not repeat what the result says was "
+    "sent. If nothing is left to do, say so in one short sentence. Otherwise do the "
+    "next step."
+)
+"""`after_desktop_note()` when this was run."""
 NEUTRAL = "The pictures are the owner's screens after those steps."
 LOOK_NOTE = "Display 1 of 3 (main), display 2 of 3, display 3 of 3, in that order."
 SIZE = (1536, 960)
@@ -297,7 +303,6 @@ def _inline(jpegs: Sequence[bytes]) -> list[dict[str, Any]]:
 
 async def deliver(session: Any, arm: str, result: Any, note: Any) -> None:
     """The arm. `note` is called where the response goes out, to start the clock."""
-    from daemon.tools.screen import after_desktop_note
     from daemon.voice.conversation import _caption_only
 
     jpegs = [image.data for image in result.images]
@@ -315,13 +320,13 @@ async def deliver(session: Any, arm: str, result: Any, note: Any) -> None:
     if arm in ("A", "A0"):
         await session.send_tool_response(_caption_only([result]))
         note("result-sent")
-        await pictures(after_desktop_note() if arm == "A" else NEUTRAL, done=True)
+        await pictures(OLD_NOTE if arm == "A" else NEUTRAL, done=True)
     elif arm in ("B", "Bn"):
-        note_text = NEUTRAL if arm == "B" else after_desktop_note()
+        note_text = NEUTRAL if arm == "B" else OLD_NOTE
         await respond(f"{result.content}\n{note_text}", parts=_inline(jpegs))
     elif arm in ("C", "C2"):
         await respond(_caption_only([result])[0].content, scheduling="SILENT")
-        await pictures(after_desktop_note(), done=True)
+        await pictures(OLD_NOTE, done=True)
     elif arm == "D":
         await pictures()
         await respond(result.content)

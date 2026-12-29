@@ -38,6 +38,10 @@ _OLD_NUMBER = "Not sent: that number is from an older picture."
 _HAVE_PICTURES = "Find it in the newest pictures you have and use the number drawn there."
 _NEW_PICTURES = "These are the screens now. Use a number drawn on them."
 _NOT_FOUND = "Not sent. Tell the owner you could not find it, and ask what to press."
+_AFTER_BATCH = (
+    "These are the owner's screens now. Say what happened, and do nothing more unless the "
+    "owner asked for more."
+)
 _NO_PICTURE = "No picture of the screens could be taken, so you cannot see what they show now."
 _FRONT_CHANGED = "Not done: the window in front changed while waiting. Nothing was sent."
 _FRONT_UNREAD = "Not sent: the Mac did not say which window is in front. Tell the owner."
@@ -208,7 +212,10 @@ class DesktopTool:
             return ToolOutput(text)
         await asyncio.sleep(self._settle_seconds)
         shown = self._shown(text, await self._looker.look(force=True))
-        return replace(shown, images_in_result=True)
+        if not shown.images:
+            return shown
+        content = f"{shown.content}\n{_AFTER_BATCH}"
+        return replace(shown, content=content, images_in_result=True)
 
     async def _old_number(self, report: Report) -> ToolOutput:
         """The live numbers are never listed: the model would pick one without looking.
