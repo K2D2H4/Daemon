@@ -619,6 +619,12 @@ class Settings(BaseSettings):
     """`wake`: she wakes and decides (docs/adr/0024). `pipeline`: the candidate,
     gate and judge loop, which stays the default until the replay has been read."""
 
+    proactive_price_in: float = Field(default=0.0, alias="DAEMON_PROACTIVE_PRICE_IN")
+    proactive_price_out: float = Field(default=0.0, alias="DAEMON_PROACTIVE_PRICE_OUT")
+    """USD per million input and output tokens of the model a wake runs on. The repo
+    holds no price table, so the owner supplies them; with both at 0 the admin shows
+    tokens and no cost."""
+
     notes_dir: Path | None = Field(default=None, alias="DAEMON_NOTES_DIR")
     """The one folder of the owner's notes a wake may read. Unset = no notes tool."""
 
@@ -1173,6 +1179,8 @@ class Settings(BaseSettings):
         for name, value in (
             ("DAEMON_PROACTIVE_DAILY_BUDGET", self.proactive_daily_budget),
             ("DAEMON_PROACTIVE_COOLDOWN_MINUTES", self.proactive_cooldown_minutes),
+            ("DAEMON_PROACTIVE_PRICE_IN", self.proactive_price_in),
+            ("DAEMON_PROACTIVE_PRICE_OUT", self.proactive_price_out),
         ):
             if value < 0:
                 problems.append(f"{name} is {value}; it cannot be negative")

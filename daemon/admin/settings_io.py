@@ -124,7 +124,11 @@ LIST_FIELDS: dict[str, str] = {"wake_aliases": "DAEMON_WAKE_ALIASES"}
 as the comma-separated form, which is what `daemon wake calibrate` writes and what a
 person types - the JSON array a naive round-trip would produce is neither."""
 INT_FIELDS: dict[str, str] = {"recall_limit": "DAEMON_RECALL_LIMIT"}
-FLOAT_FIELDS: dict[str, str] = {"recall_half_life_days": "DAEMON_RECALL_HALF_LIFE_DAYS"}
+FLOAT_FIELDS: dict[str, str] = {
+    "recall_half_life_days": "DAEMON_RECALL_HALF_LIFE_DAYS",
+    "proactive_price_in": "DAEMON_PROACTIVE_PRICE_IN",
+    "proactive_price_out": "DAEMON_PROACTIVE_PRICE_OUT",
+}
 SECRET_FIELDS: dict[str, str] = {
     "anthropic_api_key": "ANTHROPIC_API_KEY",
     "openai_api_key": "OPENAI_API_KEY",
@@ -185,7 +189,7 @@ def current_settings_payload(settings: Settings, env_path: Path | None = None) -
     editable: dict[str, Any] = {
         name: getattr(settings, name) for name in (*STR_FIELDS, *BOOL_FIELDS, *INT_FIELDS)
     }
-    editable["recall_half_life_days"] = settings.recall_half_life_days
+    editable.update({name: getattr(settings, name) for name in FLOAT_FIELDS})
     for name in LIST_FIELDS:
         editable[name] = ",".join(getattr(settings, name))
     editable[ROUTE_OVERRIDES] = {

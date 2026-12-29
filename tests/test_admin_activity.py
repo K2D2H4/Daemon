@@ -25,12 +25,13 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from daemon.admin.activity import activity_payload, today_payload
+from daemon.admin.activity import activity_payload, today_payload, wakes_payload
 from daemon.app import create_app
 from daemon.clock import now as clock_now
 from daemon.config import Settings
 from daemon.memory.store import Store
 from daemon.proactivity.base import Reading
+from daemon.proactivity.journal import Held, Journal, Quiet, Sent, WakeEntry
 from daemon.proactivity.tick import ProactiveTick
 
 LOOPBACK = "http://127.0.0.1"
@@ -271,3 +272,125 @@ def test_limit_is_clamped(tmp_path: Path) -> None:
 
     assert client.get("/admin/api/activity?limit=100000").status_code == 200
     assert client.get("/admin/api/tools/log?limit=-5").status_code == 200
+
+
+# --- the Proactive view: what a wake did (docs/adr/0024) ----------------------
+
+# Mid-afternoon local, so a wake a few hours earlier is still the same day.
+WAKE_NOW = datetime(2026, 12, 30, 15, 0).astimezone()
+
+
+def _wake(hours_ago: float, **kw: object) -> WakeEntry:
+    return WakeEntry(at=WAKE_NOW - timedelta(hours=hours_ago), trigger="scheduled", **kw)
+
+
+def _wakes(tmp_path: Path, store: Store, **kw: object) -> dict:
+    settings = _settings(tmp_path, **kw)
+    return wakes_payload(store, Journal(tmp_path), Quiet(tmp_path), settings, WAKE_NOW)
+
+
+def test_wakes_payload_lists_todays_wakes_from_the_journal(
+    tmp_path: Path, store: Store
+) -> None:
+    journal = Journal(tmp_path)
+    journal.append(_wake(30, looked=("yesterday",)))
+    held = Held("h:1", "ask about the trip", ("m:1",), WAKE_NOW + timedelta(days=1))
+    journal.append(_wake(3, looked=("notes",), held=(held,), quiet_why="busy"))
+    journal.append(
+        _wake(
+            1,
+            sent=(Sent("u1", "say", "telegram", "안녕", "she asked", ("m:2",)),),
+            refused=("say: no ground: <b>hi</b>",),
+            next_wake_at=WAKE_NOW + timedelta(hours=1),
+            next_why="after lunch",
+            failed="timeout",
+        )
+    )
+
+    payload = _wakes(tmp_path, store, proactive_mode="wake")
+
+    assert payload["mode"] == "wake"
+    newest, older = payload["wakes"]
+    assert set(newest) == {
+        "at", "trigger", "looked", "sent", "held", "refused",
+        "quiet_why", "next_wake_at", "next_why", "failed",
+    }
+    assert newest["sent"][0]["text"] == "안녕"
+    assert newest["refused"] == ["say: no ground: <b>hi</b>"]
+    assert newest["next_why"] == "after lunch"
+    assert newest["next_wake_at"].endswith("Z")
+    assert newest["failed"] == "timeout"
+    assert older["looked"] == ["notes"]
+    assert older["held"][0]["text"] == "ask about the trip"
+    assert older["quiet_why"] == "busy"
+    assert older["next_wake_at"] is None
+    assert [item["text"] for item in payload["later"]] == ["ask about the trip"]
+    json.dumps(payload)
+
+
+def test_payload_carries_both_fuse_counts(tmp_path: Path, store: Store) -> None:
+    Journal(tmp_path).append(_wake(2))
+    Journal(tmp_path).append(_wake(1))
+    store.insert_utterance(
+        utterance_id="u1",
+        candidate_id=None,
+        kind="say",
+        text="hi",
+        route="telegram",
+        gate_snapshot="{}",
+        now=WAKE_NOW - timedelta(hours=1),
+    )
+
+    fuses = _wakes(tmp_path, store)["fuses"]
+
+    assert fuses == {"messages": {"used": 1, "max": 30}, "wakes": {"used": 2, "max": 100}}
+
+
+def test_cost_is_null_without_a_price_and_computed_with_one(
+    tmp_path: Path, store: Store
+) -> None:
+    Journal(tmp_path).append(_wake(2, input_tokens=600_000, output_tokens=200_000))
+    Journal(tmp_path).append(_wake(1, input_tokens=400_000, output_tokens=300_000))
+
+    free = _wakes(tmp_path, store)["usage"]
+    priced = _wakes(
+        tmp_path, store, proactive_price_in=0.30, proactive_price_out=2.50
+    )["usage"]
+
+    assert free == {"input_tokens": 1_000_000, "output_tokens": 500_000, "cost_usd": None}
+    assert priced["cost_usd"] == pytest.approx(1.55)
+
+
+def test_payload_lists_proactive_rules_with_their_origin(
+    tmp_path: Path, store: Store
+) -> None:
+    for body, scope, origin in (
+        ("speak less at night", "proactive", "owner"),
+        ("mornings are fine", "proactive", "agent"),
+        ("answers stay short", "persona", "agent"),
+    ):
+        store.insert_persona_rule(
+            body=body, created_at=WAKE_NOW, evidence=(), scope=scope, origin=origin
+        )
+
+    rules = _wakes(tmp_path, store)["rules"]
+
+    assert [(r["body"], r["origin"]) for r in rules] == [
+        ("speak less at night", "owner"),
+        ("mornings are fine", "agent"),
+    ]
+    assert all(isinstance(r["id"], int) for r in rules)
+
+
+def test_an_unreadable_hold_is_reported_as_a_hold(
+    tmp_path: Path, store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(self: Quiet, now: datetime) -> None:
+        raise PermissionError("no")
+
+    monkeypatch.setattr(Quiet, "current", refuse)
+
+    quiet = _wakes(tmp_path, store)["quiet"]
+
+    assert quiet["until"] is None
+    assert "could not be read" in quiet["why"]

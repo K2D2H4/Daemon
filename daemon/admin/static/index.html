@@ -128,6 +128,7 @@ section.on{animation:rise .3s ease both}
 .note{margin:0;font-size:12px}
 .note.ok{color:var(--ok)}.note.err{color:var(--error)}.note.warn{color:var(--warn)}
 .empty{padding:18px;color:var(--tf);font-size:12.5px}
+.wline{font-size:12.5px;color:var(--tb);white-space:pre-wrap;overflow-wrap:anywhere}
 
 /* --- overview ------------------------------------------------------------- */
 .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px}
@@ -512,6 +513,42 @@ textarea[disabled]{opacity:.5}
     <div class="card" id="log"><p class="empty">Loading…</p></div>
   </section>
 
+  <section id="view-proactive">
+    <div><span class="lab">PROACTIVE</span>
+      <p class="cap" style="margin:8px 0 0">Every time she woke today, and what holds her back. Refreshes every 15s.</p>
+      <p class="note err" id="pro-note"></p></div>
+    <div class="two">
+      <div class="card">
+        <div class="card-head"><span class="card-title">WAKES TODAY</span></div>
+        <div id="pro-wakes"><p class="empty">Loading…</p></div>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:20px">
+        <div class="card pad" style="display:flex;flex-direction:column;gap:12px">
+          <span class="card-title">QUIET</span>
+          <div class="wline" id="pro-quiet">Loading…</div>
+          <div><button class="btn" id="pro-pause" style="display:none">Pause until tomorrow</button>
+            <button class="btn" id="pro-resume" style="display:none">Resume</button></div>
+        </div>
+        <div class="card pad" style="display:flex;flex-direction:column;gap:12px">
+          <span class="card-title">FUSES</span>
+          <div class="kv" id="pro-fuses"></div>
+        </div>
+        <div class="card pad" style="display:flex;flex-direction:column;gap:12px">
+          <span class="card-title">MODEL USAGE</span>
+          <div class="kv" id="pro-usage"></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><span class="card-title">LEARNED RULES</span></div>
+          <div id="pro-rules"><p class="empty">Loading…</p></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><span class="card-title">LATER</span></div>
+          <div id="pro-later"><p class="empty">Loading…</p></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
   <section id="view-tools">
     <div><span class="lab">TOOL CALLS</span>
       <p class="cap" id="tool-summary" style="margin:8px 0 0">—</p></div>
@@ -668,8 +705,8 @@ const MASCOT={
 function sprite(state){const d=$(`#sprite-defs [data-s="${state}"]`);return d?d.innerHTML:'';}
 
 // --- navigation -------------------------------------------------------------
-// Seven rail items, five views: Proactive and Tools are the Activity log opened
-// with a filter already on. They are separate items because "what is it allowed
+// Proactive is the Activity log with a filter already on in pipeline mode, and its
+// own view in wake mode; Tools has its own view. They are separate items because "what is it allowed
 // to say" and "what is it allowed to run" are separate questions, and neither is
 // findable under a generic Activity tab.
 const NAV={overview:{view:'overview'},activity:{view:'activity',filter:'all'},
@@ -683,12 +720,14 @@ const LOG_TITLE={all:'ACTIVITY',proact:'PROACTIVE',tool:'TOOL CALLS',reflect:'RE
 let NAV_KEY='overview', FILTER='all';
 
 function go(key,{push=true}={}){
-  const spec=NAV[key];if(!spec)return;
+  let spec=NAV[key];if(!spec)return;
+  if(key==='proactive'&&HEALTH&&HEALTH.proactive_mode==='wake')spec={view:'proactive'};
   NAV_KEY=key;
   if(spec.filter!==undefined)FILTER=spec.filter;
   $$('.nav-item').forEach(b=>b.setAttribute('aria-current',String(b.dataset.nav===key)));
   $$('main section').forEach(s=>s.classList.toggle('on',s.id==='view-'+spec.view));
   if(spec.view==='activity'){syncFilterChips();renderLog();loadActivity();}
+  if(spec.view==='proactive')loadProactive();
   if(spec.view==='tools')loadToolLog();
   if(spec.view==='mcp')loadMcp();
   if(spec.view==='memory'){$('#memory-note').textContent='';loadMemory();}
@@ -781,7 +820,10 @@ function renderAttention(tiles,state){
     : '';
 }
 async function loadHealth(){
-  try{HEALTH=await api('/admin/api/health');renderHealth(HEALTH);}
+  const first=HEALTH===null;
+  try{HEALTH=await api('/admin/api/health');renderHealth(HEALTH);
+    // A deep link lands before the mode is known.
+    if(first&&NAV_KEY==='proactive')go('proactive',{push:false});}
   catch(e){const p=$('#status-pill');p.className='pill err';p.textContent='● UNREACHABLE';
     $('#status-meta').textContent=e.message;$('#brand-chip').innerHTML=sprite('error');
     // The creature is the state display; leaving it on `running` while the fetch
@@ -1079,6 +1121,65 @@ async function loadActivity(){
     $('#log').innerHTML=`<p class="empty">${esc(e.message)}</p>`;}
 }
 $$('.fchip').forEach(c=>c.addEventListener('click',()=>{FILTER=c.dataset.filter;syncFilterChips();renderLog();}));
+
+// --- proactive (wake mode) --------------------------------------------------
+// Journal text is what other people and a model wrote: every piece goes through esc.
+function wakeRow(w){
+  const line=(label,text)=>`<div class="wline"><span class="muted">${label}</span> ${text}</div>`;
+  const lines=[
+    ...w.looked.map(what=>line('looked',esc(what))),
+    ...w.sent.map(s=>line(esc(s.kind)+' → '+esc(s.route),`${esc(s.text)} <span class="muted">${esc(s.why)}</span>`)),
+    ...w.held.map(h=>line('held',esc(h.text))),
+    ...w.refused.map(why=>line('refused',esc(why))),
+    w.quiet_why?line('stayed quiet',esc(w.quiet_why)):'',
+    w.next_wake_at||w.next_why
+      ?line('next',`${w.next_wake_at?stamp(w.next_wake_at):''} ${esc(w.next_why)}`):'',
+    w.failed?line('failed',`<span class="v-err">${esc(w.failed)}</span>`):'',
+  ].join('');
+  return `<div class="trow col"><span class="cap">${stamp(w.at)} · ${esc(w.trigger)}</span>${lines}</div>`;
+}
+const kvRows=rows=>rows.map(([k,v])=>`<span class="k">${k}</span><span class="v">${esc(v)}</span>`).join('');
+function renderProactive(p){
+  $('#pro-wakes').innerHTML=p.wakes.length?p.wakes.map(wakeRow).join('')
+    :'<p class="empty">No wakes yet today.</p>';
+  const q=p.quiet;
+  $('#pro-quiet').textContent=!q?'Not paused.'
+    :(q.until?`Paused until ${stamp(q.until)} (by ${q.by}). ${q.why}`:`Paused (unreadable). ${q.why}`);
+  $('#pro-pause').style.display=q?'none':'';
+  $('#pro-resume').style.display=q?'':'none';
+  const f=p.fuses,u=p.usage;
+  $('#pro-fuses').innerHTML=kvRows([['messages today',`${f.messages.used}/${f.messages.max}`],
+    ['wakes today',`${f.wakes.used}/${f.wakes.max}`]]);
+  $('#pro-usage').innerHTML=kvRows([['input tokens',u.input_tokens.toLocaleString()],
+    ['output tokens',u.output_tokens.toLocaleString()],
+    ['cost',u.cost_usd===null?'no price set':'$'+u.cost_usd.toFixed(4)]]);
+  $('#pro-rules').innerHTML=p.rules.length?p.rules.map(r=>
+    `<div class="trow col"><span class="wline">${esc(r.body)}</span><span class="cap">#${r.id} · ${esc(r.origin)}</span></div>`).join('')
+    :'<p class="empty">Nothing learned yet.</p>';
+  $('#pro-later').innerHTML=p.later.length?p.later.map(h=>
+    `<div class="trow col"><span class="wline">${esc(h.text)}</span><span class="cap">until ${stamp(h.expires_at)}</span></div>`).join('')
+    :'<p class="empty">Nothing held.</p>';
+}
+async function loadProactive(){
+  try{renderProactive(await api('/admin/api/proactive/wakes'));$('#pro-note').textContent='';}
+  catch(e){
+    // Nothing stale stays on screen: an old "not paused" would be a claim.
+    $('#pro-note').textContent=e.message;
+    ['#pro-wakes','#pro-quiet','#pro-fuses','#pro-usage','#pro-rules','#pro-later']
+      .forEach(id=>{$(id).textContent='—';});
+  }
+}
+async function setQuiet(until){
+  try{await api('/admin/api/proactive/quiet',{method:'POST',
+        headers:{'content-type':'application/json'},body:JSON.stringify({until})});
+    await loadProactive();
+  }catch(e){$('#pro-note').textContent=e.message;}
+}
+$('#pro-pause').addEventListener('click',()=>{
+  const midnight=new Date();midnight.setHours(24,0,0,0);
+  setQuiet(midnight.toISOString());
+});
+$('#pro-resume').addEventListener('click',()=>setQuiet(null));
 
 // --- tool calls -------------------------------------------------------------
 // The one view that shows *why* a call was allowed: the policy mode in force and
@@ -1707,7 +1808,9 @@ function renderSettings(){
     +'<div class="grid2" style="margin-top:16px">'+fieldStr('tools_mode',e.tools_mode,o.tool_modes)
     +fieldCombo('calendar_email',e.calendar_email,o.calendar_accounts)
     +fieldStr('proactive_mode',e.proactive_mode,o.proactive_modes)
-    +fieldStr('notes_dir',e.notes_dir)+'</div>'
+    +fieldStr('notes_dir',e.notes_dir)
+    +fieldNum('proactive_price_in',e.proactive_price_in)
+    +fieldNum('proactive_price_out',e.proactive_price_out)+'</div>'
     +'<div style="margin-top:12px"><button class="btn" id="cal-test" type="button">Test calendar</button>'
     +'<span class="note" id="cal-note" style="margin-left:12px"></span></div>'
     +'<p class="cap" style="margin:12px 0 0">Which account\u2019s calendar it may read, 30 minutes before an event. '
@@ -1746,7 +1849,7 @@ function collectPatch(){
     // the server stores as the string "None" - so one emptied field 400'd the whole
     // patch, taking every other edit with it, and (NaN !== NaN) left a permanent
     // "1 unsaved" that only a re-render cleared.
-    if(f==='recall_limit'||f==='recall_half_life_days'){
+    if(['recall_limit','recall_half_life_days','proactive_price_in','proactive_price_out'].includes(f)){
       v=f==='recall_limit'?parseInt(v,10):parseFloat(v);
       if(Number.isFinite(v)&&v!==base(f))patch[f]=v;
       return;
@@ -2033,7 +2136,8 @@ async function loadMcpCount(){
     $('#c-mcp').textContent=String(servers.length);
   }catch(e){$('#c-mcp').textContent='off';}
 }
-function refresh(){loadHealth();loadToday();loadActivity();loadMcpCount();}
+function refresh(){loadHealth();loadToday();loadActivity();loadMcpCount();
+  if($('#view-proactive').classList.contains('on'))loadProactive();}
 refresh();loadSettings();setInterval(refresh,15000);
 // Deep link: the OAuth callback returns to /admin/#mcp, and every rail item has a
 // hash of its own so a view can be linked to or reloaded into.

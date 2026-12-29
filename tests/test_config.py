@@ -1264,6 +1264,21 @@ def test_proactive_mode_defaults_to_pipeline(tmp_path: Any) -> None:
         make_settings(provider="ollama", proactive_mode="nonsense")
 
 
+def test_the_two_proactive_prices_default_to_zero_and_refuse_negatives(tmp_path: Any) -> None:
+    settings = make_settings(provider="ollama")
+    assert (settings.proactive_price_in, settings.proactive_price_out) == (0.0, 0.0)
+    env = tmp_path / ".env"
+    env.write_text(
+        "DAEMON_PROVIDER=ollama\nDAEMON_PROACTIVE_PRICE_IN=0.3\n"
+        "DAEMON_PROACTIVE_PRICE_OUT=2.5\n",
+        encoding="utf-8",
+    )
+    loaded = Settings(_env_file=str(env))
+    assert (loaded.proactive_price_in, loaded.proactive_price_out) == (0.3, 2.5)
+    with pytest.raises(ConfigError, match="DAEMON_PROACTIVE_PRICE_OUT"):
+        make_settings(provider="ollama", proactive_price_out=-1)
+
+
 def test_proactive_wake_routes_to_the_provider() -> None:
     settings = make_settings(anthropic_model="c", anthropic_api_key="k")
 
