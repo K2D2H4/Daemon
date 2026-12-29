@@ -150,7 +150,8 @@ class DesktopTool:
 
         yes = held is not None and held.spoken_since and held.steps == steps
         held_front = held.front if held is not None and yes else None
-        if held_front is not None:            # Not `has_old_number`: nothing has looked since these were held, and if
+        if held_front is not None:
+            # Not `has_old_number`: nothing has looked since these were held, and if
             # something did the runner stops at that step.
             front = await self._runner.front()
             if front != held_front:
