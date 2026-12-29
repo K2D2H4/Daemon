@@ -1188,6 +1188,8 @@ def _desktop_settings(monkeypatch: pytest.MonkeyPatch, model: str) -> Settings:
     monkeypatch.setenv("DAEMON_SCREEN_ENABLED", "true")
     monkeypatch.setenv("DAEMON_DESKTOP_ENABLED", "true")
     monkeypatch.setenv("DAEMON_GEMINI_LIVE_MODEL", model)
+    # Pinned so the suite asserts the same states on Linux CI.
+    monkeypatch.setattr(cli.platform, "system", lambda: "Darwin")
     return Settings()
 
 
@@ -1208,6 +1210,29 @@ def test_doctor_desktop_on_without_grant_fails(monkeypatch: pytest.MonkeyPatch) 
     assert check.ok is False
     assert "Privacy & Security > Accessibility" in check.detail
     assert "Daemon" in check.detail
+    assert "the process running doctor" in check.detail
+
+
+def test_doctor_desktop_off_macos_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = _desktop_settings(monkeypatch, "gemini-live-1")
+    monkeypatch.setattr(cli.platform, "system", lambda: "Linux")
+
+    check = cli._desktop_check(settings)
+
+    assert check == cli.Check("desktop", False, "on, but desktop control is macOS-only")
+
+
+def test_doctor_desktop_on_another_voice_provider_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("daemon.desktop.access.accessibility_trusted", lambda: True)
+    monkeypatch.setenv("DAEMON_VOICE_PROVIDER", "openai")
+
+    check = cli._desktop_check(_desktop_settings(monkeypatch, "gemini-live-1"))
+
+    assert check.ok is False
+    assert "Gemini voice provider" in check.detail
+    assert "openai" in check.detail
 
 
 def test_doctor_desktop_on_wrong_model_fails(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1226,7 +1251,12 @@ def test_doctor_desktop_on_and_granted_is_ok(monkeypatch: pytest.MonkeyPatch) ->
 
     check = cli._desktop_check(_desktop_settings(monkeypatch, "gemini-3.8-live"))
 
-    assert check == cli.Check("desktop", True, "on, Accessibility granted")
+    assert check == cli.Check(
+        "desktop",
+        True,
+        "on, Accessibility granted to this process "
+        "(the resident reports its own at voice start)",
+    )
 
 
 def test_doctor_explains_a_config_it_cannot_even_load(

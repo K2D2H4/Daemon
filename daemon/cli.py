@@ -1732,12 +1732,24 @@ def _screen_check(settings: Settings) -> Check:
 
 
 def _desktop_check(settings: Settings) -> Check:
-    """Whether Daemon may control the desktop: the switch, a live model that can
-    drive it, and the Accessibility grant - which macOS otherwise withholds without
-    an error, so this is where it gets said.
+    """Whether Daemon may control the desktop: the switch, the platform, a voice
+    provider and live model that can drive it, and the Accessibility grant - which
+    macOS otherwise withholds without an error, so this is where it gets said.
+
+    The grant is read for the process running doctor, usually a terminal, and not
+    for the resident; the wording must not claim more than that.
     """
     if not settings.desktop_enabled:
         return Check("desktop", True, "off (DAEMON_DESKTOP_ENABLED=true to turn it on)")
+    if platform.system() != "Darwin":
+        return Check("desktop", False, "on, but desktop control is macOS-only")
+    if settings.voice_provider != "gemini":
+        return Check(
+            "desktop",
+            False,
+            "on, but desktop control needs the Gemini voice provider - "
+            f"DAEMON_VOICE_PROVIDER={settings.voice_provider}",
+        )
     if settings.gemini_live_model not in DESKTOP_VOICE_MODELS:
         return Check(
             "desktop",
@@ -1753,9 +1765,15 @@ def _desktop_check(settings: Settings) -> Check:
             "desktop",
             False,
             "on, but Accessibility not yet granted - add Daemon in System "
-            "Settings > Privacy & Security > Accessibility, then restart me",
+            "Settings > Privacy & Security > Accessibility, then restart me "
+            "(this is the answer for the process running doctor)",
         )
-    return Check("desktop", True, "on, Accessibility granted")
+    return Check(
+        "desktop",
+        True,
+        "on, Accessibility granted to this process "
+        "(the resident reports its own at voice start)",
+    )
 
 
 def _proactivity_check(settings: Settings) -> Check:
