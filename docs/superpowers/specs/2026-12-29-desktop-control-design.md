@@ -328,28 +328,30 @@ A step needs the owner's yes when **any** of these is true, decided locally:
 The model's `effect` can add a question and can never remove one.
 
 When a batch contains such a step, nothing in the batch is sent. The daemon **holds
-the batch itself** and the result tells the model to ask the owner, in one sentence,
-naming exactly what will be deleted or paid. Then:
+the batch** and the result tells the model to ask the owner, in one sentence, naming
+exactly what will be deleted or paid. Then:
 
-- **The owner's next spoken turn decides, and the daemon judges it locally** from that
-  turn's final transcript: it has to start with an interjection (응, 그래, 네, yes, …),
-  because a bare 해 or 지워 may be an "안 해" that lost its first syllable. A bare 어
-  ("싫어") or sure ("not sure") needs more after it. A yes sends the held batch; anything else, or a minute of silence, drops
-  it. Nothing on the screen can produce a spoken turn, which is the point.
-- **The daemon sends the held batch, not the model** (author's call). The model is not
-  asked to call again with the same arguments. A final user transcript is released at
-  the turn boundary, *after* any tool call in that turn (`gemini_live.py`), so a
-  re-issued call would arrive before the evidence it depends on. Holding the batch
-  removes the race: the transcript lands, the daemon decides, the batch runs, and the
-  result and the new picture go to the model as context for what it says next.
-- **A one-syllable "응" has to get through.** The speech gate opens after 12 speech
-  frames (384 ms) and a bare "응" may be shorter, in which case the server hears
-  silence and there is no turn at all. While a confirmation is pending — and only
-  then — the gate is relaxed for that window. This touches a constant fitted against
-  the room talking to the daemon, so it is scoped to the seconds after the daemon's
-  own question and it is a measured gate, not an assumption: *Done when* 4 is run with
-  a bare "응". If it cannot be made reliable, the owner is told the confirmation needs
-  two syllables ("응, 지워"), in the spoken question itself.
+- **The model judges the owner's answer** (the owner's decision, 2026-12-29, replacing
+  a word list the daemon applied to the transcript). The first version judged the
+  answer locally; three review rounds each found another way a refusal that lost its
+  first syllable ("안 해" heard as "해") ran the delete, and each fix added timing
+  rules and word lists. The owner's call: no keyword lists; the model hears the
+  answer, as it hears everything else, and decides.
+- **A yes is the model calling `desktop` again with the same steps and
+  `confirmed: true`.** A no is the model not calling: it says nothing was done, and
+  the hold lapses after a minute.
+- **What the daemon still checks is structural, never the words:** a `confirmed` call
+  runs only if (a) a hold exists whose steps are the same, less than a minute old;
+  (b) the window in front is the one it was held against; and (c) the owner began a
+  new utterance after the question went out — so the model cannot confirm its own
+  question in the same breath, and nothing on the screen can produce one. Otherwise
+  it is treated as a new request: held, and asked about again.
+- A `confirmed` call with no matching hold is not an error the owner hears about: the
+  batch is held and the model is told to ask.
+
+How often the model calls `confirmed` after a refusal is a number, not an assumption:
+*Done when* 4 is run with refusals as well as yeses, and one confirmed delete after a
+spoken "아니" is a release blocker.
 
 Everything else runs without asking, as the owner decided.
 
