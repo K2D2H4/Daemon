@@ -262,8 +262,8 @@ owner's decision: the model sees every connected display, at the least delay.*
 - **When.** At the moment the local speech gate opens on the owner's voice, so the
   capture and the upload happen while they are still talking; and again after every
   batch, once the input has settled. On `gemini-live-1` those pictures travel inside the
-  tool response: one answer that nothing interrupts, from the new picture 50/50, against
-  35/50 when they followed it (`evals/voice_look_delivery_spike.py`). On a model where that
+  tool response: one uncut answer 50/50, and it used the new picture 20/20 where asked,
+  against one answer 35/50 when they followed it (`evals/voice_look_delivery_spike.py`). On a model where that
   is not measured, and for the fresh look after an old number, it is the way the first
   version already described —
   tool response first, as text, then the pictures (`_deliver_images`; 0/20 → 19/20 for
@@ -271,7 +271,11 @@ owner's decision: the model sees every connected display, at the least delay.*
   happened, and to do nothing more unless the owner asked for more. Opensky's own note ends
   with "otherwise do the next step": with it the model pressed an OK nobody had asked for in
   19 of 20 runs, with a neutral note in 2 of 10, and with the pictures inside the
-  result in 0 of 30, whichever note was there. This exact wording has not been run live.
+  result in 0 of 30, whichever note was there; live through the voice loop, 0 of 16. When the
+  batch was cut for a fresh look and all it sent went out, that note is left out: beside a
+  waiting step the model obeyed it, left the step and said it was done (14 of 16 runs). The result
+  says instead that the request is not finished and to send the remaining steps now. That
+  wording has not been run live.
 - **Nothing is sent when nothing changed**: a look whose pixels equal the last one
   sent is dropped. (A 64×36 thumbnail misses a changed label; compare the pictures.)
   One exception, `controls_coming`: for up to 5 s after an Electron or Chromium

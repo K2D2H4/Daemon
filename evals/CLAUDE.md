@@ -409,7 +409,7 @@ Measured 2026-12-30 on `gemini-live-1`, 260 sessions, no errors:
 
 | | one uncut answer | first audio, 168 KB / 1.65 MB of pictures |
 |---|---|---|
-| response, then the pictures as a turn (the product) | 35/50 | 906 / 1416 ms |
+| response, then the pictures as a turn (the old path) | 35/50 | 906 / 1416 ms |
 | **pictures in `functionResponse.parts`** | **50/50** | 618 / 748 ms |
 | response `SILENT`, then the pictures as a turn | 37/40, `BLOCKING` 39/40 | 857 / 1710, 814 / 1780 ms |
 | pictures before the response, or after it with `turnComplete: false` | 37/40, but the answer never used them (0/40) | |

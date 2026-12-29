@@ -42,6 +42,10 @@ _AFTER_BATCH = (
     "These are the owner's screens now. Say what happened, and do nothing more unless the "
     "owner asked for more."
 )
+_NOT_FINISHED = (
+    "The owner's request is not finished: {steps} waited for these pictures, so send {them} "
+    "now, with what the pictures show."
+)
 _NO_PICTURE = "No picture of the screens could be taken, so you cannot see what they show now."
 _FRONT_CHANGED = "Not done: the window in front changed while waiting. Nothing was sent."
 _FRONT_UNREAD = "Not sent: the Mac did not say which window is in front. Tell the owner."
@@ -203,19 +207,29 @@ class DesktopTool:
         if report.stopped == "stale_picture":
             return await self._old_number(report)
         text = report.text()
-        if waiting:
+        look = None
+        if touched:
+            await asyncio.sleep(self._settle_seconds)
+            look = await self._looker.look(force=True)
+        # Of two orders in one result the model followed the last: told to do nothing more
+        # beside a step that waited, it left the step and said it was done (14 of 16 runs).
+        go_on = waiting and look is not None and not report.stopped
+        if waiting and not go_on:
             text += (
                 f"\n{waiting} more step{'s wait' if waiting > 1 else ' waits'} for a fresh "
                 "look: decide again on the new pictures."
             )
         if not touched:
             return ToolOutput(text)
-        await asyncio.sleep(self._settle_seconds)
-        shown = self._shown(text, await self._looker.look(force=True))
+        shown = self._shown(text, look)
         if not shown.images:
             return shown
-        content = f"{shown.content}\n{_AFTER_BATCH}"
-        return replace(shown, content=content, images_in_result=True)
+        note = _AFTER_BATCH
+        if go_on:
+            steps_left, them = ("1 more step", "it") if waiting == 1 else (
+                f"{waiting} more steps", "them")
+            note = _NOT_FINISHED.format(steps=steps_left, them=them)
+        return replace(shown, content=f"{shown.content}\n{note}", images_in_result=True)
 
     async def _old_number(self, report: Report) -> ToolOutput:
         """The live numbers are never listed: the model would pick one without looking.

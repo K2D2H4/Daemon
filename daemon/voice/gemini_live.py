@@ -189,9 +189,9 @@ ASYNC_BY_DEFAULT_MODELS = frozenset({"gemini-live-1", "gemini-4-live", "gemini-3
 
 IMAGES_IN_TOOL_RESULT_MODELS = frozenset({"gemini-live-1"})
 """Bare model ids measured reading pictures in `functionResponses[].parts`
-(`evals/voice_look_delivery_spike.py`: one uncut answer from the new picture 50/50, against
-35/50 for pictures sent after the response). Nothing else goes in before it is measured: a
-field a model does not take closes the socket 1007."""
+(`evals/voice_look_delivery_spike.py`: one uncut answer 50/50, and it used the new picture
+20/20 where asked, against one answer 35/50 for pictures sent after the response). Nothing
+else goes in before it is measured: a field a model does not take closes the socket 1007."""
 
 TOOL_SCHEDULING = ("INTERRUPT", "WHEN_IDLE", "SILENT")
 """What to do with a `NON_BLOCKING` answer: cut the model off, wait for it to
