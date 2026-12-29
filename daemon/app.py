@@ -413,7 +413,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
             # depend on this `if`.
             app.state.delegate_wake = asyncio.Event()
             tools, app.state.mcp, app.state.tools_status = await _build_tools(
-                settings, io.store, face=app.state.face
+                settings, io.store, face=app.state.face, catchup_lock=catchup_lock
             )
             app.state.tools = tools
             if settings.voice_enabled and settings.wake_enabled:
@@ -430,6 +430,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
                         delegate_wake=app.state.delegate_wake,
                         channel=channel,
                         face=app.state.face,
+                        catchup_lock=catchup_lock,
                     )
                 except Exception as exc:
                     # The wake round falls back to building its own per call -
@@ -2307,6 +2308,7 @@ async def _build_voice_runtime(
     delegate_wake: asyncio.Event | None = None,
     channel: Any = None,
     face: FaceBus | None = None,
+    catchup_lock: asyncio.Lock | None = None,
 ) -> VoiceRuntime:
     """The voice half of the tool layer, built once at startup.
 
@@ -2346,6 +2348,7 @@ async def _build_voice_runtime(
         delegate_wake=delegate_wake,
         channel=channel,
         face=face,
+        catchup_lock=catchup_lock,
     )
     return VoiceRuntime(
         store=store, writer=writer, recall=recall, tools=tools, mcp=mcp, screen_share=screen_share
@@ -3687,6 +3690,7 @@ async def _build_tools(
     delegate_wake: asyncio.Event | None = None,
     channel: Any = None,
     face: FaceBus | None = None,
+    catchup_lock: asyncio.Lock | None = None,
 ) -> tuple[Any, Any, str]:
     """Assemble the tool layer. Returns (runner, mcp bridge, status).
 
@@ -3721,6 +3725,12 @@ async def _build_tools(
     channel that failed to build - means the tool is not registered at all, because
     a tool that cannot deliver is worse than a missing one: the audio model reports
     the send either way.
+
+    `catchup_lock` is `app.state.catchup_lock`, handed to `correct_memory` so a
+    correction and the 04:00 pass never rewrite `core.md` at once. The resident's
+    two tool layers (text, and the boot-once voice runtime) pass it. `None` is a
+    caller in another process - a standalone `daemon voice`, `daemon proactive` -
+    where there is no pass to collide with in this process and no lock to share.
     """
     if not settings.tools_enabled:
         return None, None, "off (DAEMON_TOOLS_ENABLED)"
@@ -3761,7 +3771,9 @@ async def _build_tools(
         from daemon.memory.curated import CuratedMemory
         from daemon.tools.memory_tool import CorrectMemory
 
-        registry.register(CorrectMemory(CuratedMemory(settings.data_dir, store), store))
+        registry.register(
+            CorrectMemory(CuratedMemory(settings.data_dir, store), store, lock=catchup_lock)
+        )
     except Exception as exc:
         logger.error("correct_memory could not be built, continuing without it: %s", exc)
 

@@ -392,6 +392,10 @@ async def test_a_correction_said_in_chat_is_gone_from_the_next_turn(
         first = "\n".join(m.content for m in model.prompts[0])
         assert line in first, "the fact was never injected, so this test proves nothing"
         assert "correct_memory" in {spec.name for spec in model.offered[0]}
+        # Both of the resident's tool layers share the lock the 04:00 pass takes,
+        # so a correction and a pass never rewrite core.md at once.
+        wired = app.state.tools._registry.get("correct_memory")
+        assert wired._lock is app.state.catchup_lock
 
         api.send(2, "오늘 저녁 뭐 먹을까?")
         await api.wait_for_reply(2)

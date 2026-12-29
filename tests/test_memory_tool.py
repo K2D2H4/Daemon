@@ -11,6 +11,7 @@ own.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
 from datetime import UTC, datetime
@@ -506,3 +507,126 @@ async def test_a_voice_session_is_offered_it_and_runs_it(
     assert outcome.approvals == []
     assert _row(store, fact)["status"] == "expired"
     assert tier.entries() == []
+
+
+# --- one writer at a time: the catch-up lock ----------------------------------
+# `core.md` is rewritten whole from what one connection can see, so a correction
+# landing while the 04:00 pass (or the admin) is mid-write would lose whichever
+# rendered first. The tool takes the same lock they do, and waits a bounded time.
+
+
+async def test_a_correction_waits_for_the_writer_then_applies(
+    tier: curated.CuratedMemory, store: Store
+) -> None:
+    lock = asyncio.Lock()
+    tool = CorrectMemory(tier, store, lock=lock, lock_timeout=2.0)
+    fact = await _fact(tier)
+    said = _say(store, "그거 이제 아니야")
+    seen: list[str] = []
+
+    async def nightly_pass() -> None:
+        async with lock:
+            await asyncio.sleep(0.05)
+            # Still untouched while the other writer holds the tier.
+            seen.append(_row(store, fact)["status"])
+
+    holder = asyncio.create_task(nightly_pass())
+    await asyncio.sleep(0)  # let the pass take the lock first
+    assert lock.locked()
+
+    out = await asyncio.wait_for(
+        tool.run({"fact_id": fact, "action": "expire", "note": ""}), timeout=5
+    )
+    await holder
+
+    assert seen == ["active"], "the correction wrote while the pass held the lock"
+    row = _row(store, fact)
+    assert row["status"] == "expired" and json.loads(row["evidence"]) == [41, said]
+    assert "now expired" in out
+    assert not lock.locked(), "the tool kept the lock"
+
+
+async def test_a_correction_that_cannot_get_the_lock_changes_nothing(
+    tier: curated.CuratedMemory, store: Store, data_dir: Path
+) -> None:
+    """Bounded: a pass holds the lock across its model calls, for minutes, and a
+    spoken turn cannot sit silent that long. The model is told why and that
+    nothing changed, so it can say so instead of claiming the correction."""
+    lock = asyncio.Lock()
+    tool = CorrectMemory(tier, store, lock=lock, lock_timeout=0.05)
+    fact = await _fact(tier)
+    _say(store, "그거 이제 아니야")
+    before = _row(store, fact)
+    file_before = curated.core_path(data_dir).read_bytes()
+
+    await lock.acquire()
+    try:
+        with pytest.raises(ToolError, match="being tidied.*nothing was changed"):
+            await asyncio.wait_for(
+                tool.run({"fact_id": fact, "action": "expire", "note": ""}), timeout=5
+            )
+        # The holder still has it: timing out must not release somebody else's lock.
+        assert lock.locked()
+    finally:
+        lock.release()
+
+    assert _row(store, fact) == before
+    assert curated.core_path(data_dir).read_bytes() == file_before
+    assert not store.conn.in_transaction
+
+    # And "try again in a little while" is true.
+    await tool.run({"fact_id": fact, "action": "expire", "note": ""})
+    assert _row(store, fact)["status"] == "expired"
+    assert not lock.locked()
+
+
+async def test_the_lock_is_released_when_the_call_fails(
+    tier: curated.CuratedMemory, store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A lock leaked here would stop the nightly pass for good."""
+    lock = asyncio.Lock()
+    tool = CorrectMemory(tier, store, lock=lock)
+    fact = await _fact(tier)
+    _say(store, "그거 이제 아니야")
+
+    with pytest.raises(ToolError):
+        await tool.run({"fact_id": 999, "action": "expire", "note": ""})
+    assert not lock.locked()
+
+    def full_disk(*_a: object, **_k: object) -> None:
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(curated, "write_private_replace", full_disk)
+    with pytest.raises(OSError):
+        await tool.run({"fact_id": fact, "action": "expire", "note": ""})
+    assert not lock.locked()
+
+
+async def test_the_assembled_tool_layer_hands_it_the_lock(
+    store: Store, data_dir: Path
+) -> None:
+    """The constructor argument is only a fix if `_build_tools` passes it - the
+    blind spot `tests/test_reachable.py` names for arguments to a wired class."""
+    from daemon.app import _build_tools
+    from daemon.config import Settings
+
+    settings = Settings(
+        _env_file=None,
+        DAEMON_PROVIDER="ollama",
+        DAEMON_DATA_DIR=str(data_dir),
+        DAEMON_TOOLS_ENABLED=True,
+        DAEMON_TOOLS_ROOTS=str(data_dir),
+        DAEMON_MCP_ENABLED=False,
+    )
+    lock = asyncio.Lock()
+
+    runner, _bridge, _status = await _build_tools(settings, store, catchup_lock=lock)
+
+    assert runner._registry.get(CORRECT_TOOL_NAME)._lock is lock
+
+    # The resident's voice half is a second tool layer, and the place a spoken
+    # correction actually runs.
+    from daemon.app import _build_voice_runtime
+
+    runtime = await _build_voice_runtime(settings, store, None, None, catchup_lock=lock)
+    assert runtime.tools._registry.get(CORRECT_TOOL_NAME)._lock is lock

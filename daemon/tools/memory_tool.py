@@ -35,6 +35,7 @@ one click from back.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import sqlite3
 from collections.abc import Mapping
@@ -60,6 +61,13 @@ _STATUS: dict[str, Literal["expired", "retired"]] = {"expire": "expired", "retir
 
 _NOTE_PREVIEW = 80
 
+LOCK_WAIT_SECONDS = 3.0
+"""How long a correction waits for the curated tier's writer lock before it gives
+up. The nightly pass holds that lock across its model calls - minutes - and a
+turn, a spoken one above all, cannot sit silent for that long. Past this the
+model is told to try again shortly and nothing is changed, which is the honest
+answer: the fact is still in the sheet and the owner hears so."""
+
 
 class CorrectMemory:
     """Implements the `Tool` protocol in daemon/tools/base.py."""
@@ -68,9 +76,23 @@ class CorrectMemory:
     """See the module docstring: no approval round by the owner's decision, and
     bounded by what the tool can do rather than by asking."""
 
-    def __init__(self, curated: CuratedMemory, store: Store) -> None:
+    def __init__(
+        self,
+        curated: CuratedMemory,
+        store: Store,
+        *,
+        lock: asyncio.Lock | None = None,
+        lock_timeout: float = LOCK_WAIT_SECONDS,
+    ) -> None:
+        """`lock` is `app.state.catchup_lock` - the one the 04:00 pass, the boot
+        catch-up and the admin's fact buttons all take. `core.md` is rewritten
+        whole from what one connection can see, so two writers at once lose
+        whichever rendered first; markdown-first only holds with one writer at a
+        time. None only where no other writer shares this process."""
         self._curated = curated
         self._store = store
+        self._lock = lock
+        self._lock_timeout = lock_timeout
         self.spec = ToolSpec(
             name=CORRECT_TOOL_NAME,
             description=(
@@ -131,6 +153,25 @@ class CorrectMemory:
             )
         fact_id = _fact_id(arguments.get("fact_id"))
 
+        if self._lock is None:
+            return await self._correct(fact_id, action)
+        try:
+            await asyncio.wait_for(self._lock.acquire(), self._lock_timeout)
+        except TimeoutError:
+            logger.info("correct_memory: fact %d not changed, the tier is being written", fact_id)
+            raise ToolError(
+                "your memory is being tidied right now, so nothing was changed. "
+                f"Fact #{fact_id} is still as it was - tell the owner, and try again "
+                "in a little while"
+            ) from None
+        try:
+            # Everything that reads the fact is inside the lock too: the status
+            # checked here is the status the write then acts on.
+            return await self._correct(fact_id, action)
+        finally:
+            self._lock.release()
+
+    async def _correct(self, fact_id: int, action: str) -> str:
         row = self._store.entry_by_id(fact_id)
         if row is None:
             raise ToolError(
