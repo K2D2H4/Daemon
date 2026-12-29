@@ -8,6 +8,7 @@ import threading
 import time
 import unicodedata
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import pytest
@@ -633,6 +634,120 @@ async def test_nothing_is_sent_while_a_timed_out_call_is_still_running(stuck):
     await asyncio.sleep(0.05)
     third = await runner.run(steps, should_stop=lambda: False)
     assert third.stopped == "" and third.outcomes[0].sent
+
+
+def occupy_before_the_act(runner, driver, release):
+    """A `should_stop` that, at the last look before the first act, puts a blocked
+    call on the runner's one worker, so the act has to queue behind it."""
+    occupied = []
+
+    def should_stop() -> bool:
+        if not occupied and driver.count("owner_input") == 2:
+            occupied.append(runner._worker.submit(release.wait, 10))
+        return False
+
+    return should_stop, occupied
+
+
+async def test_an_act_that_times_out_in_the_queue_is_never_sent(stuck):
+    driver = FakeDriver()
+    runner = BatchRunner(driver, call_timeout=0.05, settle=0)
+    should_stop, occupied = occupy_before_the_act(runner, driver, stuck)
+    report = await runner.run((step("press", text="a"),), should_stop=should_stop)
+    assert report.stopped == "not_answering" and not report.outcomes[0].sent
+    assert report.text().startswith("Not sent: the Mac did not answer in time.")
+
+    stuck.set()
+    occupied[0].result(1)
+    await asyncio.sleep(0.05)
+    assert driver.acts() == []
+    # it never ran, so nothing is left behind to wait for
+    again = await runner.run((step("press", text="b"),), should_stop=lambda: False)
+    assert again.stopped == "" and driver.acts() == ["chord"]
+
+
+async def test_a_segment_that_times_out_in_the_queue_is_not_in_doubt(stuck):
+    driver = FakeDriver()
+    runner = BatchRunner(driver, call_timeout=0.05, settle=0)
+    runner._budget = lambda step: 0.05
+    should_stop, _ = occupy_before_the_act(runner, driver, stuck)
+    report = await runner.run((step("type", text="a"),), should_stop=should_stop)
+    assert report.text().startswith("Not sent: ") and report.stopped == "not_answering"
+    stuck.set()
+    await asyncio.sleep(0.05)
+    assert driver.acts() == []
+
+
+async def test_an_act_still_queued_when_run_is_cancelled_is_never_sent(stuck):
+    driver = FakeDriver()
+    runner = BatchRunner(driver, call_timeout=5, settle=0)
+    should_stop, occupied = occupy_before_the_act(runner, driver, stuck)
+    queued = asyncio.Event()
+
+    def stop_and_tell() -> bool:
+        should_stop()
+        if occupied:
+            queued.set()  # this task resumes only once `run` is waiting on its act
+        return False
+
+    running = asyncio.create_task(
+        runner.run((step("press", text="a"),), should_stop=stop_and_tell)
+    )
+    await asyncio.wait_for(queued.wait(), 2)
+    running.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await running
+
+    stuck.set()
+    occupied[0].result(1)
+    await asyncio.sleep(0.05)
+    assert driver.acts() == []
+    again = await runner.run((step("press", text="b"),), should_stop=lambda: False)
+    assert again.stopped == ""
+
+
+async def test_an_act_already_running_when_run_is_cancelled_holds_the_runner(stuck):
+    driver = FakeDriver()
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+
+    def block() -> None:
+        loop.call_soon_threadsafe(started.set)
+        stuck.wait(10)
+
+    driver.on["chord"] = block
+    runner = BatchRunner(driver, call_timeout=5, settle=0)
+    steps = (step("press", text="a"),)
+    running = asyncio.create_task(runner.run(steps, should_stop=lambda: False))
+    await asyncio.wait_for(started.wait(), 2)
+    running.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await running
+    held = await runner.run(steps, should_stop=lambda: False)
+    assert held.stopped == "not_answering" and held.unsent == 1
+
+
+async def test_a_busy_shared_executor_does_not_delay_the_driver(stuck):
+    loop = asyncio.get_running_loop()
+    loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+    loop.run_in_executor(None, stuck.wait, 10)
+    report = await run(FakeDriver(), step("press", text="a"), call_timeout=0.5)
+    assert report.stopped == ""
+
+
+async def test_close_does_not_wait_for_a_running_call_and_drops_queued_ones(stuck):
+    runner = BatchRunner(FakeDriver())
+    running = runner._worker.submit(stuck.wait, 10)
+    queued = runner._worker.submit(lambda: None)
+    started = time.monotonic()
+    runner.close()
+    assert time.monotonic() - started < 1
+    assert queued.cancelled() and not running.done()
+    stuck.set()
+    assert running.result(1)
+    for thread in list(runner._worker._threads):
+        thread.join(1)
+        assert not thread.is_alive()
 
 
 async def test_a_driver_that_raises_stops_the_batch_without_raising():

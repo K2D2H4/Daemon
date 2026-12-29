@@ -14,6 +14,7 @@ import logging
 import re
 import unicodedata
 from collections.abc import Callable, Sequence
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from functools import partial
 from typing import Any
@@ -41,6 +42,10 @@ _REASONS = {
 _NAMES_LISTED, _NAME_CHARS = 12, 80
 _SEGMENT_CHARS = 200
 _MAYBE = "; this may or may not have happened, so do not repeat it"
+
+
+class _NeverStarted(TimeoutError):
+    """The deadline passed while the call was still queued, so it was withdrawn."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,7 +119,16 @@ class BatchRunner:
         self._call_timeout = call_timeout
         self._settle = settle
         self._wait_seconds = wait_seconds
-        self._abandoned: asyncio.Future[Any] | None = None  # a call that overran
+        self._abandoned: Future[Any] | None = None  # a call that overran
+        # The runner's own, so that no other work in the daemon can hold an input
+        # back until after the last `should_stop()`.
+        self._worker = ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="desktop-driver"
+        )
+
+    def close(self) -> None:
+        """Ends the driver thread without waiting for a call still running."""
+        self._worker.shutdown(wait=False, cancel_futures=True)
 
     async def names(self, steps: Sequence[Step]) -> tuple[str | None, ...]:
         """The control each click would press right now, for `asks_first`. Sends
@@ -227,6 +241,8 @@ class BatchRunner:
                     target = None
             except Exception as error:
                 stopped, note = _went_wrong(step, error)
+                if isinstance(error, _NeverStarted):
+                    sending = ""
                 if sending:
                     note += _MAYBE
                 outcomes.append(StepOutcome(step, False, sending, note))
@@ -332,6 +348,8 @@ class BatchRunner:
                 typed += len(segment)
         except Exception as error:
             stopped, note = _went_wrong(step, error)
+            if isinstance(error, _NeverStarted):
+                sending = False
             if sending:
                 note += _MAYBE
             if typed:
@@ -375,25 +393,31 @@ class BatchRunner:
         **kwargs: Any,
     ) -> Any:
         """Every driver call: off the event loop, under a deadline (`call_timeout`
-        unless `budget` says otherwise). A call that misses it cannot be cancelled:
-        it is left running, and nothing else is called until it returns. (The
-        executor still joins its thread at shutdown.)"""
+        unless `budget` says otherwise). A call that misses it, or whose `run` is
+        cancelled, is withdrawn if it has not started. One already running cannot be
+        stopped: nothing else is submitted until it returns. (The interpreter still
+        joins its thread at exit.)"""
         if self._hung():
             raise TimeoutError
         # Submitted here and now, unlike a task, which starts a loop turn later.
-        future = asyncio.get_running_loop().run_in_executor(
-            None, partial(method, *args, **kwargs)
-        )
+        job = self._worker.submit(method, *args, **kwargs)
+        waiting = asyncio.wrap_future(job)
+        # Read its eventual error, so asyncio does not report it as lost.
+        waiting.add_done_callback(lambda done: done.cancelled() or done.exception())
         try:
-            await asyncio.wait({future}, timeout=self._call_timeout if budget is None else budget)
+            await asyncio.wait(
+                {waiting}, timeout=self._call_timeout if budget is None else budget
+            )
         finally:
-            if not future.done():  # out of time, or `run` itself was cancelled
-                self._abandoned = future
-                # Read its eventual error, so asyncio does not report it as lost.
-                future.add_done_callback(lambda done: done.cancelled() or done.exception())
-        if not future.done():
+            # Out of time, or `run` itself was cancelled. `job` is cancelled, not
+            # `waiting`: it alone knows whether the call has started.
+            if not job.done() and not job.cancel():
+                self._abandoned = job
+        if job.cancelled():
+            raise _NeverStarted
+        if not job.done():
             raise TimeoutError
-        return future.result()
+        return job.result()
 
 
 def _asked_to_stop(should_stop: Callable[[], bool]) -> str:
