@@ -25,6 +25,7 @@ import argparse
 import asyncio
 import json
 import logging
+import os
 import re
 import shutil
 import sqlite3
@@ -39,6 +40,7 @@ from pathlib import Path
 from daemon.app import DB_FILENAME, wake_assembly
 from daemon.channels.base import OutboundMessage
 from daemon.companion import render_owner
+from daemon.config import ENV_FILE
 from daemon.llm.base import Embedder
 from daemon.llm.gateway import LLMGateway
 from daemon.memory.log import from_iso
@@ -406,6 +408,27 @@ def _span(window: tuple[time, time]) -> str:
     return f"{window[0]:%H:%M}-{window[1]:%H:%M}"
 
 
+def export_env(data_dir: Path) -> Path | None:
+    """Make the daemon's `.env` values visible in `os.environ`, as `daemon/cli.py`'s
+    `_load_env_secrets` does at boot: an MCP server's key is read from the
+    environment at connect time, and pydantic puts `.env` only into `Settings`.
+    Without it `--search` started a bridge whose search server never connected.
+
+    The working directory's `.env` as the daemon reads it, else the one beside
+    `data_dir`. A value already exported wins. Returns the file read, if any."""
+    from daemon.setup import parse_env
+
+    for path in (Path(ENV_FILE), data_dir.parent / ENV_FILE):
+        try:
+            loaded = parse_env(path.read_text(encoding="utf-8"))
+        except OSError:
+            continue
+        for key, value in loaded.items():
+            os.environ.setdefault(key, value)
+        return path
+    return None
+
+
 async def _run_configured(args: argparse.Namespace) -> tuple[str, ReplayReport]:
     """The configured model, embedder and names, over a throwaway copy."""
     from daemon.app import _build_providers
@@ -428,9 +451,17 @@ async def _run_configured(args: argparse.Namespace) -> tuple[str, ReplayReport]:
         if args.search:
             # `load_config` only reads. No OAuth factory, so nothing can rotate a
             # token in the data dir; a server that needs one stays unconnected.
+            export_env(settings.data_dir)
             bridge = McpBridge(load_config(settings.data_dir))
             clients.append(bridge)
             await bridge.start(Registry())
+        if bridge is None:
+            searching = "off"
+        elif bridge.is_connected(topics.SERVER):
+            searching = "connected"
+        else:
+            # Asked for, and every `search_news` came back empty.
+            searching = "not connected"
         away = tuple(args.away or DEFAULT_AWAY)
         report = await replay(
             work,
@@ -459,7 +490,7 @@ async def _run_configured(args: argparse.Namespace) -> tuple[str, ReplayReport]:
             f"embedder {settings.embed_model}, run {date.today()}, day {args.day}, "
             f"step {args.step} min, "
             f"meeting {_span(args.meeting) if args.meeting else 'none'}, "
-            f"search {'on' if args.search else 'off'}, "
+            f"search {searching}, "
             f"calendar {'offered' if args.search and settings.tools_enabled else 'not connected'}, "
             f"notes {'set' if settings.notes_dir else 'unset'}, "
             f"tools {settings.tools_mode if settings.tools_enabled else 'off'}, "

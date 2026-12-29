@@ -7,6 +7,7 @@ The model is scripted; the wake, schedule, tools and delivery are real. No netwo
 from __future__ import annotations
 
 import hashlib
+import os
 import tempfile
 from collections.abc import Iterator
 from datetime import date, datetime, time, timedelta
@@ -30,6 +31,7 @@ from evals.proactive_replay import (
     _Presence,
     check,
     copy_store,
+    export_env,
     format_report,
     guard,
     main,
@@ -310,6 +312,108 @@ def test_a_temp_root_inside_real_data_is_refused_before_anything_is_made(
         main(["--source", str(source_dir), "--day", "2026-08-03"])
 
     assert made == [] and list(source_dir.iterdir()) == []
+
+
+def test_export_env_makes_the_daemons_keys_visible_without_overriding_the_shell(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An MCP server's key is read from the environment at connect time."""
+    environ = {"ALREADY_SET": "shell"}
+    monkeypatch.setattr(os, "environ", environ)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".env").write_text("TAVILY_API_KEY=k-1\nALREADY_SET=file\n", encoding="utf-8")
+
+    assert export_env(tmp_path / "elsewhere" / "data") == Path(".env")
+
+    assert environ == {"ALREADY_SET": "shell", "TAVILY_API_KEY": "k-1"}
+
+
+def test_export_env_falls_back_to_the_env_beside_the_data_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    environ: dict[str, str] = {}
+    monkeypatch.setattr(os, "environ", environ)
+    cwd, home = tmp_path / "cwd", tmp_path / "home"
+    cwd.mkdir()
+    (home / "data").mkdir(parents=True)
+    monkeypatch.chdir(cwd)
+    (home / ".env").write_text("TAVILY_API_KEY=k-2\n", encoding="utf-8")
+
+    assert export_env(home / "data") == home / ".env"
+    assert environ == {"TAVILY_API_KEY": "k-2"}
+    assert export_env(tmp_path / "nowhere" / "data") is None
+
+
+@pytest.mark.parametrize(
+    ("connected", "expected"), [(False, "search not connected"), (True, "search connected")]
+)
+def test_the_conditions_say_whether_search_actually_connected(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    connected: bool,
+    expected: str,
+) -> None:
+    """`--search` used to print "search on" over a bridge that never connected."""
+    import daemon.tools.mcp as mcp
+    import evals.proactive_replay as replay_module
+
+    source_dir = tmp_path / "source"
+    source_dir.mkdir()
+    Store.open(source_dir / DB).close()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(os, "environ", dict(os.environ))
+    monkeypatch.setenv("DAEMON_DATA_DIR", str(tmp_path / "resident"))
+    monkeypatch.setenv("DAEMON_PROVIDER", "ollama")
+    monkeypatch.setenv("DAEMON_OLLAMA_MODEL", "m")
+
+    class FakeBridge:
+        def __init__(self, config: object) -> None:
+            pass
+
+        async def start(self, registry: object) -> int:
+            return 0
+
+        def is_connected(self, name: str) -> bool:
+            assert name == "tavily"
+            return connected
+
+        async def aclose(self) -> None:
+            pass
+
+    async def no_replay(work: Path, **kwargs: object) -> ReplayReport:
+        return ReplayReport()
+
+    monkeypatch.setattr(mcp, "McpBridge", FakeBridge)
+    monkeypatch.setattr(replay_module, "replay", no_replay)
+
+    assert main(["--source", str(source_dir), "--day", "2026-08-03", "--search"]) == 0
+
+    conditions = capsys.readouterr().out.splitlines()[0]
+    assert f", {expected}, " in conditions
+    assert "search on" not in conditions
+
+
+def test_the_conditions_say_search_off_when_it_was_not_asked_for(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import evals.proactive_replay as replay_module
+
+    source_dir = tmp_path / "source"
+    source_dir.mkdir()
+    Store.open(source_dir / DB).close()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("DAEMON_DATA_DIR", str(tmp_path / "resident"))
+    monkeypatch.setenv("DAEMON_PROVIDER", "ollama")
+    monkeypatch.setenv("DAEMON_OLLAMA_MODEL", "m")
+
+    async def no_replay(work: Path, **kwargs: object) -> ReplayReport:
+        return ReplayReport()
+
+    monkeypatch.setattr(replay_module, "replay", no_replay)
+
+    assert main(["--source", str(source_dir), "--day", "2026-08-03"]) == 0
+    assert ", search off, " in capsys.readouterr().out.splitlines()[0]
 
 
 def checked(text: str, *, grounds: tuple[str, ...] = ("f:1",), route: str = "telegram"):

@@ -470,7 +470,27 @@ async def test_a_failure_after_a_message_keeps_the_message_in_the_block(world: W
     assert [m.text for m in world.channel.sent] == ["립싱크는 어떻게 됐어요?"]
     assert len(result.entry.sent) == 1
     assert "503" in result.entry.failed
-    assert result.next_wake_at == NOW + RETRY_AFTER
+    # She had spoken: trying again in 30 minutes would have her say it twice.
+    assert result.next_wake_at == NOW + timedelta(minutes=240)
+    assert world.blocks() == [result.entry]
+
+
+async def test_a_failure_after_a_message_with_no_next_wake_waits_the_default_hour(
+    world: World,
+) -> None:
+    ground = world.fact()
+    provider = FailsOnCall(
+        2,
+        ProviderError("empty candidate"),
+        scripted_calls=[[say("립싱크는 어떻게 됐어요?", ground)]],
+    )
+    wake = world.wake(provider=provider)
+
+    result = await wake.run("scheduled", now=NOW)
+
+    assert len(world.channel.sent) == 1
+    assert "empty candidate" in result.entry.failed, "the failure stays in the journal"
+    assert result.next_wake_at == NOW + DEFAULT_NEXT_WAKE
     assert world.blocks() == [result.entry]
 
 

@@ -104,7 +104,9 @@ class WakeSchedule:
 
     def ran(self, result: WakeResult, now: datetime) -> None:
         """A wake came back, however it went."""
-        if result.entry.failed:
+        # A wake that spoke and then failed is not retried - the owner already has
+        # its message - and is not `failed` to `/health`; the journal keeps why.
+        if result.entry.failed and not result.entry.sent:
             self.failed(now)
             # It may have failed before reading the calendar.
             self._events = result.events or self._events
@@ -142,4 +144,4 @@ class WakeSchedule:
         if entries:
             last = max(entries, key=lambda entry: entry.at)
             self._last_wake_at = last.at
-            self._retry = bool(last.failed)
+            self._retry = bool(last.failed) and not last.sent

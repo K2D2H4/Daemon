@@ -15,7 +15,7 @@ import pytest
 from daemon.proactivity import rails
 from daemon.proactivity.agenda import Event
 from daemon.proactivity.base import Reading
-from daemon.proactivity.journal import Journal, WakeEntry
+from daemon.proactivity.journal import Journal, Sent, WakeEntry
 from daemon.proactivity.wake import WakeResult
 from daemon.proactivity.wake_schedule import WakeSchedule
 
@@ -52,8 +52,11 @@ def woke(
     events: tuple[Event, ...] = (),
     failed: str = "",
     journalled: bool = True,
+    sent: tuple[Sent, ...] = (),
 ) -> WakeResult:
-    entry = WakeEntry(at=at, trigger="scheduled", next_wake_at=at + after, failed=failed)
+    entry = WakeEntry(
+        at=at, trigger="scheduled", next_wake_at=at + after, failed=failed, sent=sent
+    )
     return WakeResult(entry, at + after, events, journalled=journalled)
 
 
@@ -175,6 +178,38 @@ def test_a_failure_is_still_a_retry_after_a_restart(journal: Journal) -> None:
     journal.append(woke(NOW, after=30 * MINUTE, failed="ProviderError: 503").entry)
 
     assert due(WakeSchedule(journal), NOW + 30 * MINUTE) == "retry"
+
+
+SPOKEN = (Sent("u1", "say", "telegram", "립싱크는 어떻게 됐어요?", "", ("f:1",)),)
+
+
+def test_a_wake_that_spoke_and_then_failed_is_not_retried_or_reported_failed(
+    journal: Journal,
+) -> None:
+    schedule = started(journal)
+
+    run(
+        schedule,
+        journal,
+        NOW + 5 * MINUTE,
+        after=timedelta(hours=1),
+        failed="ProviderError: empty candidate",
+        sent=SPOKEN,
+    )
+
+    assert schedule.last_outcome == "ok", "/health must not call a wake that spoke failed"
+    assert due(schedule, NOW + 35 * MINUTE) is None, "no 30-minute retry"
+    assert due(schedule, NOW + 65 * MINUTE) == "scheduled"
+
+
+def test_a_wake_that_spoke_and_then_failed_is_not_a_retry_after_a_restart(
+    journal: Journal,
+) -> None:
+    journal.append(
+        woke(NOW, after=timedelta(hours=1), failed="ProviderError: 503", sent=SPOKEN).entry
+    )
+
+    assert due(WakeSchedule(journal), NOW + timedelta(hours=1)) == "scheduled"
 
 
 def test_failed_wake_retries_on_the_next_event(journal: Journal) -> None:

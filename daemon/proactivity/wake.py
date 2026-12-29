@@ -42,7 +42,9 @@ DEFAULT_NEXT_WAKE = timedelta(hours=1)
 """When she looks again if the wake ended without `next_wake_in`."""
 
 RETRY_AFTER = timedelta(minutes=30)
-"""When a failed wake is tried again, whatever she had asked for before it failed."""
+"""When a failed wake is tried again, whatever she had asked for before it failed.
+A wake that had already sent something is not tried again: its failure is written
+down, and the next wake comes when a wake that ended well would have had it."""
 
 NO_WHY = "(이유를 남기지 않음)"
 """The journal's `quiet` line for a wake that sent nothing, held nothing and gave no
@@ -228,7 +230,7 @@ def _one_line(value: str) -> str:
 
 def _entry(session: WakeSession, trigger: str, usage: _Usage, failed: str) -> WakeEntry:
     """The journal block for a wake, read off its session however it ended."""
-    if failed:
+    if failed and not session.sent:
         after, next_why = RETRY_AFTER, ""
     elif session.next_wake is not None:
         after, next_why = session.next_wake
