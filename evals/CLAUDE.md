@@ -15,7 +15,7 @@ automated. This is that one, plus the spike that needed a real key.
 | `voice_write_nudge_spike.py` | why voice fakes a write it never performs — the wall is nested tool-argument **schema**, not crowding or the contract wording |
 | `vertex_live_spike.py` | whether *this repo's* hand-built websocket reaches the Vertex endpoint, not just the SDK's — the regional URI, the bearer token and the project-qualified model path, each of which fails at the handshake rather than at startup ([ADR 0020](../docs/adr/0020-two-endpoints-serve-gemini-live.md)) |
 | `voice_room_spike.py` | whether the daemon answers **the person** and ignores **the room** - the question a fake `AudioIO` cannot ask, and the one the owner asked on 2026-09-02 when the daemon began answering its own leaked voice (5 of 27 user turns were the suffix of the reply just played). Drives the product with a real microphone: a person played through a chosen speaker, the answer through the system default, `VoiceProcessingAudio` in between, and every turn the server hears scored as answered / spurious. **Its own stand-in fades:** the same TTS read 72% speech frames at the microphone early in a run and 0-2% an hour later, because macOS voice processing converges on this machine's own speakers - so it measures its input first and refuses to report anything when that has gone quiet |
-| `voice_desktop_control_spike.py` | whether the voice model can drive the desktop itself, with the screen streaming, and how long after speech ends — a flat `press_control(name)` is 8/8 on 3.1, Vertex 2.5 and 3.8; Opensky's nested `steps` shape is 8/8 on 3.1 and 3.8 and **0/8 on Vertex 2.5**; `NON_BLOCKING` buys nothing; 3.8 with a 260 ms end-of-speech calls 1.08 s after the last voiced sample. A bare session, so the latencies are a floor |
+| `voice_desktop_control_spike.py` | whether the voice model can drive the desktop itself, with the screen streaming, and how long after speech ends — a flat `press_control(name)` is 8/8 on 3.1, Vertex 2.5 and 3.8; Opensky's nested `steps` shape is 8/8 on 3.1 and 3.8 and **0/8 on Vertex 2.5**; `NON_BLOCKING` buys nothing on 3.1 and Vertex 2.5 (on 3.8 and live-1 it is the server default, so those arms compared nothing); 3.8 with a 260 ms end-of-speech calls 1.08 s after the last voiced sample; gemini-live-1 is 8/8 flat and 8/8 nested, speaks before the call 39/40, and spoke the result afterwards 6/16. A bare session, so the latencies are a floor |
 | `m1c_text_tools_spike.py` | whether our provider survives a real Gemini 3 tool round-trip — the `thoughtSignature` contract |
 | `openai_compatible_spike.py` | whether a real OpenAI-compatible endpoint answers `/models`, a Korean turn, and a tool round-trip |
 | `openai_compatible_loop_spike.py` | whether the *assembled* app survives a real turn on that endpoint — loop, recall, tool policy, audit table |
@@ -122,7 +122,9 @@ digits>`), unlike the REST half of the same API, so `synthesise_call_id` is a
 fallback that never fires here.
 
 `daemon/voice/gemini_live.py` sends neither field, which is now measured rather than
-cautious, and warns anyone who sets one.
+cautious, and warns anyone who sets one. That holds for models outside
+`ASYNC_BY_DEFAULT_MODELS`; on gemini-live-1, gemini-4-live and gemini-3.8-live, where
+no `behavior` means `NON_BLOCKING`, it now sends `BLOCKING`.
 
 ## m1c_text_tools_spike.py
 

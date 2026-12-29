@@ -124,8 +124,9 @@ _END_SENSITIVITY = {name: f"END_SENSITIVITY_{name.upper()}" for name in SENSITIV
 # (aistudio.google.com/docs/live-api/tools, read 2026-12-29).
 # `gemini-3.1-flash-live-preview` only ever blocked, so nothing is sent to it. On
 # `ASYNC_BY_DEFAULT_MODELS` it means `NON_BLOCKING`, so `BLOCKING` has to be asked
-# for; `evals/voice_desktop_control_spike.py`, 2026-12-29, measured explicit
-# `BLOCKING` on gemini-live-1 at 16/16 correct calls.
+# for. Measured 2026-12-29 on gemini-live-1: two explicit-`BLOCKING` arms, 8/8
+# correct calls each, against a tool that answered in 0 ms (recorded in the
+# docstring of `evals/voice_desktop_control_spike.py`).
 #
 # `scheduling` on the response means nothing for a blocking call - it is
 # documented only for `NON_BLOCKING`, where the model kept talking and has to be
@@ -369,7 +370,7 @@ def _warn_about_tool_behavior(behavior: str, scheduling: str) -> None:
             "evals/m1c_voice_tools_spike.py before relying on it",
             behavior,
         )
-    if scheduling and not behavior:
+    if scheduling and behavior != "NON_BLOCKING":
         # Not refused - see `TOOL_SCHEDULING`. Said out loud, because a null result
         # from the spike would otherwise be indistinguishable from the server
         # ignoring a field that needs a companion it did not get.

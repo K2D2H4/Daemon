@@ -58,15 +58,40 @@ calls, and median ms from the last voiced sample to the `ToolCall`:
   * **The nested wall is the model, not the family.** Vertex 2.5 called the nested
     tool every time and filled it wrong every time (`steps: ['click', '내보내기']`),
     0/8 against 8/8 flat, Fisher exact p = 0.0002. 3.1 and 3.8 fill it 8/8.
-  * **`NON_BLOCKING` bought nothing on any of the three.** No audio preceded the call
-    in any run and the call arrived no sooner. It no longer silences the answer on
-    3.1, which `m1c_voice_tools_spike` measured in August - but there is nothing to
-    gain by setting it.
+  * **`NON_BLOCKING` bought nothing on 3.1 or Vertex 2.5.** No audio preceded the
+    call in any run and the call arrived no sooner. It no longer silences the answer
+    on 3.1, which `m1c_voice_tools_spike` measured in August - but there is nothing
+    to gain by setting it. On 3.8 (and gemini-live-1, below) the `flat-name` and
+    `flat-name-nb` arms were the same setting - both `NON_BLOCKING`, one by default -
+    so that was not a comparison.
   * **3.1 cannot be trusted with coordinates**: 4/8, three of them a click on the
     wrong button followed by "눌렀어요". 3.8 and 2.5 were 8/8. By name it was 8/8.
   * A first version of this harness stopped reading at an empty turn boundary, which
     Vertex sends right after a tool call, and reported every Vertex answer as silence.
     `trace` is in each row so that reading can be told from the model saying nothing.
+
+**gemini-live-1 (2026-12-29, API-key transport, bare session, fake tool answering
+in 0 ms, 8 an arm).** 40 sessions, 0 errors, no `behavior` sent (the server default,
+which the docs say is `NON_BLOCKING` on this model):
+
+  arm             correct   median ms
+  flat-name       8/8       1500
+  flat-name-nb    8/8       1532
+  nested          8/8       1502
+  flat-xy         7/8       1506
+  flat-name-260   8/8       1333
+
+  * First audio at about 1.39 s; the model spoke *before* the call in 39/40.
+  * **Explicit `BLOCKING`, 16 sessions:** `flat-name-blk` 8/8 (1508 ms) and
+    `nested-blk` 8/8 (1503 ms), 16/16 across the two, with the same speak-first
+    pattern. With a 0 ms tool the two behaviours are indistinguishable; a slow tool
+    is still unmeasured.
+  * **A follow-up run of 16 sessions**, reading one more turn after the call: correct
+    call 16/16; the result spoken aloud after acting in 6/16.
+
+`GeminiLiveSession` now sends `BLOCKING` by default on gemini-live-1, gemini-4-live
+and gemini-3.8-live, so the arms with no `behavior` no longer measure the server
+default there - to measure it, pass an explicit `NON_BLOCKING` arm.
 
 Not measured: a multi-step `steps` batch (every nested call here carried one step),
 more than one phrasing, a real screen, or any of it through `VoiceConversation`.
@@ -158,9 +183,9 @@ ARMS = (
     Arm("nested", NESTED),
     Arm("flat-xy", CLICK),
     Arm("flat-name-260", PRESS, silence_ms=260),
-    # Explicit BLOCKING. On gemini-live-1, gemini-4-live and gemini-3.8-live a
-    # declaration with no `behavior` is NON_BLOCKING (docs/live-api/tools), so the
-    # arms above are only "blocking" on 3.1 and 2.5. Not in the default arm list.
+    # Explicit BLOCKING. On gemini-live-1, gemini-4-live and gemini-3.8-live the
+    # *server* default is NON_BLOCKING (docs/live-api/tools); `GeminiLiveSession`
+    # sends BLOCKING there unasked. Not in the default arm list.
     Arm("flat-name-blk", PRESS, behavior="BLOCKING"),
     Arm("nested-blk", NESTED, behavior="BLOCKING"),
 )
@@ -413,14 +438,10 @@ def _session(model_key: str, arm: Arm, system_instruction: str, specs: list[Any]
              vad: dict[str, Any]) -> Any:
     from daemon.voice.gemini_live import GeminiLiveSession
 
-    # `GeminiLiveSession` only accepts NON_BLOCKING, because BLOCKING was the only
-    # behaviour 3.1 had. The spike sets the declared value past that check rather
-    # than widening the product before there is a number to widen it for.
-    explicit_blocking = arm.behavior == "BLOCKING"
     common: dict[str, Any] = {
         "system_instruction": system_instruction,
         "tools": specs,
-        "tool_behavior": "" if explicit_blocking else arm.behavior,
+        "tool_behavior": arm.behavior,
         "tool_scheduling": arm.scheduling,
         "start_sensitivity": vad["start"],
         "end_sensitivity": vad["end"],
@@ -439,12 +460,9 @@ def _session(model_key: str, arm: Arm, system_instruction: str, specs: list[Any]
             auth=vertex.auth_headers(os.environ.get("GOOGLE_APPLICATION_CREDENTIALS", "").strip()),
             **common,
         )
-    session = GeminiLiveSession(
+    return GeminiLiveSession(
         api_key=os.environ["GEMINI_API_KEY"].strip(), model=API_KEY_MODEL, **common
     )
-    if explicit_blocking:
-        session._tool_behavior = "BLOCKING"  # noqa: SLF001 - see the comment above
-    return session
 
 
 async def _run_once(model_key: str, arm: Arm, trial: int, order: tuple[int, ...],

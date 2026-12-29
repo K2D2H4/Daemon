@@ -1589,6 +1589,15 @@ def test_asking_for_non_blocking_says_it_was_measured_inert(
     assert "m1c_voice_tools_spike" in caplog.text
 
 
+def test_scheduling_on_an_explicitly_blocking_call_is_announced(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level(logging.WARNING):
+        GeminiLiveSession(KEY, MODEL, tool_behavior="BLOCKING", tool_scheduling="WHEN_IDLE")
+
+    assert "WHEN_IDLE" in caplog.text
+
+
 def test_the_default_configuration_warns_about_nothing(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
