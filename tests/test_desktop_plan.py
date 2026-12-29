@@ -19,6 +19,7 @@ from daemon.desktop.plan import (
     parse_batch,
     parse_chord,
 )
+from daemon.llm.gemini_schema import gemini_schema
 from daemon.tools.schema import DESKTOP_TOOL_NAME, is_flat_schema
 
 
@@ -98,6 +99,46 @@ def test_a_click_needs_a_name_or_a_point():
 def test_a_click_may_carry_both_name_and_point():
     step = _one(action="click", name="내보내기", x=630, y=700)
     assert step == Step("click", "none", name="내보내기", x=630, y=700)
+
+
+def test_a_click_with_only_a_mark_is_valid():
+    for action in ("click", "double_click", "right_click"):
+        assert _one(action=action, mark=7) == Step(action, "none", mark=7)
+
+
+def test_what_comes_with_a_mark_neither_rejects_nor_moves_the_click():
+    step = _one(action="click", mark=7, name="삭제", x=5000, y=1)
+    assert (step.mark, step.x, step.y) == (7, None, None)
+    assert asks_first(step, "확인")  # the name still counts there
+    assert _one(action="click", mark=7, name=" ").name is None
+
+
+@pytest.mark.parametrize("mark", [0, -1, 1.5, True, "7", None])
+def test_a_mark_is_a_number_from_one(mark):
+    _rejected(action="click", mark=mark, name="저장")
+
+
+@pytest.mark.parametrize("display", [0, 9, 1.5, True, "2", None])
+def test_display_out_of_range_rejects_the_batch(display):
+    _rejected(action="click", x=1, y=1, display=display)
+    _rejected(action="move", x=1, y=1, display=display)
+    _rejected(action="click", mark=1, display=display)
+
+
+def test_display_goes_with_clicks_and_move_only():
+    assert _one(action="move", x=1, y=1, display=8).display == 8
+    assert _one(action="right_click", x=1, y=1, display=1).display == 1
+    assert _one(action="click", x=1, y=1).display is None
+    _rejected(action="scroll", dy=1, display=2)
+    _rejected(action="move", x=1, y=1, mark=2)
+
+
+def test_a_flat_step_is_a_batch_of_one():
+    assert parse_batch({"action": "click", "effect": "none", "mark": 7})[0].mark == 7
+    with pytest.raises(PlanError):
+        parse_batch({"action": "click", "mark": 7})  # as strict as any other step
+    with pytest.raises(PlanError):
+        parse_batch({"steps": [{"action": "wait", "effect": "none"}], "action": "wait"})
 
 
 def test_move_needs_a_point():
@@ -416,6 +457,8 @@ def test_describe_is_one_line_that_says_what_and_where():
     assert describe(Step("click", "delete", name="삭제", x=630, y=700)) == (
         'click "삭제" at (630, 700) [delete]'
     )
+    assert describe(Step("click", "pay", mark=12)) == "click #12 [pay]"
+    assert describe(Step("move", "none", x=1, y=2, display=3)) == "move at (1, 2) on display 3"
     assert describe(Step("scroll", "none", dy=-200)) == "scroll dy=-200"
     assert describe(Step("wait", "none")) == "wait"
     typed = describe(Step("type", "none", text="첫 줄\n둘째 줄\u2028끝"))
@@ -432,8 +475,17 @@ def test_the_schema_says_what_the_parser_accepts():
     assert item["required"] == ["action", "effect"]
     assert item["properties"]["action"]["enum"] == list(ACTIONS)
     assert item["properties"]["effect"]["enum"] == list(EFFECTS)
-    assert set(item["properties"]) == {"action", "effect", "name", "x", "y", "dy", "text"}
+    assert set(item["properties"]) == {
+        *("action", "effect", "mark", "name", "x", "y", "display", "dy", "text")
+    }
     assert not is_flat_schema(schema), "nested: Task 6 admits it to voice by name"
+
+
+def test_mark_and_display_are_in_the_schema():
+    fields = gemini_schema(desktop_parameters())["properties"]["steps"]["items"]["properties"]
+    mark, display = fields["mark"], fields["display"]
+    assert (mark["type"], mark["minimum"]) == ("integer", 1)
+    assert (display["type"], display["minimum"], display["maximum"]) == ("integer", 1, 8)
 
 
 def test_the_tool_is_named_once():

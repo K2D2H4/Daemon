@@ -14,11 +14,13 @@ from typing import Any
 import pytest
 
 from daemon.desktop import runner as runner_module
-from daemon.desktop.driver import Control, Front, OwnerInput, UnknownApp
-from daemon.desktop.plan import Chord, Step
+from daemon.desktop.driver import Control, Display, Front, OwnerInput, UnknownApp
+from daemon.desktop.marks import Marks
+from daemon.desktop.plan import Chord, Step, asks_first
 from daemon.desktop.runner import BatchRunner, Report
 
-_ACTS = ("press", "click_control", "move", "click", "scroll", "chord", "type_text", "open")
+_ACTS = ("press", "click_control", "move", "click", "scroll", "chord", "type_text", "open",
+         "raise_window")
 
 
 class FakeDriver:
@@ -35,7 +37,8 @@ class FakeDriver:
         self.fronts: list[Front] = []  # consumed first, one per reading
         self.press_result = True
         self.click_result = True
-        self.displays = [(0, 0, 1512, 982)]  # x, y, w, h; the main one first
+        self.raise_result = True
+        self.screens = [(0, 0, 1512, 982)]  # x, y, w, h; the main one first
         self.secure = False
         self.keys = 0
         self.button_down = False
@@ -62,6 +65,16 @@ class FakeDriver:
         self._record("controls", front)
         return list(self.found)
 
+    def visible_controls(self, *, limit_seconds: float) -> list[Control]:
+        self._record("visible_controls", limit_seconds)
+        return list(self.found)
+
+    def raise_window(self, control: Control) -> bool:
+        self._record("raise_window", control)
+        if self.raise_result:
+            self.window = Front(control.pid, "", control.window)
+        return self.raise_result
+
     def press(self, control: Control) -> bool:
         self._record("press", control)
         self.pressed.append(control.name)
@@ -76,14 +89,14 @@ class FakeDriver:
         self._record("focus_is_secure")
         return self.secure
 
-    def screen(self) -> tuple[int, int]:
-        self._record("screen")
-        return (1512, 982)
+    def displays(self) -> tuple[Display, ...]:
+        self._record("displays")
+        return tuple(Display(i, *frame) for i, frame in enumerate(self.screens, start=1))
 
     def on_a_display(self, x: int, y: int) -> bool:
         self._record("on_a_display", x, y)
         return any(
-            left <= x < left + w and top <= y < top + h for left, top, w, h in self.displays
+            left <= x < left + w and top <= y < top + h for left, top, w, h in self.screens
         )
 
     def move(self, x: int, y: int) -> None:
@@ -118,9 +131,10 @@ async def run(
     driver: FakeDriver,
     *steps: Step,
     should_stop: Callable[[], bool] = lambda: False,
+    marks: Marks | None = None,
     **settings: float,
 ) -> Report:
-    runner = BatchRunner(driver, **{"settle": 0, "wait_seconds": 0, **settings})
+    runner = BatchRunner(driver, marks=marks, **{"settle": 0, "wait_seconds": 0, **settings})
     return await runner.run(steps, should_stop=should_stop)
 
 
@@ -203,7 +217,7 @@ async def test_a_named_double_or_right_click_uses_the_pointer_on_the_control(act
 @pytest.mark.parametrize(("x", "y"), [(-2000, 300), (1600, 40), (700, -500)])
 async def test_a_control_on_another_display_is_clicked_where_it_is(x, y):
     driver = FakeDriver()
-    driver.displays += [(-2056, 0, 2056, 1329), (1512, 0, 2560, 1440), (0, -900, 1512, 900)]
+    driver.screens += [(-2056, 0, 2056, 1329), (1512, 0, 2560, 1440), (0, -900, 1512, 900)]
     driver.found = [Control(0, "button", "저장", x, y, 20, 20)]
     report = await run(driver, step("right_click", name="저장"))
     assert driver.clicked == [(driver.found[0], 1, "right")]
@@ -251,7 +265,7 @@ async def test_one_match_in_a_partial_list_is_pressed_when_a_point_was_given():
 
 async def test_a_control_that_cannot_be_pressed_is_clicked_as_that_control():
     driver = FakeDriver()
-    driver.displays.append((-2056, 0, 2056, 1329))
+    driver.screens.append((-2056, 0, 2056, 1329))
     driver.found = [Control(0, "button", "저장", -1000, 200, 40, 20, pressable=False)]
     report = await run(driver, step("click", name="저장", x=5, y=5))
     assert driver.clicked == [(driver.found[0], 1, "left")]
@@ -339,6 +353,173 @@ async def test_scroll_and_press_reach_the_driver():
     assert ("scroll", (-400,)) in driver.calls
     assert ("chord", (Chord(("primary",), "s"),)) in driver.calls
     assert [outcome.how for outcome in report.outcomes] == ["pointer", "keyboard"]
+
+
+async def test_coordinates_land_on_the_named_display():
+    driver = FakeDriver()
+    driver.screens += [(-2056, 0, 2056, 1329), (1512, -200, 2560, 1440)]
+    report = await run(driver, step("click", x=500, y=500, display=2))
+    assert driver.clicks == [(-1028, 664, 1, "left")]
+    assert report.text() == "Sent: clicked at (500, 500) on display 2."
+    await run(driver, step("move", x=0, y=0, display=3), step("move", x=1000, y=1000, display=2))
+    moves = [args for name, args in driver.calls if name == "move"]
+    assert moves == [(1512, -200), (-1, 1328)]
+
+
+@pytest.mark.parametrize("action", ["click", "move"])
+async def test_a_display_that_is_not_connected_is_not_sent(action):
+    driver = FakeDriver()
+    report = await run(driver, step(action, x=1, y=1, display=2), step("press", text="a"))
+    assert driver.acts() == [] and report.stopped == "not_sent" and report.unsent == 1
+    assert "display 2 is not connected" in report.outcomes[0].note
+
+
+# --- numbers --------------------------------------------------------------------
+
+
+def numbered(driver: FakeDriver, *controls: Control) -> Marks:
+    """Those controls, numbered from 1, as the last look had them."""
+    marks = Marks()
+    marks.issue(controls, driver.displays())
+    driver.calls.clear()
+    return marks
+
+
+def control(name: str, **more: Any) -> Control:
+    fields = {"pid": 1, "window": 7, **more}  # in the fake's front window
+    return Control(0, "button", name, 100, 200, 40, 20, **fields)
+
+
+async def test_a_marked_control_is_pressed_and_the_pointer_does_not_move():
+    driver = FakeDriver()
+    marks = numbered(driver, control("취소"), control("저장"))
+    # What came with the number is not looked at.
+    report = await run(driver, step("click", mark=2, name="취소", x=1, y=1), marks=marks)
+    assert driver.pressed == ["저장"] and driver.acts() == ["press"]
+    assert report.text() == "Sent: pressed '저장'."
+    assert driver.count("controls") == 0
+
+
+@pytest.mark.parametrize(
+    ("action", "pressable", "sent"),
+    [
+        ("click", False, (1, "left")),
+        ("double_click", True, (2, "left")),
+        ("right_click", True, (1, "right")),
+    ],
+)
+async def test_a_marked_control_that_needs_the_pointer_gets_it(action, pressable, sent):
+    driver = FakeDriver()
+    marks = numbered(driver, control("저장", pressable=pressable))
+    report = await run(driver, step(action, mark=1), marks=marks)
+    assert [(c.name, *rest) for c, *rest in driver.clicked] == [("저장", *sent)]
+    assert driver.acts() == ["click_control"] and report.stopped == ""
+
+
+async def test_a_stale_mark_is_not_sent_and_says_stale_picture():
+    driver = FakeDriver()
+    marks = numbered(driver, control("저장"))
+    marks.issue([control("삭제")], driver.displays())
+    report = await run(driver, step("click", mark=1), step("press", text="a"), marks=marks)
+    assert driver.acts() == [] and report.stopped == "stale_picture" and report.unsent == 1
+    assert report.text() == (
+        "Not sent: number 1 is not on the newest pictures.\n"
+        "Stopped: the number was not on the newest pictures. "
+        "0 of 2 steps were sent; 1 was not tried."
+    )
+
+
+async def test_a_number_never_given_is_not_sent_either():
+    driver = FakeDriver()
+    marks = numbered(driver, control("저장"))
+    for known in (marks, None):
+        report = await run(driver, step("click", mark=9), marks=known)
+        assert driver.acts() == [] and report.stopped == "stale_picture"
+
+
+async def test_a_number_that_goes_stale_during_the_batch_is_not_sent():
+    driver = FakeDriver()
+    marks = numbered(driver, control("저장"))
+    driver.on["move"] = lambda: marks.issue([], ())
+    report = await run(driver, step("move", x=1, y=1), step("click", mark=1), marks=marks)
+    assert driver.acts() == ["move"] and report.stopped == "stale_picture"
+
+
+async def test_a_mark_in_a_window_behind_raises_it_first():
+    driver = FakeDriver()
+    marks = numbered(driver, control("저장", pid=2, window=9))
+    report = await run(driver, step("click", mark=1), marks=marks)
+    assert driver.acts() == ["raise_window", "press"] and report.stopped == ""
+
+
+async def test_another_window_of_the_same_app_is_raised_too():
+    driver = FakeDriver()
+    marks = numbered(driver, control("저장", window=8))
+    await run(driver, step("right_click", mark=1), marks=marks)
+    assert driver.acts() == ["raise_window", "click_control"]
+
+
+async def test_a_mark_whose_window_will_not_raise_is_not_sent():
+    driver = FakeDriver()
+    driver.raise_result = False
+    marks = numbered(driver, control("저장", pid=2, window=9))
+    report = await run(driver, step("click", mark=1), step("type", text="a"), marks=marks)
+    assert driver.acts() == ["raise_window"]
+    assert report.stopped == "not_sent" and report.unsent == 1
+    assert "would not come to the front" in report.outcomes[0].note
+
+
+@pytest.mark.parametrize("change", ["spoke", "typed"])
+async def test_no_window_is_raised_once_the_owner_steps_in(change):
+    driver = FakeDriver()
+    marks = numbered(driver, control("저장", pid=2, window=9))
+    spoke = False
+
+    def meanwhile() -> None:
+        nonlocal spoke
+        if change == "spoke":
+            spoke = True
+        else:
+            driver.keys += 1
+
+    driver.on["front"] = meanwhile
+    report = await run(
+        driver, step("click", mark=1), marks=marks, should_stop=lambda: spoke
+    )
+    assert driver.acts() == []
+    assert report.stopped == {"spoke": "owner_spoke", "typed": "owner_took_over"}[change]
+
+
+async def test_a_front_that_changes_after_the_raise_gets_no_press():
+    driver = FakeDriver()
+    marks = numbered(driver, control("저장", pid=2, window=9))
+    driver.fronts = [Front(1, "Finder", 7), Front(3, "Mail", 1)]
+    report = await run(driver, step("click", mark=1), marks=marks)
+    assert driver.acts() == ["raise_window"] and report.stopped == "target_changed"
+
+
+async def test_typing_after_a_mark_in_another_app_goes_to_that_app():
+    driver = FakeDriver()
+    marks = numbered(driver, control("검색", pid=2, window=9))
+    report = await run(
+        driver,
+        step("click", mark=1),
+        step("type", text="날씨"),
+        step("press", text="enter"),
+        marks=marks,
+    )
+    assert driver.acts() == ["raise_window", "press", "type_text", "chord"]
+    assert report.stopped == ""
+
+
+@pytest.mark.parametrize("action", ["click", "right_click"])
+async def test_a_marked_control_that_changed_is_reported_by_its_own_name(action):
+    driver = FakeDriver()
+    driver.press_result = driver.click_result = False
+    marks = numbered(driver, control("저장"))
+    report = await run(driver, step(action, mark=1), marks=marks)
+    assert report.stopped == "target_changed" and not report.outcomes[0].sent
+    assert "'저장' changed" in report.outcomes[0].note
 
 
 # --- the screen moved ---------------------------------------------------------
@@ -517,7 +698,7 @@ async def test_what_changes_while_a_step_is_resolved_stops_it(change, last):
 
 @pytest.mark.parametrize(
     ("method", "last"),
-    [("screen", step("click", x=1, y=1)), ("focus_is_secure", step("type", text="a"))],
+    [("displays", step("click", x=1, y=1)), ("focus_is_secure", step("type", text="a"))],
 )
 async def test_the_owner_speaking_while_a_step_is_resolved_stops_it(method, last):
     driver = FakeDriver()
@@ -955,6 +1136,28 @@ async def test_names_says_what_each_click_would_press_and_sends_nothing():
     )
     assert names == ("Delete ", None, None, None, None, "Delete ")
     assert [name for name, _ in driver.calls] == ["front", "controls"]
+
+
+async def test_names_gives_the_marked_controls_name():
+    driver = FakeDriver("저장")
+    marks = numbered(driver, control("삭제", pid=2, window=9))
+    marks.issue([control("삭제", pid=2, window=9)], driver.displays())
+    steps = [step("click", mark=2), step("click", mark=1), step("click", mark=7)]
+    names = await BatchRunner(driver, marks=marks).names(steps)
+    assert names == ("삭제", None, None) and asks_first(steps[0], names[0])
+    assert driver.acts() == [] and driver.count("controls") == 0
+    names = await BatchRunner(driver, marks=marks).names([*steps[:1], step("click", name="저장")])
+    assert names == ("삭제", "저장")
+
+
+async def test_a_marked_name_is_known_even_when_the_mac_cannot_say(stuck):
+    driver = FakeDriver("저장")
+    marks = numbered(driver, control("삭제"))
+    driver.on["controls"] = lambda: stuck.wait(10)
+    runner = BatchRunner(driver, call_timeout=0.05, marks=marks)
+    steps = (step("click", mark=1), step("click", name="저장"))
+    assert await runner.names(steps) == ("삭제", None)
+    assert await runner.names(steps) == ("삭제", None)  # and while that call still hangs
 
 
 async def test_names_is_all_none_when_the_mac_cannot_say(stuck):

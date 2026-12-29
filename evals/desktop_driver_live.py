@@ -11,11 +11,13 @@ window in another process (`evals/fixtures/desktop_window.py`) that logs what re
 it - every PASS on an input is that log and not the driver's own word. Not real: the
 application. One small native window says nothing about a browser, an Electron app or a
 long accessibility tree. `scroll`, `move`, right clicks and an `open` that succeeds are
-not driven here.
+not driven here. The numbers are the driver's own listing of every window, but only the
+fixture's controls are given one, so that none can lead to another application; nothing
+is drawn.
 
-Checks 1-10 run on the main display. Then, on every active display in turn, a window of
-its own gets a named press and a named double click - which is how the pointer reaches a
-display the 0-1000 grid cannot - with the pointer parked beforehand on another display.
+Checks 1-13 run on the main display. Then, on every active display in turn, a window of
+its own gets a named press and a named double click, with the pointer parked beforehand on
+another display, and a click by x, y and `display`.
 
 It touches only its own window. Before every batch the window must be in front (one
 attempt to bring it back), and before every click by coordinates it must be the topmost
@@ -40,6 +42,7 @@ from unittest import mock
 from daemon.desktop import macos
 from daemon.desktop.access import accessibility_trusted
 from daemon.desktop.driver import UnknownApp
+from daemon.desktop.marks import Marks
 from daemon.desktop.plan import Chord, parse_batch
 from daemon.desktop.runner import BatchRunner, Report
 from evals.fixtures.desktop_window import BUTTONS, POINTER_ONLY, SECRET
@@ -88,7 +91,8 @@ class Live:
 
         self.ax, self.cg = ApplicationServices, Quartz
         self.driver, self.fixture = driver, fixture
-        self.runner = BatchRunner(driver)
+        self.marks = Marks()
+        self.runner = BatchRunner(driver, marks=self.marks)
         self.failed = 0
 
     def report(self, number: int | str, name: str, ok: bool, detail: str) -> None:
@@ -104,14 +108,17 @@ class Live:
         if self.driver.front().pid != self.fixture.pid:
             raise NotSafe("fixture not in front")
 
-    def require_topmost(self, x: float, y: float) -> None:
+    def pid_at(self, x: float, y: float) -> int:
         # Accessibility's own hit test, not the window list: the Dock keeps a full-screen
         # window that clicks pass through.
         system = self.ax.AXUIElementCreateSystemWide()
         error, element = self.ax.AXUIElementCopyElementAtPosition(system, x, y, None)
         if error:
             raise NotSafe(f"what is at that point is not known ({error})")
-        _, pid = self.ax.AXUIElementGetPid(element, None)
+        return self.ax.AXUIElementGetPid(element, None)[1]
+
+    def require_topmost(self, x: float, y: float) -> None:
+        pid = self.pid_at(x, y)
         if pid != self.fixture.pid:
             raise NotSafe(f"process {pid} covers the fixture there")
 
@@ -120,11 +127,19 @@ class Live:
         batch = parse_batch({"steps": [{"effect": "none", **step} for step in steps]})
         return await self.runner.run(batch, should_stop=lambda: False)
 
-    def click_at(self, frame: Frame) -> dict[str, Any]:
-        """The step that clicks the middle of a frame, on the runner's 0-1000 grid."""
+    def click_at(self, frame: Frame, display: int = 1) -> dict[str, Any]:
+        """The step that clicks the middle of a frame, on that display's 0-1000 grid."""
         x, y = self.centre(frame)
-        width, height = self.driver.screen()
-        return {"action": "click", "x": round(x * 1000 / width), "y": round(y * 1000 / height)}
+        on = self.driver.displays()[display - 1]
+        grid = {"x": round((x - on.x) * 1000 / on.w), "y": round((y - on.y) * 1000 / on.h)}
+        return {"action": "click", **grid, **({"display": display} if display > 1 else {})}
+
+    def numbers(self) -> dict[str, int]:
+        """A new number for every control of the fixture and of nothing else, by name."""
+        listed = self.driver.visible_controls(limit_seconds=1.0)
+        ours = [control for control in listed if control.pid == self.fixture.pid]
+        issued = self.marks.issue(ours, self.driver.displays())
+        return {mark.control.name: mark.number for mark in issued}
 
     def centre(self, frame: Frame) -> tuple[int, int]:
         x, y, w, h = frame
@@ -344,6 +359,84 @@ async def named_on_this_display(live: Live, parked: tuple[int, int]) -> tuple[bo
     )
 
 
+async def marked_press(live: Live) -> tuple[bool, str]:
+    already = len(live.fixture.presses())
+    live.require_front()
+    numbers = live.numbers()
+    before = live.pointer()
+    report = await live.run({"action": "click", "mark": numbers["공유"]})
+    pressed = await until(lambda: live.fixture.presses()[already:] == ["공유"])
+    after = live.pointer()
+    how = [outcome.how for outcome in report.outcomes]
+    ok = pressed and before == after and how == ["accessibility"]
+    log = live.fixture.presses()[already:]
+    return ok, f"log {log}, pointer {before} -> {after}, {_said(report)}"
+
+
+async def stale_number(live: Live) -> tuple[bool, str]:
+    already = len(live.fixture.presses())
+    live.require_front()
+    old = live.numbers()["공유"]
+    new = live.numbers()["공유"]
+    report = await live.run({"action": "click", "mark": old})
+    await asyncio.sleep(0.5)  # long enough for a press that was sent to show
+    log = live.fixture.presses()[already:]
+    ok = report.stopped == "stale_picture" and not report.outcomes[0].sent and not log
+    return ok, f"number {old} after {new} was given, log {log}, {_said(report)}"
+
+
+async def raised_from_behind(live: Live) -> tuple[bool, str]:
+    """A control only the pointer works on, listed before another window came over it: the
+    click can reach it only if the window really comes to the front."""
+    already = len(live.fixture.presses())
+    live.require_front()
+    number = live.numbers()[POINTER_ONLY]
+    left, top, _, _ = live.window_frame()
+    x, y, w, h = live.button(POINTER_ONLY)
+    middle = round(x + w / 2), round(y + h / 2)
+    log = live.fixture.log.with_name("over.jsonl")
+    over = Fixture(log, (round(left), round(top)))
+    try:
+        if not await until(lambda: bool(over.events("ready")), 10):
+            return False, "the second window did not open"
+        await asyncio.sleep(0.5)
+        covered = live.pid_at(*middle) == over.pid and live.driver.front().pid == over.pid
+        if not covered:
+            return False, "the second window did not cover the first; nothing was sent"
+        before = live.pointer()
+        batch = parse_batch({"action": "click", "effect": "none", "mark": number})
+        with mock.patch.object(
+            live.driver, "raise_window", wraps=live.driver.raise_window
+        ) as raised:
+            started = time.monotonic()
+            report = await live.runner.run(batch, should_stop=lambda: False)
+            took = time.monotonic() - started
+        clicked = await until(lambda: live.fixture.presses()[already:] == [POINTER_ONLY])
+        after = live.pointer()
+        home = all(abs(a - b) <= 2 for a, b in zip(before, after, strict=True))
+        front = live.driver.front().pid == live.fixture.pid
+        ok = clicked and home and front and raised.call_count == 1 and not over.presses()
+        return ok, (
+            f"raised {raised.call_count}, in front after {front}, "
+            f"log {live.fixture.presses()[already:]}, the other's {over.presses()}, "
+            f"{took * 1000:.0f} ms, {_said(report)}"
+        )
+    finally:
+        over.end()
+
+
+async def point_on_this_display(live: Live, display: int) -> tuple[bool, str]:
+    already = len(live.fixture.presses())
+    step = live.click_at(live.button("취소"), display)
+    before = live.pointer()
+    report = await live.run(step)
+    pressed = await until(lambda: live.fixture.presses()[already:] == ["취소"])
+    after = live.pointer()
+    home = all(abs(a - b) <= 2 for a, b in zip(before, after, strict=True))
+    log = live.fixture.presses()[already:]
+    return pressed and home, f"{step}, log {log}, pointer {before} -> {after}, {_said(report)}"
+
+
 CHECKS = (
     # 6 last: it ends the fixture.
     (1, "a named click presses the button and leaves the pointer", named_click),
@@ -355,6 +448,9 @@ CHECKS = (
     (8, "controls() has the four buttons and no password, quickly", list_of_controls),
     (9, "open refuses a path and a name that is nothing", open_refuses),
     (10, "a named control that offers no press is clicked", named_click_by_pointer),
+    (11, "a control is pressed by its number and the pointer stays", marked_press),
+    (12, "a number from an older look is refused", stale_number),
+    (13, "a control in a window behind is clicked once it is raised", raised_from_behind),
     (6, "a stopped application is 'not answering' within 3 s", not_answering),
 )
 
@@ -412,19 +508,26 @@ async def main() -> int:
             at = inside(main_frame, 0.4, 0.4)
             failed += await on_a_window(driver, Path(folder) / "main.jsonl", at, CHECKS)
             for index, (each, frame) in enumerate(screens):
-                other, other_frame = screens[(index + 1) % len(screens)]
+                _, other_frame = screens[(index + 1) % len(screens)]
                 parked = inside(other_frame, 0.5, 0.9)
                 check = partial(named_on_this_display, parked=parked)
-                name = f"named press and double click, pointer parked on display {other}"
+                name = "named press and double click, pointer parked on another display"
+                (number,) = [
+                    d.index for d in driver.displays() if (d.x, d.y) == (frame[0], frame[1])
+                ]
+                point = partial(point_on_this_display, display=number)
                 failed += await on_a_window(
                     driver,
                     Path(folder) / f"{each}.jsonl",
                     inside(frame, 0.4, 0.4),
-                    ((f"display {each}", name, check),),
+                    (
+                        (f"display {number}", name, check),
+                        (f"display {number}", "x and y land on this display", point),
+                    ),
                 )
     finally:
         cg.CGWarpMouseCursorPosition(home)
-    total = len(CHECKS) + len(screens)
+    total = len(CHECKS) + 2 * len(screens)
     print(f"{total - failed} of {total} PASS")
     return 1 if failed else 0
 

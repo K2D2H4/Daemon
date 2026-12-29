@@ -27,6 +27,7 @@ ACTIONS = (
 )
 EFFECTS = ("none", "pay", "delete", "send", "move", "run", "agree")
 MAX_STEPS, MAX_TYPE_CHARS, SCROLL_LIMIT, GRID = 8, 5000, 3000, 1000
+MAX_DISPLAYS = 8
 _SHOWN_CHARS = 80
 
 _CLICKS = frozenset({"click", "double_click", "right_click"})
@@ -35,10 +36,10 @@ _INPUTS = _CLICKS | {"type", "press", "scroll", "open"}
 
 _FIELDS: dict[str, frozenset[str]] = {
     "open": frozenset({"text"}),
-    "move": frozenset({"x", "y"}),
-    "click": frozenset({"name", "x", "y"}),
-    "double_click": frozenset({"name", "x", "y"}),
-    "right_click": frozenset({"name", "x", "y"}),
+    "move": frozenset({"x", "y", "display"}),
+    "click": frozenset({"mark", "name", "x", "y", "display"}),
+    "double_click": frozenset({"mark", "name", "x", "y", "display"}),
+    "right_click": frozenset({"mark", "name", "x", "y", "display"}),
     "scroll": frozenset({"dy"}),
     "press": frozenset({"text"}),
     "type": frozenset({"text"}),
@@ -48,7 +49,7 @@ _FIELDS: dict[str, frozenset[str]] = {
 _EXAMPLES = {
     "open": '{"action": "open", "effect": "none", "text": "Safari"}',
     "move": '{"action": "move", "effect": "none", "x": 500, "y": 20}',
-    "click": '{"action": "click", "effect": "none", "name": "Save", "x": 630, "y": 700}',
+    "click": '{"action": "click", "effect": "none", "mark": 12}',
     "double_click": '{"action": "double_click", "effect": "none", "x": 200, "y": 300}',
     "right_click": '{"action": "right_click", "effect": "none", "name": "report.pdf"}',
     "scroll": '{"action": "scroll", "effect": "none", "dy": 400}',
@@ -138,6 +139,8 @@ class Step:
     y: int | None = None
     dy: int | None = None
     text: str | None = None
+    mark: int | None = None  # a number drawn on the newest pictures
+    display: int | None = None  # the one x and y are on, from 1; None means 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -166,18 +169,33 @@ def desktop_parameters() -> dict[str, Any]:
                 "description": "What this step does to the owner's data: pay, delete, send, "
                 "move, run, agree, or none.",
             },
+            "mark": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Clicks only: the number on the control's yellow tag in the "
+                "newest pictures. Prefer this to name, x and y.",
+            },
             "name": {
                 "type": "string",
-                "description": "Clicks only: the control's visible label; prefer this over x "
-                "and y when the label is visible.",
+                "description": "Clicks only, when the control has no number: its visible label; "
+                "prefer this over x and y when the label is visible.",
             },
             "x": {
                 "type": "integer",
-                "description": "0-1000 across the latest picture, from the left. Always with y.",
+                "description": "0-1000 across the newest picture of that display, from the left. "
+                "Always with y.",
             },
             "y": {
                 "type": "integer",
-                "description": "0-1000 down the latest picture, from the top. Always with x.",
+                "description": "0-1000 down the newest picture of that display, from the top. "
+                "Always with x.",
+            },
+            "display": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": MAX_DISPLAYS,
+                "description": "Clicks and move only: which display x and y are on, as labelled "
+                "in the pictures. 1, the main one, when left out.",
             },
             "dy": {
                 "type": "integer",
@@ -209,7 +227,10 @@ def desktop_parameters() -> dict[str, Any]:
 
 
 def parse_batch(arguments: Mapping[str, Any]) -> tuple[Step, ...]:
-    """Every step, or `PlanError` - one bad step means nothing is sent."""
+    """Every step, or `PlanError` - one bad step means nothing is sent. A step sent
+    flat, without "steps" around it, is a batch of one: the model does that sometimes."""
+    if isinstance(arguments, Mapping) and "action" in arguments and "steps" not in arguments:
+        arguments = {"steps": [arguments]}
     steps = arguments.get("steps") if isinstance(arguments, Mapping) else None
     if not isinstance(steps, list) or set(arguments) != {"steps"}:
         raise PlanError(f'send only "steps", a list such as [{_EXAMPLES["click"]}]')
@@ -236,6 +257,17 @@ def _parse_step(raw: Any, number: int) -> Step:
     if not isinstance(effect, str) or effect not in EFFECTS:
         raise refuse(f"effect must be one of {', '.join(EFFECTS)}")
 
+    if "display" in raw and not _is_int_within(raw["display"], 1, MAX_DISPLAYS):
+        raise refuse(f"display must be an integer from 1 to {MAX_DISPLAYS}")
+    if "mark" in raw:
+        mark = raw["mark"]
+        if not isinstance(mark, int) or isinstance(mark, bool) or mark < 1:
+            raise refuse("mark must be a number drawn on the newest pictures")
+        # The mark says it all. A name that came with it still counts for `asks_first`.
+        name = raw.get("name")
+        named = isinstance(name, str) and name.strip()
+        return Step(action, effect, name=name if named else None, mark=mark)
+
     if "name" in raw and not (isinstance(raw["name"], str) and raw["name"].strip()):
         raise refuse("name must be non-empty text")
     for axis in ("x", "y"):
@@ -254,7 +286,7 @@ def _parse_step(raw: Any, number: int) -> Step:
     if action == "move" and "x" not in raw:
         raise refuse("move needs x and y")
     if action in _CLICKS and "name" not in raw and "x" not in raw:
-        raise refuse(f"{action} needs a name, or x and y")
+        raise refuse(f"{action} needs a mark, or a name, or x and y")
     if action == "scroll" and not _is_int_within(raw.get("dy"), -SCROLL_LIMIT, SCROLL_LIMIT):
         raise refuse(f"dy must be an integer from -{SCROLL_LIMIT} to {SCROLL_LIMIT}")
     if action in ("type", "press"):
@@ -334,12 +366,16 @@ def _deletes(chord: Chord) -> bool:
 def describe(step: Step) -> str:
     """One line, for the audit preview and the tool result."""
     parts = [step.action]
+    if step.mark is not None:
+        parts.append(f"#{step.mark}")
     if step.name is not None:
         parts.append(_quoted(step.name))
     if step.text is not None:
         parts.append(_quoted(step.text))
     if step.x is not None:
         parts.append(f"at ({step.x}, {step.y})")
+        if step.display is not None:
+            parts.append(f"on display {step.display}")
     if step.dy is not None:
         parts.append(f"dy={step.dy}")
     if step.effect != "none":

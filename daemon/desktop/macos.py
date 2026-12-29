@@ -19,18 +19,22 @@ list has its name in such a field, so there `AXFilename` is read, which only a f
 from __future__ import annotations
 
 import ctypes
+import itertools
 import math
 import subprocess
+import threading
 import time
 import unicodedata
 from collections import deque
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from daemon.desktop.driver import Control, Front, OwnerInput, UnknownApp
+from daemon.desktop.driver import Control, Display, Front, OwnerInput, UnknownApp
 from daemon.desktop.plan import Chord
 
 Frame = tuple[float, float, float, float]  # x, y, width, height
@@ -111,8 +115,12 @@ _FOLDERS = {
 
 _WALK_SECONDS = 1.0  # no accessibility call of `controls()` starts later, whatever the budgets
 _ACT_SECONDS = 1.0  # `press` and `click_control` send nothing later; the runner waits 2 s
+_LAST_ANSWER = 0.05  # for what was asked just before the end of a listing
+_WALKERS = 8  # applications listed side by side
+_CAPTURE_SECONDS = 2.0  # one answer of ScreenCaptureKit
 _TREE_SECONDS = 5.0  # applications took 2 to 3 s over their tree once asked
 _MOST_DISPLAYS = 16
+_BETWEEN_FRONTS = 0.02  # how often a window being raised is looked at
 _POINTER_LANDS, _CLICK_LANDS = 0.015, 0.030
 _BETWEEN_CHUNKS = 0.005
 _OPEN_SECONDS = 9.0  # inside the runner's own deadline for `open`
@@ -237,6 +245,10 @@ def tree_switch(bundle_id: str, electron: bool) -> str | None:
     return "AXEnhancedUserInterface" if bundle_id in _CHROMIUM else None
 
 
+def _is_content(control: Control) -> bool:
+    return not control.pressable or control.role in ("text", "cell", "image")
+
+
 def overlap(one: Frame, other: Frame) -> Frame:
     """What two frames share; without width or height when nothing."""
     x, y = max(one[0], other[0]), max(one[1], other[1])
@@ -257,6 +269,31 @@ def can_be_clicked(frame: Frame, screens: Sequence[Frame], clip: Frame | None) -
     return has_size(frame) and shown and (clip is None or has_size(overlap(middle, clip)))
 
 
+def shown_parts(
+    frame: Frame, screens: Sequence[Frame], covers: Sequence[Frame]
+) -> list[Frame]:
+    """What can be seen of `frame`, as rectangles: on the screens and under no cover."""
+    parts = [overlap(frame, screen) for screen in screens]
+    for cover in covers:
+        parts = [piece for part in parts for piece in _around(part, cover)]
+    return [part for part in parts if has_size(part)]
+
+
+def _around(part: Frame, cover: Frame) -> list[Frame]:
+    hole = overlap(part, cover)
+    if not has_size(hole):
+        return [part]
+    (x, y, w, h), (left, top, across, down) = part, hole
+    right, bottom = left + across, top + down
+    pieces = [
+        (x, y, w, top - y),
+        (x, bottom, w, y + h - bottom),
+        (x, top, left - x, down),
+        (right, top, x + w - right, down),
+    ]
+    return [piece for piece in pieces if has_size(piece)]
+
+
 class _Node(NamedTuple):
     element: Any
     clip: Frame | None  # the window and the scroll areas it is in
@@ -264,6 +301,7 @@ class _Node(NamedTuple):
     is_window: bool = False
     typed: bool = False  # in a combo box, where a text may be what was typed
     again: bool = False  # it did not answer the first time
+    hangs: bool = False  # in a menu, popover or sheet, which may be a window of its own
 
 
 class _Held(NamedTuple):
@@ -272,11 +310,133 @@ class _Held(NamedTuple):
     typed: bool  # as in `_Node`
 
 
+class _Window(NamedTuple):
+    """An on-screen window, as the window server lists them."""
+
+    pid: int
+    number: int
+    frame: Frame
+
+
+class _Here(threading.local):
+    """What a call under way keeps to itself: the looks have a thread of their own beside
+    the runner's."""
+
+    deadline = math.inf
+    unread = False  # something of the current walk could not be read
+
+
+class _Looked:
+    """A pyobjc module whose names are looked up one at a time. pyobjc finds each on its
+    first use, and two threads at that for the same one is a KeyError in the second."""
+
+    _lock = threading.Lock()
+
+    def __init__(self, module: Any) -> None:
+        self._module = module
+
+    def __getattr__(self, name: str) -> Any:  # only while it is not an attribute yet
+        with self._lock:
+            value = getattr(self._module, name)
+        setattr(self, name, value)
+        return value
+
+
 class _OutOfTime(Exception):
     """The call under way has used its time; nothing more is asked or sent."""
 
 
+class _Kit:
+    """ScreenCaptureKit's screenshot call without `pyobjc-framework-ScreenCaptureKit`: the
+    framework is loaded by path and its two completion blocks are described here."""
+
+    def __init__(self) -> None:
+        import objc
+        import Quartz  # noqa: F401 - registers the CGImageRef type
+
+        names: dict[str, Any] = {}
+        objc.loadBundle(
+            "ScreenCaptureKit",
+            names,
+            scan_classes=False,
+            bundle_path="/System/Library/Frameworks/ScreenCaptureKit.framework",
+        )
+
+        def block(first: bytes) -> dict[str, Any]:
+            arguments = {0: {"type": b"^v"}, 1: {"type": first}, 2: {"type": b"@"}}
+            return {"callable": {"retval": {"type": b"v"}, "arguments": arguments}}
+
+        objc.registerMetaDataForSelector(
+            b"SCShareableContent",
+            b"getShareableContentExcludingDesktopWindows:onScreenWindowsOnly:completionHandler:",
+            {"arguments": {2: {"type": b"Z"}, 3: {"type": b"Z"}, 4: block(b"@")}},
+        )
+        objc.registerMetaDataForSelector(
+            b"SCScreenshotManager",
+            b"captureImageWithFilter:configuration:completionHandler:",
+            {"arguments": {4: block(b"^{CGImage=}")}},
+        )
+        self._content = objc.lookUpClass("SCShareableContent")
+        self._manager = objc.lookUpClass("SCScreenshotManager")
+        self._filter = objc.lookUpClass("SCContentFilter")
+        self._config = objc.lookUpClass("SCStreamConfiguration")
+        self._filters: dict[int, Any] = {}
+
+    @staticmethod
+    def _asked(start: Callable[[Callable[[Any, Any], None]], None]) -> Callable[[], Any]:
+        """Asks now; what it returns waits for the answer."""
+        done, box = threading.Event(), []
+
+        def handler(value: Any, error: Any) -> None:
+            box.append((value, error))
+            done.set()
+
+        def answer() -> Any:
+            if not done.wait(_CAPTURE_SECONDS):
+                raise TimeoutError("ScreenCaptureKit did not answer")
+            value, error = box[0]
+            if value is None:
+                raise OSError(f"ScreenCaptureKit: {error}")
+            return value
+
+        start(handler)
+        return answer
+
+    def refresh(self) -> None:
+        """Takes 20 ms or more, so only when the displays changed."""
+        ask = (
+            self._content
+            .getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler_
+        )
+        content = self._asked(lambda handler: ask(False, True, handler))()
+        self._filters = {
+            int(display.displayID()): self._filter.alloc().initWithDisplay_excludingWindows_(
+                display, []
+            )
+            for display in content.displays()
+        }
+
+    def shoot(self, sizes: Mapping[int, tuple[int, int]]) -> list[Any]:
+        """A CGImage of each display (id -> pixels), all asked for before any is awaited."""
+        answers = []
+        for display, (width, height) in sizes.items():
+            config = self._config.alloc().init()
+            config.setWidth_(width)
+            config.setHeight_(height)
+            config.setShowsCursor_(False)
+            ask = partial(
+                self._manager.captureImageWithFilter_configuration_completionHandler_,
+                self._filters[display],
+                config,
+            )
+            answers.append(self._asked(ask))
+        return [answer() for answer in answers]
+
+
 class MacDesktopDriver:
+    _here = _Here()
+    _refs = itertools.count(1)  # never used twice, so an old one finds nothing
+
     def __init__(
         self,
         *,
@@ -290,16 +450,22 @@ class MacDesktopDriver:
         import Quartz
         from AppKit import NSRunningApplication
 
-        self._ax = ApplicationServices
-        self._cg = Quartz
+        self._ax = _Looked(ApplicationServices)
+        self._cg = _Looked(Quartz)
         self._pool = objc.autorelease_pool  # the runner's thread has none of its own
         self._running_app = NSRunningApplication
         self._node_budget = node_budget
         self._control_budget = control_budget
         self._press_timeout = press_timeout
-        self._held: list[_Held] = []  # what the last `controls()` returned
-        self.controls_truncated = self.controls_unread = False
-        self._deadline = math.inf  # of the call under way
+        # By ref, what the last `controls()` returned and what the last
+        # `visible_controls()` did. Two, so that looking at one window for a name leaves
+        # the numbers on the pictures good.
+        self._named: dict[int, _Held] = {}
+        self._marked: dict[int, _Held] = {}
+        self.controls_truncated = self.controls_unread = self.controls_coming = False
+        self._walkers = ThreadPoolExecutor(_WALKERS, thread_name_prefix="desktop-list")
+        self._kit: _Kit | None = None
+        self._kit_knows: list[tuple[int, Frame]] = []  # the displays when it last asked
         self._seen: dict[int, float] = {}  # pid -> until when it may be building its tree
 
         # Set on the system-wide element, it is the timeout of every element here.
@@ -336,6 +502,15 @@ class MacDesktopDriver:
             "shift": Quartz.kCGEventFlagMaskShift,
         }
 
+    @property
+    def _deadline(self) -> float:
+        """Of the call under way on this thread."""
+        return self._here.deadline
+
+    @_deadline.setter
+    def _deadline(self, when: float) -> None:
+        self._here.deadline = when
+
     # -- looking ----------------------------------------------------------------
 
     def front(self) -> Front:
@@ -349,7 +524,7 @@ class MacDesktopDriver:
 
     def _ask_for_tree(self, pid: int, running: Any) -> None:
         """Electron and Chromium describe their content only to an assistive tool that
-        asks, and take seconds over it, so they are asked when they first come forward.
+        asks, and take seconds over it, so they are asked when first seen on a screen.
         Never switched off again: the owner wants these applications operable."""
         location = running.bundleURL()
         path = Path(str(location.path())) if location is not None else Path()
@@ -389,36 +564,158 @@ class MacDesktopDriver:
         return 0 if error else number
 
     def _topmost_window_number(self, pid: int) -> int:
+        return next((window.number for window in self._windows() if window.pid == pid), 0)
+
+    def _windows(self) -> list[_Window]:
+        """The ordinary windows on the screens, front to back."""
         options = (
             self._cg.kCGWindowListOptionOnScreenOnly
             | self._cg.kCGWindowListExcludeDesktopElements
         )
+        windows = []
         for window in self._cg.CGWindowListCopyWindowInfo(options, 0) or ():
-            if window["kCGWindowOwnerPID"] == pid and window["kCGWindowLayer"] == 0:
-                return int(window["kCGWindowNumber"])
-        return 0
+            if window["kCGWindowLayer"] == 0 and window.get("kCGWindowAlpha", 1) > 0:
+                bounds = window["kCGWindowBounds"]
+                frame = tuple(bounds[side] for side in ("X", "Y", "Width", "Height"))
+                numbers = window["kCGWindowOwnerPID"], window["kCGWindowNumber"]
+                windows.append(_Window(*map(int, numbers), frame))
+        return windows
 
     def controls(self, front: Front) -> list[Control]:
-        self._held, self.controls_truncated, self.controls_unread = [], False, False
+        self._named, self.controls_truncated, self.controls_unread = {}, False, False
         self._deadline = time.monotonic() + _WALK_SECONDS
+        found: list[_Held] = []
         try:
             with self._pool():
-                self._walk(self._ax.AXUIElementCreateApplication(front.pid))
+                app = self._ax.AXUIElementCreateApplication(front.pid)
+                window = self._read(app, "AXFocusedWindow")
+                if window is not None:
+                    screens = self._displays()
+                    self.controls_truncated = self._walk(window, found, screens, screens, app)
+                    self.controls_unread = self._here.unread
         finally:
             self._deadline = math.inf
         if time.monotonic() < self._seen.get(front.pid, 0.0):
             # Its tree is still being built, though its menu bar may be there already.
             self.controls_truncated = True
-        return [held.control for held in self._held]
+        self._named = {held.control.ref: held for held in found}
+        return [held.control for held in found]
 
-    def _walk(self, app: Any) -> None:
-        """The focused window breadth-first, then the menu bar, into `_held`."""
-        window = self._read(app, "AXFocusedWindow")
-        if window is None:
-            return
-        screens = self._displays()
+    def visible_controls(self, *, limit_seconds: float) -> list[Control]:
+        deadline = time.monotonic() + limit_seconds
+        with self._pool():
+            screens, windows = self._displays(), self._windows()
+            order = self._front_first(windows)
+        frames = [window.frame for window in windows]
+        shown: dict[int, dict[int, list[Frame]]] = {}  # pid -> place -> what can be seen
+        for place in order:
+            if parts := shown_parts(frames[place], screens, frames[:place]):
+                shown.setdefault(windows[place].pid, {})[place] = parts
+        # An application answers one question at a time, but several answer side by side,
+        # and one that does not answer at all takes nothing from the others.
+        listed: dict[int, list[_Held]] = {}
+        jobs = [
+            self._walkers.submit(self._list_windows, windows, parts, screens, deadline, listed)
+            for parts in shown.values()
+        ]
+        wait(jobs, timeout=max(deadline - time.monotonic(), 0) + _LAST_ANSWER)
+        for job in jobs:
+            if job.done():
+                job.result()  # only what nobody expected raises
+        self.controls_coming = any(time.monotonic() < self._seen.get(pid, 0.0) for pid in shown)
+        marked = [held for place in order for held in listed.get(place, ())]
+        self._marked = {held.control.ref: held for held in marked}
+        return [held.control for held in marked]
+
+    def _front_first(self, windows: Sequence[_Window]) -> list[int]:
+        """Their places from front to back, that of the window in front before the rest: on
+        several displays it need not be the topmost."""
+        try:
+            pid = self._front_pid()
+        except OSError:
+            pid = 0
+        places = list(range(len(windows)))
+        front = next((place for place in places if windows[place].pid == pid), None)
+        return sorted(places, key=lambda place: place != front)
+
+    def _list_windows(
+        self,
+        windows: Sequence[_Window],
+        shown: Mapping[int, list[Frame]],
+        screens: Sequence[Frame],
+        deadline: float,
+        listed: dict[int, list[_Held]],
+    ) -> None:
+        """The windows of one application, on a thread of its own: `shown` says which and
+        what can be seen of each. Every one finished goes into `listed` by its place."""
+        self._deadline = deadline
+        try:
+            with self._pool():
+                pid = windows[next(iter(shown))].pid
+                self._switch_on(pid)
+                known = self._windows_of(pid)
+                for place, parts in shown.items():
+                    number = windows[place].number
+                    if number not in known:
+                        continue
+                    # A sheet or popover is a window above to the window server, and in this
+                    # window's tree to accessibility.
+                    covers = [
+                        each.frame
+                        for each in windows[:place]
+                        if each.pid != pid or each.number in known
+                    ]
+                    hanging = [
+                        part
+                        for screen in screens
+                        for part in shown_parts(screen, [screen], covers)
+                    ]
+                    found: list[_Held] = []
+                    self._walk(known[number], found, parts, hanging)
+                    whose = [
+                        held._replace(control=replace(held.control, pid=pid, window=number))
+                        for held in found
+                    ]
+                    listed[place] = sorted(whose, key=lambda held: _is_content(held.control))
+        except (_OutOfTime, OSError):  # or the application is silent, or just quit
+            pass
+        finally:
+            self._deadline = math.inf
+
+    def _switch_on(self, pid: int) -> None:
+        """Asks an application not seen before for its tree."""
+        if pid not in self._seen:
+            running = self._running_app.runningApplicationWithProcessIdentifier_(pid)
+            if running is not None:
+                self._ask_for_tree(pid, running)
+
+    def _windows_of(self, pid: int) -> dict[int, Any]:
+        """The application's windows by their number. The focused one is asked for by
+        itself: a sheet has a number and is not among the windows."""
+        app = self._ax.AXUIElementCreateApplication(pid)
+        windows = [*(self._read(app, "AXWindows") or ()), self._read(app, "AXFocusedWindow")]
+        numbered = {}
+        for window in windows:
+            if window is not None:
+                error, number = self._window_number(window, None)
+                if not error:
+                    numbered.setdefault(number, window)
+        return numbered
+
+    def _walk(
+        self,
+        window: Any,
+        found: list[_Held],
+        screens: Sequence[Frame],
+        hanging: Sequence[Frame],
+        app: Any = None,
+    ) -> bool:
+        """The window breadth-first, then the menu bar of `app` if given, into `found`.
+        Lists what shows on `screens` or, in what hangs outside the window, on `hanging`.
+        Whether something was left out."""
         queue = deque([_Node(window, None, None, is_window=True)])
-        menus, silent, unread = True, False, False
+        menus, silent, truncated = app is not None, False, False
+        self._here.unread = False
         try:
             for _ in range(self._node_budget):
                 if not queue and menus:
@@ -426,25 +723,31 @@ class MacDesktopDriver:
                     bar = self._read(app, "AXMenuBar")
                     if bar is not None:
                         queue.append(_Node(bar, None, None))
-                if not queue or len(self._held) >= self._control_budget:
+                if not queue or len(found) >= self._control_budget:
                     break
                 node = queue.popleft()
                 try:
-                    self._visit(node, queue, screens)
+                    self._visit(node, queue, found, screens, hanging)
                 except TimeoutError:
                     silent = True
                     if node.again:
-                        unread = True
+                        self._here.unread = True
                     else:  # a sleeping application stalls once and is quick after
                         queue.append(node._replace(again=True))
         except (_OutOfTime, TimeoutError):
-            self.controls_truncated = True
-        if silent and not self._held:
+            truncated = True
+        if silent and not found:
             raise TimeoutError("the application did not answer for its controls")
-        self.controls_unread |= unread
-        self.controls_truncated |= unread or menus or bool(queue)
+        return truncated or self._here.unread or menus or bool(queue)
 
-    def _visit(self, node: _Node, queue: deque[_Node], screens: Sequence[Frame]) -> None:
+    def _visit(
+        self,
+        node: _Node,
+        queue: deque[_Node],
+        found: list[_Held],
+        screens: Sequence[Frame],
+        hanging: Sequence[Frame],
+    ) -> None:
         element, clip, inside = node.element, node.clip, node.inside
         # Role first and alone: nothing else is asked of a password field.
         role, subrole = self._read_all(element, "AXRole", "AXSubrole")
@@ -455,6 +758,9 @@ class MacDesktopDriver:
         sized = frame is not None and has_size(frame)
         if facts["AXHidden"]:
             return
+        hangs = node.hangs or role in _HANGS_OUTSIDE
+        if hangs:
+            screens = hanging
         if sized and not any(has_size(overlap(frame, screen)) for screen in screens):
             return
         if role == "AXMenu" and not sized:  # a closed menu
@@ -466,7 +772,7 @@ class MacDesktopDriver:
         typed = node.typed or kind == "combobox"
         if kind is not None:
             if sized and can_be_clicked(frame, screens, clip):
-                control = self._describe(element, len(self._held), kind, facts, not node.typed)
+                control = self._describe(element, next(self._refs), kind, facts, not node.typed)
                 # A row and the text in it are one thing to the owner, and so are a row
                 # and its other columns - but not when only the inner one can be pressed.
                 part = inside is not None and control is not None and (
@@ -474,7 +780,7 @@ class MacDesktopDriver:
                     or (kind == "cell" and not control.pressable)
                 )
                 if control is not None and not part:
-                    self._held.append(_Held(element, control, node.typed))
+                    found.append(_Held(element, control, node.typed))
                     inside = control
             if kind not in _HOLDS_MORE:
                 return
@@ -483,7 +789,8 @@ class MacDesktopDriver:
         elif (role == "AXScrollArea" or node.is_window) and sized:
             clip = frame if clip is None else overlap(frame, clip)
         queue.extend(
-            _Node(child, clip, inside, typed=typed) for child in facts["AXChildren"] or ()
+            _Node(child, clip, inside, typed=typed, hangs=hangs)
+            for child in facts["AXChildren"] or ()
         )
 
     def _facts(self, element: Any) -> dict[str, Any]:
@@ -587,9 +894,39 @@ class MacDesktopDriver:
                 return False
             return _SECURE in (self._read(focused, "AXRole"), self._read(focused, "AXSubrole"))
 
-    def screen(self) -> tuple[int, int]:
-        size = self._cg.CGDisplayBounds(self._cg.CGMainDisplayID()).size
-        return round(size.width), round(size.height)
+    def displays(self) -> tuple[Display, ...]:
+        return tuple(
+            Display(index, *map(round, frame))
+            for index, frame in enumerate(self._displays(), start=1)
+        )
+
+    def capture(self, long_edge: int) -> tuple[bytes, ...]:
+        with self._pool():
+            screens = self._screens()
+            sizes = {}
+            for display, (_, _, width, height) in screens:
+                scale = long_edge / max(width, height)
+                sizes[display] = round(width * scale), round(height * scale)
+            if self._kit is None:
+                self._kit = _Kit()
+            if self._kit_knows != screens:
+                self._kit.refresh()
+                self._kit_knows = screens
+            try:
+                return tuple(self._bitmap(image) for image in self._kit.shoot(sizes))
+            except Exception:
+                self._kit_knows = []  # what it knows of the displays may be the reason
+                raise
+
+    def _bitmap(self, image: Any) -> bytes:
+        from Foundation import NSMutableData
+
+        data = NSMutableData.data()
+        sink = self._cg.CGImageDestinationCreateWithData(data, "com.microsoft.bmp", 1, None)
+        self._cg.CGImageDestinationAddImage(sink, image, None)
+        if not self._cg.CGImageDestinationFinalize(sink):
+            raise OSError("the picture could not be written")
+        return bytes(data)
 
     def on_a_display(self, x: int, y: int) -> bool:
         return any(
@@ -598,11 +935,19 @@ class MacDesktopDriver:
         )
 
     def _displays(self) -> list[Frame]:
+        return [frame for _, frame in self._screens()]
+
+    def _screens(self) -> list[tuple[int, Frame]]:
+        """Each display's id and frame: the main one, then left to right."""
         error, displays, _ = self._cg.CGGetActiveDisplayList(_MOST_DISPLAYS, None, None)
         if error:
             raise OSError(f"the displays could not be listed ({error})")
-        bounds = [self._cg.CGDisplayBounds(each) for each in displays]
-        return [(b.origin.x, b.origin.y, b.size.width, b.size.height) for b in bounds]
+        screens = []
+        for display in displays:
+            b = self._cg.CGDisplayBounds(display)
+            screens.append((display, (b.origin.x, b.origin.y, b.size.width, b.size.height)))
+        # The main display is the one whose top left is the origin.
+        return sorted(screens, key=lambda each: (each[1][:2] != (0, 0), each[1]))
 
     def owner_input(self) -> OwnerInput:
         hardware = self._cg.kCGEventSourceStateHIDSystemState
@@ -635,7 +980,7 @@ class MacDesktopDriver:
             raise TimeoutError("the application did not answer")
         if error or values is None:
             # Whatever was in it is missing from the list.
-            self.controls_truncated = self.controls_unread = True
+            self._here.unread = True
             return [None] * len(attributes)
         return [None if self._is_error(value) else value for value in values]
 
@@ -664,20 +1009,49 @@ class MacDesktopDriver:
 
     # -- acting -----------------------------------------------------------------
 
-    def _as_it_is(self, element: Any, ref: int, may_read: bool) -> Control | None:
+    def _find(self, control: Control) -> _Held | None:
+        return self._named.get(control.ref) or self._marked.get(control.ref)
+
+    def raise_window(self, control: Control) -> bool:
+        if not control.pid:
+            return False
+        with self._acting():
+            window = self._windows_of(control.pid).get(control.window)
+            if window is None:
+                return False
+            app = self._ax.AXUIElementCreateApplication(control.pid)
+            self._in_time()
+            # Whether it came about is asked below, so no answer here matters.
+            self._ax.AXUIElementSetAttributeValue(window, "AXMain", True)
+            self._ax.AXUIElementPerformAction(window, "AXRaise")
+            self._ax.AXUIElementSetAttributeValue(app, "AXFrontmost", True)
+            try:
+                while (
+                    self._front_pid() != control.pid
+                    or self._focused_window_number(control.pid) != control.window
+                ):
+                    self._in_time()
+                    time.sleep(_BETWEEN_FRONTS)
+            except _OutOfTime:
+                return False
+        return True
+
+    def _as_it_is(self, element: Any, control: Control, may_read: bool) -> Control | None:
         """The held element described again."""
         self._ax.AXUIElementSetMessagingTimeout(element, self._press_timeout)
         kind = control_kind(*self._read_all(element, "AXRole", "AXSubrole"))
         if kind is None:
             return None
-        return self._describe(element, ref, kind, self._facts(element), may_read)
+        now = self._describe(element, control.ref, kind, self._facts(element), may_read)
+        return now and replace(now, pid=control.pid, window=control.window)
 
     def press(self, control: Control) -> bool:
-        if not 0 <= control.ref < len(self._held):
+        held = self._find(control)
+        if held is None:
             return False
-        element, _, typed = self._held[control.ref]
+        element, _, typed = held
         with self._acting():
-            if self._as_it_is(element, control.ref, not typed) != control:
+            if self._as_it_is(element, control, not typed) != control:
                 return False
             self._in_time()
             if control.role == "field":  # pressing one is putting the keyboard in it
@@ -693,12 +1067,12 @@ class MacDesktopDriver:
         return True
 
     def click_control(self, control: Control, *, count: int, button: str) -> bool:
-        if not 0 <= control.ref < len(self._held):
+        held = self._find(control)
+        if held is None:
             return False
-        element = self._held[control.ref].element
         with self._acting():
             hit = self._under(control)
-            if hit is None or not self._is_the_control(element, hit, control):
+            if hit is None or not self._is_the_control(held, hit, control):
                 return False
             # All of that took time, so what is there is asked again, last.
             still = self._under(control)
@@ -717,10 +1091,11 @@ class MacDesktopDriver:
             raise TimeoutError("what is at that point did not answer")
         return hit if not error else None
 
-    def _is_the_control(self, element: Any, hit: Any, control: Control) -> bool:
-        """Whether `element` still is `control` and a click on `hit` is a click on it:
-        `hit` is it, or something in it or around it that is not a control of its own.
+    def _is_the_control(self, held: _Held, hit: Any, control: Control) -> bool:
+        """Whether the held element still is `control` and a click on `hit` is a click on
+        it: `hit` is it, or something in it or around it that is not a control of its own.
         What cannot be read is taken to be one."""
+        element = held.element
         if self._pid(hit) != self._pid(element):
             return False
         path = self._path(element, hit)
@@ -737,9 +1112,9 @@ class MacDesktopDriver:
             return False
         kinds = [control_kind(*each) for each in roles]
         # In something that is typed in, a text may be what was typed: titles only.
-        typed = self._held[control.ref].typed or control.role in _TYPED_IN
+        typed = held.typed or control.role in _TYPED_IN
         may_read = not typed and _TYPED_IN.isdisjoint(kinds)
-        now = self._as_it_is(element, control.ref, may_read)
+        now = self._as_it_is(element, control, may_read)
         # Whether it can be pressed may change: the pointer does not depend on it.
         if now is None or replace(now, pressable=control.pressable) != control:
             return False

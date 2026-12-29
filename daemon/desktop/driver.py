@@ -17,8 +17,20 @@ class Front:
 
 
 @dataclass(frozen=True, slots=True)
+class Display:
+    index: int  # 1 is the main one, then left to right
+    x: int  # points from the main display's top left, as is y
+    y: int
+    w: int
+    h: int
+
+
+@dataclass(frozen=True, slots=True)
 class Control:
-    ref: int  # opaque to the runner; valid for this driver's last `controls()` only
+    # Opaque to the runner. Good until the listing it came from is made again: one from
+    # `controls()` until the next `controls()`, one from `visible_controls()` until the
+    # next `visible_controls()`. Never given to another control.
+    ref: int
     # button | link | checkbox | tab | radio | menuitem | menu | popup | combobox | switch |
     # disclosure | field | cell | row | text | image
     role: str
@@ -28,6 +40,8 @@ class Control:
     w: int
     h: int
     pressable: bool = True  # False: `press` cannot reach it, so it takes `click_control`
+    pid: int = 0  # whose it is, and in which window; 0 = the front window's
+    window: int = 0
 
     @property
     def centre(self) -> tuple[int, int]:
@@ -45,11 +59,12 @@ class UnknownApp(LookupError):
 
 
 class DesktopDriver(Protocol):
-    """Every method is synchronous and may block."""
+    """Every method is synchronous and may block. `Looker` calls `displays`, `capture` and
+    `visible_controls` from a thread of its own, beside `BatchRunner`'s."""
 
     def front(self) -> Front: ...
     def controls(self, front: Front) -> list[Control]:
-        """Their `ref`s are valid only until the next `controls()`.
+        """Those of the front window and its menu bar.
 
         What is in a field is never read, only what the field is called. A name may come
         from a label's text, one line of at most 80 characters, when that text cannot be
@@ -59,6 +74,22 @@ class DesktopDriver(Protocol):
         `controls_truncated: bool` attribute, true when the last list is not all of them;
         one without it is taken to list everything. `controls_unread: bool` beside it
         says that part of the reason is something that could not be read."""
+        ...
+
+    def visible_controls(self, *, limit_seconds: float) -> list[Control]:
+        """Those that can be seen in every on-screen window of every application, whatever
+        window is in front: the front window's first, then window by window from the
+        front, and within a window what can be pressed before text, cells and images. One
+        covered by a window above its own is left out. What it has when the time is up.
+
+        A driver may also have a `controls_coming: bool` attribute, true when an
+        application was only just asked to describe its content and the last list is
+        without it: the same screen will list more in a few seconds."""
+        ...
+
+    def raise_window(self, control: Control) -> bool:
+        """The control's window in front and its application active. False when that did
+        not come about in about a second."""
         ...
 
     def press(self, control: Control) -> bool:
@@ -79,8 +110,11 @@ class DesktopDriver(Protocol):
         ...
 
     def focus_is_secure(self) -> bool: ...
-    def screen(self) -> tuple[int, int]:
-        """The main display, in points."""
+    def displays(self) -> tuple[Display, ...]: ...
+    def capture(self, long_edge: int) -> tuple[bytes, ...]:
+        """One picture per display, in `displays()` order, taken together, each at most
+        `long_edge` pixels on its longer side. An image file that loses nothing, so equal
+        screens give equal bytes; the caller makes the JPEG."""
         ...
 
     def on_a_display(self, x: int, y: int) -> bool:

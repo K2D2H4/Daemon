@@ -6,6 +6,8 @@ from __future__ import annotations
 import contextlib
 import itertools
 import subprocess
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,7 +16,7 @@ from typing import Any
 import pytest
 
 from daemon.desktop import macos
-from daemon.desktop.driver import Control, Front, OwnerInput, UnknownApp
+from daemon.desktop.driver import Control, Display, Front, OwnerInput, UnknownApp
 from daemon.desktop.macos import (
     MacDesktopDriver,
     control_from,
@@ -251,8 +253,12 @@ def driver(monkeypatch):
     made._pool = contextlib.nullcontext
     made._layouts = lambda command: []
     made._seen, made._deadline = {}, float("inf")
+    made._named, made._marked = {}, {}
+    made._kit, made._kit_knows = None, []
+    made._walkers = ThreadPoolExecutor(4)
     made._flags = {"primary": 0x100000, "shift": 0x20000}
-    return made
+    yield made
+    made._walkers.shutdown(wait=False)
 
 
 def test_a_double_click_is_two_counted_pairs_and_the_pointer_goes_home(driver):
@@ -490,6 +496,18 @@ def look(driver, *children, menu_bar=None, node_budget=100, control_budget=100) 
     return driver.controls(FRONT)
 
 
+def on_screen(pid: int, number: int, frame: tuple[int, ...], **more: Any) -> dict[str, Any]:
+    """An entry of the window server's list."""
+    bounds = dict(zip(("X", "Y", "Width", "Height"), frame, strict=True))
+    return {
+        "kCGWindowOwnerPID": pid,
+        "kCGWindowLayer": more.get("layer", 0),
+        "kCGWindowAlpha": more.get("alpha", 1),
+        "kCGWindowNumber": number,
+        "kCGWindowBounds": bounds,
+    }
+
+
 def walk(driver, *children, **settings) -> list[str]:
     return [control.name for control in look(driver, *children, **settings)]
 
@@ -554,7 +572,7 @@ def test_a_single_read_is_tried_twice_and_then_is_a_timeout(driver):
 def test_an_app_that_does_not_name_its_window_has_its_topmost_one_in_front(driver):
     driver._ax = FakeAX(None)
     driver._cg.windows = [
-        {"kCGWindowOwnerPID": pid, "kCGWindowLayer": layer, "kCGWindowNumber": number}
+        on_screen(pid, number, (0, 0, 9, 9), layer=layer)
         for pid, layer, number in ((2, 0, 10), (1, 25, 11), (1, 0, 12), (1, 0, 13))
     ]
     driver._ax.app["silent"] = FOREVER
@@ -1107,3 +1125,305 @@ def test_any_list_is_partial_while_the_tree_is_being_built(
     assert walk(driver, menu_bar=bar) == ["파일"] and driver.controls_truncated is True
     now[0] += 60
     assert walk(driver, menu_bar=bar) == ["파일"] and driver.controls_truncated is False
+
+
+# --- every window on every display ------------------------------------------------
+
+
+class Desk:
+    """Applications with windows, front to back, for the driver's own calls."""
+
+    def __init__(self, driver) -> None:
+        self.driver, self.apps = driver, {}
+        self.raised: list[int] = []
+        self.obeys = True
+        driver._ax = ax = FakeAX(None)
+        driver._node_budget = driver._control_budget = 100
+        driver._press_timeout = 0.25
+        driver._window_number = lambda window, _: (0, window["number"])
+        driver._running_app = SimpleNamespace(
+            runningApplicationWithProcessIdentifier_=lambda pid: self.running(pid)
+        )
+        driver._front_pid = lambda: self.front
+        ax.AXUIElementCreateApplication = lambda pid: self.apps[pid]
+        ax.AXUIElementPerformAction = self.perform
+        self.front = 1
+        self.running = lambda pid: None
+
+    def window(self, pid: int, number: int, frame, *children, role="AXWindow", **more) -> dict:
+        """The next one behind those there are."""
+        x, y, w, h = frame
+        made = element(role, at=(x, y), size=(w, h), AXChildren=list(children), number=number)
+        app = self.apps.setdefault(pid, {"id": f"app{pid}", "AXWindows": []})
+        if more.pop("listed", True):
+            app["AXWindows"].append(made)
+        app.setdefault("AXFocusedWindow", made)
+        self.driver._cg.windows.append(on_screen(pid, number, frame, **more))
+        return made
+
+    def perform(self, target, action) -> int:
+        if action == "AXRaise" and self.obeys:
+            self.raised.append(target["number"])
+            for pid, app in self.apps.items():
+                if target in app["AXWindows"]:
+                    self.front, app["AXFocusedWindow"] = pid, target
+        elif action != "AXRaise":
+            self.driver._ax.performed.append(action)
+        return 0
+
+    def look(self, limit: float = 5.0) -> list[Control]:
+        return self.driver.visible_controls(limit_seconds=limit)
+
+    def names(self) -> list[str]:
+        return [control.name for control in self.look()]
+
+
+@pytest.fixture
+def desk(driver):
+    return Desk(driver)
+
+
+HERE, THERE = (0, 0, 600, 400), (-2000, 0, 600, 400)  # on the main display and left of it
+
+
+def test_displays_are_the_main_one_and_then_left_to_right(driver):
+    assert driver.displays() == (Display(1, 0, 0, 1512, 982), Display(2, -2056, 0, 2056, 982))
+
+
+def test_the_windows_of_every_application_are_listed_with_whose_they_are(desk):
+    desk.window(1, 10, HERE, button("저장", at=(50, 50)))
+    desk.window(2, 20, THERE, button("취소", at=(-1900, 50)))
+    found = desk.look()
+    assert [(c.name, c.pid, c.window) for c in found] == [("저장", 1, 10), ("취소", 2, 20)]
+
+
+def test_a_control_under_another_window_is_left_out(desk):
+    desk.window(1, 10, (0, 0, 300, 400), button("위", at=(50, 50)))
+    desk.window(
+        2, 20, HERE, button("가려짐", at=(100, 100)), button("보임", at=(400, 100))
+    )
+    assert desk.names() == ["위", "보임"]
+
+
+def test_a_window_nobody_can_see_is_not_even_asked(desk):
+    desk.window(1, 10, (0, 0, 300, 400), button("왼쪽", at=(50, 50)))
+    desk.window(2, 20, (300, 0, 300, 400), button("오른쪽", at=(350, 50)))
+    desk.window(3, 30, HERE, button("뒤", at=(100, 100)))
+    asked = []
+    desk.running = asked.append
+    assert desk.names() == ["왼쪽", "오른쪽"]
+    assert sorted(asked) == [1, 2]
+
+
+@pytest.mark.parametrize("more", [{"alpha": 0}, {"layer": 25}])
+def test_what_is_not_an_ordinary_window_neither_covers_nor_is_listed(desk, more):
+    desk.window(2, 20, HERE, button("유령", at=(50, 50)), **more)
+    desk.window(1, 10, HERE, button("저장", at=(50, 50)))
+    assert desk.names() == ["저장"]
+
+
+def test_the_front_window_comes_first_and_content_last_within_each(desk):
+    row = element("AXRow", AXTitle="보고서", at=(60, 20), actions=("AXPress",))
+    cell = element("AXCell", AXTitle="칸", at=(60, 60), actions=("AXPress",))
+    plain = pointer_only("포인터", at=(60, 40))
+    desk.window(2, 20, THERE, button("다른 앱", at=(-1900, 50)))
+    desk.window(1, 10, HERE, cell, plain, row, button("저장", at=(50, 80)))
+    assert desk.names() == ["보고서", "저장", "칸", "포인터", "다른 앱"]
+
+
+def test_a_sheet_above_its_window_is_read_through_that_window(desk):
+    """The window server lists it apart; accessibility has it only in its parent."""
+    sheet = element(
+        "AXSheet", at=(100, 0), size=(300, 200), AXChildren=[button("확인", at=(150, 50))]
+    )
+    desk.window(1, 11, (100, 0, 300, 200), listed=False)
+    under, beside = button("아래", at=(200, 100)), button("옆", at=(500, 50))
+    parent = desk.window(1, 10, HERE, under, beside, sheet)
+    desk.apps[1]["AXFocusedWindow"] = parent
+    found = desk.look()
+    assert [(c.name, c.window) for c in found] == [("옆", 10), ("확인", 10)]
+
+
+def test_a_sheet_that_has_the_focus_is_a_window_and_listed_once(desk):
+    """Then it is what `front()` answers with, and what its controls must belong to."""
+    sheet = desk.window(
+        1, 11, (100, 0, 300, 200), button("확인", at=(150, 50)), role="AXSheet", listed=False
+    )
+    desk.window(1, 10, HERE, button("옆", at=(500, 50)), sheet)
+    assert [(c.name, c.window) for c in desk.look()] == [("확인", 11), ("옆", 10)]
+
+
+def test_a_silent_application_costs_its_own_window_only(desk):
+    desk.window(1, 10, HERE, button("저장", at=(50, 50)))
+    desk.window(2, 20, THERE, button("취소", at=(-1900, 50)))
+    desk.apps[1]["silent"] = FOREVER
+    assert desk.names() == ["취소"]
+
+
+def test_an_application_that_hangs_does_not_take_the_time_of_the_others(desk, monkeypatch):
+    release = threading.Event()
+    stuck = button("멈춤", at=(50, 50))
+    desk.window(1, 10, HERE, stuck)
+    desk.window(2, 20, THERE, button("취소", at=(-1900, 50)))
+    get = FakeAX.AXUIElementCopyMultipleAttributeValues
+
+    def hangs(ax, each, *args):
+        if each is stuck:
+            release.wait(10)
+        return get(ax, each, *args)
+
+    monkeypatch.setattr(FakeAX, "AXUIElementCopyMultipleAttributeValues", hangs)
+    began = macos.time.monotonic()
+    try:
+        assert [control.name for control in desk.look(0.2)] == ["취소"]
+        assert macos.time.monotonic() - began < 2
+    finally:
+        release.set()
+
+
+def test_time_running_out_keeps_what_there_is(desk, monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(macos.time, "monotonic", lambda: now[0])
+    desk.window(1, 10, HERE, button("저장", at=(50, 50)))
+    slow = button("취소", at=(-1900, 50))
+    desk.window(2, 20, THERE, slow, button("다음", at=(-1800, 50)))
+    get = FakeAX.AXUIElementCopyMultipleAttributeValues
+
+    def late(ax, each, *args):
+        if each is slow:
+            now[0] = 9.0
+        return get(ax, each, *args)
+
+    monkeypatch.setattr(FakeAX, "AXUIElementCopyMultipleAttributeValues", late)
+    assert [control.name for control in desk.look(0.35)] == ["저장"]
+    assert desk.driver._deadline == float("inf")
+
+
+def test_an_application_behind_is_switched_on_too_and_that_more_will_come_is_said(desk, electron):
+    desk.window(1, 10, HERE, button("저장", at=(50, 50)))
+    desk.window(2, 20, THERE)
+    desk.running = lambda pid: electron if pid == 2 else None
+    desk.look()
+    assert desk.driver._ax.set == [("AXManualAccessibility", True)]
+    assert desk.driver.controls_coming is True
+    desk.driver._seen[2] = 0.0
+    desk.look()
+    assert desk.driver.controls_coming is False and len(desk.driver._ax.set) == 1
+
+
+def test_a_look_for_a_name_leaves_the_numbered_controls_good_and_a_new_look_does_not(desk):
+    desk.window(1, 10, HERE, button("저장", at=(50, 50)))
+    (marked,) = desk.look()
+    (named,) = desk.driver.controls(Front(1, "", 10))
+    assert desk.driver.press(marked) is True and desk.driver.press(named) is True
+    desk.look()
+    assert desk.driver.press(marked) is False
+    assert desk.driver.press(named) is True
+    assert desk.driver._ax.performed == ["AXPress"] * 3
+
+
+def test_a_looks_deadline_is_not_the_runners(desk):
+    """The two are on threads of their own."""
+    desk.driver._deadline = 0.0
+    seen = []
+    thread = threading.Thread(target=lambda: seen.append(desk.driver._deadline))
+    thread.start()
+    thread.join(5)
+    assert seen == [float("inf")]
+    desk.driver._deadline = float("inf")
+
+
+def test_a_window_behind_is_raised_and_then_in_front(desk):
+    desk.window(1, 10, HERE)
+    desk.window(2, 20, THERE, button("취소", at=(-1900, 50)))
+    (control,) = desk.look()
+    assert desk.driver.raise_window(control) is True
+    assert desk.raised == [20] and desk.front == 2
+    assert ("AXFrontmost", True) in desk.driver._ax.set
+
+
+def test_a_window_that_does_not_come_forward_is_said(desk, monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(macos.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(macos.time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
+    desk.window(1, 10, HERE)
+    desk.window(2, 20, THERE, button("취소", at=(-1900, 50)))
+    (control,) = desk.look()
+    desk.obeys = False
+    assert desk.driver.raise_window(control) is False
+    assert 1.0 <= now[0] < 1.2 and desk.driver._deadline == float("inf")
+
+
+def test_a_window_that_is_gone_is_not_raised(desk):
+    desk.window(1, 10, HERE)
+    desk.window(2, 20, THERE, button("취소", at=(-1900, 50)))
+    (control,) = desk.look()
+    desk.apps[2]["AXWindows"].clear()
+    desk.apps[2]["AXFocusedWindow"] = None
+    assert desk.driver.raise_window(control) is False
+    assert desk.raised == [] and desk.driver._ax.set == []
+
+
+@pytest.mark.parametrize(
+    ("covers", "area"),
+    [
+        ([], 100),
+        ([(0, 0, 10, 10)], 0),
+        ([(2, 2, 3, 3)], 91),
+        ([(0, 0, 5, 10), (5, 0, 5, 10)], 0),
+        ([(0, 0, 5, 10), (4, 0, 5, 10)], 10),
+        ([(20, 20, 5, 5)], 100),
+        ([(-5, -5, 10, 10)], 75),
+    ],
+)
+def test_what_shows_of_a_window(covers, area):
+    parts = macos.shown_parts((0, 0, 10, 10), [(-50, -50, 100, 100)], covers)
+    assert sum(w * h for _, _, w, h in parts) == area
+
+
+def test_a_name_first_used_by_two_threads_at_once_is_found_by_both():
+    """As pyobjc does it: the entry is taken out of a table by whoever is first."""
+
+    class Lazy:
+        table = {"AXPress": 7}
+
+        def __getattr__(self, name):
+            if name not in self.table:
+                raise KeyError(name)
+            macos.time.sleep(0.05)
+            setattr(self, name, self.table.pop(name))
+            return self.__dict__[name]
+
+    module = macos._Looked(Lazy())
+    with ThreadPoolExecutor(4) as pool:
+        assert list(pool.map(lambda _: module.AXPress, range(4))) == [7] * 4
+
+
+# --- the pictures -----------------------------------------------------------------
+
+
+def test_every_display_is_captured_in_order_and_the_kit_is_asked_about_them_once(driver):
+    asked, refreshed = [], []
+
+    class Kit:
+        def refresh(self):
+            refreshed.append(1)
+
+        def shoot(self, sizes):
+            asked.append(sizes)
+            if None in asked:
+                raise OSError("gone")
+            return list(sizes)
+
+    driver._kit = Kit()
+    driver._bitmap = lambda image: b"%d" % image
+    assert driver.capture(1024) == (b"1", b"2")
+    assert asked == [{1: (1024, 665), 2: (1024, 489)}]
+    driver.capture(1024)
+    assert len(refreshed) == 1
+    asked.append(None)
+    with pytest.raises(OSError):
+        driver.capture(1024)
+    asked.clear()
+    driver.capture(1024)
+    assert len(refreshed) == 2  # what it knew may have been the reason

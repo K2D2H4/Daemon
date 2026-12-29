@@ -536,8 +536,10 @@ def tool_specs(arm: Arm, crowd: int) -> list[Any]:
     from daemon.llm.base import ToolSpec
 
     parameters = desktop_parameters()
+    step = parameters["properties"]["steps"]["items"]["properties"]
+    # The product took these up after this was measured; each arm adds its own.
+    del step["mark"], step["display"]
     if arm.layout in ("each", "focus"):
-        step = parameters["properties"]["steps"]["items"]["properties"]
         step["display"] = {
             "type": "integer",
             "description": "Clicks and move only: which display, 1, 2 or 3, as labelled in "
@@ -1542,6 +1544,7 @@ def c_specs(arm: str, crowd: int) -> list[Any]:
 
     parameters = desktop_parameters()
     step = parameters["properties"]["steps"]["items"]["properties"]
+    del step["mark"], step["display"]  # each arm adds its own
     step["action"]["enum"] = [a for a in step["action"]["enum"] if a != "move"]
     if arm == "aim":
         step["display"] = {"type": "integer", "description": "Clicks only: which display, 1, 2 "

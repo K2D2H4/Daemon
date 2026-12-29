@@ -20,6 +20,7 @@ from functools import partial
 from typing import Any
 
 from daemon.desktop.driver import Control, DesktopDriver, Front, UnknownApp
+from daemon.desktop.marks import Marks, StaleMark, UnknownMark
 from daemon.desktop.plan import GRID, Step, parse_chord
 
 log = logging.getLogger(__name__)
@@ -36,6 +37,7 @@ _REASONS = {
     "owner_spoke": "the owner spoke",
     "owner_took_over": "the owner is using the keyboard or mouse",
     "target_changed": "what the steps were aimed at changed",
+    "stale_picture": "the number was not on the newest pictures",
     "not_answering": "the Mac did not answer in time",
     "failed": "something failed on this machine",
 }
@@ -68,8 +70,11 @@ class Report:
     - "owner_took_over": the owner typed or held a mouse button.
     - "target_changed": another window came in front, or the named control was no
       longer that control, or something else was over it.
+    - "stale_picture": the number a step named is not on the newest look; nothing was
+      sent for that step.
     - "not_sent": a step could not be sent (no one control by that name, no window
-      in front, a password field, nothing by that name to open), or, part-way through
+      in front, a window that would not come to the front, a display that is not
+      connected, a password field, nothing by that name to open), or, part-way through
       long typing, the rest was withheld from a password field.
     - "not_answering": a driver call missed its deadline, or an earlier one that did
       has still not returned.
@@ -115,8 +120,10 @@ class BatchRunner:
         call_timeout: float = 2.0,
         settle: float = 0.05,
         wait_seconds: float = 0.4,
+        marks: Marks | None = None,
     ) -> None:
         self._driver = driver
+        self._marks = marks
         self._call_timeout = call_timeout
         self._settle = settle
         self._wait_seconds = wait_seconds
@@ -133,12 +140,19 @@ class BatchRunner:
 
     async def names(self, steps: Sequence[Step]) -> tuple[str | None, ...]:
         """The control each click would press right now, for `asks_first`. Sends
-        nothing. All None when the Mac cannot say: `asks_first` then judges the name
-        the model asked for."""
-        nothing = (None,) * len(steps)
-        if self._hung() or not any(
-            step.action in _CLICKS and step.name is not None for step in steps
-        ):
+        nothing. None for a name the Mac cannot look up: `asks_first` then judges the
+        name the model asked for."""
+
+        def marked_by(step: Step) -> str | None:
+            if step.mark is None:
+                return None
+            try:
+                return self._marked(step.mark).name
+            except (StaleMark, UnknownMark):  # it will not be sent
+                return None
+
+        nothing = tuple(marked_by(step) for step in steps)
+        if self._hung() or not any(_by_name(step) for step in steps):
             return nothing
         try:
             front = await self._call(self._driver.front)
@@ -150,8 +164,8 @@ class BatchRunner:
             return nothing
 
         def pressed_by(step: Step) -> str | None:
-            if step.action not in _CLICKS or step.name is None:
-                return None
+            if not _by_name(step):
+                return marked_by(step)
             matches = _matching(controls, step.name)
             return matches[0].name if len(matches) == 1 else None
 
@@ -180,20 +194,36 @@ class BatchRunner:
                     keys = (await self._call(self._driver.owner_input)).keys
 
                 # What the step is aimed at.
-                front = None
-                if step.action == "type" or (step.action in _CLICKS and step.name is not None):
+                front = marked = None
+                if step.mark is not None:
+                    marked = self._marked(step.mark)
+                if step.action == "type" or marked or _by_name(step):
                     front = await self._call(self._driver.front)
                     if target is None:
                         target = (front.pid, front.window)
                     elif target != (front.pid, front.window):
                         stopped = "target_changed"
                         break
+                if marked is not None and target != (marked.pid, marked.window):
+                    # Bringing a window forward is already an act.
+                    stopped = await self._interrupted(keys, should_stop)
+                    if stopped:
+                        break
+                    if not await self._call(self._driver.raise_window, marked):
+                        name = _shown(marked.name)
+                        note = f"the window '{name}' is in would not come to the front"
+                        outcomes.append(StepOutcome(step, False, "", note))
+                        stopped = "not_sent"
+                        break
+                    target = (marked.pid, marked.window)
                 if step.action == "type":
                     how, note = "keyboard", ""
                     act = partial(self._type, step, target, keys, should_stop)
                     if await self._call(self._driver.focus_is_secure):
                         act = None
                         note = "a password field has the keyboard, and it is not typed into"
+                elif marked is not None:
+                    how, act, note = await self._on_control(step, marked)
                 else:
                     how, act, note = await self._prepare(step, front)
 
@@ -233,7 +263,7 @@ class BatchRunner:
                         break
                     continue
                 if answer is False:  # only `press` and `click_control` answer
-                    name = _shown(step.name or "")
+                    name = _shown(marked.name if marked else step.name or "")
                     if how == "accessibility":
                         note = f"'{name}' changed before it could be pressed"
                     else:
@@ -244,6 +274,11 @@ class BatchRunner:
                 outcomes.append(StepOutcome(step, True, how, note))
                 if step.action in ("open", "wait"):  # may well change what is in front
                     target = None
+            except (StaleMark, UnknownMark):
+                note = f"number {step.mark} is not on the newest pictures"
+                outcomes.append(StepOutcome(step, False, "", note))
+                stopped = "stale_picture"
+                break
             except Exception as error:
                 stopped, note = _went_wrong(step, error)
                 if isinstance(error, _NeverStarted):
@@ -259,7 +294,8 @@ class BatchRunner:
         self, step: Step, front: Front | None
     ) -> tuple[str, Callable[[], Any] | None, str]:
         """(how, the one call that sends this step, what to say), for every action but
-        `type`. With no call, the step is not to be sent and the text says why.
+        `type` and a marked click. With no call, the step is not to be sent and the text
+        says why.
         `front` is given for a named click."""
         driver = self._driver
 
@@ -280,10 +316,11 @@ class BatchRunner:
             direction = "down" if dy >= 0 else "up"
             return "pointer", send(driver.scroll, dy), f"scrolled {direction} by {abs(dy)}"
         if step.action == "move":
-            x, y = await self._point(step)
-            return "pointer", send(driver.move, x, y), f"moved the pointer to ({step.x}, {step.y})"
+            point, where = await self._point(step)
+            if point is None:
+                return "", None, where
+            return "pointer", send(driver.move, *point), f"moved the pointer to {where}"
 
-        count, button, done = _CLICKS[step.action]
         why_not = ""
         if step.name is not None:
             assert front is not None
@@ -302,16 +339,7 @@ class BatchRunner:
                     more = "part of the app's controls could not be read"
                 return "", None, f"{more}; give a point as well"
             if len(matches) == 1:
-                control = matches[0]
-                if step.action == "click" and control.pressable:
-                    note = f"pressed '{_shown(control.name)}'"
-                    return "accessibility", send(driver.press, control), note
-                # Not a plain click, or not pressable: the pointer, on whichever
-                # display the control is.
-                if not await self._call(driver.on_a_display, *control.centre):
-                    return "", None, "that control is not on any display"
-                act_on = send(driver.click_control, control, count=count, button=button)
-                return "pointer", act_on, f"{done} '{_shown(control.name)}'"
+                return await self._on_control(step, matches[0])
             if matches:
                 why_not = (
                     f"{len(matches)} match '{_shown(step.name)}', so which one is meant "
@@ -321,9 +349,28 @@ class BatchRunner:
                 why_not = f"no control is named '{_shown(step.name)}'. {_found(controls)}"
         if step.x is None:
             return "", None, why_not
-        x, y = await self._point(step)
-        act_on = send(driver.click, x, y, count=count, button=button)
-        return "pointer", act_on, f"{done} at ({step.x}, {step.y})"
+        point, where = await self._point(step)
+        if point is None:
+            return "", None, where
+        count, button, done = _CLICKS[step.action]
+        act_on = send(driver.click, *point, count=count, button=button)
+        return "pointer", act_on, f"{done} at {where}"
+
+    async def _on_control(
+        self, step: Step, control: Control
+    ) -> tuple[str, Callable[[], Any] | None, str]:
+        """As `_prepare`, for a click on a control that has been found."""
+        driver = self._driver
+        name = _shown(control.name)
+        if step.action == "click" and control.pressable:
+            return "accessibility", partial(self._call, driver.press, control), f"pressed '{name}'"
+        # Not a plain click, or not pressable: the pointer, on whichever display the
+        # control is.
+        if not await self._call(driver.on_a_display, *control.centre):
+            return "", None, "that control is not on any display"
+        count, button, done = _CLICKS[step.action]
+        act_on = partial(self._call, driver.click_control, control, count=count, button=button)
+        return "pointer", act_on, f"{done} '{name}'"
 
     async def _type(
         self,
@@ -382,14 +429,27 @@ class BatchRunner:
             return "owner_took_over"
         return _asked_to_stop(should_stop)
 
-    async def _point(self, step: Step) -> tuple[int, int]:
-        """The model's 0-1000 grid to points on the main display."""
+    def _marked(self, number: int) -> Control:
+        if self._marks is None:
+            raise UnknownMark(number)
+        return self._marks.resolve(number).control
+
+    async def _point(self, step: Step) -> tuple[tuple[int, int] | None, str]:
+        """The model's 0-1000 grid to points on the display it named, and how to say
+        where that is; without a point, why there is none."""
         assert step.x is not None and step.y is not None
-        width, height = await self._call(self._driver.screen)
+        displays = await self._call(self._driver.displays)
+        number = step.display or 1
+        if number > len(displays):
+            return None, f"display {number} is not connected; the last one is {len(displays)}"
+        display = displays[number - 1]
+        where = f"({step.x}, {step.y})"
+        if step.display is not None:
+            where += f" on display {number}"
         return (
-            min(max(round(step.x * width / GRID), 0), width - 1),
-            min(max(round(step.y * height / GRID), 0), height - 1),
-        )
+            display.x + min(round(step.x * display.w / GRID), display.w - 1),
+            display.y + min(round(step.y * display.h / GRID), display.h - 1),
+        ), where
 
     def _budget(self, step: Step) -> float:
         """The deadline for the call that sends `step`: typing takes as long as the
@@ -436,6 +496,10 @@ class BatchRunner:
         if not job.done():
             raise TimeoutError
         return job.result()
+
+
+def _by_name(step: Step) -> bool:
+    return step.action in _CLICKS and step.name is not None and step.mark is None
 
 
 def _asked_to_stop(should_stop: Callable[[], bool]) -> str:

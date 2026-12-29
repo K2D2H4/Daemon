@@ -1,0 +1,230 @@
+"""A look: a numbered still of every display, or nothing when nothing changed. The driver
+is a fake; the drawing is real."""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import threading
+import time
+from collections.abc import Callable
+from typing import Any
+
+import pytest
+from PIL import Image
+
+from daemon.desktop.driver import Control, Display
+from daemon.desktop.look import Look, Looker
+from daemon.desktop.marks import Marks, StaleMark
+
+YELLOW, GREY = (255, 221, 0), (90, 90, 90)
+MAIN, LEFT, RIGHT = (
+    Display(1, 0, 0, 2560, 1440),
+    Display(2, -2056, 0, 2056, 1329),
+    Display(3, 2560, 0, 2560, 1440),
+)
+
+
+def picture(display: Display, long_edge: int, colour: tuple[int, int, int]) -> bytes:
+    out = io.BytesIO()
+    size = long_edge, round(display.h * long_edge / display.w)
+    Image.new("RGB", size, colour).save(out, format="BMP")
+    return out.getvalue()
+
+
+class FakeDriver:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        self.on: dict[str, Callable[[], None]] = {}
+        self.screens = (MAIN, LEFT, RIGHT)
+        self.colour = GREY
+        self.found = [
+            Control(0, "button", "저장", 1000, 700, 80, 30, pid=1, window=1),
+            Control(1, "button", "취소", -1000, 600, 80, 30, pid=2, window=2),
+        ]
+        self.limits: list[float] = []
+
+    def _record(self, method: str) -> None:
+        self.calls.append(method)
+        if method in self.on:
+            self.on[method]()
+
+    def displays(self) -> tuple[Display, ...]:
+        self._record("displays")
+        return self.screens
+
+    def capture(self, long_edge: int) -> tuple[bytes, ...]:
+        self._record("capture")
+        return tuple(picture(display, long_edge, self.colour) for display in self.screens)
+
+    def visible_controls(self, *, limit_seconds: float) -> list[Control]:
+        self._record("visible_controls")
+        self.limits.append(limit_seconds)
+        return list(self.found)
+
+
+def looker(driver: FakeDriver, marks: Marks | None = None, **settings: Any) -> Looker:
+    settings = {"long_edge": 1024, **settings}
+    return Looker(driver, marks if marks is not None else Marks(), **settings)
+
+
+def pixels(jpeg: bytes) -> Any:
+    image = Image.open(io.BytesIO(jpeg))
+    assert image.format == "JPEG"
+    return image.convert("RGB")
+
+
+def yellow_box(image: Any) -> tuple[int, int, int, int] | None:
+    """Around everything as yellow as a tag, the black-and-yellow label aside."""
+    mask = Image.new("1", image.size)
+    for y in range(60, image.height):
+        for x in range(image.width):
+            r, g, b = image.getpixel((x, y))
+            if r > 190 and g > 160 and b < 120:
+                mask.putpixel((x, y), 1)
+    return mask.getbbox()
+
+
+@pytest.fixture
+async def stuck():
+    release = threading.Event()
+    yield release
+    release.set()
+
+
+async def test_a_look_has_one_picture_per_display_and_a_note_in_order():
+    look = await looker(FakeDriver()).look()
+    assert isinstance(look, Look)
+    assert [pixels(jpeg).size for jpeg in look.pictures] == [(1024, 576), (1024, 662), (1024, 576)]
+    assert look.note == "Display 1 of 3 (main), display 2 of 3, display 3 of 3, in that order."
+
+
+@pytest.mark.parametrize("long_edge", [1024, 2048])
+async def test_the_number_is_at_the_top_left_of_its_control_on_its_display(long_edge):
+    look = await looker(FakeDriver(), long_edge=long_edge).look()
+    main, left, right = map(pixels, look.pictures)
+    size = long_edge / 1024  # the tag grows with the picture
+    for image, x, y in ((main, 1000 * 1024 / 2560, 280), (left, 1056 * 1024 / 2056, 299)):
+        box = yellow_box(image)
+        assert box[0] / size == pytest.approx(x - 5, abs=2.5)
+        assert box[1] / size == pytest.approx(y - 10, abs=2.5)
+        assert (box[3] - box[1]) / size == pytest.approx(14, abs=3)
+    assert yellow_box(right) is None
+
+
+async def test_every_picture_carries_its_displays_label():
+    look = await looker(FakeDriver()).look()
+    for jpeg in look.pictures:
+        assert max(pixels(jpeg).getpixel((2, 2))) < 40  # black, on a grey screen
+
+
+async def test_an_unchanged_screen_gives_no_look_and_keeps_the_numbers_live():
+    driver, marks = FakeDriver(), Marks()
+    look = looker(driver, marks)
+    assert await look.look() is not None
+    assert await look.look() is None
+    assert marks.resolve(1).control.name == "저장"
+    # Listing again would end what the live numbers stand for.
+    assert driver.calls.count("visible_controls") == 1
+
+
+async def test_a_changed_screen_gives_new_numbers():
+    driver, marks = FakeDriver(), Marks()
+    look = looker(driver, marks)
+    await look.look()
+    driver.colour = (91, 90, 90)  # in every picture, by one step of one channel
+    assert await look.look() is not None
+    assert marks.resolve(3).control.name == "저장"
+    with pytest.raises(StaleMark):
+        marks.resolve(1)
+
+
+async def test_force_gives_a_look_even_when_nothing_changed():
+    driver, marks = FakeDriver(), Marks()
+    look = looker(driver, marks)
+    await look.look()
+    assert await look.look(force=True) is not None
+    assert marks.resolve(3) and driver.calls.count("visible_controls") == 2
+
+
+async def test_a_new_voice_session_gets_its_pictures_though_nothing_changed():
+    driver, marks = FakeDriver(), Marks()
+    look = looker(driver, marks)
+    await look.look()
+    marks.reset()
+    assert await look.look() is not None
+    assert marks.resolve(1)
+
+
+async def test_controls_still_on_their_way_are_looked_for_again():
+    driver, marks = FakeDriver(), Marks()
+    look = looker(driver, marks)
+    driver.controls_coming = True
+    await look.look()
+    driver.controls_coming = False
+    assert await look.look() is not None
+    assert await look.look() is None
+
+
+async def test_the_listing_gets_the_time_it_was_given():
+    driver = FakeDriver()
+    await looker(driver, list_seconds=0.2).look()
+    await looker(driver).look()
+    assert driver.limits == [0.2, 0.35]
+
+
+async def test_a_capture_that_hangs_gives_no_look_within_the_timeout(stuck):
+    driver, marks = FakeDriver(), Marks()
+    driver.on["capture"] = lambda: stuck.wait(10)
+    look = looker(driver, marks, timeout=0.1)
+    started = time.monotonic()
+    assert await look.look() is None
+    assert await look.look() is None  # nor is a second one asked for on top of it
+    assert time.monotonic() - started < 1
+    assert driver.calls == ["displays", "capture"]
+    stuck.set()
+    await asyncio.sleep(0.05)
+    del driver.on["capture"]
+    assert await looker(driver, marks).look() is not None
+
+
+async def test_a_listing_that_hangs_issues_no_numbers_when_it_comes_back(stuck):
+    driver, marks = FakeDriver(), Marks()
+    look = looker(driver, marks, timeout=0.3)
+    await look.look()
+    driver.colour = (0, 0, 0)
+    driver.on["visible_controls"] = lambda: stuck.wait(10)
+    assert await look.look() is None
+    stuck.set()
+    await asyncio.sleep(0.05)
+    assert marks.resolve(1)
+    del driver.on["visible_controls"]
+    driver.colour = GREY  # as the last look returned, but that listing is gone
+    assert await look.look() is not None
+
+
+async def test_two_looks_at_once_are_one_after_the_other():
+    driver = FakeDriver()
+    look = looker(driver)
+    first, second = await asyncio.gather(look.look(), look.look())
+    assert first is not None and second is None
+
+
+async def test_a_mac_that_will_not_be_captured_gives_no_look():
+    driver = FakeDriver()
+
+    def refused() -> None:
+        raise OSError("not allowed")
+
+    driver.on["capture"] = refused
+    assert await looker(driver).look() is None
+
+
+async def test_a_display_that_comes_between_the_count_and_the_capture_gives_no_look():
+    driver = FakeDriver()
+
+    def unplugged() -> None:
+        driver.screens = (MAIN,)
+
+    driver.on["capture"] = unplugged
+    assert await looker(driver).look() is None
