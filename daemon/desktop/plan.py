@@ -265,7 +265,7 @@ def _same_click(before: Step, click: Step) -> bool:
     if before.action != "click":
         return False
     if click.mark is not None:
-        return before.mark == click.mark
+        return before.mark == click.mark and click.name in (None, before.name)
     return replace(before, effect="none") == click
 
 

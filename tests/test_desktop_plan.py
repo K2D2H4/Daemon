@@ -166,6 +166,10 @@ def test_type_on_the_control_just_clicked_does_not_click_it_again():
     assert cut_for_fresh_look(steps) == (steps, 0)
     # Another control, or something in between, and it is clicked.
     assert len(_batch(click, {**typed, "mark": 8})) == 3
+    # A name the click did not have is not lost: it is judged like that of any click.
+    (_, named, _) = _batch(click, {**typed, "name": "삭제"})
+    assert asks_first(named, None)
+    assert len(_batch({**click, "name": "제목"}, {**typed, "name": "제목"})) == 2
     assert len(_batch(click, {"action": "press", "text": "tab"}, typed)) == 4
 
 

@@ -4980,6 +4980,13 @@ async def test_a_confirmed_call_runs_only_once_the_owner_has_spoken_again(
     assert [(row["tool"], row["ran"]) for row in rows] == [("desktop", 1)] * 3
 
 
+@pytest.fixture(autouse=True)
+def no_answer_margin(monkeypatch: pytest.MonkeyPatch) -> None:
+    """So that a test need not wait for it. The one about it puts it back."""
+    assert conversation_module.ANSWER_MARGIN_SECONDS == 0.1
+    monkeypatch.setattr(conversation_module, "ANSWER_MARGIN_SECONDS", 0.0)
+
+
 _SHORT = [_SPEECH_FRAME] * 8
 """A bare "응", at the fewest frames it usually comes to, and also the longest leak of the
 daemon's own voice."""
@@ -4998,6 +5005,24 @@ async def test_a_bare_yes_reaches_the_model_and_confirms(db: Any, barge_in: bool
         assert [frame for frame in heard if frame == _SPEECH_FRAME] == _SHORT
         await it.session.say(_delete("d2", {"name": "삭제"}, confirmed=True))
         assert mac.driver.pressed == ["삭제"]
+
+
+async def test_the_tail_of_the_question_is_not_the_answer(
+    db: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A block from the microphone holds up to 100 ms from before it arrives."""
+    monkeypatch.setattr(conversation_module, "ANSWER_MARGIN_SECONDS", 0.1)
+    it, _ = _mac_room(db, "삭제")
+    async with _talking(it.conv):
+        await _hear(it.audio, *_TALK, *_HANGOVER)
+        await it.session.say(_delete("d1", {"name": "삭제"}))
+        await _question(it)
+        it.session.sent.clear()
+        await _hear(it.audio, _ROOM, *_SHORT, _ROOM)
+        assert set(_frames(it.session.sent)) == {_SILENCE}
+        await asyncio.sleep(0.12)
+        await _hear(it.audio, _ROOM, *_SHORT)
+        assert _SPEECH_FRAME in _frames(it.session.sent)
 
 
 async def test_a_noise_after_the_answer_does_not_take_it_back(db: Any) -> None:

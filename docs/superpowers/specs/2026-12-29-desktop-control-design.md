@@ -365,7 +365,8 @@ exactly what will be deleted or paid. Then:
   has moved on.
 - **A bare "응" is shorter than what the speech gate takes for a person** (12 frames of
   32 ms in a row; it comes to 7-12). So while a hold, this one or a command's, waits for its
-  answer, 6 in a row open the gate. That begins when the question has been heard to its end
+  answer, 6 in a row open the gate. That begins 100 ms, the length of one microphone block,
+  after the question has been heard to its end
   and nobody is in the middle of a word, and it is over with the first utterance or with the
   hold's minute. It never applies while the daemon speaks, generates or runs a tool: its own
   voice leaks into the microphone in runs of up to 8. The price: a noise of a fifth of a

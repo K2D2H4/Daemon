@@ -326,6 +326,11 @@ TOOL_ANSWER_HOLD_SECONDS = 1.5
 first. In that gap the server hears the room as the owner interrupting and cancels the
 answer it owes. The bound is for an answer that does not come."""
 
+ANSWER_MARGIN_SECONDS = 0.1
+"""How long after its question has been played the daemon takes a short sound for the answer.
+A block from the microphone is about 100 ms, so one that arrives sooner may hold the end of
+the question. That covers the block only: no tail of the speaker beyond it was measured."""
+
 STOP_SPEECH_SECONDS = 5.0
 """How much of what the owner says during a `desktop` batch is kept for the model, the
 newest last. The batch stops before its next step, so it is rarely this long."""
@@ -1154,7 +1159,7 @@ class VoiceConversation:
             and self._tool_hold_until is None  # it has spoken since the result
             and not self._generating
             and not self._answering_tool
-            and asyncio.get_running_loop().time() >= self._playback_until
+            and asyncio.get_running_loop().time() >= self._playback_until + ANSWER_MARGIN_SECONDS
         )
 
     def _owes_tool_answer(self) -> bool:
