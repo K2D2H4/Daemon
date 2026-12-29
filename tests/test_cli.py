@@ -39,6 +39,7 @@ from daemon.persona.evolve import PersonaEvolution
 from daemon.reflection import Reflection, artifact_path
 from daemon.service import RunResult, Service, ServiceAction, ServiceStatus
 from daemon.tasks import Task
+from daemon.tools.builtin import SHELL
 
 DAY = "2026-08-03"
 NOW = datetime(2026, 8, 3, 12, 0, tzinfo=UTC)
@@ -2302,7 +2303,11 @@ def test_doctor_reports_the_shell(monkeypatch: pytest.MonkeyPatch, data_dir: Pat
 
     monkeypatch.setenv("DAEMON_TOOLS_SHELL", "true")
     on = cli._shell_check(Settings())
-    assert on.ok is True and on.detail.startswith("on ") and "/bin/zsh" in on.detail
+    assert on.ok is True and on.detail.startswith("on ") and SHELL in on.detail
+
+    monkeypatch.setattr("daemon.tools.builtin.SHELL", "/nowhere/zsh")
+    missing = cli._shell_check(Settings())
+    assert missing.ok is False and "/nowhere/zsh" in missing.detail
 
     # `Settings` refuses this pair, so it is built past the validator.
     clash = cli._shell_check(Settings().model_copy(update={"tools_mode": "ask"}))

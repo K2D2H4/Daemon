@@ -1086,9 +1086,10 @@ Daemon의 수신 메시지는 **남의 말을 실어올 수 있다.** `authored_
 
 > **2026-12-30 스위치 뒤에서 뒤집음** ([ADR 0022](adr/0022-the-owner-may-choose-a-shell.md)).
 > 위 문단은 이제 **기본값**에 대한 설명이다. `DAEMON_TOOLS_SHELL=true`(그리고
-> `DAEMON_TOOLS_MODE=full`)면 명령은 `/bin/zsh -lc`가 읽는 문자열이고, 없앴던 인젝션
-> 계열은 유저 자신의 턴에 한해 되돌아온다. 남과 셸 사이를 막는 것은 §10.2의 오리진
-> 게이트이며 그건 그대로다.
+> `DAEMON_TOOLS_MODE=full`)면 명령은 로그인 셸이 읽는 문자열이고, 없앴던 인젝션
+> 계열은 유저의 턴으로 취급되는 턴에서 되돌아온다. §10.2의 오리진 게이트는 그대로지만
+> 막는 것은 포워딩된 메시지 자신의 턴뿐이다. 음성은 마이크에 들린 사람을 모두 유저로
+> 본다 (CONTRACTS 10).
 
 같은 원칙의 두 번째 적용: `notify`의 AppleScript는 **상수**이고 값은 `on run argv`로
 넘긴다. `-e 'display notification "TEXT"'`로 조립하면 제목에 인용부호 하나로 임의

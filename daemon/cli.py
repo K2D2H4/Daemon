@@ -34,6 +34,7 @@ from daemon import __version__
 from daemon.config import (
     DESKTOP_VOICE_MODELS,
     ENV_FILE,
+    ENV_FILE_KEYS,
     OLLAMA,
     OPENAI_COMPATIBLE,
     VERTEX_LIVE_MODELS,
@@ -901,7 +902,8 @@ def _load_env_secrets() -> None:
         logging.getLogger(__name__).warning("could not read %s for its secrets: %s", path, exc)
         return
     for key, value in loaded.items():
-        os.environ.setdefault(key, value)
+        if os.environ.setdefault(key, value) == value:
+            ENV_FILE_KEYS.add(key)
 
 
 def _serve(settings: Settings) -> int:
@@ -1696,7 +1698,11 @@ def _shell_check(settings: Settings) -> Check:
         )
     if not settings.tools_enabled:
         return Check("shell", True, "off (DAEMON_TOOLS_ENABLED is off, so no tool runs)")
-    return Check("shell", True, "on - run_command is a /bin/zsh command line")
+    from daemon.tools.builtin import SHELL
+
+    if not os.access(SHELL, os.X_OK):
+        return Check("shell", False, f"on, but {SHELL} is not here, so every command would fail")
+    return Check("shell", True, f"on - run_command is a {SHELL} command line")
 
 
 def _screen_check(settings: Settings) -> Check:

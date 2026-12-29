@@ -85,7 +85,12 @@ from daemon.app import (
     run_persona_evolution_now,
     run_reflection_now,
 )
-from daemon.config import GEMINI_LIVE_VOICES, OPENAI_REALTIME_VOICES, VOICE_PROVIDERS
+from daemon.config import (
+    ENV_FILE_KEYS,
+    GEMINI_LIVE_VOICES,
+    OPENAI_REALTIME_VOICES,
+    VOICE_PROVIDERS,
+)
 from daemon.llm.base import Message, ProviderError
 from daemon.mcp_catalog import CATALOG, lookup
 from daemon.persona.rules import LearnedFileDiverged, LearnedRules
@@ -966,6 +971,7 @@ async def mcp_connect(request: Request) -> JSONResponse:
             # the value the owner just typed would not reach the child until a
             # restart, and the connect below would warn that it is still missing.
             os.environ[var] = value
+            ENV_FILE_KEYS.add(var)
 
     config = server_config_from_catalog(entry)
     # Persist-then-connect, serialised against a concurrent disconnect (finding #6):

@@ -25,36 +25,60 @@ Mac is controlled, and no other route to system state at all.
 ## Decision
 
 `DAEMON_TOOLS_SHELL`, **off by default**. On, `run_command` hands its string to
-`/bin/zsh -lc`.
+`/bin/zsh -lc` (`/bin/bash -lc` off a Mac).
 
 - **Only with `DAEMON_TOOLS_MODE=full`**, checked at startup. `allowlist` and `ask`
   judge an argv prefix, and a shell string has none: `ls` on the allowlist would cover
   nothing, or `ls; rm -rf ~`.
 - **A login shell, not an interactive one.** The resident runs under launchd with a bare
-  PATH; `-l` reads the profile where Homebrew adds its own. `-i` would run the owner's
-  prompt and plugins for every command.
+  PATH; `-l` reads `~/.zprofile`, where Homebrew adds its own. `-i` would run the
+  owner's prompt and plugins for every command. So `~/.zshrc` is **not** read, and a
+  PATH line that lives only there (`~/.local/bin`, `~/.bun/bin` on the owner's Mac) has
+  to move to `~/.zprofile` before the daemon sees it.
+- **The daemon's own keys are not passed on.** `daemon run` copies `.env` into its
+  environment, API keys included, and `env | curl` is one command here. The names it
+  took from that file are left out of the shell's environment. Anything the owner
+  exports, before starting the daemon or in the login profile, is still there. This
+  stops a key leaking by accident; it does not hide the file, which a command can open.
 - **The shell has a process group of its own**, killed whole on timeout and when the
   call is cancelled. Killing only the shell left its children running, and one holding
-  the output pipe kept the call waiting past its own timeout.
+  the output pipe kept the call waiting past its own timeout. Two things outlive it: a
+  child that starts a session of its own, and a background job with its output
+  redirected once the shell has returned. The second is how to start a server.
 - **The model is told**, in the tool's description and in the tool rules, and only while
   the switch is on. The rules also say to ask before a command that deletes files or
   cannot be undone. Which commands those are is the model's judgement; no list in code
   makes it.
 
 `timeout_secs` (1-120) and keeping the end of a long output as well as its start apply
-with the shell off too. They widen nothing.
+with the shell off too. They widen nothing. A voice session used to end 30 seconds into
+any tool, so on voice 120 was not on offer; its idle budget now waits for the tool.
 
 ## What comes back, and what does not
 
-**The injection class is back, for the owner's own turns.** A filename, a line of a web
-page or an MCP result that the model pastes into a command is read by a shell. The rules
-call that text information and never instruction, and that is a rule a model can break.
+**The injection class is back, for every turn that counts as the owner's.** A filename,
+a line of a web page or an MCP result that the model pastes into a command is read by a
+shell. The rules call that text information and never instruction, and that is a rule a
+model can break.
 
-**The origin gate has not moved** (CONTRACTS 10). A forwarded message, an inline-bot
-result, anything that is not the owner's own words is offered no tool and refused every
-one, and no setting reaches past it. That is what stands between a stranger and the
-shell. The other two places in rule 13 are unchanged: `notify` and `read_page` are still
-constant scripts.
+**The origin gate has not moved** (CONTRACTS 10), and it is narrower than it sounds. The
+turn a forwarded message or an inline-bot result arrives on is offered no tool and
+refused every one, and no setting reaches past it. Three things are outside it:
+
+- **On voice, whoever the microphone hears is the owner.** Voice turns are `owner`
+  without a check, because there is none to make: the speech gate tells a voice from
+  noise, not one person from another. A guest, a television or a video call heard during
+  an open session is offered the shell. The voice surface trusts the room.
+- **The owner's next turn still shows the model the forward.** It was replayed as a plain
+  `user` line, so "yes, go ahead" after a stranger's `curl … | sh` looked like the owner
+  agreeing with the owner. Untrusted rows are now replayed inside a marked block that
+  says whose words they are not. From there it is the model's judgement.
+- **Whatever the model reads during an owner's turn**, as above.
+
+**A shell reaches what the dedicated tools keep apart.** `osascript` can run JavaScript in
+a logged-in Chrome tab when "Allow JavaScript from Apple Events" is on, and can click and
+type without the confirmation `desktop` asks for. The other two places in rule 13 are
+unchanged: `notify` and `read_page` still run constant scripts.
 
 `DAEMON_TOOLS_ROOTS` bounds the working directory and the file tools, not what a command
 opens. That was already so without a shell (`cat` takes any path), and is worth saying

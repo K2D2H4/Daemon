@@ -15,10 +15,10 @@ class. Policy mode `full` does not change it: `full` means "do not ask", not "ad
 shell".
 
 `DAEMON_TOOLS_SHELL` does (docs/adr/0022). With it on, the command is one string
-handed to `/bin/zsh -lc`, and the injection class is back for the owner's own turns:
-a filename or a line of a web page the model pastes into a command is read by the
-shell. What stands between a stranger and it is the origin gate (tools/policy.py),
-which no switch moves.
+handed to a login shell, and the injection class is back for turns that count as the
+owner's: a filename or a line of a web page the model pastes into a command is read by
+the shell. The origin gate (tools/policy.py) keeps a forwarded message's own turn away
+from it. It does not judge what the model has read, or whose voice the microphone heard.
 
 **No data ever becomes code.** The one place that was tempting is `notify`, where
 the obvious `osascript -e 'display notification "TEXT"'` lets a title containing a
@@ -37,7 +37,8 @@ import re
 import shlex
 import shutil
 import signal
-from collections.abc import Mapping, Sequence
+import sys
+from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path, PurePath
 from typing import Any
@@ -56,7 +57,7 @@ DEFAULT_MAX_OUTPUT = 4000
 re-sent on every subsequent round of the same turn, so a `cat` of something large
 would cost more than the answer is worth."""
 
-SHELL = "/bin/zsh"
+SHELL = "/bin/zsh" if sys.platform == "darwin" else "/bin/bash"
 SHELL_MAX_OUTPUT = 12_000
 """The least room `run_command` gets with the shell on. A pipeline is one round where
 separate calls were several, so its output is worth more of the context."""
@@ -453,25 +454,29 @@ class RunCommand:
         timeout_secs: float = DEFAULT_TIMEOUT_SECS,
         max_output: int = DEFAULT_MAX_OUTPUT,
         shell: bool = False,
+        withheld_env: Collection[str] = (),
     ) -> None:
         self._scope = scope
         self._timeout = timeout_secs
         self._max_output = max(max_output, SHELL_MAX_OUTPUT) if shell else max_output
         self._shell = shell
+        self._withheld_env = withheld_env
         if shell:
+            zsh = sys.platform == "darwin"
             properties = {
                 **self.spec.parameters["properties"],
                 "command": {
                     "type": "string",
-                    "description": "The zsh command line, e.g. 'ps aux | grep -i safari'.",
+                    "description": "The command line, e.g. 'ps aux | grep -i safari'.",
                 },
             }
             self.spec = ToolSpec(
                 name=self.spec.name,
                 description=(
-                    "Run a zsh command line on this computer and return its output. Pipes, "
-                    "`&&`, redirection and globbing work. This is how to inspect and "
-                    "control this Mac."
+                    f"Run a {'zsh' if zsh else 'bash'} command line on this computer and "
+                    "return its output. Pipes, `&&`, redirection and globbing work; redirect "
+                    "the output of a background job, or it is waited for and stopped. This "
+                    f"is how to inspect and control this {'Mac' if zsh else 'computer'}."
                 ),
                 parameters={**self.spec.parameters, "properties": properties},
             )
@@ -531,11 +536,18 @@ class RunCommand:
         if executable is None:
             raise ToolError(f"{argv[0]} is not installed, or not on PATH")
 
+        env = None
+        if self._shell:
+            # The daemon's own keys. `env | curl` is one command here, and the owner's
+            # login profile still supplies whatever the owner exports there.
+            env = {k: v for k, v in os.environ.items() if k not in self._withheld_env}
+
         try:
             process = await asyncio.create_subprocess_exec(
                 executable,
                 *argv[1:],
                 cwd=str(cwd),
+                env=env,
                 stdout=asyncio.subprocess.PIPE,
                 # Merged, because a command's diagnosis is usually the useful half
                 # and two streams would need interleaving to make sense of anyway.
@@ -830,6 +842,7 @@ def builtin_tools(
     max_output: int = DEFAULT_MAX_OUTPUT,
     presence: Presence | None = None,
     shell: bool = False,
+    withheld_env: Collection[str] = (),
 ) -> list[Any]:
     """Every built-in, in the order the model will see them.
 
@@ -843,6 +856,12 @@ def builtin_tools(
         SystemState(presence),
         Notify(),
         WriteFile(scope),
-        RunCommand(scope, timeout_secs=timeout_secs, max_output=max_output, shell=shell),
+        RunCommand(
+            scope,
+            timeout_secs=timeout_secs,
+            max_output=max_output,
+            shell=shell,
+            withheld_env=withheld_env,
+        ),
         OpenPath(scope, timeout_secs=timeout_secs),
     ]

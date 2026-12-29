@@ -105,6 +105,12 @@ IDLE_TIMEOUT_SECONDS = 30.0
 """How long a session may hear nothing before it is closed. Billing is per
 minute, so silence is spending."""
 
+TOOL_LIMIT_SECONDS = 600.0
+"""The idle budget while a tool runs. Not what ends a tool: `run_command` stops at 120 s
+and an MCP call at 60. It is for one with no end of its own, such as `fetch_page` on a
+server that sends a byte at a time, which would otherwise hold a billed session open for
+good."""
+
 EMPTY_TURNS_ALLOWED = 1
 """How many turns in a row may yield nothing before the session is treated as
 over.
@@ -1175,6 +1181,12 @@ class VoiceConversation:
             return
         budget.reschedule(target)
 
+    def _idle_close_in(self, seconds: float) -> None:
+        """Set the budget outright. Around a tool it is moved out and then back in, and
+        `_defer_idle_close` only ever extends."""
+        if self._budget is not None:
+            self._budget.reschedule(asyncio.get_running_loop().time() + seconds)
+
     def _speaker_ran_dry(self) -> None:
         """The engine says the last buffer has been played back: clamp the estimate.
 
@@ -1689,10 +1701,12 @@ class VoiceConversation:
 
     async def _run_and_answer(self, session: VoiceSession, call: ToolCall) -> None:
         self._tool_running = True
+        self._idle_close_in(TOOL_LIMIT_SECONDS)
         try:
             outcome = await self._companion.run_tools(
                 [call], origin="owner", channel=self._channel, sender_id=None
             )
+            self._idle_close_in(self._idle_timeout)
             # Response first, THEN the pixels. Both halves are measured (see
             # `VoiceSession.send_image`): a `clientContent` image arriving while the
             # call is still pending cancels it and the session goes silent, and the

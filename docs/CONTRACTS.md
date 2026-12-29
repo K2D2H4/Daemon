@@ -136,6 +136,18 @@ live-share pump's transport, which has no tool round in it.
     second endpoint getting tools cannot get them ungated. If you find yourself
     needing an exception, stop and flag it.
 
+    **What it does not cover, stated 2026-12-30**
+    ([ADR 0022](adr/0022-the-owner-may-choose-a-shell.md)). The gate judges where a turn
+    came from, not what is in front of the model during it.
+    - **Voice trusts the room.** A spoken turn is recorded as `owner` without asking who
+      spoke. The speech gate tells a voice from noise, not one person from another, so a
+      guest, a television or a video call heard during an open session gets what the
+      owner gets.
+    - **A forward is still in the window on the owner's next turn**, and that turn is
+      offered tools. An `untrusted` row is therefore replayed inside a nonce-marked
+      `relayed-message` block that says it is not the owner's own words
+      (`daemon/companion.py:replayed`). A label is something the model reads, not a gate.
+
     **Extended 2026-09-01** ([ADR 0021](adr/0021-the-calendar-read-happens-before-the-gate.md)):
     a second kind, `calendar`, reads the owner's Google Calendar the same way -
     deterministic code, fixed read-only call, arguments chosen by code
@@ -231,18 +243,22 @@ live-share pump's transport, which has no tool round in it.
     **Reversed behind a switch 2026-12-30**
     ([ADR 0022](adr/0022-the-owner-may-choose-a-shell.md)), for `run_command` only: this
     used to read "there is no shell", with no exception. With `DAEMON_TOOLS_SHELL=true`
-    the owner has chosen one, and the command is a string `/bin/zsh -lc` reads. The
-    injection class this rule removed is then back for the owner's own turns - text the
-    model copies into a command can become a command. Rule 10, the origin gate, is what
-    stands between a stranger and it, and nothing about that rule changed. The switch is
-    off by default and refused with any mode but `full`, because the other modes judge an
-    argv and a shell string cannot be judged that way. The two scripts above stay
-    constants whatever the switch says.
+    the owner has chosen one, and the command is a string a login shell reads. The
+    injection class this rule removed is then back for every turn that counts as the
+    owner's - text the model copies into a command can become a command. Rule 10 keeps a
+    forwarded message's own turn away from it, and does not cover what rule 10 says it
+    does not cover. The switch is off by default and refused with any mode but `full`,
+    because the other modes judge an argv and a shell string cannot be judged that way.
+    `notify` and `read_page` still run constant scripts.
 
-    **There must be no tool that runs model-supplied code in the browser.** Not
+    **There must be no browser tool that runs model-supplied code.** Not
     `execute_javascript`, not an `eval` parameter, not a `script` argument. The
-    owner's browser holds their sessions; a page's author must never reach it
-    through us. `tests/test_browser.py` asserts this and is meant to.
+    owner's browser holds their sessions, and a page's author should not reach them
+    through us. `tests/test_browser.py` asserts this of the browser tools and is meant to.
+    **It is not true of `run_command`.** `osascript` can run JavaScript in a logged-in
+    Chrome tab when "Allow JavaScript from Apple Events" is on, which is the setting
+    `read_page` asks the owner to turn on. `osascript` could be run without the shell
+    too; with the shell on, the instruction recommends it.
 
 ## Testing (required, not optional)
 

@@ -4239,6 +4239,63 @@ async def test_a_tool_the_model_asked_for_is_not_cancelled_by_the_silence_timer(
     assert budget.whens[0] >= loop.time() + conv._idle_timeout - 1.0
 
 
+class _SlowTool(_HeldTool):
+    """Takes longer than the idle budget and answers by itself: 45 s against 30, scaled."""
+
+    async def run(self, arguments: Any) -> str:
+        await asyncio.sleep(0.45)
+        return "slow answer"
+
+
+async def test_a_tool_slower_than_the_idle_budget_is_heard_out_and_then_silence_closes(
+    db: Any,
+) -> None:
+    registry = Registry()
+    registry.register(_SlowTool())
+    store = Store(db)
+    session = FakeSession(Calls(ToolCall(id="c1", name="held", arguments={})), Hang())
+    conv = conversation(
+        session,
+        tools=ToolRunner(registry, ToolPolicy(store, mode="full"), store),
+        idle_timeout=0.3,
+    )
+    started_at = asyncio.get_running_loop().time()
+    await run(conv)
+    took = asyncio.get_running_loop().time() - started_at
+
+    ((result,),) = session.tool_responses
+    assert result.ok and result.content == "slow answer"
+    # And the budget came back with the answer, at its usual length.
+    assert conv.ended is not None and "nothing heard" in conv.ended
+    assert 0.7 < took < 2.0
+
+
+async def test_the_owner_talking_does_not_shorten_what_a_tool_was_given(db: Any) -> None:
+    tool = _HeldTool()
+    registry = Registry()
+    registry.register(tool)
+    store = Store(db)
+    session = FakeSession()
+    conv = conversation(
+        session, tools=ToolRunner(registry, ToolPolicy(store, mode="full"), store)
+    )
+    budget = _Budget()
+    conv._budget = budget  # type: ignore[assignment]
+    loop = asyncio.get_running_loop()
+    call = asyncio.create_task(
+        conv._run_tool_call(session, ToolCall(id="c1", name="held", arguments={}))
+    )
+    await tool.started.wait()
+    given = budget.deadline
+    assert given is not None and given > loop.time() + 120, "less than run_command may ask for"
+    conv._defer_idle_close()
+    assert budget.deadline == given
+
+    tool.release.set()
+    await call
+    assert budget.deadline <= loop.time() + conv._idle_timeout, "the budget never came back"
+
+
 # --- the microphone after a tool response ---------------------------------------
 
 

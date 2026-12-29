@@ -24,6 +24,7 @@ real browser on `127.0.0.1` sends exactly that Host, and `TestClient`'s default
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -1239,4 +1240,5 @@ def test_the_shell_switch_is_on_the_settings_page_and_needs_full_mode(tmp_path: 
     assert settings_io.BOOL_FIELDS["tools_shell"] == "DAEMON_TOOLS_SHELL"
     page = _served_index(tmp_path)
     assert "toggles(['tools_enabled','tools_shell'," in page
-    assert "tools_shell:'" in page, "the switch has no explanation beside it"
+    (explained,) = re.findall(r"tools_shell:'([^']*)'", page)
+    assert "can become a command" in explained, "the switch does not name its risk"

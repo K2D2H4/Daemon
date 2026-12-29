@@ -24,7 +24,7 @@ from datetime import datetime
 
 from daemon import clock, timesense
 from daemon.channels.base import Channel, InboundMessage, OutboundMessage
-from daemon.companion import Companion
+from daemon.companion import Companion, replayed
 from daemon.face import MOOD_INSTRUCTION, FaceBus, split_mood
 from daemon.llm.base import Message, ProviderError, ToolCall
 from daemon.llm.gateway import LLMGateway
@@ -595,7 +595,7 @@ class ConversationLoop:
         if seed:
             messages.append(Message(role="system", content=seed))
         history = await self._companion.recent(limit=self._context_turns)
-        messages.extend(Message(role=item.role, content=item.content) for item in history)
+        messages.extend(Message(role=item.role, content=replayed(item)) for item in history)
         messages.append(
             Message(
                 role="system",
@@ -635,7 +635,7 @@ class ConversationLoop:
         )
         messages = [Message(role="system", content=block) for block in blocks]
         messages.extend(self._mood_rule())
-        turns = [Message(role=item.role, content=item.content) for item in history]
+        turns = [Message(role=item.role, content=replayed(item)) for item in history]
         # Descending, so an earlier insertion does not shift a later index.
         for index, line in reversed(_session_breaks_or_empty(history, moment)):
             turns.insert(index, Message(role="system", content=line))

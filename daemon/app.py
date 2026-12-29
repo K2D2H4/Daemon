@@ -38,6 +38,7 @@ from daemon.config import (
     ANTHROPIC,
     DESKTOP_VOICE_MODELS,
     ENV_FILE,
+    ENV_FILE_KEYS,
     GEMINI,
     OLLAMA,
     OPENAI,
@@ -3697,6 +3698,7 @@ async def _build_tools(
             max_output=settings.tools_max_output,
             presence=MachinePresence(),
             shell=settings.tools_shell,
+            withheld_env=ENV_FILE_KEYS,
         ):
             registry.register(tool)
     except Exception as exc:

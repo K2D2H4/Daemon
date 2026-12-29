@@ -165,6 +165,12 @@ secrets and only points at the directory holding this file (daemon/service.py),
 which is also why `daemon setup` writes here and reads nothing from the shell
 environment: launchd and systemd would not have it."""
 
+ENV_FILE_KEYS: set[str] = set()
+"""Names in `os.environ` whose value came from `ENV_FILE` rather than from whoever
+started the process. Filled by whatever copies them across (daemon/cli.py at boot,
+daemon/admin/routes.py on a connect), read by the shell in daemon/tools/builtin.py,
+which does not hand them to a command (docs/adr/0022)."""
+
 
 SERVICE_LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 """The label becomes both a launchd job name and a filename under

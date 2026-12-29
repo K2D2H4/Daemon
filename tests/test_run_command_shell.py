@@ -1,7 +1,8 @@
 """`run_command` with `DAEMON_TOOLS_SHELL` on, and the time and output rules both modes
 share (docs/adr/0022).
 
-The shell is the real /bin/zsh running harmless commands. `HOME` and `ZDOTDIR` point at
+The shell is the platform's real one (zsh on a Mac, bash elsewhere, so CI runs this too)
+with harmless commands. `HOME` and `ZDOTDIR` point at
 `tmp_path`, because a login shell reads the user's profile and a test must not run the
 developer's.
 """
@@ -15,18 +16,23 @@ import signal
 import sqlite3
 import sys
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from daemon import app as app_module
+from daemon import cli
 from daemon.companion import Companion
+from daemon.config import ENV_FILE_KEYS, Settings
 from daemon.llm.base import ToolCall
 from daemon.memory.store import Store
 from daemon.tools.base import Registry, ToolError
 from daemon.tools.builtin import (
     DEFAULT_MAX_OUTPUT,
     OUTPUT_READ_CAP,
+    SHELL,
     SHELL_MAX_OUTPUT,
     PathScope,
     RunCommand,
@@ -36,7 +42,7 @@ from daemon.tools.policy import ToolPolicy
 from daemon.tools.runner import ToolRunner, TurnContext
 from daemon.tools.schema import is_flat_schema
 
-needs_zsh = pytest.mark.skipif(not os.access("/bin/zsh", os.X_OK), reason="no /bin/zsh here")
+needs_shell = pytest.mark.skipif(not os.access(SHELL, os.X_OK), reason=f"no {SHELL} here")
 
 
 @pytest.fixture
@@ -100,7 +106,7 @@ async def started(path: Path, count: int) -> list[int]:
 # --- the shell --------------------------------------------------------------
 
 
-@needs_zsh
+@needs_shell
 async def test_a_pipe_works_with_the_shell_on(shell: RunCommand) -> None:
     assert (await shell.run({"command": r"printf 'a\nb\n' | wc -l"})).strip() == "2"
 
@@ -114,14 +120,14 @@ async def test_a_pipe_is_still_refused_with_the_shell_off(scope: PathScope) -> N
     )
 
 
-@needs_zsh
+@needs_shell
 async def test_and_and_runs_both_and_stops_on_failure(shell: RunCommand) -> None:
     assert await shell.run({"command": "printf one && printf two"}) == "onetwo"
     out = await shell.run({"command": "false && printf two"})
     assert out == "exited 1 with no output"
 
 
-@needs_zsh
+@needs_shell
 async def test_redirection_and_globbing_work_in_the_requested_directory(
     shell: RunCommand, tmp_path: Path
 ) -> None:
@@ -139,7 +145,7 @@ async def test_a_cwd_outside_the_scope_is_refused_with_the_shell_on(shell: RunCo
         await shell.run({"command": "true", "cwd": "/etc"})
 
 
-@needs_zsh
+@needs_shell
 async def test_the_shell_gets_no_stdin(shell: RunCommand) -> None:
     assert (await shell.run({"command": "wc -c", "timeout_secs": 5})).strip() == "0"
 
@@ -149,20 +155,75 @@ async def test_an_empty_command_is_refused_with_the_shell_on(shell: RunCommand) 
         await shell.run({"command": "  "})
 
 
-@needs_zsh
+@needs_shell
 async def test_the_login_shell_is_used(shell: RunCommand, tmp_path: Path) -> None:
     """The login profile is where Homebrew puts its PATH, and the resident's own PATH
     has none of it."""
     command = "printf '%s' \"$FROM_PROFILE\""
-    (tmp_path / ".zprofile").write_text("export FROM_PROFILE=brew\n")
-    assert shell.argv({"command": command}) == ["/bin/zsh", "-lc", command]
+    for profile in (".zprofile", ".bash_profile"):
+        (tmp_path / profile).write_text("export FROM_PROFILE=brew\n")
+    assert shell.argv({"command": command}) == [SHELL, "-lc", command]
     assert await shell.run({"command": command}) == "brew"
+
+
+def test_the_shell_is_zsh_on_a_mac_and_bash_elsewhere() -> None:
+    assert SHELL == ("/bin/zsh" if sys.platform == "darwin" else "/bin/bash")
+
+
+@pytest.fixture
+def env_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    """A `.env` in the working directory, and an environment put back afterwards."""
+    monkeypatch.chdir(tmp_path)
+    for name in ("FROM_ENV_FILE_API_KEY", "ALREADY_EXPORTED"):
+        monkeypatch.setenv(name, "placeholder")
+        monkeypatch.delenv(name)
+    before = set(ENV_FILE_KEYS)
+    path = tmp_path / ".env"
+    path.write_text("FROM_ENV_FILE_API_KEY=fake-key\nALREADY_EXPORTED=from-file\n")
+    yield path
+    ENV_FILE_KEYS.clear()
+    ENV_FILE_KEYS.update(before)
+
+
+@needs_shell
+@pytest.mark.parametrize("shell_on", [True, False])
+async def test_a_key_loaded_from_the_env_file_is_not_in_the_shell(
+    env_file: Path, db: sqlite3.Connection, tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch, shell_on: bool,
+) -> None:
+    """Through the real loader and the real `_build_tools`: the set of names is known in
+    cli.py and used in the tool, and what is between them is the part that can be lost."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("ZDOTDIR", str(tmp_path))
+    monkeypatch.setenv("ALREADY_EXPORTED", "from-the-owner")
+    cli._load_env_secrets()
+    assert os.environ["FROM_ENV_FILE_API_KEY"] == "fake-key"
+
+    settings = Settings(
+        _env_file=None,
+        DAEMON_PROVIDER="ollama",
+        DAEMON_OLLAMA_MODEL="gemma3:4b",
+        DAEMON_DATA_DIR=str(tmp_path),
+        DAEMON_TOOLS_ROOTS=str(tmp_path),
+        DAEMON_MCP_ENABLED="false",
+        DAEMON_TOOLS_SHELL=str(shell_on),
+    )
+    built, _bridge, _status = await app_module._build_tools(settings, Store(db))
+    outcome = await built.execute(
+        [ToolCall(id="1", name="run_command", arguments={"command": "env"})],
+        TurnContext(origin="owner", channel="telegram", sender_id="1"),
+    )
+    printed = outcome.results[0].content
+    assert ("FROM_ENV_FILE_API_KEY=fake-key" in printed) is not shell_on
+    # Exported before the daemon started, so it is the owner's and not the file's.
+    assert "ALREADY_EXPORTED=from-the-owner" in printed
+    assert "PATH=" in printed
 
 
 # --- what a stopped shell leaves behind --------------------------------------
 
 
-@needs_zsh
+@needs_shell
 @pytest.mark.parametrize("output", ["", ">/dev/null 2>&1"], ids=["holding-the-pipe", "detached"])
 async def test_a_timeout_kills_the_shells_children_too(
     shell: RunCommand, tmp_path: Path, output: str
@@ -186,7 +247,7 @@ async def test_a_timeout_kills_the_shells_children_too(
                 os.kill(pid, signal.SIGKILL)
 
 
-@needs_zsh
+@needs_shell
 async def test_a_child_that_left_the_group_cannot_hold_the_call_open(
     shell: RunCommand, tmp_path: Path
 ) -> None:
@@ -205,7 +266,7 @@ async def test_a_child_that_left_the_group_cannot_hold_the_call_open(
         await asyncio.sleep(0.1)  # the loop sees the pipe close before it is closed itself
 
 
-@needs_zsh
+@needs_shell
 async def test_a_cancelled_call_kills_the_shells_children_too(
     shell: RunCommand, tmp_path: Path
 ) -> None:
@@ -278,7 +339,7 @@ async def test_the_tail_survives_a_flood_past_the_read_cap(
     assert 3_000_000 > OUTPUT_READ_CAP
 
 
-@needs_zsh
+@needs_shell
 async def test_the_shell_is_given_more_room(
     shell: RunCommand, scope: PathScope, tmp_path: Path
 ) -> None:
@@ -302,7 +363,10 @@ def test_the_description_changes_only_with_the_shell_on(
         "at a time. Unless the command is allowlisted the owner is asked first, "
         "so prefer read_file and list_dir where they will do."
     )
-    for word in ("zsh", "Pipes", "&&", "redirection", "globbing", "control this Mac"):
+    words = ["Pipes", "&&", "redirection", "globbing", "control this", "background"]
+    if sys.platform == "darwin":
+        words += ["zsh", "control this Mac"]
+    for word in words:
         assert word in shell.spec.description
     assert "no shell" not in shell.spec.description
 
@@ -339,7 +403,7 @@ async def test_an_untrusted_turn_is_not_offered_run_command_with_the_shell_on(
     assert not marker.exists()
 
 
-@needs_zsh
+@needs_shell
 async def test_a_command_in_tool_output_is_not_executed(
     runner: ToolRunner, db: sqlite3.Connection, tmp_path: Path
 ) -> None:
