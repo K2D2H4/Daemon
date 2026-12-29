@@ -348,6 +348,9 @@ exactly what will be deleted or paid. Then:
   it is treated as a new request: held, and asked about again.
 - A `confirmed` call with no matching hold is not an error the owner hears about: the
   batch is held and the model is told to ask.
+- The first utterance after the question is the answer. A second one with no
+  `confirmed` call in between ends the hold, and the pictures flow again: the owner
+  has moved on.
 
 How often the model calls `confirmed` after a refusal is a number, not an assumption:
 *Done when* 4 is run with refusals as well as yeses, and one confirmed delete after a
