@@ -1269,3 +1269,43 @@ def test_the_run_now_routes_serialise_every_field_of_the_real_dataclasses(
         "date": "2026-08-24", "skipped": "", "observations_read": 9,
         "proposed": 3, "added": 2, "retired": 1, "problems": ["증거 부족"],
     }
+
+
+def test_a_fact_shows_its_kind_its_dates_and_the_words_it_rests_on(
+    tmp_path: Path, store: Store
+) -> None:
+    """An evidence id cannot be read. The page gets the words and their day."""
+    import asyncio
+    from datetime import UTC, datetime
+
+    from daemon.memory.base import LoggedMessage
+    from daemon.memory.curated import CuratedMemory
+
+    said_at = datetime(2026, 8, 3, 3, 0, tzinfo=UTC)
+    word = store.insert_message(
+        LoggedMessage(
+            ts=said_at, role="user", content="요즘 이직 준비하고 있어", origin="owner",
+            session_kind="interactive", modality="text", channel="telegram", sender_id="42",
+        ),
+        log_file="memory/log/2026-08-03.md",
+    )
+    tier = CuratedMemory(tmp_path, store)
+    job = asyncio.run(
+        tier.add("이직을 준비 중이다", kind="state", observed_at=said_at,
+                 evidence=(word, word + 999), now=said_at)
+    )
+    bare = asyncio.run(tier.add("이름은 대현이다", now=said_at))
+
+    listed = {f["id"]: f for f in memory_payload(store, tmp_path)["facts"]}
+
+    assert listed[job]["kind"] == "state"
+    assert listed[job]["observed_at"] == listed[job]["last_confirmed_at"] == "2026-08-03T03:00:00Z"
+    assert listed[job]["evidence"] == [
+        {"id": word, "quote": "2026-08-03: 요즘 이직 준비하고 있어"},
+        # A cited row that is not there is said to be missing, not dropped.
+        {"id": word + 999, "quote": None},
+    ]
+    # What the v10 migration left: nothing, and the payload says nothing.
+    assert (listed[bare]["kind"], listed[bare]["last_confirmed_at"], listed[bare]["evidence"]) == (
+        None, None, [],
+    )

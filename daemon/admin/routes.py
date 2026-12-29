@@ -507,6 +507,14 @@ sentence."""
 OWNER_RESTORE = "owner_restore"
 """`memory_entries.status_reason` when the owner puts an ended fact back."""
 
+FACT_LOCK_WAIT_SECONDS = 3.0
+"""How long a fact button waits for `catchup_lock` - `correct_memory`'s bound
+(`tools/memory_tool.LOCK_WAIT_SECONDS`), for its reason. The nightly and weekly
+passes hold the lock across their model calls, which is minutes; a click that
+waits that long is a page that looks hung, and a browser that gives up first
+leaves the owner not knowing whether the fact changed. Past this the answer is
+a 409 saying nothing was changed."""
+
 FACT_STATUSES = ("active", "retired", "expired")
 """`memory_entries.status`, exactly. `retired` is the page's "Wrong" (it was never
 true), `expired` its "Outdated" (it was and no longer is), `active` its "Restore"."""
@@ -549,7 +557,19 @@ async def memory_fact_status(request: Request, fact_id: int) -> JSONResponse:
             # for the learned rules): core.md is rewritten whole from what this
             # connection can see, and a pass mid-write on its own connection has
             # rows this one cannot.
-            async with request.app.state.catchup_lock:
+            lock = request.app.state.catchup_lock
+            try:
+                await asyncio.wait_for(lock.acquire(), FACT_LOCK_WAIT_SECONDS)
+            except TimeoutError:
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        "Memory is busy: a reflection or tidy-up pass is writing it "
+                        f"right now. Fact {fact_id} was not changed - try again in a "
+                        "few minutes."
+                    ),
+                ) from None
+            try:
                 changed = await CuratedMemory(settings.data_dir, store).set_status(
                     fact_id,
                     status,
@@ -557,6 +577,8 @@ async def memory_fact_status(request: Request, fact_id: int) -> JSONResponse:
                     by="owner",
                     now=clock.now(),
                 )
+            finally:
+                lock.release()
         except sqlite3.IntegrityError:
             # `set_entry_status` has rolled back, so these reads see the table as
             # it stands. Only the one collision this route can explain gets the

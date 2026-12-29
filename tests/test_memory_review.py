@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import FakeProvider
+from conftest import DoubtingModel
 
 from daemon.config import Route
 from daemon.llm.gateway import LLMGateway
@@ -86,8 +86,8 @@ async def legacy(curated: CuratedMemory, body: str, *, when: datetime | None = N
     return await curated.add(body, now=when or NOW - timedelta(days=100))
 
 
-def gateway_for(text: str, **kwargs: Any) -> tuple[LLMGateway, FakeProvider]:
-    provider = FakeProvider(text, **kwargs)
+def gateway_for(text: str, **kwargs: Any) -> tuple[LLMGateway, DoubtingModel]:
+    provider = DoubtingModel(text, **kwargs)
     return (
         LLMGateway({provider.name: provider}, {Task.REFLECTION: Route(provider.name, "m")}),
         provider,
@@ -170,7 +170,8 @@ async def test_dry_run_changes_nothing(
 
     assert snapshot(data_dir, store) == before
     assert not store.conn.in_transaction
-    assert len(provider.calls) == 1
+    # The proposing call, then one for the words it cited.
+    assert len(provider.calls) == 2
     # ...and the plan is not empty: it would have done all of this.
     assert plan.labels["noise"] == 1
     assert {(p.action, p.fact_id) for p in plan.facts} >= {
@@ -498,6 +499,113 @@ async def test_a_provider_that_cannot_be_reached_still_leaves_the_part_code_deci
     assert "모델" in format_plan(plan)
 
 
+# --- the cited words have to say it (final review, C1) ------------------------
+
+
+async def test_a_candidate_that_only_shares_a_word_is_not_evidence(
+    data_dir: Path, store: Store, curated: CuratedMemory, notes: EntityNotes
+) -> None:
+    """The live run's #79 / #5: the search offers a row of the owner's because
+    it shares a word with the fact, the model cites it, and the fact was to
+    become a trait on it. Being offered is not saying it."""
+    elsewhere = said(store, "개발자 컨퍼런스 표 예매했어")
+    job = await legacy(curated, "풀스택 개발자이다.")
+    learned = said(store, "키위는 두 살 빠삐용 강아지야")
+    dog = await legacy(curated, "두 살 된 빠삐용 강아지 키위를 키우고 있다.")
+    gateway, provider = gateway_for(
+        reply(
+            {"id": job, "kind": "trait", "action": "keep", "evidence": [elsewhere]},
+            {"id": dog, "kind": "trait", "action": "keep", "evidence": [learned]},
+        ),
+        verdict=lambda item: "unsupported" if "컨퍼런스" in item["said"][0] else "supported",
+    )
+    plan = await plan_review(data_dir, store, gateway, now=NOW)
+
+    assert {item["fact"]: item["said"] for item in provider.asked} == {
+        "풀스택 개발자이다.": ["개발자 컨퍼런스 표 예매했어"],
+        "두 살 된 빠삐용 강아지 키위를 키우고 있다.": ["키위는 두 살 빠삐용 강아지야"],
+    }
+    # Flagged and left exactly as it is; the honest one goes through.
+    assert plan.unsupported == [job]
+    assert [(p.action, p.fact_id) for p in plan.facts] == [("confirm", dog), ("rekind", dog)]
+    assert [(p.action, p.fact_id) for p, _ in plan.rejected] == [("rekind", job)]
+
+    await apply_review(plan, data_dir, store, curated, notes, now=NOW)
+    row = store.entry_by_id(job)
+    assert (row["kind"], row["evidence"], row["last_confirmed_at"]) == (None, "[]", None)
+    assert store.entry_by_id(dog)["kind"] == "trait"
+
+
+async def test_a_removal_is_refused_when_the_words_do_not_say_it_ended(
+    data_dir: Path, store: Store, curated: CuratedMemory, notes: EntityNotes
+) -> None:
+    name = await legacy(curated, "이름은 대현이다.")
+    job = await legacy(curated, "이직을 준비 중이다.")
+    lunch = said(store, "오늘 점심 뭐 먹지", when=NOW - timedelta(days=1))
+    done = said(store, "이직 준비 끝났어, 다음 달부터 출근해", when=NOW - timedelta(days=2))
+    gateway, provider = gateway_for(
+        reply(
+            {"id": name, "kind": "trait", "action": "retire", "evidence": [lunch]},
+            {"id": job, "kind": "state", "action": "expire", "evidence": [done]},
+        ),
+        verdict=lambda item: "unsupported" if "점심" in item["said"][0] else "supported",
+    )
+    plan = await plan_review(data_dir, store, gateway, now=NOW)
+
+    assert [item["fact"] for item in provider.asked] == [
+        "다음은 사실이 아니다 (틀렸거나 다른 것으로 바뀌었다): 이름은 대현이다.",
+        "다음은 이제 끝났다 (더는 참이 아니다): 이직을 준비 중이다.",
+    ]
+    assert [(p.action, p.fact_id) for p in plan.facts] == [("expire", job)]
+    assert ("retire", "the cited words do not say this") in [
+        (p.action, why) for p, why in plan.rejected
+    ]
+    await apply_review(plan, data_dir, store, curated, notes, now=NOW)
+    assert (status(store, name), status(store, job)) == ("active", "expired")
+
+
+async def test_a_verifier_that_cannot_be_reached_leaves_the_part_code_decides(
+    data_dir: Path, store: Store, curated: CuratedMemory, notes: EntityNotes
+) -> None:
+    ids = await a_sheet_worth_cleaning(store, curated, notes)
+    gateway, provider = gateway_for(the_cleanup(ids), verify_fail=True)
+    plan = await plan_review(data_dir, store, gateway, now=NOW)
+
+    assert plan.status == "unavailable" and len(provider.calls) == 2
+    assert plan.facts == [] and plan.entities == []
+    # What code decides alone is still there.
+    assert plan.labels["noise"] == 1
+    assert ("UJET.cx", "organization") in [(n, k) for n, k, _ in plan.entity_kinds]
+    assert "검증" in format_plan(plan)
+
+
+async def test_a_verifier_that_cannot_be_read_leaves_every_cited_fact_flagged(
+    data_dir: Path, store: Store, curated: CuratedMemory, notes: EntityNotes
+) -> None:
+    learned = said(store, "키위는 두 살 빠삐용 강아지야")
+    dog = await legacy(curated, "두 살 된 빠삐용 강아지 키위를 키우고 있다.")
+    flight = await legacy(
+        curated,
+        "2026년 11월 22일 10시 20분에 도쿄행 비행기(TW 243) 일정이 있다.",
+        when=datetime(2026, 11, 4, 19, 0, tzinfo=UTC),
+    )
+    gateway, _ = gateway_for(
+        reply(
+            {"id": dog, "kind": "trait", "action": "keep", "evidence": [learned]},
+            {"id": flight, "kind": "state", "action": "expire", "ended": "2026-11-22"},
+        ),
+        verify_text="잘 모르겠어요",
+    )
+    plan = await plan_review(data_dir, store, gateway, now=NOW)
+
+    assert plan.status == "ok"
+    assert dog in plan.unsupported
+    assert [(p.action, p.fact_id) for p, _ in plan.rejected] == [("rekind", dog)]
+    # The dated end rests on the fact's own body, which no verdict was owed on.
+    assert [(p.action, p.fact_id) for p in plan.facts] == [("expire", flight)]
+    assert f"not verified, not applied: confirm #{dog}" in plan.problems
+
+
 # --- entities ----------------------------------------------------------------
 
 
@@ -645,9 +753,10 @@ async def test_the_command_prints_first_and_applies_only_what_it_printed(
     assert after[0] == before[0]
     assert set(after[1]) - set(before[1]) == {"memory/review/plan.json"}
     assert status(store, ids["flight"]) == "active"
+    asked = len(provider.calls)
 
     assert await cli._memory_review(settings, apply=True) == cli.OK
-    assert len(provider.calls) == 1
+    assert len(provider.calls) == asked == 2
     assert status(store, ids["flight"]) == "expired"
     assert not plan_path(data_dir).exists()
     assert "memory/review/" in capsys.readouterr().out
@@ -682,7 +791,9 @@ async def test_a_partial_apply_says_the_rest_needs_a_new_plan(
     assert await cli._memory_review(settings, apply=True) == cli.PROBLEM
     out = capsys.readouterr().out
     assert "did not apply" in out and "daemon memory review" in out.split("did not apply")[1]
-    assert not plan_path(data_dir).exists()
+    # Kept: a retry must be the plan the owner read, not a new model answer.
+    assert plan_path(data_dir).exists()
+    assert load_plan(data_dir) is not None
 
 
 def test_the_parser_knows_the_command_and_defaults_to_showing() -> None:

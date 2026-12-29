@@ -26,8 +26,12 @@ Its output ends facts the owner stated. So:
     was among the rows this call was shown. For `confirm`, `retire` and `expire`
     it must also be new: from this week, and not something the fact already
     rests on. `expire` needs the same, or - for a
-    fact whose kind *is* `state`, not one still unclassified - nobody having
-    confirmed it for `STATE_STALE_DAYS`.
+    fact whose kind *is* `state`, not one still unclassified, and that some
+    message has dated - nobody having confirmed it for `STATE_STALE_DAYS`.
+  * **The cited words have to say it.** Whose words they are is a column check;
+    what they say is not. A second call (`reflection.verify_claims`, the nightly
+    pass's verifier) reads every change that cites something beside the words it
+    cites, and only `supported` goes on. See `verify_proposals`.
   * **A bad week cannot empty the sheet.** At most `MAX_REMOVALS_PER_RUN` facts
     leave per run, longest-unconfirmed first; the rest wait in the artifact.
   * **A provider that cannot be reached is not a ruling.** No artifact is
@@ -62,9 +66,10 @@ so the file is exactly as fresh as the last pass that could be read.
 ## One import that points upward
 
 `daemon/memory/` otherwise depends on nothing above it. This module imports
-`extract_json`, `_usable` and `MAX_EVIDENCE` from `daemon/reflection.py`, because
-the alternative is a second copy of the rule that decides whose words count as
-evidence - and two copies of that rule is how one of them stops being the rule.
+`extract_json`, `_usable`, `MAX_EVIDENCE` and `verify_claims` from
+`daemon/reflection.py`, because the alternative is a second copy of the rule that
+decides whose words count as evidence, and of the call that reads them - and two
+copies of that rule is how one of them stops being the rule.
 """
 
 from __future__ import annotations
@@ -89,7 +94,7 @@ from daemon.memory.curated import ALL_ACTIVE, CuratedMemory
 from daemon.memory.entities import EntityNotes, UnsafeName, normalize_kind, safe_name
 from daemon.memory.log import local_date
 from daemon.memory.store import Store
-from daemon.reflection import MAX_EVIDENCE, _usable, extract_json
+from daemon.reflection import MAX_EVIDENCE, _usable, extract_json, verify_claims
 from daemon.tasks import Task
 
 logger = logging.getLogger(__name__)
@@ -119,6 +124,7 @@ MAX_WINDOW_ROWS = 400
 MAX_SAID_CHARS = 400
 MAX_ENTITIES_SHOWN = 200
 MAX_REASON_CHARS = 200
+MAX_QUOTE_CHARS = 70
 """Bounds on one prompt. The window is the newest `MAX_WINDOW_ROWS` rows of the
 week, each cut at `MAX_SAID_CHARS` - a cited message has to have been *shown*,
 so a row that did not fit simply cannot be evidence this week."""
@@ -173,14 +179,26 @@ entities 는 필요할 때만 적는다. 같은 대상의 다른 표기이면
 {"facts": [{"id": 3, "action": "keep", "section": "관심사"},
            {"id": 7, "action": "expire", "evidence": [412], "reason": "..."}],
  "entities": []}"""
-"""One call (`Task.REFLECTION`), JSON in and JSON out. JSON in for the reason
-`reflection.VERIFY_SYSTEM`'s request is: a message quoted inside a string cannot
-impersonate the structure around it. No second, verifying call: what stands in
-for it is that every change is capped, announced and reversible, and that the
-default the prompt names for doubt is `keep`.
+"""The proposing call (`Task.REFLECTION`), JSON in and JSON out. JSON in for the
+reason `reflection.VERIFY_SYSTEM`'s request is: a message quoted inside a string
+cannot impersonate the structure around it.
 
-The wording has never met a real model - HTTP 403 again - so it is the first
-thing to revisit when a real week's artifact can be read."""
+It is not the only call. The first version had no second, verifying one, on the
+argument that every change is capped, announced and reversible. `confirm` and a
+re-kind are none of the three, and the final review's probe had all of them
+applied on a cited "오늘 점심 뭐 먹지" - so what this proposes is read again by
+`verify_proposals` before any of it is applied."""
+
+NEGATED = {
+    "retire": "다음은 사실이 아니다 (틀렸거나 다른 것으로 바뀌었다): {body}",
+    "expire": "다음은 이제 끝났다 (더는 참이 아니다): {body}",
+}
+"""What the verifier is asked when a fact is to leave on the owner's words. The
+verifier answers "do these words say this sentence", so a removal has to be put
+to it as the sentence the words would have to say: not the fact, its ending."""
+
+UNVERIFIED = "the cited words do not say this"
+UNREADABLE = "the verification reply could not be read"
 
 
 # --- what the pass proposes and reports -------------------------------------
@@ -389,8 +407,123 @@ def _last_supported(row: sqlite3.Row) -> datetime:
     week, citing nothing. `created_at` is the migration's own record of when a
     pre-v10 fact was learned, and for a rebuilt row it is the rebuild: a
     rebuild starts the 45 days again, never ends them.
+
+    **An owner's Restore counts from the day it was pressed.** Restoring leaves
+    the dates alone (`Store.set_entry_status`) - rightly, no message confirmed
+    anything, and the "확인" date shown stays honest. But read only from those
+    dates, a state this pass expired as stale is exactly as stale the week after
+    the owner brought it back, and the cap's sort put it first: the final
+    review's probe had the owner's ruling last seven days. The row says who
+    restored it and when (`status_by`, `status_reason`, `updated_at`), so the
+    clock restarts there. Anything that touches the row later moves `updated_at`
+    forward too, which only ever errs towards keeping what the owner kept.
     """
-    return parse_iso(row["last_confirmed_at"] or row["observed_at"] or row["created_at"])
+    supported = parse_iso(row["last_confirmed_at"] or row["observed_at"] or row["created_at"])
+    if row["status_by"] == "owner" and row["status_reason"] == OWNER_RESTORE:
+        supported = max(supported, parse_iso(row["updated_at"]))
+    return supported
+
+
+OWNER_RESTORE = "owner_restore"
+"""The `status_reason` the admin's Restore writes (`admin/routes.py`, which
+cannot be imported from here). `tests/test_consolidation.py` holds the two
+together."""
+
+
+def _dated(row: sqlite3.Row) -> bool:
+    """Has any message ever put a date on this fact - said it, or confirmed it.
+
+    What the evidence-less expiry needs besides the 45 days. Without it a fact
+    the v10 migration carried over ("이름은 대현이다", kind NULL, made in August)
+    is re-kinded to `state` one week - which needs nobody's word - and expired
+    the next on `created_at` alone, citing nothing: all 18 facts on the live
+    store were in that position, and `review.py` refuses that very re-kind for
+    that very reason. A fact no message has dated is unconfirmed, is shown as
+    such ("확인 날짜 없음"), and ends only on the owner's words. An owner's
+    Restore is not a date either: it protects a fact, it does not start a clock
+    that can end one.
+    """
+    return bool(row["last_confirmed_at"] or row["observed_at"])
+
+
+def quote(row: sqlite3.Row) -> str:
+    """A cited message as a person can check it: its local day and first words."""
+    text = " ".join(str(row["content"]).split())
+    cut = text[:MAX_QUOTE_CHARS] + ("…" if len(text) > MAX_QUOTE_CHARS else "")
+    return f"{local_date(parse_iso(row['ts']))}: {cut}"
+
+
+def _claims(
+    proposal: Proposal, bodies: dict[int, str], shown: dict[int, sqlite3.Row]
+) -> list[tuple[str, str | None, Sequence[str]]]:
+    """What the verifier is asked about one proposal that already passed
+    `_rule` - nothing, for the two that cite nothing (`rekind` to `state`, and an
+    `expire` on staleness alone).
+
+    A `merge` is two claims and needs both: the cited words have to say the fact
+    that leaves *and* the one that stays, or they are not the same fact.
+    """
+    said = [shown[cited]["content"] for cited in proposal.evidence if cited in shown]
+    body = bodies.get(proposal.fact_id, "")
+    if not said or proposal.action == "keep":
+        return []
+    if proposal.action == "rekind":
+        return [(body, None, said)] if proposal.kind == "trait" else []
+    if proposal.action == "merge":
+        return [(body, None, said), (bodies.get(proposal.target_id or -1, ""), None, said)]
+    if proposal.action in NEGATED:
+        return [(NEGATED[proposal.action].format(body=body), None, said)]
+    return [(body, None, said)]
+
+
+async def verify_proposals(
+    gateway: LLMGateway,
+    proposals: Sequence[Proposal],
+    bodies: dict[int, str],
+    shown: dict[int, sqlite3.Row],
+    problems: list[str],
+) -> dict[int, str]:
+    """The second half of design §3, for this pass and for `review.py`: index
+    into `proposals` -> why that one may not go ahead. A proposal that is not in
+    the result was either `supported` or cites nothing to read.
+
+    `_rule` proves a cited row is the owner's, was shown and is new. It cannot
+    prove the row says anything about the fact, and a model that cites the
+    week's first message for every ruling passes it every time. The live review
+    run did exactly that before this existed: fact #5 was to become a trait on
+    message #79, which is about something else.
+
+    Failure, matching `Reflection._verify`:
+
+      * a reply that cannot be read refuses **every** proposal that had words to
+        check, by name, in `problems` - and leaves the ones that cite nothing to
+        the caller, since no verdict was ever owed on them;
+      * `ProviderError` is not caught. Nothing has been written when this runs,
+        and both callers turn it into `unavailable`.
+
+    No call when no proposal cites anything, which is most weeks.
+    """
+    claims: list[tuple[str, str | None, Sequence[str]]] = []
+    owners: list[int] = []
+    for index, proposal in enumerate(proposals):
+        for claim in _claims(proposal, bodies, shown):
+            claims.append(claim)
+            owners.append(index)
+    if not claims:
+        return {}
+    ruled = await verify_claims(gateway, claims, problems)
+    refused: dict[int, str] = {}
+    for position, index in enumerate(owners):
+        if ruled is None:
+            refused[index] = UNREADABLE
+        elif ruled[position] != "supported":
+            refused[index] = UNVERIFIED
+    if ruled is None:
+        problems.extend(
+            f"not verified, not applied: {proposals[index].action} #{proposals[index].fact_id}"
+            for index in refused
+        )
+    return refused
 
 
 def _is_state(row: sqlite3.Row) -> bool:
@@ -488,7 +621,19 @@ def summary(result: ConsolidationResult) -> str:
     return "이번 주 정리: " + (", ".join(parts) if parts else "바뀐 것 없음")
 
 
-def _fact_line(proposal: Proposal, bodies: dict[int, str], why: str = "") -> str:
+def _cited(evidence: Sequence[int], quotes: dict[int, str]) -> str:
+    """`#412 (2026-12-28: 오늘 점심 뭐 먹지)`. The words and not only the number:
+    being announced is what stands in for approval here, and an id cannot be
+    read without opening sqlite - so a change resting on a message about lunch
+    looked exactly like one resting on the owner saying so."""
+    return ", ".join(
+        f"#{cited} ({quotes[cited]})" if cited in quotes else f"#{cited}" for cited in evidence
+    )
+
+
+def _fact_line(
+    proposal: Proposal, bodies: dict[int, str], why: str = "", *, quotes: dict[int, str]
+) -> str:
     text = f"- {_WORD.get(proposal.action, proposal.action)} #{proposal.fact_id} "
     text += f'"{bodies.get(proposal.fact_id, "?")}"'
     if proposal.target_id is not None:
@@ -498,13 +643,15 @@ def _fact_line(proposal: Proposal, bodies: dict[int, str], why: str = "") -> str
     if proposal.reason:
         text += f" — {proposal.reason}"
     if proposal.evidence:
-        text += f" · 근거: {', '.join(f'#{cited}' for cited in proposal.evidence)}"
+        text += f" · 근거: {_cited(proposal.evidence, quotes)}"
     if why:
         text += f" · 받아들이지 않은 이유: {why}"
     return text
 
 
-def _entity_line(proposal: EntityProposal, why: str = "") -> str:
+def _entity_line(
+    proposal: EntityProposal, why: str = "", *, quotes: dict[int, str]
+) -> str:
     if proposal.action == "merge":
         text = f"- 병합 {proposal.name} → {proposal.target or '?'}"
     else:
@@ -512,7 +659,7 @@ def _entity_line(proposal: EntityProposal, why: str = "") -> str:
     if proposal.reason:
         text += f" — {proposal.reason}"
     if proposal.evidence:
-        text += f" · 근거: {', '.join(f'#{cited}' for cited in proposal.evidence)}"
+        text += f" · 근거: {_cited(proposal.evidence, quotes)}"
     if why:
         text += f" · {why}"
     return text
@@ -526,6 +673,7 @@ def render_artifact(
     facts_read: int,
     messages_read: int,
     planned: bool = False,
+    quotes: dict[int, str] | None = None,
 ) -> str:
     """The announcement. Three sections for the facts, always all three, so
     "nothing was deferred" is a line a person can read rather than infer.
@@ -533,7 +681,11 @@ def render_artifact(
     `planned` is the copy written before anything is applied: same content,
     headed as what is about to happen, so a crash part-way leaves a file that
     does not claim more than was decided.
+
+    `quotes` is cited message id -> `quote(row)`; an id with none is printed
+    bare.
     """
+    quotes = quotes or {}
     lines = [f"# {week} 주간 정리", ""]
     if result.status in {"unparseable", "nothing"}:
         lines += [f"적용한 것은 없다. {result.detail}", ""]
@@ -547,18 +699,23 @@ def render_artifact(
             "",
         ]
         lines += ["## 적용한 것", ""]
-        lines += [_fact_line(p, bodies) for p in result.applied] or ["- 없음"]
+        lines += [_fact_line(p, bodies, quotes=quotes) for p in result.applied] or ["- 없음"]
         lines += ["", f"## 다음 주로 미룬 것 (한 번에 {MAX_REMOVALS_PER_RUN}개까지)", ""]
-        lines += [_fact_line(p, bodies) for p in result.deferred] or ["- 없음"]
+        lines += [_fact_line(p, bodies, quotes=quotes) for p in result.deferred] or ["- 없음"]
         lines += ["", "## 받아들이지 않은 것", ""]
-        lines += [_fact_line(p, bodies, why) for p, why in result.rejected] or ["- 없음"]
+        lines += [
+            _fact_line(p, bodies, why, quotes=quotes) for p, why in result.rejected
+        ] or ["- 없음"]
         lines.append("")
         if result.entities_applied or result.entities_deferred or result.entities_rejected:
             lines += ["## 엔티티", ""]
-            lines += [_entity_line(p) for p in result.entities_applied]
-            lines += [_entity_line(p, "다음 주로 미룸") for p in result.entities_deferred]
+            lines += [_entity_line(p, quotes=quotes) for p in result.entities_applied]
             lines += [
-                _entity_line(p, f"받아들이지 않음: {why}") for p, why in result.entities_rejected
+                _entity_line(p, "다음 주로 미룸", quotes=quotes) for p in result.entities_deferred
+            ]
+            lines += [
+                _entity_line(p, f"받아들이지 않음: {why}", quotes=quotes)
+                for p, why in result.entities_rejected
             ]
             lines.append("")
     if result.problems:
@@ -689,6 +846,24 @@ class Consolidation:
             else:
                 accepted.append(checked)
 
+        # Read before anything is counted or written: a removal the cited words
+        # do not support must not take one of the week's five slots from one
+        # they do, and the `.plan` below must not announce it.
+        try:
+            refused = await verify_proposals(self._gateway, accepted, bodies, shown, problems)
+        except ProviderError as exc:
+            # The same exit as the proposing call, and still nothing written:
+            # no plan, no artifact, so the week is not done and is run whole
+            # again. Applying the proposals that cite nothing and marking the
+            # week would lose every other ruling to `force`.
+            logger.warning("consolidation: verification unavailable for %s (%s)", week, exc)
+            return ConsolidationResult(
+                [], [], [], path, status="unavailable",
+                detail=f"could not verify the proposals: {exc}",
+            )
+        result.rejected += [(accepted[index], why) for index, why in sorted(refused.items())]
+        accepted = [p for index, p in enumerate(accepted) if index not in refused]
+
         # Longest-unconfirmed first, by the code's clock and not the reply's
         # order: what the cap leaves for next week should be what can best wait.
         removals = sorted(
@@ -709,9 +884,12 @@ class Consolidation:
         # record of what was decided and no marker, so the next run does it
         # again over whatever the sheet now is.
         plan = path.with_suffix(".plan")
+        quotes = {message_id: quote(row) for message_id, row in shown.items()}
         result.applied = list(to_apply)
         result.entities_applied = list(entity_plan)
-        _write(plan, render_artifact(week, result, bodies, planned=True, **counts))
+        _write(
+            plan, render_artifact(week, result, bodies, planned=True, quotes=quotes, **counts)
+        )
 
         result.applied = []
         for proposal in to_apply:
@@ -728,7 +906,7 @@ class Consolidation:
             else:
                 result.entities_applied.append(entity)
 
-        _write(path, render_artifact(week, result, bodies, **counts))
+        _write(path, render_artifact(week, result, bodies, quotes=quotes, **counts))
         plan.unlink(missing_ok=True)
         self._write_profile({p.fact_id: p.section for p in proposals if p.section}, now)
         return result
@@ -870,6 +1048,11 @@ class Consolidation:
             # citing nothing. It is re-kinded first; to `state` that costs
             # nothing, and then this clock applies from the row's own dates.
             return checked, "not classified yet (re-kind it first): " + no_words
+        if not _dated(row):
+            return checked, (
+                "no message has ever dated this fact, so it ends only on the owner's "
+                "words: " + no_words
+            )
         idle = (now - _last_supported(row)).days
         if idle <= STATE_STALE_DAYS:
             return checked, (

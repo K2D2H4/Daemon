@@ -95,7 +95,16 @@ replacement:
 
 * **Consolidation** — a weekly call that sees the whole sheet, each fact with its
   kind, age and evidence, and may propose retire / expire / merge. Code applies it
-  after the same evidence checks as a new fact.
+  after the same evidence checks as a new fact: the column check (the cited row
+  is the owner's, was shown, and for a confirmation or an ending is new this
+  week), then the verification call reflection makes
+  (`reflection.verify_claims`), which reads each proposal beside the words it
+  cites. Only `supported` is applied. A removal is put to the verifier as the
+  sentence the words would have to say - "다음은 사실이 아니다 …", "다음은 이제
+  끝났다 …" - and a merge needs the words to say both facts. The first build had
+  only the column check; a probe and a live run both had an unrelated message
+  of the owner's confirm, re-kind and retire facts. `daemon memory review` makes
+  the same call over the evidence it finds for each old fact.
 * **`correct_memory`** — a builtin tool the model may call when the owner says a
   fact is wrong or over ("그거 이제 아니야"), so the correction holds within that
   conversation. **This is the only model-reachable path that changes a curated
@@ -136,11 +145,25 @@ others:
   A run that has gone wrong cannot empty the sheet; it can cost five facts, each
   announced and each one click from back.
 
-Two limits of that, stated rather than left to be found. A fact with no kind
-cannot be expired for staleness, but that protection is a one-week delay and no
-more: a re-kind to `state` needs no evidence, and the week after it the fact is
-a stale state like any other. And a re-kind - of a fact or of an entity - has no
-admin undo; it is announced in the run's artifact and nowhere else.
+Two limits of that, stated rather than left to be found. Expiry for staleness,
+the one ending that cites nothing, is open only to a `state` that some message
+has dated: it must carry `observed_at` or `last_confirmed_at`. A fact with
+neither - every fact the v10 migration carried over, and every fact a rebuild
+restores - is "unconfirmed", is shown as such, and ends only on the owner's
+words, whatever kind it is given later. (As first built that protection was a
+one-week delay: a re-kind to `state` needs no evidence, and the week after it
+the fact was a stale state like any other, counted from `created_at`.) An
+owner's Restore restarts the 45 days from the day it was pressed, without
+touching the dates shown, so the pass cannot take back the next week what the
+owner put back. And a re-kind - of a fact or of an entity - has no admin undo;
+it is announced in the run's artifact and nowhere else.
+
+**Not built: `source='owner_correction'`.** The design (§6) has reflection
+record what an owner's correction established as a fact of its own with that
+source. Nothing writes `source` at all yet; every row carries the column's
+default. The correction itself is not lost - it is on the row it ended
+(`status_by`, `status_reason`, the evidence id) - so what is missing is the
+successor fact's provenance, not the correction. Deferred, not dropped.
 
 So a retired row may now have `superseded_by` NULL. That was already true once in
 the live store (3 retired rows, 2 with a successor), which is to say the schema

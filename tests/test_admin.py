@@ -1600,6 +1600,36 @@ def test_admin_fact_status_is_refused_cross_site(tmp_path: Path) -> None:
     assert _fact_row(tmp_path, job)[0] == "active"
 
 
+def test_admin_fact_status_does_not_hang_behind_a_running_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The nightly and weekly passes hold the lock across their model calls. A
+    click then is told so, and told nothing changed - not left waiting."""
+    import asyncio
+
+    from daemon.admin import routes
+
+    job, _ = _facts_install(tmp_path)
+    client = _fact_client(tmp_path)
+    monkeypatch.setattr(routes, "FACT_LOCK_WAIT_SECONDS", 0.05)
+    lock = client.app.state.catchup_lock
+    asyncio.run(lock.acquire())  # a pass is mid-write, and stays there
+
+    response = client.post(f"/admin/api/memory/{job}/status", json={"status": "retired"})
+
+    assert response.status_code == 409
+    assert "busy" in response.json()["detail"] and "not changed" in response.json()["detail"]
+    assert not re.search("[가-힣]", response.json()["detail"])
+    assert _fact_row(tmp_path, job)[0] == "active"
+    assert lock.locked()  # the route did not release a lock it never held
+
+    lock.release()
+    assert client.post(
+        f"/admin/api/memory/{job}/status", json={"status": "retired"}
+    ).status_code == 200
+    assert not lock.locked()
+
+
 def test_the_memory_tab_draws_the_fact_actions_and_a_history(tmp_path: Path) -> None:
     """An endpoint with no control is a correction only curl can make. English
     copy only: the page's pixel font has no Hangul."""
@@ -1609,9 +1639,13 @@ def test_the_memory_tab_draws_the_fact_actions_and_a_history(tmp_path: Path) -> 
     assert "/admin/api/memory/${id}/status" in html
     for label, status in (("Wrong", "retired"), ("Outdated", "expired"), ("Restore", "active")):
         assert f'data-to="{status}">{label}</button>' in html
-    start = html.index("function factRow(")
+    start = html.index("function factProvenance(")
     drawn = html[start : html.index("async function setFactStatus(")]
     assert not re.search("[가-힣]", drawn)
+    # Why a fact is there, readable: its kind, its dates and the words cited.
+    for field in ("f.kind", "f.observed_at", "f.last_confirmed_at", "f.evidence", "e.quote"):
+        assert field in drawn
+    assert drawn.count("more:factProvenance(f)") == 2
 
 
 def test_patch_sets_owner_name_and_survives_restart(tmp_path: Path) -> None:

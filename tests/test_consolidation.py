@@ -14,8 +14,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import FakeProvider
+from conftest import DoubtingModel
 
+from daemon.clock import parse_iso
 from daemon.config import Route
 from daemon.llm.gateway import LLMGateway
 from daemon.memory import consolidation as cons
@@ -116,8 +117,8 @@ def pass_for(
     notes: EntityNotes,
     text: str,
     **kwargs: Any,
-) -> tuple[Consolidation, FakeProvider]:
-    provider = FakeProvider(text, **kwargs)
+) -> tuple[Consolidation, DoubtingModel]:
+    provider = DoubtingModel(text, **kwargs)
     gateway = LLMGateway({provider.name: provider}, {Task.REFLECTION: Route(provider.name, "m")})
     return Consolidation(data_dir, store, gateway, curated, notes), provider
 
@@ -352,8 +353,9 @@ async def test_expire_stale_state_without_evidence_allowed_after_45_days(
     stale = await fact(curated, "이직을 준비 중이다", days_ago=STATE_STALE_DAYS + 1)
     fresh = await fact(curated, "토익 공부 중이다", days_ago=STATE_STALE_DAYS - 1)
     trait = await fact(curated, "강아지 이름은 키위다", kind="trait", days_ago=400)
-    # A state with no dates at all - a migrated or rebuilt row, re-kinded since -
-    # is judged by when the row was made, so a rebuild is no licence to expire.
+    # A state with no dates at all - a migrated or rebuilt row, re-kinded since.
+    # However long ago the row was made, no message ever dated it, so it does
+    # not go stale: it ends on the owner's words or not at all.
     undated_old = await fact(curated, "요가를 다닌다", days_ago=None)
     store.conn.execute(
         "UPDATE memory_entries SET created_at = ?, updated_at = ? WHERE id = ?",
@@ -376,8 +378,8 @@ async def test_expire_stale_state_without_evidence_allowed_after_45_days(
     )
     result = await run.run(NOW)
 
-    assert sorted(p.fact_id for p in result.applied) == sorted([stale, undated_old])
-    kept = [fresh, trait, undated_now, unclassified]
+    assert [p.fact_id for p in result.applied] == [stale]
+    kept = [fresh, trait, undated_old, undated_now, unclassified]
     assert sorted(p.fact_id for p, _ in result.rejected) == sorted(kept)
     assert status(store, stale) == "expired"
     assert {status(store, i) for i in kept} == {"active"}
@@ -505,6 +507,280 @@ async def test_rekind_to_trait_needs_the_owners_words_and_to_state_does_not(
     assert store.entry_by_id(job)["kind"] == "state"
     core = core_path(data_dir).read_text(encoding="utf-8")
     assert "이름은 대현이다 — 성향" in core and "이직을 준비 중이다 — 상태" in core
+
+
+# --- the cited words have to say it (final review, C1) ------------------------
+
+
+def lunch_is_not_evidence(item: dict[str, Any]) -> str:
+    """A verifier that reads: words about lunch support nothing but lunch."""
+    return "unsupported" if any("점심" in line for line in item["said"]) else "supported"
+
+
+async def test_an_unrelated_message_of_the_owners_supports_nothing(
+    data_dir: Path, store: Store, curated: CuratedMemory, notes: EntityNotes
+) -> None:
+    """The final review's probe. The cited row is the owner's, was shown and is
+    new this week - every column check passes - and it is about lunch."""
+    job = await fact(curated, "이직을 준비 중이다", days_ago=110)
+    coffee = await fact(curated, "커피를 좋아한다", kind=None, days_ago=None)
+    name = await fact(curated, "이름은 대현이다", kind="trait", days_ago=200)
+    study = await fact(curated, "토익 공부 중이다", days_ago=5)
+    yoga = await fact(curated, "요가를 다닌다", days_ago=60)
+    lunch = said(store, "오늘 점심 뭐 먹지", days_ago=1)
+    still = said(store, "요가 아직 다니고 있어, 이번 주에도 갔어", days_ago=2)
+    before = core_path(data_dir).read_text(encoding="utf-8")
+
+    run, provider = pass_for(
+        data_dir, store, curated, notes,
+        reply(
+            {"id": job, "action": "confirm", "evidence": [lunch]},
+            {"id": coffee, "action": "rekind", "kind": "trait", "evidence": [lunch]},
+            {"id": name, "action": "retire", "evidence": [lunch]},
+            {"id": study, "action": "expire", "evidence": [lunch]},
+            # The honest one, in the same reply: the refusal is per proposal.
+            {"id": yoga, "action": "confirm", "evidence": [still]},
+        ),
+        verdict=lunch_is_not_evidence,
+    )
+    result = await run.run(NOW)
+
+    assert [p.fact_id for p in result.applied] == [yoga]
+    assert sorted(p.fact_id for p, _ in result.rejected) == sorted([job, coffee, name, study])
+    assert {why for _, why in result.rejected} == {cons.UNVERIFIED}
+    row = store.entry_by_id(job)
+    # Still dated 110 days ago: the staleness clock was not restarted.
+    assert parse_iso(row["last_confirmed_at"]) == NOW - timedelta(days=110)
+    assert json.loads(row["evidence"]) == []
+    assert store.entry_by_id(coffee)["kind"] is None
+    assert {status(store, i) for i in (job, coffee, name, study)} == {"active"}
+    assert store.entry_by_id(yoga)["last_confirmed_at"] is not None
+    for body in ("이직을 준비 중이다", "커피를 좋아한다", "이름은 대현이다", "토익 공부 중이다"):
+        line = next(text for text in before.splitlines() if body in text)
+        assert line in core_path(data_dir).read_text(encoding="utf-8")
+
+    # A removal is put to the verifier as the sentence the words would have to
+    # say - the fact's ending, not the fact.
+    asked = {item["fact"]: item["said"] for item in provider.asked}
+    assert asked["다음은 사실이 아니다 (틀렸거나 다른 것으로 바뀌었다): 이름은 대현이다"] == [
+        "오늘 점심 뭐 먹지"
+    ]
+    assert "다음은 이제 끝났다 (더는 참이 아니다): 토익 공부 중이다" in asked
+    assert asked["이직을 준비 중이다"] == ["오늘 점심 뭐 먹지"]
+    # ...and the refusal is announced with the words, so a person can see why.
+    text = result.artifact.read_text(encoding="utf-8")
+    assert f"#{lunch} (2026-12-28: 오늘 점심 뭐 먹지)" in text.split("## 받아들이지 않은 것")[1]
+
+
+async def test_a_merge_needs_the_words_to_say_both_facts(
+    data_dir: Path, store: Store, curated: CuratedMemory, notes: EntityNotes
+) -> None:
+    word = said(store, "키위는 두 살 빠삐용이야", days_ago=90)
+    dog = await fact(curated, "키위는 두 살 빠삐용이다", kind="trait", evidence=(word,))
+    job = await fact(curated, "이직을 준비 중이다", kind="state")
+    run, provider = pass_for(
+        data_dir, store, curated, notes,
+        reply(
+            {"id": dog, "action": "keep"},
+            {"id": job, "action": "merge", "target": dog, "evidence": [word]},
+        ),
+        # The words do say the dog. They do not say the job.
+        verdict=lambda item: "supported" if "키위" in item["fact"] else "unsupported",
+    )
+    result = await run.run(NOW)
+
+    assert [item["fact"] for item in provider.asked] == [
+        "이직을 준비 중이다", "키위는 두 살 빠삐용이다",
+    ]
+    assert [(p.action, why) for p, why in result.rejected] == [("merge", cons.UNVERIFIED)]
+    assert status(store, job) == "active"
+
+
+async def test_a_refused_removal_does_not_take_a_slot_from_the_cap(
+    data_dir: Path, store: Store, curated: CuratedMemory, notes: EntityNotes
+) -> None:
+    lunch = said(store, "오늘 점심 뭐 먹지", days_ago=1)
+    # The oldest, so the cap's sort would have put it first.
+    wrong = await fact(curated, "이름은 대현이다", kind="trait", days_ago=400)
+    stale = [await fact(curated, f"오래된 일 {index}", days_ago=300 - index) for index in range(5)]
+    run, _ = pass_for(
+        data_dir, store, curated, notes,
+        reply(
+            {"id": wrong, "action": "retire", "evidence": [lunch]},
+            *({"id": i, "action": "expire"} for i in stale),
+        ),
+        verdict=lunch_is_not_evidence,
+    )
+    result = await run.run(NOW)
+
+    assert sorted(p.fact_id for p in result.applied) == sorted(stale)
+    assert result.deferred == []
+    assert status(store, wrong) == "active"
+
+
+async def test_a_verifier_that_cannot_be_reached_writes_nothing(
+    data_dir: Path, store: Store, curated: CuratedMemory, notes: EntityNotes
+) -> None:
+    job = await fact(curated, "이직을 준비 중이다", days_ago=110)
+    stale = await fact(curated, "토익 공부 중이다", days_ago=200)
+    again = said(store, "이직 준비 아직 하는 중이야", days_ago=2)
+    before = core_path(data_dir).read_text(encoding="utf-8")
+    text = reply(
+        {"id": job, "action": "confirm", "evidence": [again]},
+        # Cites nothing, so it could have gone ahead - and must not: applying
+        # it and stopping would leave a half-done week with no marker.
+        {"id": stale, "action": "expire"},
+    )
+    run, provider = pass_for(data_dir, store, curated, notes, text, verify_fail=True)
+    result = await run.run(NOW)
+
+    assert result.status == "unavailable" and not result.ok
+    assert len(provider.calls) == 2
+    assert not result.artifact.exists()
+    assert not result.artifact.with_suffix(".plan").exists()
+    assert not cons.profile_path(data_dir).exists()
+    assert core_path(data_dir).read_text(encoding="utf-8") == before
+    assert {status(store, job), status(store, stale)} == {"active"}
+    assert not store.conn.in_transaction
+
+    # The week was not marked, so the next run does all of it.
+    run, _ = pass_for(data_dir, store, curated, notes, text)
+    result = await run.run(NOW + timedelta(hours=3))
+    assert sorted(p.fact_id for p in result.applied) == sorted([job, stale])
+
+
+@pytest.mark.parametrize(
+    "verify_text",
+    [
+        "잘 모르겠어요",
+        '{"verdicts": [{"i": 1, "verdict": "supported"}]}',
+        '{"verdicts": [{"i": 0, "verdict": "아마도"}]}',
+    ],
+)
+async def test_a_verifier_that_cannot_be_read_refuses_only_what_cited_words(
+    data_dir: Path, store: Store, curated: CuratedMemory, notes: EntityNotes,
+    verify_text: str,
+) -> None:
+    job = await fact(curated, "이직을 준비 중이다", days_ago=110)
+    stale = await fact(curated, "토익 공부 중이다", days_ago=200)
+    loose = await fact(curated, "요가를 다닌다", kind="trait")
+    again = said(store, "이직 준비 아직 하는 중이야", days_ago=2)
+    run, _ = pass_for(
+        data_dir, store, curated, notes,
+        reply(
+            {"id": job, "action": "confirm", "evidence": [again]},
+            {"id": stale, "action": "expire"},
+            {"id": loose, "action": "rekind", "kind": "state"},
+        ),
+        verify_text=verify_text,
+    )
+    result = await run.run(NOW)
+
+    # The week is marked: the verifier answered, and what never needed its
+    # word went ahead.
+    assert result.status == "written" and result.artifact.exists()
+    assert sorted(p.fact_id for p in result.applied) == sorted([stale, loose])
+    assert [(p.fact_id, why) for p, why in result.rejected] == [(job, cons.UNREADABLE)]
+    assert parse_iso(store.entry_by_id(job)["last_confirmed_at"]) == NOW - timedelta(days=110)
+    assert f"not verified, not applied: confirm #{job}" in result.problems
+    assert "## 문제" in result.artifact.read_text(encoding="utf-8")
+
+
+async def test_the_verifier_is_asked_eight_claims_at_a_time(
+    data_dir: Path, store: Store, curated: CuratedMemory, notes: EntityNotes
+) -> None:
+    pairs = []
+    for index in range(9):
+        fact_id = await fact(curated, f"취미 {index}번을 하고 있다", days_ago=60)
+        pairs.append((fact_id, said(store, f"취미 {index}번 아직 하고 있어", days_ago=2)))
+    run, provider = pass_for(
+        data_dir, store, curated, notes,
+        reply(*({"id": f, "action": "confirm", "evidence": [m]} for f, m in pairs)),
+        # Only the ninth is refused: its verdict has to land on the ninth.
+        verdict=lambda item: "unsupported" if "8번" in item["fact"] else "supported",
+    )
+    result = await run.run(NOW)
+
+    batches = [json.loads(call[-1].content)["facts"] for call in provider.calls[1:]]
+    assert [len(batch) for batch in batches] == [8, 1]
+    assert [item["i"] for item in batches[1]] == [0]
+    assert [p.fact_id for p, _ in result.rejected] == [pairs[8][0]]
+    assert sorted(p.fact_id for p in result.applied) == sorted(f for f, _ in pairs[:8])
+
+
+# --- what the owner brought back, and what nobody ever dated ------------------
+
+
+async def test_an_owners_restore_is_not_undone_the_next_week(
+    data_dir: Path, store: Store, curated: CuratedMemory, notes: EntityNotes
+) -> None:
+    from daemon.admin import routes
+
+    # One word, written by the admin and read here.
+    assert routes.OWNER_RESTORE == cons.OWNER_RESTORE
+
+    stale = await fact(curated, "이직을 준비 중이다", days_ago=STATE_STALE_DAYS + 30)
+    text = reply({"id": stale, "action": "expire"})
+    run, _ = pass_for(data_dir, store, curated, notes, text)
+    assert [p.fact_id for p in (await run.run(NOW)).applied] == [stale]
+    assert status(store, stale) == "expired"
+
+    restored = NOW + timedelta(days=2)
+    assert await curated.set_status(
+        stale, "active", reason=routes.OWNER_RESTORE, by="owner", now=restored
+    )
+    # The dates are left alone: no message confirmed anything.
+    assert parse_iso(store.entry_by_id(stale)["last_confirmed_at"]) == NOW - timedelta(
+        days=STATE_STALE_DAYS + 30
+    )
+
+    next_week = NOW + timedelta(days=7)
+    run, _ = pass_for(data_dir, store, curated, notes, text)
+    result = await run.run(next_week)
+    assert result.applied == []
+    assert [p.fact_id for p, _ in result.rejected] == [stale]
+    assert "5 day(s) ago" in result.rejected[0][1]
+    assert status(store, stale) == "active"
+
+    # It is protected for the 45 days, not for ever.
+    much_later = restored + timedelta(days=STATE_STALE_DAYS + 7)
+    run, _ = pass_for(data_dir, store, curated, notes, text)
+    assert [p.fact_id for p in (await run.run(much_later)).applied] == [stale]
+
+
+async def test_a_fact_no_message_ever_dated_is_not_expired_on_no_words(
+    data_dir: Path, store: Store, curated: CuratedMemory, notes: EntityNotes
+) -> None:
+    """Every fact the v10 migration carried over: no kind, no dates, made months
+    ago. Re-kinding it to `state` needs nobody's word, and used to start a clock
+    that ended it a week later."""
+    name = await fact(curated, "이름은 대현이다", kind=None, days_ago=None)
+    store.conn.execute(
+        "UPDATE memory_entries SET created_at = ?, updated_at = ? WHERE id = ?",
+        ("2026-08-01T00:00:00Z", "2026-08-01T00:00:00Z", name),
+    )
+    store.conn.commit()
+
+    run, _ = pass_for(
+        data_dir, store, curated, notes,
+        reply({"id": name, "action": "rekind", "kind": "state"}),
+    )
+    assert [p.action for p in (await run.run(NOW)).applied] == ["rekind"]
+
+    run, _ = pass_for(data_dir, store, curated, notes, reply({"id": name, "action": "expire"}))
+    result = await run.run(NOW + timedelta(days=7))
+    assert result.applied == []
+    assert "no message has ever dated this fact" in result.rejected[0][1]
+    assert status(store, name) == "active"
+
+    # The owner's words still end it.
+    over = said(store, "나 개명했어, 이제 대현 아니야", days_ago=-13)
+    run, _ = pass_for(
+        data_dir, store, curated, notes,
+        reply({"id": name, "action": "expire", "evidence": [over]}),
+    )
+    result = await run.run(NOW + timedelta(days=14))
+    assert [p.fact_id for p in result.applied] == [name]
 
 
 # --- a reply that cannot be read --------------------------------------------
@@ -714,7 +990,9 @@ async def test_artifact_lists_applied_deferred_rejected(
     assert "이번 주 정리: 4개 만료, 1개 철회" in text
     applied, rest = text.split("## 적용한 것")[1].split("## 다음 주로 미룬 것")
     deferred, rejected = rest.split("## 받아들이지 않은 것")
-    assert f"#{stale[0]}" in applied and "끝났다고 말함" in applied and f"#{word}" in applied
+    assert f"#{stale[0]}" in applied and "끝났다고 말함" in applied
+    # The cited message as words and a day, not only as a number.
+    assert f"근거: #{word} (2026-12-28: 오래된 일 얘기는 다 끝났어)" in applied
     assert all(f"#{i} " in applied for i in stale[1:5])
     assert f"#{stale[5]} " in deferred and f"#{stale[5]} " not in applied
     assert f"#{trait} " in rejected and "연희동에 산다" in rejected

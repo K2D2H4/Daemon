@@ -14,7 +14,9 @@ has read that and asked for it.
 `plan_review` reads. It runs the §1 backfill as a *plan* (`quality.plan_backfill`),
 searches the log for the words each existing fact may rest on (§3), makes one
 model call (`Task.REFLECTION`) that rules on every fact and may propose entity
-changes (§4, §5), and puts every proposal through rules a model has no say in.
+changes (§4, §5), puts every proposal through rules a model has no say in, and
+then has the words each one cites read beside it (`consolidation.verify_proposals`,
+the same verifier the nightly and weekly passes use).
 What survives is a `ReviewPlan`. Nothing is written: not a label, not a row, not
 `core.md` (`tests/test_memory_review.py::test_dry_run_changes_nothing`).
 
@@ -119,7 +121,9 @@ from daemon.memory.consolidation import (
     _proposals,
     _status_reason,
     profile_path,
+    quote,
     render_profile,
+    verify_proposals,
 )
 from daemon.memory.curated import ALL_ACTIVE, CuratedMemory
 from daemon.memory.entities import EntityNotes, UnsafeName, normalize_kind, safe_name
@@ -147,7 +151,6 @@ it was learned from."""
 MAX_QUERY_TOKENS = 48
 MAX_ENTITY_SAID = 3
 MENTION_POOL = 200
-MAX_QUOTE_CHARS = 70
 
 _TOKEN = re.compile(r"[0-9A-Za-z\uAC00-\uD7A3]+")
 _HANGUL = re.compile(r"[\uAC00-\uD7A3]")
@@ -295,12 +298,6 @@ def _fts_query(text: str) -> str:
     return " OR ".join(f'"{token}"*' for token in list(dict.fromkeys(tokens))[:MAX_QUERY_TOKENS])
 
 
-def _quote(row: sqlite3.Row) -> str:
-    text = " ".join(str(row["content"]).split())
-    cut = text[:MAX_QUOTE_CHARS] + ("…" if len(text) > MAX_QUOTE_CHARS else "")
-    return f"{local_date(parse_iso(row['ts']))}: {cut}"
-
-
 def _said(row: sqlite3.Row) -> dict[str, object]:
     return {
         "id": int(row["id"]),
@@ -341,7 +338,8 @@ async def plan_review(
     owner_names: Sequence[str] = (),
     assistant_names: Sequence[str] = (),
 ) -> ReviewPlan:
-    """Work out the whole cleanup and change nothing. One model call at most.
+    """Work out the whole cleanup and change nothing. One proposing call at
+    most, then the verifier's (eight claims a call) over what it cited.
 
     `wake_aliases` is what the backfill's `wake_mismatch` rule needs
     (`quality.classify_session`); `owner_names` and `assistant_names` are the
@@ -534,9 +532,59 @@ async def plan_review(
     leaving = {r.fact_id for r in rulings if r.action in REMOVALS}
     support: dict[int, tuple[int, ...]] = {}
 
+    # Design §3's second step, before anything below is believed. Two things a
+    # model cited are read beside what they are cited for: the candidates it
+    # picked as a fact's evidence (`found`), and the words a removal that goes
+    # through `_rule` rests on. Membership in `offered` only says the search
+    # returned the row - and the search returns rows that share a word. The
+    # first live run of this command cited #79 for fact #5 that way and would
+    # have made #5 a trait on it.
+    cited_for = {
+        ruling.fact_id: tuple(c for c in ruling.evidence if c in offered[ruling.fact_id])
+        for ruling in rulings
+    }
+    ruled: dict[int, tuple[Proposal, str]] = {}
+    for ruling in rulings:
+        by_date = ruling.action == "expire" and ruling.fact_id in ended
+        by_event = ruling.action == "retire" and ruling.kind == "event"
+        if ruling.action in REMOVALS and not by_date and not by_event:
+            ruled[ruling.fact_id] = rules._rule(
+                replace(ruling, kind=None),
+                resting,  # type: ignore[arg-type]
+                shown,
+                window_ids,
+                leaving,
+                moment,
+            )
+    to_read = [
+        Proposal("confirm", fact_id, evidence=cited)
+        for fact_id, cited in cited_for.items()
+        if cited
+    ]
+    found_count = len(to_read)
+    to_read += [checked for checked, why in ruled.values() if not why]
+    try:
+        refused = await verify_proposals(gateway, to_read, plan.bodies, shown, plan.problems)
+    except ProviderError as exc:
+        # The same plan as when the proposing call cannot be reached: what code
+        # decides on its own, and a status saying the rest is missing.
+        logger.warning("memory review: verification unavailable (%s)", exc)
+        plan.status = "unavailable"
+        plan.problems.append(f"근거를 검증하지 못했다: {exc}")
+        _remember_entities(plan, seen)
+        return plan
+    for index, why in refused.items():
+        proposal = to_read[index]
+        if index < found_count:
+            # Unsupported evidence is no evidence: the fact falls through to
+            # "flagged, left alone" below, and a trait re-kind with it.
+            cited_for[proposal.fact_id] = ()
+        else:
+            ruled[proposal.fact_id] = (proposal, why)
+
     for ruling in rulings:
         fact_id, row = ruling.fact_id, facts[ruling.fact_id]
-        found = tuple(cited for cited in ruling.evidence if cited in offered[fact_id])
+        found = cited_for[fact_id]
         words = (*own[fact_id], *found)
         support[fact_id] = words
         removal: Proposal | None = None
@@ -559,14 +607,7 @@ async def plan_review(
                     f" - {ruling.reason}" if ruling.reason else ""
                 )
         elif ruling.action in REMOVALS:
-            checked, why = rules._rule(
-                replace(ruling, kind=None),
-                resting,  # type: ignore[arg-type]
-                shown,
-                window_ids,
-                leaving,
-                moment,
-            )
+            checked, why = ruled[fact_id]
             if why:
                 plan.rejected.append((checked, why))
             else:
@@ -603,7 +644,7 @@ async def plan_review(
     for proposal in (*plan.facts, *(p for p, _ in plan.rejected)):
         for cited in proposal.evidence:
             if cited in shown:
-                plan.quotes[cited] = _quote(shown[cited])
+                plan.quotes[cited] = quote(shown[cited])
     return plan
 
 
@@ -685,7 +726,7 @@ def _plan_entities(
                         (name, kind, "근거: " + ", ".join(f"#{c}" for c in surviving))
                     )
                     kinds[name] = kind
-                    plan.quotes.update({c: _quote(shown[c]) for c in surviving})
+                    plan.quotes.update({c: quote(shown[c]) for c in surviving})
             continue
 
         try:

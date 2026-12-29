@@ -1454,15 +1454,22 @@ async def _memory_review(settings: Settings, *, apply: bool) -> int:
                 print(f"  ! {line}")
             if outcome.artifact is None:
                 return PROBLEM
-            plan_path(settings.data_dir).unlink(missing_ok=True)
             print(f"applied {outcome.applied} change(s); the record is {outcome.artifact}")
             if outcome.failed:
+                # The plan is kept. Deleting it here made the retry a new model
+                # call, which is a new answer - not the one the owner read. A
+                # second `--apply` is refused whole if a fact this run already
+                # ended is in the plan (`review._moved`), and says so; then a
+                # new plan is the way, and making one overwrites this file.
                 print(
-                    f"{len(outcome.failed)} change(s) above did not apply and the saved plan "
-                    "is spent - run `daemon memory review` again for a new plan that "
-                    "covers them."
+                    f"{len(outcome.failed)} change(s) above did not apply. The saved plan "
+                    "is kept: `daemon memory review --apply` tries it again, and if the "
+                    "sheet has moved too far for that it will say so - then run "
+                    "`daemon memory review` for a new plan."
                 )
-            return PROBLEM if outcome.failed else OK
+                return PROBLEM
+            plan_path(settings.data_dir).unlink(missing_ok=True)
+            return OK
 
         plan = await plan_review(
             settings.data_dir,

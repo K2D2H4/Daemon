@@ -875,6 +875,77 @@ def _verdicts(
     return ruled if sound else None
 
 
+async def verify_claims(
+    gateway: LLMGateway,
+    claims: Sequence[tuple[str, str | None, Sequence[str]]],
+    problems: list[str],
+    *,
+    valid_until: Sequence[str | None] | None = None,
+) -> dict[int, str] | None:
+    """Read each claim beside the words cited for it: index -> verdict, or None
+    when a reply cannot be read.
+
+    The verifier `Reflection._verify` was built around, lifted out so the two
+    passes that change facts unattended ask the same question the nightly one
+    does (final review of the memory foundation, C1): the weekly consolidation
+    and `daemon memory review` both checked only that a cited message was the
+    owner's and had been shown, and a model that cited "오늘 점심 뭐 먹지" had a
+    job search from 110 days ago confirmed as current, an unclassified fact
+    made a trait, and "이름은 대현이다" retired. Whose words they are is a column
+    check. What they say is only knowable by reading them.
+
+    A claim is `(text, kind, said)`: the sentence, its kind where it has one,
+    and the cited words verbatim. `valid_until`, when given, runs parallel to
+    `claims` - only the nightly pass has one to show.
+
+    At most `MAX_FACTS` claims go in one call, for the reason `VERIFY_SYSTEM`
+    gives for batching at all, and the indices in each call start at 0 so
+    `_verdicts` checks every batch whole. **Any batch that cannot be read voids
+    all of them**: the caller is told "nothing was verified" rather than handed
+    a partial map it would have to remember is partial. The reason goes into
+    `problems`; naming what was refused because of it is the caller's, which
+    knows what its claims were.
+
+    `ProviderError` propagates, for the reason `Reflection._verify` gives: a
+    provider that cannot be reached is not a ruling, and every caller turns it
+    into `unavailable` before anything has been written.
+    """
+    ruled: dict[int, str] = {}
+    for start in range(0, len(claims), MAX_FACTS):
+        batch = claims[start : start + MAX_FACTS]
+        request = {
+            "facts": [
+                {
+                    "i": index,
+                    "fact": text,
+                    "kind": kind,
+                    "valid_until": None if valid_until is None else valid_until[start + index],
+                    "said": list(said),
+                }
+                for index, (text, kind, said) in enumerate(batch)
+            ]
+        }
+        completion = await gateway.complete(
+            Task.REFLECTION,
+            [
+                Message(role="system", content=VERIFY_SYSTEM),
+                Message(role="user", content=json.dumps(request, ensure_ascii=False)),
+            ],
+        )
+        raw = extract_json(completion.text)
+        if raw is None or not isinstance(raw.get("verdicts"), list):
+            problems.append(f"{completion.model} did not return verdicts")
+            return None
+        verdicts = _verdicts(raw, len(batch), problems)
+        if verdicts is None:
+            problems.append(
+                f"{completion.model}'s verdicts did not rule on each fact exactly once"
+            )
+            return None
+        ruled.update({start + index: verdict for index, verdict in verdicts.items()})
+    return ruled
+
+
 MAX_TRIGGERS = 4
 MAX_TRIGGER_CHARS = 24
 
@@ -1232,40 +1303,22 @@ class Reflection:
         """
         if not facts:
             return ()
-
-        def refuse_all(why: str) -> tuple[Fact, ...]:
-            problems.append(why)
+        ruled = await verify_claims(
+            self._gateway,
+            [
+                (
+                    fact.body,
+                    fact.kind,
+                    [rows_by_id[cited]["content"] for cited in fact.evidence],
+                )
+                for fact in facts
+            ],
+            problems,
+            valid_until=[fact.valid_until for fact in facts],
+        )
+        if ruled is None:
             problems.extend(f"not verified, not stored: {fact.body}" for fact in facts)
             return ()
-
-        request = {
-            "facts": [
-                {
-                    "i": index,
-                    "fact": fact.body,
-                    "kind": fact.kind,
-                    "valid_until": fact.valid_until,
-                    "said": [rows_by_id[cited]["content"] for cited in fact.evidence],
-                }
-                for index, fact in enumerate(facts)
-            ]
-        }
-        completion = await self._gateway.complete(
-            Task.REFLECTION,
-            [
-                Message(role="system", content=VERIFY_SYSTEM),
-                Message(role="user", content=json.dumps(request, ensure_ascii=False)),
-            ],
-        )
-        raw = extract_json(completion.text)
-        if raw is None or not isinstance(raw.get("verdicts"), list):
-            return refuse_all(f"{completion.model} did not return verdicts")
-
-        ruled = _verdicts(raw, len(facts), problems)
-        if ruled is None:
-            return refuse_all(
-                f"{completion.model}'s verdicts did not rule on each fact exactly once"
-            )
         kept = []
         for index, fact in enumerate(facts):
             verdict = ruled[index]

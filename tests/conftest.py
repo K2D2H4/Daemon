@@ -246,6 +246,59 @@ class HonestModel(FakeProvider):
         return replace(completion, text=json.dumps(reply, ensure_ascii=False))
 
 
+class DoubtingModel(HonestModel):
+    """`HonestModel` with a verifier that can say no, for the passes that put
+    their proposals through `reflection.verify_claims` (the weekly consolidation
+    and `daemon memory review`).
+
+    The proposing call is scripted as ever. The verification call is answered by
+    exactly one of:
+
+      * `verdict` - called with each asked entry (`{"i", "fact", "said", ...}`),
+        returns the word for it. This is the one that reads: a test passes a
+        function that looks at `said`, so a citation of the wrong row is refused
+        for the reason a real verifier would refuse it;
+      * `verify_text` - returned as the whole reply, for the unreadable cases;
+      * `verify_fail` - `ProviderError`, the provider going away between the two
+        calls.
+
+    `asked` collects every entry the verifier was shown, across batches.
+    """
+
+    def __init__(
+        self,
+        *args: Any,
+        verdict: Any = None,
+        verify_text: str | None = None,
+        verify_fail: bool = False,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(*args, **kwargs)
+        self._verdict = verdict
+        self._verify_text = verify_text
+        self._verify_fail = verify_fail
+        self.asked: list[dict[str, Any]] = []
+
+    async def complete(self, messages: list[Message], **kwargs: Any) -> Completion:
+        if messages[0].content != VERIFY_SYSTEM:
+            return await super().complete(messages, **kwargs)
+        self.calls.append(list(messages))
+        self.models.append(kwargs["model"])
+        if self._verify_fail:
+            raise ProviderError("fake verifier was told to fail")
+        asked = json.loads(messages[-1].content)["facts"]
+        self.asked += asked
+        if self._verify_text is not None:
+            return Completion(text=self._verify_text, model=kwargs["model"])
+        ruling = {
+            "verdicts": [
+                {"i": item["i"], "verdict": self._verdict(item) if self._verdict else "supported"}
+                for item in asked
+            ]
+        }
+        return Completion(text=json.dumps(ruling), model=kwargs["model"])
+
+
 @pytest.fixture
 def fake_provider() -> FakeProvider:
     return FakeProvider()

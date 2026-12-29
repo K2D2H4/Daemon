@@ -1125,7 +1125,7 @@ function disclose(label,body,file){
 // raw and are escaped here, so no caller has to remember to.
 // `actions` is the one argument that is NOT escaped: it is markup the caller
 // built, and the only caller that passes it builds it from a numeric id.
-function detailRow({extra='',chipClass,chip,body,meta,metaClips=false,ts,actions=''}){
+function detailRow({extra='',chipClass,chip,body,meta,metaClips=false,ts,actions='',more=''}){
   return `<details class="trow det${extra}"><summary>`
     +`<span class="chip ${chipClass}">${esc(chip)}</span>`
     +`<span class="x">${esc(body)}</span>`
@@ -1133,16 +1133,35 @@ function detailRow({extra='',chipClass,chip,body,meta,metaClips=false,ts,actions
     +`<span class="t">${stamp(ts)}</span>`
     +`</summary><pre class="well">${esc(body)}</pre>`
     +(metaClips&&meta?`<p class="meta">${esc(meta)}</p>`:'')
+    +more
     +(actions?`<p class="meta acts">${actions}</p>`:'')
     +`</details>`;
 }
 // A fact she holds as true. The two buttons are the two ways one stops being
 // true - it never was (`retired`) or it no longer is (`expired`) - and neither
 // deletes anything: the fact moves to HISTORY below, with a Restore.
+// What a fact is and what it rests on: its kind, when it was said and last
+// confirmed, and the words behind it - quoted, because a message id cannot be
+// read. `more` is markup, so everything in it is escaped here. The quotes go
+// in a `pre.well` like the body does: they are her owner's words, not copy.
+const FACT_KIND={trait:"trait (does not change)",state:"state (true for now)"};
+function day(iso){return iso?new Date(iso).toLocaleDateString():null;}
+function factProvenance(f){
+  const said=day(f.observed_at),confirmed=day(f.last_confirmed_at);
+  const age=[FACT_KIND[f.kind]||"not classified yet",
+    said?"said "+said:null,
+    confirmed?"last confirmed "+confirmed:"never confirmed by a message"]
+    .filter(Boolean).join(' · ');
+  const cited=(f.evidence||[]).map(e=>'#'+Number(e.id)+'  '
+    +(e.quote==null?"(message not found)":e.quote)).join('\n');
+  return `<p class="meta">${esc(age)}</p>`
+    +(cited?`<p class="meta">Evidence</p><pre class="well">${esc(cited)}</pre>`
+      :`<p class="meta">No evidence recorded</p>`);
+}
 function factRow(f){
   const id=Number(f.id);
   return detailRow({chipClass:'k-reflect',
-    chip:f.importance,body:f.body,ts:f.updated_at,metaClips:true,
+    chip:f.importance,body:f.body,ts:f.updated_at,metaClips:true,more:factProvenance(f),
     // The id leads, because it is how a history row names its replacement.
     meta:['#'+id,f.key,f.triggers.join(', ')].filter(Boolean).join(' · '),
     actions:`<button class="btn" data-fact="${id}" data-to="retired">Wrong</button> `
@@ -1166,7 +1185,7 @@ function historyRow(f){
   const why=['#'+id,reason,FACT_BY[f.status_by]||f.status_by,
     f.superseded_by!=null?`replaced by #${f.superseded_by}`:null].filter(Boolean).join(' · ');
   return detailRow({extra:' muted',chipClass:'k-refused',chip:f.status,body:f.body,
-    ts:f.updated_at,metaClips:true,meta:why,
+    ts:f.updated_at,metaClips:true,meta:why,more:factProvenance(f),
     actions:`<button class="btn" data-fact="${id}" data-to="active">Restore</button>`});
 }
 async function setFactStatus(id,status){

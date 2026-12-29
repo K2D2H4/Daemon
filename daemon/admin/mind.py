@@ -145,6 +145,21 @@ def memory_payload(store: Store, data_dir: Path) -> dict[str, Any]:
     profile = _file_view(data_dir, consolidation_mod.PROFILE_FILE.as_posix(), budget)
 
     fact_rows = store.recent_entries(MAX_FACTS)
+    # What each fact rests on, as words. The ids alone were all this page had,
+    # and an id cannot be read: the weekly pass is allowed to act unapproved
+    # because it is announced (docs/adr/0022), and "rests on #412" announces
+    # nothing to someone who cannot see that #412 is about lunch. Quoted
+    # whatever the row's label is now - a row since set aside is still what the
+    # fact was learned from, and that is the thing to be able to see.
+    cited = {
+        int(row["id"]): [
+            item
+            for item in json.loads(row["evidence"] or "[]")
+            if isinstance(item, int) and not isinstance(item, bool)
+        ]
+        for row in fact_rows
+    }
+    said = store.messages_by_ids(sorted({item for ids in cited.values() for item in ids}))
     facts = [
         {
             "id": int(row["id"]),
@@ -159,6 +174,18 @@ def memory_payload(store: Store, data_dir: Path) -> dict[str, Any]:
             "status_by": row["status_by"],
             "superseded_by": row["superseded_by"],
             "updated_at": row["updated_at"],
+            # Age and provenance: `kind` is None for a fact nobody has
+            # classified, and both dates are None for one no message ever dated.
+            "kind": row["kind"],
+            "observed_at": row["observed_at"],
+            "last_confirmed_at": row["last_confirmed_at"],
+            "evidence": [
+                {
+                    "id": item,
+                    "quote": consolidation_mod.quote(said[item]) if item in said else None,
+                }
+                for item in cited[int(row["id"])]
+            ],
         }
         for row in fact_rows
     ]
