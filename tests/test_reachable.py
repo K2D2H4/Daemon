@@ -177,6 +177,12 @@ WIRED_CLASSES = (
     # `SoundDeviceAudio` stays above it rather than being replaced: it is still what
     # the wake gate and every non-Apple platform record through.
     "VoiceProcessingAudio",
+    # The wake round's handshake started before the audio engine is built, and the
+    # clock its `voice timing:` lines read - both built by `run_voice`. A pre-open
+    # the app never constructed would leave every wake round on the old serial path
+    # with its unit tests green.
+    "PreOpenedSession",
+    "VoiceTimeline",
     # M2. `Reflection` is the one that matters: the pass is only reachable because
     # `app.build_reflection` constructs it for both the 04:00 job and
     # `daemon reflect`, and a scheduled job nobody can run by hand is a job nobody
