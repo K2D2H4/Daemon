@@ -1210,8 +1210,8 @@ real `VoiceConversation`, a 1.5 s tool, 8 sessions an arm:
 | the loop as it was | 8/8 | **3/8** (p = 0.026) | 0/8 and 5/8 |
 | microphone held for the whole tool | 8/8 | 8/8 | 0/8 and 0/8 |
 
-**Any other picture in the session costs the aim.** `evals/voice_multi_display_spike.py`,
-`gemini-live-1`, three synthetic displays, clicks inside the target:
+**Any different picture earlier in the session costs coordinates their aim.**
+`evals/voice_multi_display_spike.py`, `gemini-live-1`, three synthetic displays, clicks inside the target:
 
 | what it was shown | hits |
 |---|---|
@@ -1219,6 +1219,7 @@ real `VoiceConversation`, a 1.5 s tool, 8 sessions an arm:
 | three displays as video, every layout tried, default resolution | 0/9 or 1/9 |
 | one display whose content changed before the request | **1/9** |
 | three stills as image parts when speech starts | 16/18, against 13/18 for one still display on the same scenes |
+| the same, after an earlier set of stills | 10/18 (19/36 over two seeds, p = 0.014): why there are numbers |
 
 - High media resolution does not rescue the changing display (2/9).
 - Over three requests in one session: a number drawn on each control 53/54, coordinates 41/54
@@ -1226,14 +1227,16 @@ real `VoiceConversation`, a 1.5 s tool, 8 sessions an arm:
   several.
 - Only the display that changed: 27/27 with the target on it, 12/27 without. Send them all.
 - More numbers cost accuracy: 28/36 with 40 on a display, 21/36 with 80. Hence the cap of 40.
-- A number that is no longer on the screen lands on a real control 18 times in 144, so numbers
-  are never reused within a session.
+- In 18 of 144 sessions the model gave a live number that was on the wrong control, so the
+  pay/delete question is judged on the control's name as well. An old number can be refused,
+  because numbers are never reused within a session.
 
 **What a look costs on a real desktop**, `evals/desktop_look_timing.py`, three displays,
 Apple M4 Max: 415-591 ms for a whole look over four runs, most of it listing the controls.
 Capturing all three through ScreenCaptureKit took 103-126 ms in the spike, against 657-849 ms
 for the `screencapture` and `sips` path `see_screen` uses.
 
-**Not measured:** any of the desktop tool end to end through the real voice loop; the model
-on real screens, whose JPEGs are about five times larger; a bare "응" as an answer; how often
+**Not measured:** any of the desktop tool end to end through the real voice loop; a batch
+of more than one step; `gemini-3.8-live` on stills, numbers or several displays; the model on
+real screens, whose JPEGs are about five times larger; a bare "응" as an answer; how often
 the model confirms after a refusal.

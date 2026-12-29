@@ -34,8 +34,8 @@ session without a word, and the model then explains convincingly why it cannot d
 `desktop` is the only exception ([ADR 0023](../docs/adr/0023-the-daemon-touches-the-screen.md)).
 
 **A live model for `desktop`.** Run `python3 -m evals.voice_desktop_control_spike` with
-`--api-model <id>` and read two arms: `nested` (does it fill the tool in) and `flat-xy` (does it
-click where it says). Only then add the id to `DESKTOP_VOICE_MODELS` in `daemon/config.py`. If a
+`--models api_key --api-model <id>` and read two arms: `nested` (does it fill the tool in)
+and `flat-xy` (does it click where it says). Only then add the id to `DESKTOP_VOICE_MODELS` in `daemon/config.py`. If a
 declaration with no `behavior` means `NON_BLOCKING` on it, it belongs in `ASYNC_BY_DEFAULT_MODELS` in
 `daemon/voice/gemini_live.py` too: the voice loop is built on calls that block.
 

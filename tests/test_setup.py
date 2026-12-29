@@ -4879,6 +4879,7 @@ def test_desktop_control_can_be_turned_off_again(
     assert result.code == 0
     assert "DAEMON_DESKTOP_ENABLED=false" in result.written
     assert "DAEMON_SCREEN_ENABLED=true" in result.written
+    assert "DAEMON_SCREEN_ENABLED stays on" in flat(result.out)
 
 
 def test_keeping_desktop_control_on_does_not_open_settings_again(
@@ -4943,7 +4944,7 @@ def test_a_declined_grant_is_not_written_and_is_said(
 
     assert result.code == 0
     assert grants(tmp_path) == []
-    assert "every desktop action will be refused" in flat(result.out)
+    assert "desktop control will not be offered" in flat(result.out)
 
 
 def test_desktop_control_under_mode_off_says_it_will_be_refused(
@@ -4958,6 +4959,46 @@ def test_desktop_control_under_mode_off_says_it_will_be_refused(
 
     assert result.code == 0
     assert "DAEMON_TOOLS_MODE=off refuses every desktop action" in flat(result.out)
+
+
+def test_no_grant_is_offered_for_a_model_that_cannot_use_it(
+    tmp_path: Path, on_a_mac: list[tuple[str, ...]]
+) -> None:
+    existing = voice_install(
+        "DAEMON_TOOLS_MODE=allowlist",
+        "DAEMON_SCREEN_ENABLED=true",
+        "DAEMON_DESKTOP_ENABLED=true",
+        model="gemini-3.1-flash-live-preview",
+    )
+
+    result = drive(
+        tmp_path, [*VOICE_KEPT, "y", "", "", ""], existing=existing, runner=no_runner
+    )
+
+    assert result.code == 0
+    assert "Grant it" not in result.out
+
+
+@pytest.mark.parametrize("was", ["true", "false"])
+def test_turning_tools_off_turns_off_what_cannot_be_on_without_them(
+    tmp_path: Path, was: str
+) -> None:
+    """`Settings` refuses these switches while tools are off, so leaving them on wrote a
+    file the daemon would not start on. `was` false is that file, run through again."""
+    existing = voice_install(
+        f"DAEMON_TOOLS_ENABLED={was}",
+        "DAEMON_BROWSER_ENABLED=true",
+        "DAEMON_SCREEN_ENABLED=true",
+        "DAEMON_DESKTOP_ENABLED=true",
+    )
+
+    result = drive(tmp_path, ["n", *VOICE_KEPT[1:], "y", "", "", ""], existing=existing)
+
+    assert result.code == 0, result.out
+    said = flat(result.out.split("How should Daemon think?")[0])
+    for name in ("DAEMON_BROWSER_ENABLED", "DAEMON_SCREEN_ENABLED", "DAEMON_DESKTOP_ENABLED"):
+        assert f"{name}=false" in result.written
+        assert name in said
 
 
 def test_settings_that_would_not_open_is_a_sentence(

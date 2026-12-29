@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -195,6 +196,42 @@ async def test_desktop_is_not_registered_without_a_local_vad(
     assert drivers == []
     warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
     assert any("desktop control off" in line and "voice activity" in line for line in warnings)
+
+
+@pytest.mark.parametrize(
+    ("mode", "channel", "offered"),
+    [
+        ("full", None, True),
+        ("off", None, False),
+        ("off", "*", False),
+        ("allowlist", None, False),
+        ("allowlist", "telegram", False),
+        ("allowlist", "voice", True),
+        ("allowlist", "*", True),
+        # A spoken turn has nowhere to put the question, so voice runs it as `allowlist`.
+        ("ask", None, False),
+        ("ask", "*", True),
+    ],
+)
+async def test_desktop_is_not_registered_when_the_tool_mode_would_refuse_every_call(
+    tmp_path: Path,
+    drivers: list[_Driver],
+    caplog: pytest.LogCaptureFixture,
+    mode: str,
+    channel: str | None,
+    offered: bool,
+) -> None:
+    """Otherwise the screens go to Google for a tool that cannot act."""
+    if channel is not None:
+        store = Store.open(tmp_path / "daemon.sqlite3")
+        store.add_tool_grant(DESKTOP_TOOL_NAME, channel=channel, now=datetime.now(UTC))
+        store.close()
+    async with _runtime(_voice_settings(tmp_path, DAEMON_TOOLS_MODE=mode)) as runtime:
+        assert (DESKTOP_TOOL_NAME in _names(runtime)) is offered
+        assert (runtime.desktop is not None) is offered
+        assert (SCREEN_TOOLS <= _names(runtime)) is not offered
+    assert len(drivers) == offered
+    assert (f"DAEMON_TOOLS_MODE={mode}" in caplog.text) is not offered
 
 
 async def test_desktop_is_not_registered_while_it_is_off(

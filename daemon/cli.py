@@ -45,6 +45,7 @@ from daemon.fs import DIR_MODE
 from daemon.proactivity.base import Reading
 from daemon.service import Service, ServiceAction, ServiceError, ServiceStatus, service_for
 from daemon.tasks import Task
+from daemon.tools.schema import DESKTOP_TOOL_NAME
 
 OK = 0
 PROBLEM = 1
@@ -1235,6 +1236,12 @@ def _tools(settings: Settings, args: Any) -> int:
 
         if store.remove_tool_grant(args.pattern):
             print(f"forgotten. The tool {args.pattern!r} is no longer granted.")
+            if (
+                args.pattern == DESKTOP_TOOL_NAME
+                and settings.desktop_enabled
+                and settings.tools_mode in ("allowlist", "ask")
+            ):
+                print("Restart Daemon: until then a voice session still sends its pictures.")
             return OK
         removed = store.remove_tool_allowlist_entry(args.pattern)
         if not removed:
@@ -1771,8 +1778,8 @@ def _screen_check(settings: Settings) -> Check:
 
 
 def _desktop_check(settings: Settings) -> Check:
-    """Whether Daemon may control the desktop: the switch, the platform, a wake-word
-    session to offer it in, a voice provider and live model that can drive it, a local
+    """Whether Daemon may control the desktop: the switch, the platform, voice
+    and the wake word on, a voice provider and live model that can drive it, a local
     speech gate, a tool mode that lets it run, and the Accessibility grant - which macOS
     otherwise withholds without an error, so this is where it gets said. What the
     resident itself asks before it registers the tool is `app._build_desktop`.
@@ -1788,8 +1795,8 @@ def _desktop_check(settings: Settings) -> Check:
         return Check(
             "desktop",
             False,
-            "on, but nothing offers it - desktop control is only in the conversation the "
-            f"wake word opens: DAEMON_VOICE_ENABLED={str(settings.voice_enabled).lower()} "
+            "on, but nothing offers it - desktop control needs voice and the wake word both "
+            f"on: DAEMON_VOICE_ENABLED={str(settings.voice_enabled).lower()} "
             f"DAEMON_WAKE_ENABLED={str(settings.wake_enabled).lower()}",
         )
     # The resolved route, like the resident: DAEMON_ROUTE_OVERRIDES can move voice.
@@ -1828,12 +1835,12 @@ def _desktop_check(settings: Settings) -> Check:
         fix = ""
         if settings.tools_mode != "off":
             why += " and `desktop` is not granted"
-            fix = " - `daemon setup` offers the grant"
+            fix = ". `daemon setup` offers the grant; restart Daemon after it"
         return Check(
             "desktop",
             False,
-            f"on, but refused by the tool mode ({why}): every action is refused, while the "
-            "voice session still sends its pictures and has no other screen tools" + fix,
+            f"on, but refused by the tool mode ({why}), so it is not offered and no "
+            "pictures are sent for it" + fix,
         )
     if not accessibility_trusted():
         return Check(

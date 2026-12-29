@@ -73,13 +73,13 @@ live-share pump's transport, which has no tool round in it.
 `daemon/tools/schema.py:is_flat_schema`, because a live model has been measured faking a
 nested call instead of making it. Whether it does depends on the model and on the tool, so
 the exception is admitted by name and registered only on the models in
-`DESKTOP_VOICE_MODELS`, which were measured filling it. A second one needs its own
-measurement on its own schema. (`delegate_task` is admitted by name too, but it is flat:
+`DESKTOP_VOICE_MODELS`, which were measured filling Opensky's one-step form of it. A second
+one needs its own measurement on its own schema. (`delegate_task` is admitted by name too, but it is flat:
 its name is there to keep it off the text surface.)
 
 A voice session that has `desktop` is not offered `see_screen`, `start_screen_share` or
-`stop_screen_share`, and no frame pump is built for it: another kind of picture in the
-session costs the model its aim.
+`stop_screen_share`, and no frame pump is built for it: any different picture earlier in the
+session costs coordinates their aim, and a second feed only adds more of them.
 
 ## Non-negotiables
 

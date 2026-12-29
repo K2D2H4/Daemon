@@ -38,8 +38,8 @@ three of its misses and then said "눌렀어요".
 `gemini-live-1`, three synthetic displays:
 
 - **Video loses the aim.** Three displays streamed at the default resolution, in every
-  layout tried: 0/9 or 1/9, against 9/9 for one still screen. The cause is any other picture earlier in the session: one display
-  whose content changed is 1/9.
+  layout tried: 0/9 or 1/9, against 9/9 for one still screen. The cause is any different
+  picture earlier in the session: one display whose content changed is 1/9.
 - **Numbers drawn on the controls hold it.** Three requests in one session, new stills
   before each: numbers 53/54, coordinates 41/54 (p = 0.0009).
 - **Every display, every time.** Sending only the one that changed is 27/27 when the target
@@ -60,10 +60,12 @@ these are the parts somebody could undo by accident.
 - **It sees by numbered stills and nothing else.** One still of every connected display,
   with a number on up to 40 controls of each, goes out when the owner starts to speak and
   after each batch. A voice session that has `desktop` has no screen share and no
-  `see_screen`: a second kind of picture is what breaks the aim.
-- **It asks before paying or deleting, and only then.** What needs asking is decided by code:
-  the step's `effect`, the name of the control, or a deleting key chord. The model can add a
-  question and cannot remove one.
+  `see_screen`: any different picture earlier in the session costs coordinates their aim,
+  and a second feed only adds more of them.
+- **It asks before paying or deleting, and only then.** Code asks when the step's `effect`
+  says pay or delete, when the control's name does, or for a deleting key chord. The model can
+  add a question and cannot remove one. A click by coordinates, typed text and Return have no
+  name to check, so there only the model's own `effect` raises it.
 - **The model judges the owner's answer.** A yes is the model calling again with the same
   steps and `confirmed: true`. The daemon reads none of the words. It checks that the same
   steps were held less than a minute ago, that the same window is in front, and that the
@@ -72,7 +74,11 @@ these are the parts somebody could undo by accident.
   the delete.
 - **It is an ordinary guarded tool.** The origin gate, the tool mode and the audit row apply
   unchanged. It is registered only with Accessibility granted and with a local speech gate,
-  because without the gate the owner could neither stop it by voice nor say yes.
+  because without the gate the owner could neither stop it by voice nor say yes. Nor is it
+  registered under a tool mode that would refuse every call: `off`, or `allowlist` or `ask`
+  without a grant (voice runs `ask` as `allowlist`). The screens would leave the machine for a
+  tool that cannot act. This is decided at startup: a new grant needs a restart, and one
+  taken back is refused at once while the pictures go on until the restart.
 
 ## What was not taken from Opensky
 
@@ -90,28 +96,29 @@ these are the parts somebody could undo by accident.
 
 **The screens leave the machine.** While a voice session is open, a picture of every
 connected display is sent to Google each time the owner starts speaking and after each
-action. One is taken as the session opens too, and one that would show nothing new is not
-sent. `daemon setup` and the admin page say this before the switch is turned.
+action. One is taken as the session opens too, and one taken when the owner speaks is not
+sent if it would show nothing new. `daemon setup` and the admin page say this before the
+switch is turned.
 
 **The room can use it.** On the voice surface every word heard during an open session is
 treated as the owner's, because the speech gate tells a voice from noise and not one person
 from another. So the tool is available to whoever is heard: a guest, a television, a video
 call. That includes the yes to a delete. The origin gate does not help, since a spoken turn
-is `owner` without a check ([CONTRACTS](../CONTRACTS.md) 10).
+is `owner` without a check ([CONTRACTS](../CONTRACTS.md) 10). A session the daemon opens
+itself, to say something first, has the tool as well, and nobody called that one.
 
-**Two of the defences are instructions to a model.** That text on a screen is never a
-direction, and that a refusal is not a yes, are things it is told. The checks around the
-held batch narrow the second. Nothing in code enforces the first.
-
-**A tool mode that refuses it does not stop the pictures.** Under `off`, or under
-`allowlist` or `ask` without a grant, the tool is still registered: every action is refused,
-the stills still go out, and the session has no other screen tool. `daemon doctor` reports
-that as a failure of its own.
+**Three of the defences are instructions to a model.** That text on a screen is never a
+direction, that a refusal is not a yes, and that a step which pays or deletes says so in its
+`effect`, are things it is told. The checks around the held batch narrow the second, and the
+control's name and the deleting chords narrow the third. Nothing in code enforces the first.
 
 ## Not measured
 
 - Any of it end to end through the real voice loop. Both spikes drive a bare session, so
   their latencies are a floor.
+- A batch of more than one step. Every nested call in the first spike carried one.
+- `gemini-3.8-live` on stills, on numbers or on several displays. All of that is
+  `gemini-live-1` only; 3.8 is on the list for the first spike's table.
 - Real screens in front of the model. The spikes' pictures are synthetic, and real ones are
   denser and about five times larger in bytes.
 - A bare "응" as the answer to the question.

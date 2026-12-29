@@ -238,8 +238,9 @@ owner's decision: the model sees every connected display, at the least delay.*
   numbers drawn on the controls 53/54, bare coordinates 41/54 (Fisher p = 0.0009),
   about 1.4 s from the last voiced sample to the call. Names score like numbers on a
   single request (34/36 against 35/36) and were not run over several.
-- A number that is no longer on the newest pictures still gets used sometimes, and
-  then usually points at a real control (18/144). One refusal and a fresh set recovers
+- In 18 of 144 sessions the model gave a live number that was on the wrong control. A
+  number that is no longer on the newest pictures also gets used sometimes; that one can
+  be refused, because numbers are never reused. One refusal and a fresh set recovers
   31/36 to 33/36.
 - Sending only the display that changed: 27/27 when the target is on it, 12/27 when
   it is not. All displays are always sent together.

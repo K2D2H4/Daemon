@@ -2206,6 +2206,21 @@ class Wizard:
                 "further with DAEMON_TOOLS_ROOTS. Reading the page open in your "
                 "browser is a separate switch and stays off."
             )
+        else:
+            # `Settings` refuses each of these while tools are off, so the file would be
+            # one the daemon does not start on.
+            left_on = [
+                name
+                for name in (
+                    "DAEMON_BROWSER_ENABLED",
+                    "DAEMON_SCREEN_ENABLED",
+                    "DAEMON_DESKTOP_ENABLED",
+                )
+                if _truthy(env.get(name, ""))
+            ]
+            if left_on:
+                updates.update(dict.fromkeys(left_on, "false"))
+                self._prose(f"This turns off what needs it as well: {', '.join(left_on)}.")
         self.prompt.say()
         return enabled
 
@@ -2364,6 +2379,11 @@ class Wizard:
         enabled = self.prompt.ask_yes_no("Let it control the desktop by voice", default=was)
         if enabled != was:
             updates["DAEMON_DESKTOP_ENABLED"] = str(enabled).lower()
+            if was:
+                self._prose(
+                    "DAEMON_SCREEN_ENABLED stays on: Daemon can still take a screenshot "
+                    "when you ask."
+                )
         if enabled:
             self._desktop_turned_on = not was
             if not _truthy(env.get("DAEMON_SCREEN_ENABLED", "")):
@@ -2375,18 +2395,18 @@ class Wizard:
                 )
             if not _truthy(env.get("DAEMON_WAKE_ENABLED", "")):
                 self._prose(
-                    "It works only in the conversation the wake word opens, and "
+                    "It works only while Daemon is listening for the wake word, and "
                     "DAEMON_WAKE_ENABLED is off. `daemon wake calibrate` sets a wake word."
                 )
             if env.get("DAEMON_TOOLS_MODE", "").strip() == "off":
                 self._prose(
-                    "DAEMON_TOOLS_MODE=off refuses every desktop action. The pictures are "
-                    "sent all the same, so change the mode or leave this off."
+                    "DAEMON_TOOLS_MODE=off refuses every desktop action, so it is not "
+                    "offered until you change the mode."
                 )
         say()
 
     def _grant_desktop(self, settings: Settings) -> None:
-        """Offer the standing grant without which this tool mode refuses every action.
+        """Offer the standing grant without which this tool mode keeps it from being offered.
 
         `ask` as well as `allowlist`: a spoken turn has nowhere to put the question, so
         `daemon/app.py` runs voice under `allowlist` then.
@@ -2395,6 +2415,8 @@ class Wizard:
             not _is_macos()
             or not settings.desktop_enabled
             or settings.tools_mode not in ("allowlist", "ask")
+            or not settings.voice_enabled
+            or settings.gemini_live_model not in DESKTOP_VOICE_MODELS
             or desktop_granted(settings)
         ):
             return
@@ -2410,7 +2432,7 @@ class Wizard:
             indent=0,
         )
         if not self.prompt.ask_yes_no("Grant it", default=True):
-            say(status(theme, "warn", "Not granted: every desktop action will be refused."))
+            say(status(theme, "warn", "Not granted: desktop control will not be offered."))
             say()
             return
         try:
@@ -2423,7 +2445,8 @@ class Wizard:
         except (OSError, sqlite3.Error, RuntimeError) as exc:
             say(status(theme, "fail", f"Could not write the grant: {exc}"))
         else:
-            say(status(theme, "ok", "Granted. `daemon tools forget desktop` takes it back."))
+            say(status(theme, "ok", "Granted, from the next restart."))
+            say("  `daemon tools forget desktop` takes it back.")
         say()
 
     def _open_accessibility(self) -> None:
@@ -3171,15 +3194,31 @@ def _is_macos() -> bool:
 
 
 def desktop_granted(settings: Settings) -> bool:
-    return DESKTOP_TOOL_NAME in granted_tools(settings)
+    """What `app._build_desktop` asks before it registers the tool."""
+    from daemon.tools.policy import ANY_CHANNEL
+    from daemon.voice.conversation import VOICE_CHANNEL
+
+    return any(
+        tool == DESKTOP_TOOL_NAME and channel in (ANY_CHANNEL, VOICE_CHANNEL)
+        for tool, channel in _grants(settings)
+    )
 
 
 def granted_tools(settings: Settings) -> list[str]:
     """The tools with a standing grant, one that is for a single channel with its name
     beside it. Never creates the database."""
+    from daemon.tools.policy import ANY_CHANNEL
+
+    return [
+        tool if channel == ANY_CHANNEL else f"{tool} ({channel} only)"
+        for tool, channel in _grants(settings)
+    ]
+
+
+def _grants(settings: Settings) -> list[tuple[str, str]]:
+    """Every standing grant, as (tool, channel)."""
     from daemon.app import DB_FILENAME
     from daemon.memory.store import Store
-    from daemon.tools.policy import ANY_CHANNEL
 
     path = settings.data_dir / DB_FILENAME
     if not path.exists():
@@ -3190,12 +3229,7 @@ def granted_tools(settings: Settings) -> list[str]:
         # RuntimeError is Store.open refusing a schema written by a newer build.
         return []
     try:
-        return [
-            row["tool"]
-            if row["channel"] == ANY_CHANNEL
-            else f"{row['tool']} ({row['channel']} only)"
-            for row in store.all_tool_grants()
-        ]
+        return [(row["tool"], row["channel"]) for row in store.all_tool_grants()]
     finally:
         store.close()
 

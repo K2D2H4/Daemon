@@ -153,16 +153,20 @@ A voice session with desktop control has neither path. It sees as described next
 `DAEMON_DESKTOP_ENABLED` (which needs `DAEMON_TOOLS_ENABLED` and `DAEMON_SCREEN_ENABLED`).
 Why, and what it costs: [ADR 0023](adr/0023-the-daemon-touches-the-screen.md).
 
-`app._build_desktop` builds it once, for the runtime the wake word's sessions share, and
-only on a live model in `DESKTOP_VOICE_MODELS`, with Accessibility granted to the resident
-and with a local speech gate. Otherwise the log names the reason and the tool is not
-registered. `daemon voice` and the text registry never have it.
+`app._build_desktop` builds it once, for the runtime the resident's voice sessions share:
+those the wake word opens and those the daemon opens to speak first. It does so only on a
+live model in `DESKTOP_VOICE_MODELS`, with Accessibility granted to the resident, with a
+local speech gate, and under a tool mode that would let it run. Otherwise the log names
+the reason and the tool is not registered. `daemon voice` and the text registry never
+have it.
 
 1. **A look.** When the session opens, and whenever the speech gate opens on a new
-   utterance, `daemon/voice/conversation.py` asks for one: `daemon/desktop/look.py` captures every display and draws a number on up to
-   40 controls of each (`daemon/desktop/marks.py`). It goes out through
-   `VoiceSession.send_images` without ending the turn. A look at unchanged screens is not
-   sent again, and none is taken while a batch runs or a question waits for its answer.
+   utterance, `daemon/voice/conversation.py` asks for one: `daemon/desktop/look.py`
+   captures every display and draws a number on up to 40 controls of each
+   (`daemon/desktop/marks.py`). It goes out through `VoiceSession.send_images` without
+   ending the turn. A look at unchanged screens is not sent again, unless an application
+   is still building its list of controls, and none is taken while a batch runs or a
+   question waits for its answer.
 2. **A batch.** The model calls `desktop` with 1 to 8 steps. `daemon/desktop/plan.py` checks
    it whole and cuts it where a click would need a new picture.
 3. **The question.** If a step pays or deletes, nothing is sent: `daemon/desktop/confirm.py`

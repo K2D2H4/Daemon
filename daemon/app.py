@@ -2283,7 +2283,7 @@ class VoiceRuntime:
     desktop: Any = None
 
 
-def _build_desktop(settings: Settings) -> Any:
+def _build_desktop(settings: Settings, store: Any) -> Any:
     """The `desktop` tool, or None when it is off or cannot work here - with the reason in
     the log, because a tool that is not registered says nothing itself."""
     trusted = accessibility_trusted()
@@ -2300,6 +2300,20 @@ def _build_desktop(settings: Settings) -> Any:
             ", ".join(sorted(DESKTOP_VOICE_MODELS)),
         )
         return None
+    if settings.tools_mode != "full":
+        from daemon.tools.policy import ANY_CHANNEL
+        from daemon.voice.conversation import VOICE_CHANNEL
+
+        # `ask` too: voice runs it as `allowlist` (`_build_voice_runtime`). Registered, it
+        # would send the screens to the provider for a tool that is refused every call.
+        granted = {ANY_CHANNEL, VOICE_CHANNEL} & set(store.tool_grants(DESKTOP_TOOL_NAME))
+        if settings.tools_mode == "off" or not granted:
+            logger.warning(
+                "desktop control off: DAEMON_TOOLS_MODE=%s refuses it%s",
+                settings.tools_mode,
+                "" if settings.tools_mode == "off" else " until `desktop` is granted",
+            )
+            return None
     if not trusted:
         logger.warning(
             "desktop control off: Accessibility is not granted to this process (System "
@@ -2351,7 +2365,7 @@ async def _build_voice_runtime(
     the text registry has. The price is a second set of MCP connections held open -
     paid once at boot instead of on every single wake word.
     """
-    desktop = _build_desktop(settings)
+    desktop = _build_desktop(settings, store)
     screen_share = None
     # Not beside desktop control: a second kind of picture in the session breaks the aim
     # (docs/superpowers/specs/2026-12-29-desktop-control-design.md §3).

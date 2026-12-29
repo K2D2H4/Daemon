@@ -1283,6 +1283,8 @@ def test_doctor_desktop_with_no_wake_word_session_fails(
 
     assert check.ok is False
     assert f"{name}=false" in check.detail
+    # Not "the wake word's conversation": the daemon also opens one to speak first.
+    assert "needs voice and the wake word both on" in check.detail
 
 
 def test_doctor_desktop_follows_a_route_override(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1322,19 +1324,20 @@ def test_doctor_desktop_refused_by_the_tool_mode_fails(
 
     assert check.ok is False
     assert f"on, but refused by the tool mode (DAEMON_TOOLS_MODE={mode}" in check.detail
-    assert "no other screen tools" in check.detail
+    assert "no pictures are sent" in check.detail
     assert ("daemon setup" in check.detail) is (mode != "off")
 
 
+@pytest.mark.parametrize("channel", ["*", "voice"])
 @pytest.mark.parametrize(("mode", "ok"), [("off", False), ("allowlist", True), ("ask", True)])
 def test_doctor_desktop_grant_counts_except_when_the_mode_is_off(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mode: str, ok: bool
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mode: str, ok: bool, channel: str
 ) -> None:
     monkeypatch.setattr("daemon.desktop.access.accessibility_trusted", lambda: True)
     monkeypatch.setenv("DAEMON_TOOLS_MODE", mode)
     (tmp_path / "data").mkdir()
     store = Store.open(tmp_path / "data" / daemon_app.DB_FILENAME)
-    store.add_tool_grant("desktop", now=NOW)
+    store.add_tool_grant("desktop", channel=channel, now=NOW)
     store.close()
 
     check = cli._desktop_check(_desktop_settings(monkeypatch, "gemini-live-1"))
@@ -1350,6 +1353,8 @@ def test_a_grant_is_visible_in_doctor_and_can_be_forgotten(
 ) -> None:
     """`daemon setup` writes one for `desktop`. A tool that runs without asking and is
     listed nowhere is what CONTRACTS 12 is about."""
+    for name in ("DAEMON_TOOLS_ENABLED", "DAEMON_SCREEN_ENABLED", "DAEMON_DESKTOP_ENABLED"):
+        monkeypatch.setenv(name, "true")
     monkeypatch.setenv("DAEMON_TOOLS_MODE", "allowlist")
     store = Store.open(data_dir / daemon_app.DB_FILENAME)
     store.add_tool_grant("desktop", now=NOW)
@@ -1362,7 +1367,8 @@ def test_a_grant_is_visible_in_doctor_and_can_be_forgotten(
     assert "desktop" in capsys.readouterr().err
 
     assert cli.main(["tools", "forget", "desktop"]) == 0
-    capsys.readouterr()
+    # It stays registered, and its pictures go out, until the resident is rebuilt.
+    assert "Restart" in capsys.readouterr().out
     cli.main(["doctor"])
     assert "runs-without-asking=nothing" in capsys.readouterr().out
 
