@@ -1699,12 +1699,15 @@ function renderSettings(){
   let h='';
   h+=card('MODEL','<div class="grid2">'+brainField(val('provider',e.provider),e,o)+'</div>');
   h+=card('OWNER','<div class="grid2">'+fieldStr('owner_name',e.owner_name)
-    +fieldStr('owner_address_form',e.owner_address_form)+'</div>'
+    +fieldStr('owner_address_form',e.owner_address_form)
+    +fieldStr('assistant_name',e.assistant_name)+'</div>'
     +'<p class="cap" style="margin:12px 0 0">Your name and what to call you, told to chat, voice and '
     +'unprompted messages alike. An empty address form means your name followed by \u201c\ub2d8\u201d.</p>');
   h+=card('CAPABILITIES',toggles(['tools_enabled','browser_enabled','screen_enabled','mcp_enabled','proactive_enabled'])
     +'<div class="grid2" style="margin-top:16px">'+fieldStr('tools_mode',e.tools_mode,o.tool_modes)
-    +fieldCombo('calendar_email',e.calendar_email,o.calendar_accounts)+'</div>'
+    +fieldCombo('calendar_email',e.calendar_email,o.calendar_accounts)
+    +fieldStr('proactive_mode',e.proactive_mode,o.proactive_modes)
+    +fieldStr('notes_dir',e.notes_dir)+'</div>'
     +'<div style="margin-top:12px"><button class="btn" id="cal-test" type="button">Test calendar</button>'
     +'<span class="note" id="cal-note" style="margin-left:12px"></span></div>'
     +'<p class="cap" style="margin:12px 0 0">Which account\u2019s calendar it may read, 30 minutes before an event. '

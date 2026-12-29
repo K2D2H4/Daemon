@@ -1676,3 +1676,29 @@ def test_the_settings_page_draws_the_owner_fields() -> None:
 
     assert "fieldStr('owner_name'" in page
     assert "fieldStr('owner_address_form'" in page
+
+
+def test_patch_sets_the_wake_settings_and_survives_restart(tmp_path: Path) -> None:
+    env = tmp_path / ".env"
+    env.write_text("DAEMON_PROVIDER=ollama\n", encoding="utf-8")
+    app = create_app(_settings(tmp_path))
+    app.state.env_path = env
+    client = TestClient(app, base_url=LOOPBACK)
+    wanted = {"proactive_mode": "wake", "notes_dir": str(tmp_path), "assistant_name": "루시"}
+
+    assert client.patch("/admin/api/settings", json=wanted).status_code == 200
+    restarted = create_app(Settings(_env_file=str(env), data_dir=tmp_path))
+    got = TestClient(restarted, base_url=LOOPBACK).get("/admin/api/settings").json()
+    assert {name: got["editable"][name] for name in wanted} == wanted
+    assert got["options"]["proactive_modes"] == ["pipeline", "wake"]
+
+    refused = client.patch("/admin/api/settings", json={"notes_dir": str(tmp_path / "no")})
+    assert refused.status_code == 400
+    assert client.patch("/admin/api/settings", json={"notes_dir": ""}).status_code == 200
+    assert Settings(_env_file=str(env)).notes_dir is None
+
+    page = (Path(__file__).resolve().parents[1] / "daemon/admin/static/index.html").read_text(
+        encoding="utf-8"
+    )
+    for name in wanted:
+        assert f"fieldStr('{name}'" in page

@@ -97,6 +97,10 @@ STR_FIELDS: dict[str, str] = {
     # Who the owner is, put in front of every path that speaks (config.py).
     "owner_name": "DAEMON_OWNER_NAME",
     "owner_address_form": "DAEMON_OWNER_ADDRESS_FORM",
+    # The wake's three (docs/adr/0024). `notes_dir` empty means unset.
+    "assistant_name": "DAEMON_ASSISTANT_NAME",
+    "proactive_mode": "DAEMON_PROACTIVE_MODE",
+    "notes_dir": "DAEMON_NOTES_DIR",
 }
 BOOL_FIELDS: dict[str, str] = {
     "voice_enabled": "DAEMON_VOICE_ENABLED",
@@ -222,6 +226,7 @@ def current_settings_payload(settings: Settings, env_path: Path | None = None) -
             "providers": ["", *HOSTED_PROVIDERS, "ollama"],
             "model_suggestions": {k: list(v) for k, v in MODEL_SUGGESTIONS.items()},
             "tool_modes": list(TOOL_MODES),
+            "proactive_modes": ["pipeline", "wake"],
             "gemini_live_voices": ["", *sorted(GEMINI_LIVE_VOICES)],
             "gemini_live_transports": list(GEMINI_LIVE_TRANSPORTS),
             # What each transport can actually serve. The API-key list is probed

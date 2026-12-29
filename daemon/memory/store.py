@@ -33,7 +33,7 @@ from daemon.memory.log import from_iso, local_date, utc_iso
 logger = logging.getLogger(__name__)
 
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 ENTITY_KINDS = frozenset(
     {"person", "pet", "organization", "project", "place", "topic", "self", "assistant"}
@@ -125,7 +125,7 @@ class Store:
 
     def _migrate(self, found: int) -> None:
         """Bring an older file up to SCHEMA_VERSION, additively."""
-        if found < 10:
+        if found < 11:
             self._backup_before_migration(found)
         existing = {row["name"] for row in self.conn.execute("PRAGMA table_info(messages)")}
         if found < 2:
@@ -216,6 +216,8 @@ class Store:
                 self.conn.commit()
         if found < 10:
             self._migrate_v10(existing)
+        if found < 11:
+            self._migrate_v11()
         self.conn.execute(
             "INSERT INTO schema_version (version, applied_at) VALUES (?, ?)",
             (SCHEMA_VERSION, utc_iso(datetime.now(UTC))),
@@ -413,6 +415,50 @@ class Store:
             self.conn.commit()
             self.conn.execute("PRAGMA foreign_keys = ON")
 
+    def _migrate_v11(self) -> None:
+        """v11 (docs/adr/0024): rule scope and origin on `persona_rules`, outcomes
+        and grounds on `proactive_utterances`.
+
+        Only `ADD COLUMN`, so no table is rebuilt and every row lands at the
+        defaults. One explicit transaction for both tables, as in v10. A table a
+        file is too old to have is skipped; schema.sql creates it in this shape.
+        """
+        added = (
+            (
+                "persona_rules",
+                "scope",
+                "TEXT NOT NULL DEFAULT 'persona' CHECK (scope IN ('persona', 'proactive'))",
+            ),
+            (
+                "persona_rules",
+                "origin",
+                "TEXT NOT NULL DEFAULT 'agent' CHECK (origin IN ('owner', 'agent'))",
+            ),
+            (
+                "proactive_utterances",
+                "outcome",
+                "TEXT CHECK (outcome IS NULL OR outcome IN ('replied', 'ignored', 'stopped'))",
+            ),
+            ("proactive_utterances", "reply_latency_s", "INTEGER"),
+            (
+                "proactive_utterances",
+                "grounds",
+                "TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(grounds))",
+            ),
+            ("proactive_utterances", "observed", "INTEGER NOT NULL DEFAULT 0"),
+        )
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            for table, column, ddl in added:
+                names = {r["name"] for r in self.conn.execute(f"PRAGMA table_info({table})")}
+                if names and column not in names:
+                    self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+        except BaseException:
+            self.conn.rollback()
+            raise
+        else:
+            self.conn.commit()
+
     def _backup_before_migration(self, found: int) -> Path | None:
         """Copy the file aside before v10 rewrites it, or refuse to migrate.
 
@@ -420,7 +466,8 @@ class Store:
         (see `_migrate_v10`), and a build older than this one refuses a v10 file
         outright - so without a copy of the v9 file, starting once on this build
         is a one-way door. The copy is the way back: stop the daemon, put
-        `daemon.sqlite3.bak-v9-<stamp>` back as `daemon.sqlite3`.
+        `daemon.sqlite3.bak-v9-<stamp>` back as `daemon.sqlite3`. v11 takes one
+        too, for the same one-way door (`bak-v10-<stamp>`).
 
         * **sqlite's online backup, not a file copy.** The file is in WAL mode, so
           its most recent rows live in `-wal`; copying the main file alone loses

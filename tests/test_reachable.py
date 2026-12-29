@@ -41,6 +41,7 @@ PENDING_PROVIDERS: dict[str, str] = {
 
 PENDING_TASKS = {
     Task.RECALL_ESCALATION: "M1b+ - Lane 2 is specified, Lane 1 ships first",
+    Task.PROACTIVE_WAKE: "M3 - proactivity Part 2 Task 8 wires the wake",
 }
 
 PENDING_CLASSES: dict[str, str] = {

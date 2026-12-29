@@ -609,6 +609,19 @@ class Settings(BaseSettings):
     owner_address_form: str = Field(default="", alias="DAEMON_OWNER_ADDRESS_FORM")
     """What to call them ("민수 님"). Empty falls back to `owner_name` + " 님"."""
 
+    assistant_name: str = Field(default="벨라", alias="DAEMON_ASSISTANT_NAME")
+    """The daemon's own name, so she is never a topic to herself (docs/adr/0024).
+    A blank line is unset and means the default."""
+
+    proactive_mode: Literal["wake", "pipeline"] = Field(
+        default="pipeline", alias="DAEMON_PROACTIVE_MODE"
+    )
+    """`wake`: she wakes and decides (docs/adr/0024). `pipeline`: the candidate,
+    gate and judge loop, which stays the default until the replay has been read."""
+
+    notes_dir: Path | None = Field(default=None, alias="DAEMON_NOTES_DIR")
+    """The one folder of the owner's notes a wake may read. Unset = no notes tool."""
+
     calendar_email: str = Field(default="", alias="DAEMON_CALENDAR_EMAIL")
     """The Google account whose calendar the `calendar` kind reads. Empty = off.
 
@@ -942,6 +955,23 @@ class Settings(BaseSettings):
             return None
         return value
 
+    @field_validator("assistant_name", mode="before")
+    @classmethod
+    def _blank_is_the_default_name(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return "벨라"
+        return value
+
+    @field_validator("notes_dir", mode="before")
+    @classmethod
+    def _clean_notes_dir(cls, value: object) -> object:
+        """A blank line is unset (`Path("")` would be the working directory), and a
+        typed `~` is the home directory."""
+        if isinstance(value, str):
+            text = value.strip()
+            return Path(text).expanduser() if text else None
+        return value
+
     @field_validator("wake_aliases", mode="before")
     @classmethod
     def _split_aliases(cls, value: object) -> object:
@@ -1220,6 +1250,12 @@ class Settings(BaseSettings):
                 "expected letters, digits, dot, dash or underscore"
             )
 
+        if self.notes_dir is not None and not self.notes_dir.is_dir():
+            problems.append(
+                f"DAEMON_NOTES_DIR is {str(self.notes_dir)!r}, which is not an existing "
+                "directory"
+            )
+
         # Only tasks that can actually be requested are validated, so an M1a
         # text-only install is not forced to hold a voice key it never uses.
         for task in self.active_tasks:
@@ -1276,6 +1312,7 @@ class Settings(BaseSettings):
     # toggle says otherwise; embed is always local; voice is its own axis (ADR 0012).
     _HOSTED_ROLE_TASKS = (
         Task.CHAT_TEXT, Task.RECALL_ESCALATION, Task.REFLECTION, Task.PERSONA_RULE,
+        Task.PROACTIVE_WAKE,
     )
 
     @property

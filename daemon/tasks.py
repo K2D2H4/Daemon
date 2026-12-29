@@ -35,6 +35,10 @@ class Task(StrEnum):
     PERSONA_RULE = "persona_rule"
     """Weekly: turn accumulated observations into persona rules."""
 
+    PROACTIVE_WAKE = "proactive_wake"
+    """One wake: she reads what is going on and decides whether to speak
+    (docs/adr/0024). Routed like `REFLECTION`; there is no local variant."""
+
     EMBED = "embed"
     """Text -> vector, for recall. Runs on every message and on every recall
     query, so it sits on the voice latency path and stays local regardless of provider:
