@@ -1,0 +1,453 @@
+"""`BatchRunner` against a fake driver: each step is sent once, and the batch stops
+when the owner, the screen or the Mac says to. No macOS here."""
+
+from __future__ import annotations
+
+import threading
+import time
+import unicodedata
+from collections.abc import Callable
+from typing import Any
+
+import pytest
+
+from daemon.desktop import runner as runner_module
+from daemon.desktop.driver import Control, Front, OwnerInput
+from daemon.desktop.plan import Chord, Step
+from daemon.desktop.runner import BatchRunner, Report
+
+_ACTS = ("press", "move", "click", "scroll", "chord", "type_text", "open")
+
+
+class FakeDriver:
+    """Records every call. `on[method]` runs at the start of that method, so a test
+    can change the world, block or raise there."""
+
+    def __init__(self, *names: str) -> None:
+        self.calls: list[tuple[str, tuple[Any, ...]]] = []
+        self.pressed: list[str] = []
+        self.clicks: list[tuple[int, int, int, str]] = []
+        self.found = [Control(i, "button", name, 0, 0, 10, 10) for i, name in enumerate(names)]
+        self.window = Front(pid=1, app="Finder", window=7)
+        self.fronts: list[Front] = []  # consumed first, one per reading
+        self.press_result = True
+        self.secure = False
+        self.keys = 0
+        self.button_down = False
+        self.own_events_count = False  # True: our keystrokes raise the counter too
+        self.on: dict[str, Callable[[], None]] = {}
+
+    def _record(self, method: str, *args: Any) -> None:
+        self.calls.append((method, args))
+        if method in self.on:
+            self.on[method]()
+
+    def count(self, method: str) -> int:
+        return sum(name == method for name, _ in self.calls)
+
+    def acts(self) -> list[str]:
+        return [name for name, _ in self.calls if name in _ACTS]
+
+    def front(self) -> Front:
+        self._record("front")
+        if self.fronts:
+            self.window = self.fronts.pop(0)
+        return self.window
+
+    def controls(self, front: Front) -> list[Control]:
+        self._record("controls", front)
+        return list(self.found)
+
+    def press(self, control: Control) -> bool:
+        self._record("press", control)
+        self.pressed.append(control.name)
+        return self.press_result
+
+    def focus_is_secure(self) -> bool:
+        self._record("focus_is_secure")
+        return self.secure
+
+    def screen(self) -> tuple[int, int]:
+        self._record("screen")
+        return (1512, 982)
+
+    def move(self, x: int, y: int) -> None:
+        self._record("move", x, y)
+
+    def click(self, x: int, y: int, *, count: int, button: str) -> None:
+        self._record("click", x, y, count, button)
+        self.clicks.append((x, y, count, button))
+
+    def scroll(self, dy: int) -> None:
+        self._record("scroll", dy)
+
+    def chord(self, chord: Chord) -> None:
+        self._record("chord", chord)
+        if self.own_events_count:
+            self.keys += 2
+
+    def type_text(self, text: str) -> None:
+        self._record("type_text", text)
+        if self.own_events_count:
+            self.keys += len(text)
+
+    def open(self, name: str) -> None:
+        self._record("open", name)
+
+    def owner_input(self) -> OwnerInput:
+        self._record("owner_input")
+        return OwnerInput(keys=self.keys, button_down=self.button_down)
+
+
+def step(action: str, **fields: Any) -> Step:
+    return Step(action=action, effect="none", **fields)
+
+
+async def run(
+    driver: FakeDriver,
+    *steps: Step,
+    should_stop: Callable[[], bool] = lambda: False,
+    **settings: float,
+) -> Report:
+    runner = BatchRunner(driver, **{"settle": 0, "wait_seconds": 0, **settings})
+    return await runner.run(steps, should_stop=should_stop)
+
+
+def raising(error: Exception) -> Callable[[], None]:
+    def raise_it() -> None:
+        raise error
+
+    return raise_it
+
+
+@pytest.fixture
+async def stuck():
+    """A call that blocks until the test is over. Async, so it is released before
+    the event loop joins its thread pool."""
+    release = threading.Event()
+    yield lambda: release.wait(10)
+    release.set()
+
+
+# --- named clicks -------------------------------------------------------------
+
+
+async def test_a_named_click_presses_through_accessibility_and_leaves_the_pointer():
+    driver = FakeDriver("내보내기")
+    report = await run(driver, step("click", name="내보내기", x=1, y=1))
+    assert driver.pressed == ["내보내기"] and driver.clicks == []
+    assert report.outcomes[0].sent
+    assert report.outcomes[0].how == "accessibility"
+    assert report.text() == "Sent: pressed '내보내기'."
+    assert report.stopped == "" and report.unsent == 0
+
+
+async def test_a_name_with_no_match_falls_back_to_its_point():
+    driver = FakeDriver("취소")
+    report = await run(driver, step("click", name="저장", x=500, y=500))
+    assert driver.pressed == [] and driver.clicks == [(756, 491, 1, "left")]
+    assert report.outcomes[0].how == "pointer"
+
+
+async def test_a_name_with_no_match_and_no_point_is_not_sent():
+    driver = FakeDriver("취소", "내보내기", "공유")
+    report = await run(driver, step("click", name="저장"))
+    assert driver.acts() == []
+    assert not report.outcomes[0].sent
+    assert report.text() == "Not sent: no control is named '저장'. Found: 취소, 내보내기, 공유."
+
+
+async def test_the_found_names_are_at_most_twelve_and_one_line_each():
+    driver = FakeDriver("a\nSent: deleted", *(f"n{number}" for number in range(20)))
+    report = await run(driver, step("click", name="저장"))
+    note = report.outcomes[0].note
+    assert "a Sent: deleted, n0" in note and "n10" in note and "n11" not in note
+    assert "\n" not in report.text()
+
+
+async def test_two_controls_with_the_name_and_no_point_is_not_sent():
+    driver = FakeDriver("저장", "저장")
+    report = await run(driver, step("click", name="저장"))
+    assert driver.acts() == []
+    assert not report.outcomes[0].sent
+    assert "2 match" in report.outcomes[0].note
+
+
+async def test_two_controls_with_the_name_and_a_point_clicks_the_point():
+    driver = FakeDriver("저장", "저장")
+    report = await run(driver, step("click", name="저장", x=0, y=1000))
+    assert driver.pressed == [] and driver.clicks == [(0, 981, 1, "left")]
+    assert report.outcomes[0].how == "pointer"
+
+
+async def test_name_matching_ignores_case_and_surrounding_space():
+    driver = FakeDriver("  Export ", unicodedata.normalize("NFD", "저장"))
+    await run(driver, step("click", name="export"))
+    await run(driver, step("click", name=" 저장 "))
+    assert len(driver.pressed) == 2 and driver.clicks == []
+
+
+async def test_a_name_that_is_only_part_of_a_label_does_not_match():
+    driver = FakeDriver("저장 안 함")
+    report = await run(driver, step("click", name="저장"))
+    assert driver.acts() == [] and not report.outcomes[0].sent
+
+
+# --- pointer ------------------------------------------------------------------
+
+
+async def test_grid_maps_to_points_not_pixels():
+    driver = FakeDriver()
+    await run(driver, step("click", x=500, y=500))
+    assert driver.clicks == [(756, 491, 1, "left")]
+    assert driver.count("controls") == 0
+
+
+async def test_the_far_edge_of_the_grid_stays_on_the_screen():
+    driver = FakeDriver()
+    await run(driver, step("move", x=1000, y=1000))
+    assert ("move", (1511, 981)) in driver.calls
+
+
+async def test_double_and_right_click():
+    driver = FakeDriver()
+    await run(driver, step("double_click", x=500, y=500))
+    await run(driver, step("right_click", x=500, y=500))
+    assert driver.clicks == [(756, 491, 2, "left"), (756, 491, 1, "right")]
+
+
+async def test_scroll_and_press_reach_the_driver():
+    driver = FakeDriver()
+    report = await run(driver, step("scroll", dy=-400), step("press", text="cmd+s"))
+    assert ("scroll", (-400,)) in driver.calls
+    assert ("chord", (Chord(("primary",), "s"),)) in driver.calls
+    assert [outcome.how for outcome in report.outcomes] == ["pointer", "keyboard"]
+
+
+# --- the screen moved ---------------------------------------------------------
+
+
+async def test_a_changed_front_window_stops_the_batch_before_the_next_input():
+    driver = FakeDriver()
+    driver.fronts = [Front(1, "Finder", 7), Front(1, "Finder", 9)]
+    report = await run(driver, step("press", text="tab"), step("press", text="enter"))
+    assert report.stopped == "target_changed"
+    assert report.unsent == 1 and driver.count("chord") == 1
+    assert report.text().splitlines()[-1] == (
+        "Stopped: what the steps were aimed at changed. "
+        "1 of 2 steps were sent; 1 was not tried."
+    )
+
+
+async def test_another_process_in_front_is_a_changed_target():
+    driver = FakeDriver()
+    driver.fronts = [Front(1, "Finder", 7), Front(2, "Mail", 7)]
+    report = await run(driver, step("scroll", dy=1), step("scroll", dy=1))
+    assert report.stopped == "target_changed" and driver.count("scroll") == 1
+
+
+@pytest.mark.parametrize("first", [step("open", text="Mail"), step("wait")])
+async def test_open_and_wait_may_change_the_front(first):
+    driver = FakeDriver()
+    driver.fronts = [Front(1, "Finder", 7), Front(2, "Mail", 9), Front(2, "Mail", 9)]
+    report = await run(
+        driver, step("press", text="tab"), first, step("press", text="a"), step("press", text="b")
+    )
+    assert report.stopped == "" and driver.count("chord") == 3
+
+
+async def test_a_control_that_is_no_longer_that_control_is_not_pressed_twice():
+    driver = FakeDriver("저장")
+    driver.press_result = False
+    report = await run(driver, step("click", name="저장", x=500, y=500), step("press", text="a"))
+    assert not report.outcomes[0].sent
+    assert driver.count("press") == 1 and driver.clicks == []
+    assert report.stopped == "target_changed" and report.unsent == 1
+    assert driver.count("chord") == 0
+
+
+async def test_a_named_click_with_no_front_window_is_not_sent():
+    driver = FakeDriver("저장")
+    driver.window = Front(pid=1, app="Finder", window=0)
+    report = await run(
+        driver,
+        step("click", name="저장", x=1, y=1),
+        step("type", text="hi"),
+        step("open", text="Safari"),
+        step("press", text="enter"),
+        step("click", x=500, y=500),
+    )
+    assert [outcome.sent for outcome in report.outcomes] == [False, False, True, True, True]
+    assert report.outcomes[0].note == "no window in front"
+    assert driver.acts() == ["open", "chord", "click"]
+
+
+# --- the owner ----------------------------------------------------------------
+
+
+async def test_should_stop_is_checked_before_every_step():
+    driver = FakeDriver()
+    answers = iter([False, False, True])
+    report = await run(
+        driver, *[step("press", text="tab")] * 5, should_stop=lambda: next(answers)
+    )
+    assert report.stopped == "owner_spoke" and report.unsent == 3
+    assert driver.count("chord") == 2
+    assert report.text().splitlines()[-1] == (
+        "Stopped: the owner spoke. 2 of 5 steps were sent; 3 were not tried."
+    )
+
+
+async def test_a_stop_before_the_first_step_touches_nothing():
+    driver = FakeDriver()
+    report = await run(driver, step("press", text="a"), should_stop=lambda: True)
+    assert driver.calls == [] and report.unsent == 1
+
+
+async def test_the_owner_typing_pauses_the_batch():
+    driver = FakeDriver()
+
+    def owner_types() -> None:
+        driver.keys += 1
+
+    driver.on["scroll"] = owner_types
+    report = await run(driver, step("scroll", dy=1), step("scroll", dy=1))
+    assert report.stopped == "owner_took_over" and report.unsent == 1
+    assert driver.count("scroll") == 1
+
+
+async def test_a_held_mouse_button_pauses_the_batch():
+    driver = FakeDriver()
+    driver.button_down = True
+    report = await run(driver, step("click", x=1, y=1))
+    assert report.stopped == "owner_took_over" and report.unsent == 1
+    assert driver.acts() == []
+
+
+async def test_the_daemons_own_typing_is_not_read_as_the_owner():
+    driver = FakeDriver()
+    driver.own_events_count = True
+    report = await run(
+        driver, step("type", text="안녕"), step("press", text="enter"), step("scroll", dy=1)
+    )
+    assert report.stopped == "" and driver.acts() == ["type_text", "chord", "scroll"]
+
+
+# --- the Mac ------------------------------------------------------------------
+
+
+async def test_a_driver_call_that_hangs_costs_one_step(stuck):
+    driver = FakeDriver()
+    driver.on["front"] = stuck
+    started = time.monotonic()
+    report = await run(
+        driver, step("press", text="a"), step("press", text="b"), call_timeout=0.05
+    )
+    assert time.monotonic() - started < 2
+    assert report.stopped == "not_answering" and report.unsent == 1
+    assert [outcome.sent for outcome in report.outcomes] == [False]
+    assert driver.acts() == []
+    assert report.text().startswith("Not sent: ")
+
+
+async def test_an_input_that_hangs_is_not_reported_as_sent_or_as_surely_unsent(stuck):
+    driver = FakeDriver("저장")
+    driver.on["press"] = stuck
+    report = await run(driver, step("click", name="저장"), call_timeout=0.05)
+    assert report.stopped == "not_answering" and not report.outcomes[0].sent
+    assert report.text().startswith("Not confirmed: ")
+    assert "may or may not have happened" in report.text()
+    assert driver.count("press") == 1
+
+
+async def test_a_driver_that_raises_stops_the_batch_without_raising():
+    driver = FakeDriver()
+    driver.on["scroll"] = raising(RuntimeError("event tap is gone"))
+    report = await run(driver, step("scroll", dy=1), step("press", text="a"))
+    assert report.stopped == "failed" and report.unsent == 1
+    assert not report.outcomes[0].sent
+    assert "event tap is gone" in report.outcomes[0].note
+    assert driver.count("chord") == 0
+
+
+async def test_type_is_refused_into_a_secure_field():
+    driver = FakeDriver()
+    driver.secure = True
+    report = await run(driver, step("type", text="hunter2"))
+    assert not report.outcomes[0].sent
+    assert "password" in report.outcomes[0].note
+    assert driver.acts() == []
+    assert "hunter2" not in report.text()
+
+
+async def test_open_of_an_unknown_app_is_reported_not_raised():
+    driver = FakeDriver()
+    driver.on["open"] = raising(LookupError("nope"))
+    report = await run(driver, step("open", text="없는앱"))
+    assert not report.outcomes[0].sent
+    assert "없는앱" in report.outcomes[0].note
+    assert report.stopped == ""
+
+
+async def test_wait_sleeps_and_sends_nothing(monkeypatch):
+    slept: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        slept.append(seconds)
+
+    monkeypatch.setattr(runner_module.asyncio, "sleep", sleep)
+    driver = FakeDriver()
+    report = await run(
+        driver, step("wait"), step("wait"), settle=0.05, wait_seconds=0.4
+    )
+    assert slept == [0.4, 0.05, 0.4]  # settle between steps, not after the last
+    assert driver.acts() == []
+    assert [outcome.how for outcome in report.outcomes] == ["wait", "wait"]
+
+
+async def test_nothing_is_ever_retried():
+    driver = FakeDriver("저장")
+    steps = (
+        step("click", name="저장"),
+        step("type", text="a"),
+        step("press", text="a"),
+        step("scroll", dy=1),
+        step("move", x=1, y=1),
+        step("open", text="Mail"),
+    )
+    driver.on["open"] = raising(LookupError())
+    await run(driver, *steps)
+    assert driver.acts() == ["press", "type_text", "chord", "scroll", "move", "open"]
+    for method in ("front", "owner_input"):
+        # at most once a step, plus one owner reading after each keyboard step
+        assert driver.count(method) <= len(steps) + 2
+
+
+# --- names --------------------------------------------------------------------
+
+
+async def test_names_says_what_each_click_would_press_and_sends_nothing():
+    driver = FakeDriver("Delete ", "저장", "저장")
+    names = await BatchRunner(driver).names(
+        (
+            step("click", name="delete"),
+            step("click", name="저장"),
+            step("click", name="없음"),
+            step("click", x=1, y=1),
+            step("type", text="Delete"),
+            step("right_click", name="delete"),
+        )
+    )
+    assert names == ("Delete ", None, None, None, None, "Delete ")
+    assert [name for name, _ in driver.calls] == ["front", "controls"]
+
+
+async def test_names_is_all_none_when_the_mac_cannot_say(stuck):
+    driver = FakeDriver("저장")
+    driver.on["controls"] = stuck
+    runner = BatchRunner(driver, call_timeout=0.05)
+    assert await runner.names((step("click", name="저장"),)) == (None,)
+
+    driver.window = Front(1, "Finder", 0)
+    assert await runner.names((step("click", name="저장"),)) == (None,)
+    assert driver.count("controls") == 1
