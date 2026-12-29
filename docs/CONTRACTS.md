@@ -125,7 +125,11 @@ live-share pump's transport, which has no tool round in it.
    do not scatter `datetime.now()` calls.
 
 9. **Single process.** No Celery, no Redis, no Postgres, no separate worker.
-   Background work runs on the in-process APScheduler.
+   Background work runs on the in-process APScheduler. One exception, and it is
+   not a worker: the talking-head face's renderer is a child process the daemon
+   starts and that exits with it, because Core ML's `predict` holds the GIL
+   ([ADR 0023](adr/0023-the-renderer-is-a-child-process.md)). A second request
+   for a process is a reason to revisit this rule, not to add to that list.
 
 10. **No tool runs on a turn whose origin is not `owner`.** Not in any mode, not
     with any setting, `full` included. `InboundMessage.authored_by_sender` is False

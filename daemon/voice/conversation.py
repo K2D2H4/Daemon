@@ -58,6 +58,7 @@ import contextlib
 import logging
 import re
 import time
+from collections import deque
 from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -411,6 +412,7 @@ class VoiceConversation:
         barge_in: bool = True,
         face: FaceBus | None = None,
         pcm_sink: Callable[[bytes, float], None] | None = None,
+        playback_delay: float = 0.0,
         vad: VoiceActivityDetector | None = None,
         cue: asyncio.Future[float] | None = None,
         timeline: VoiceTimeline | None = None,
@@ -445,6 +447,20 @@ class VoiceConversation:
         stopped talking, plus the gate's 800 ms hangover - and nothing has answered
         yet. The zero for the per-turn `voice timing: turn first audio` line."""
         self._audio = audio
+        self._playback_delay = playback_delay
+        """Seconds the first audio of an answer is held before it reaches the speaker.
+
+        Zero unless the talking-head face is driving (`daemon/app.py`). That engine
+        cannot draw a mouth until about half a second of the audio past it has
+        arrived, and the model's first burst is shorter than that - so played at once,
+        the mouth trails the voice for the first second of every answer (measured: up
+        to 12 frames). Holding the *sound* back is the only place the time can come
+        from; `pcm_sink` still gets every chunk the moment it arrives, stamped with
+        when it will be heard."""
+        self._held: deque[bytes] | None = None
+        """Audio waiting out `playback_delay`, in order. `None` when nothing is held
+        and chunks go straight to the speaker."""
+        self._held_task: asyncio.Task[None] | None = None
         self._companion = companion
         self._channel = channel
         self._idle_timeout = idle_timeout
@@ -763,6 +779,7 @@ class VoiceConversation:
                     for task in tasks:
                         task.cancel()
                     await asyncio.gather(*tasks, return_exceptions=True)
+                    self._drop_held()
                     if self._speech is not None:
                         # Playback stops the instant the conversation does, but
                         # cancelling the timer only stops *future* ticks - it does not
@@ -964,7 +981,21 @@ class VoiceConversation:
                     self._awaiting_since = None
                     self._note_model_audio(starts_a_turn)
                     await self._after_the_cue()
-                    at = loop.time()
+                    now = at = loop.time()
+                    if (
+                        self._playback_delay > 0.0
+                        and self._held is None
+                        and self._playback_until <= now
+                    ):
+                        # The speaker is empty, so this is where an answer starts:
+                        # hold it, and stamp it with when it will actually be heard.
+                        # Only this chunk moves - the ones behind it queue after it by
+                        # the same arithmetic that already tracks a backlog.
+                        at = now + self._playback_delay
+                        self._held = deque()
+                        self._held_task = asyncio.create_task(
+                            self._play_held(at), name="voice-playback-delay"
+                        )
                     self._on_audio(at, len(item))
                     if self._speech is not None:
                         # Pumped here, not only on the timer task: this is what makes
@@ -974,8 +1005,11 @@ class VoiceConversation:
                         # From the end of the cue when the reply queued behind it:
                         # the mouth moves when the sound does, not when it arrived.
                         self._speech.fed(item, max(at, self._cue_until))
-                        self._speech.pump(at)
-                    await self._audio.play(item)
+                        self._speech.pump(now)
+                    if self._held is not None:
+                        self._held.append(item)
+                    else:
+                        await self._audio.play(item)
                 elif isinstance(item, Interrupted):
                     await self._barge_in(session)
                 elif isinstance(item, ToolCall):
@@ -1177,6 +1211,27 @@ class VoiceConversation:
             return
         budget.reschedule(target)
 
+    async def _play_held(self, at: float) -> None:
+        """Hand the held audio to the speaker at `at`, then get out of the way.
+
+        Chunks that arrive while this is draining still go through `_held`, so the
+        order is the order they arrived in; `_held` goes back to `None` only once it
+        is empty, with no await between the check and the assignment.
+        """
+        loop = asyncio.get_running_loop()
+        await asyncio.sleep(max(0.0, at - loop.time()))
+        held = self._held
+        while held:
+            await self._audio.play(held.popleft())
+        self._held = None
+
+    def _drop_held(self) -> None:
+        """Forget audio that was held and will now never be played."""
+        if self._held_task is not None:
+            self._held_task.cancel()
+            self._held_task = None
+        self._held = None
+
     def _speaker_ran_dry(self) -> None:
         """The engine says the last buffer has been played back: clamp the estimate.
 
@@ -1188,7 +1243,9 @@ class VoiceConversation:
         and the room is the owner's again, however many bytes the arithmetic still
         had on the clock.
         """
-        if self._generating:
+        if self._generating or self._held is not None:
+            # Held audio has not reached the speaker yet, so a dry speaker says
+            # nothing about whether the answer is over.
             return
         now = asyncio.get_running_loop().time()
         if self._playback_until > now:
@@ -1636,6 +1693,7 @@ class VoiceConversation:
         self.interruptions += 1
         self._generating = False
         await session.interrupt()
+        self._drop_held()
         await self._audio.stop_playback()
         # The queue is gone, so the time it would have taken to play is not time the
         # daemon is still speaking. `_playback_until` was computed from what
