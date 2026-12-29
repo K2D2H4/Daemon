@@ -19,12 +19,15 @@ class Front:
 @dataclass(frozen=True, slots=True)
 class Control:
     ref: int  # opaque to the runner; valid for this driver's last `controls()` only
-    role: str  # button | link | checkbox | tab | radio | menuitem | switch
+    # button | link | checkbox | tab | radio | menuitem | menu | popup | combobox | switch |
+    # disclosure | field | cell | row | text | image
+    role: str
     name: str
     x: int  # points from the main display's top left, as are y, w and h
     y: int
     w: int
     h: int
+    pressable: bool = True  # False: `press` cannot reach it, so it takes a click at its centre
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,7 +53,7 @@ class DesktopDriver(Protocol):
         ...
 
     def press(self, control: Control) -> bool:
-        """False: it is no longer that control."""
+        """False: it is no longer that control. Pressing a field gives it the keyboard."""
         ...
 
     def focus_is_secure(self) -> bool: ...

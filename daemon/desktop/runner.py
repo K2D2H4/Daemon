@@ -297,10 +297,10 @@ class BatchRunner:
                 return "", None, more
             if len(matches) == 1:
                 control = matches[0]
-                if step.action == "click":
+                if step.action == "click" and control.pressable:
                     note = f"pressed '{_shown(control.name)}'"
                     return "accessibility", send(driver.press, control), note
-                # A press is a plain click only; these need the pointer, on whichever
+                # Not a plain click, or not pressable: the pointer, on whichever
                 # display the control is.
                 x, y = control.x + control.w // 2, control.y + control.h // 2
                 if not await self._call(driver.on_a_display, x, y):

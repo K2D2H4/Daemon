@@ -13,16 +13,19 @@ for some applications (Slack), so the focus is asked of the application in front
 from __future__ import annotations
 
 import ctypes
+import math
 import subprocess
 import time
 import unicodedata
 from collections import deque
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from daemon.desktop.driver import Control, Front, OwnerInput, UnknownApp
 from daemon.desktop.plan import Chord
+
+Frame = tuple[float, float, float, float]  # x, y, width, height
 
 _CHUNK_UNITS = 20  # UTF-16 units; what one keyboard event carries reliably
 
@@ -49,8 +52,38 @@ _ROLES = {
     "AXTabButton": "tab",
     "AXRadioButton": "radio",
     "AXMenuItem": "menuitem",
+    "AXMenuBarItem": "menu",
+    "AXMenuButton": "menu",
+    "AXPopUpButton": "popup",
+    "AXComboBox": "combobox",
     "AXSwitch": "switch",
+    "AXDisclosureTriangle": "disclosure",
+    "AXTextField": "field",
+    "AXTextArea": "field",
+    "AXSearchField": "field",
+    "AXCell": "cell",
+    "AXRow": "row",
+    "AXOutlineRow": "row",
+    "AXStaticText": "text",
+    "AXImage": "image",
 }
+_ONLY_IF_PRESSED = frozenset({"cell", "row", "text", "image"})
+"""Controls only when they offer a press; otherwise layout and content."""
+_HOLDS_MORE = frozenset({"menuitem", "menu", "popup", "combobox", "cell", "row"})
+"""Controls with others inside, such as an open menu. The rest are not looked into."""
+_FACTS = (
+    *("AXTitle", "AXDescription", "AXTitleUIElement", "AXHelp", "AXPlaceholderValue"),
+    *("AXPosition", "AXSize", "AXEnabled", "AXHidden", "AXChildren"),
+)
+_CHROMIUM = frozenset(
+    {
+        "com.google.Chrome",
+        "org.chromium.Chromium",
+        "com.microsoft.edgemac",
+        "com.brave.Browser",
+        "company.thebrowser.Browser",
+    }
+)
 _SECURE = "AXSecureTextField"  # AppKit reports it as the subrole of an AXTextField
 
 _FOLDERS = {
@@ -58,7 +91,7 @@ _FOLDERS = {
 }
 
 _WALK_SECONDS = 1.0  # no accessibility call of `controls()` starts later, whatever the budgets
-_TREE_SECONDS = 5.0  # Notion took 2 to 2.5 s to list its controls once asked
+_TREE_SECONDS = 5.0  # applications took 2 to 3 s over their tree once asked
 _MOST_DISPLAYS = 16
 _POINTER_LANDS, _CLICK_LANDS = 0.015, 0.030
 _BETWEEN_CHUNKS = 0.005
@@ -141,24 +174,68 @@ def layout_key_code(key: str, layouts: Sequence[Mapping[int, str]]) -> int:
 
 
 def control_kind(role: Any, subrole: Any) -> str | None:
-    """What a `Control` calls this element, or None for one that is not pressable."""
+    """What a `Control` calls this element, or None for one that never is one."""
     if _SECURE in (role, subrole):
         return None
     return _ROLES.get(subrole) or _ROLES.get(role)
 
 
-def control_name(title: Any, description: Any) -> str:
-    for text in (title, description):
+def control_name(*texts: Any) -> str:
+    for text in texts:
         if isinstance(text, str) and text.strip():
             return str(text)
     return ""
 
 
 def control_from(
-    ref: int, kind: str, name: str, position: tuple[float, float], size: tuple[float, float]
+    ref: int,
+    kind: str,
+    name: str,
+    position: tuple[float, float],
+    size: tuple[float, float],
+    pressable: bool = True,
 ) -> Control:
     (x, y), (w, h) = position, size
-    return Control(ref, kind, name, round(x), round(y), round(w), round(h))
+    return Control(ref, kind, name, round(x), round(y), round(w), round(h), pressable)
+
+
+def tree_switch(bundle_id: str, electron: bool) -> str | None:
+    """The attribute that makes this application describe its web content. None for all
+    others: AXEnhancedUserInterface disturbs how some native ones place their windows."""
+    if electron:
+        return "AXManualAccessibility"
+    return "AXEnhancedUserInterface" if bundle_id in _CHROMIUM else None
+
+
+def overlap(one: Frame, other: Frame) -> Frame:
+    """What two frames share; without width or height when nothing."""
+    x, y = max(one[0], other[0]), max(one[1], other[1])
+    right = min(one[0] + one[2], other[0] + other[2])
+    bottom = min(one[1] + one[3], other[1] + other[3])
+    return x, y, max(right - x, 0), max(bottom - y, 0)
+
+
+def has_size(frame: Frame) -> bool:
+    return frame[2] > 0 and frame[3] > 0
+
+
+def can_be_clicked(frame: Frame, screens: Sequence[Frame], clip: Frame | None) -> bool:
+    """Whether its centre is on a display and not scrolled out of `clip`."""
+    x, y = frame[0] + frame[2] / 2, frame[1] + frame[3] / 2
+    middle = (x - 0.5, y - 0.5, 1, 1)
+    shown = any(has_size(overlap(middle, screen)) for screen in screens)
+    return has_size(frame) and shown and (clip is None or has_size(overlap(middle, clip)))
+
+
+class _Node(NamedTuple):
+    element: Any
+    clip: Frame | None  # the scroll areas it is in
+    inside: str  # the name of the control it is in
+    again: bool = False  # it did not answer the first time
+
+
+class _OutOfTime(Exception):
+    """`controls()` has used its time; nothing more is asked."""
 
 
 class MacDesktopDriver:
@@ -184,7 +261,8 @@ class MacDesktopDriver:
         self._press_timeout = press_timeout
         self._held: list[tuple[Any, Control]] = []  # what the last `controls()` returned
         self.controls_truncated = False
-        self._asked_for_tree: dict[int, float] = {}  # pid -> until when it may be building
+        self._deadline = math.inf  # of the `controls()` under way
+        self._seen: dict[int, float] = {}  # pid -> until when it may be building its tree
 
         # Set on the system-wide element, it is the timeout of every element here.
         system = self._ax.AXUIElementCreateSystemWide()
@@ -227,7 +305,29 @@ class MacDesktopDriver:
             pid = self._front_pid()
             running = self._running_app.runningApplicationWithProcessIdentifier_(pid)
             name = str(running.localizedName() or "") if running is not None else ""
+            if running is not None and pid not in self._seen:
+                self._ask_for_tree(pid, running)
             return Front(pid, name, self._focused_window_number(pid))
+
+    def _ask_for_tree(self, pid: int, running: Any) -> None:
+        """Electron and Chromium describe their content only to an assistive tool that
+        asks, and take seconds over it, so they are asked when they first come forward.
+        Never switched off again: the owner wants these applications operable."""
+        location = running.bundleURL()
+        path = Path(str(location.path())) if location is not None else Path()
+        electron = (path / "Contents/Frameworks/Electron Framework.framework").is_dir()
+        switch = tree_switch(str(running.bundleIdentifier() or ""), electron)
+        until = 0.0
+        if switch is not None:
+            app = self._ax.AXUIElementCreateApplication(pid)
+            _, already = self._ax.AXUIElementCopyAttributeValue(app, switch, None)
+            if not already:
+                # Chrome answers "not implemented" and does it, so an error says nothing.
+                error = self._ax.AXUIElementSetAttributeValue(app, switch, True)
+                if error == _AX_CANNOT_COMPLETE:
+                    return  # still launching; asked again at the next look
+                until = time.monotonic() + _TREE_SECONDS
+        self._seen[pid] = until
 
     def _front_pid(self) -> int:
         process, pid = (ctypes.c_uint32 * 2)(), ctypes.c_int32()
@@ -261,89 +361,129 @@ class MacDesktopDriver:
         return 0
 
     def controls(self, front: Front) -> list[Control]:
-        deadline = time.monotonic() + _WALK_SECONDS
-        with self._pool():
-            app = self._ax.AXUIElementCreateApplication(front.pid)
-            if self._walk(app, deadline) and not self._held and not self.controls_truncated:
-                # An Electron application says what can be pressed only once an assistive
-                # tool has asked, and takes seconds over it: a later call finds them, and
-                # until then an empty list is not the whole of the window.
-                if front.pid not in self._asked_for_tree:
-                    error = self._ax.AXUIElementSetAttributeValue(
-                        app, "AXManualAccessibility", True
-                    )
-                    building = 0.0 if error else time.monotonic() + _TREE_SECONDS
-                    self._asked_for_tree[front.pid] = building
-                self.controls_truncated = time.monotonic() < self._asked_for_tree[front.pid]
+        self._held, self.controls_truncated = [], False
+        self._deadline = time.monotonic() + _WALK_SECONDS
+        try:
+            with self._pool():
+                self._walk(self._ax.AXUIElementCreateApplication(front.pid))
+        finally:
+            self._deadline = math.inf
+        if not self._held and time.monotonic() < self._seen.get(front.pid, 0.0):
+            self.controls_truncated = True  # its tree is still being built
         return [control for _, control in self._held]
 
-    def _walk(self, app: Any, deadline: float) -> bool:
-        """Fills `_held` and `controls_truncated`. False when there is no window."""
-        self._held, self.controls_truncated = [], False
+    def _walk(self, app: Any) -> None:
+        """The focused window breadth-first, then the menu bar, into `_held`."""
         window = self._read(app, "AXFocusedWindow")
         if window is None:
-            return False
-        queue = deque([window])
-        unread = False  # an element that was never looked at properly
-        silent = False
-        for _ in range(self._node_budget):
-            if (
-                not queue
-                or len(self._held) >= self._control_budget
-                or time.monotonic() > deadline
-            ):
-                break
-            try:
-                unread |= not self._visit(queue.popleft(), queue, deadline)
-            except TimeoutError:
-                unread = silent = True
+            return
+        screens = self._displays()
+        queue = deque([_Node(window, None, "")])
+        menus, silent, unread = True, False, False
+        try:
+            for _ in range(self._node_budget):
+                if not queue and menus:
+                    menus = False
+                    bar = self._read(app, "AXMenuBar")
+                    if bar is not None:
+                        queue.append(_Node(bar, None, ""))
+                if not queue or len(self._held) >= self._control_budget:
+                    break
+                node = queue.popleft()
+                try:
+                    self._visit(node, queue, screens)
+                except TimeoutError:
+                    silent = True
+                    if node.again:
+                        unread = True
+                    else:  # a sleeping application stalls once and is quick after
+                        queue.append(node._replace(again=True))
+        except (_OutOfTime, TimeoutError):
+            self.controls_truncated = True
         if silent and not self._held:
             raise TimeoutError("the application did not answer for its controls")
-        self.controls_truncated = unread or bool(queue)
-        return True
+        self.controls_truncated |= unread or menus or bool(queue)
 
-    def _visit(self, element: Any, queue: deque[Any], deadline: float) -> bool:
-        """False when the time ran out part-way through this element."""
+    def _visit(self, node: _Node, queue: deque[_Node], screens: Sequence[Frame]) -> None:
+        element, clip, inside, _ = node
         # Role first and alone: nothing else is asked of a password field.
         role, subrole = self._read_all(element, "AXRole", "AXSubrole")
         if role is None or _SECURE in (role, subrole):
-            return True
-        if control_kind(role, subrole) is not None:
-            if time.monotonic() > deadline:
-                return False
-            control = self._describe(element, len(self._held))
-            if control is not None:
-                if time.monotonic() > deadline:
-                    return False
-                if self._can_press(element):
+            return
+        facts = self._facts(element)
+        frame = facts["frame"]
+        sized = frame is not None and has_size(frame)
+        if facts["AXHidden"]:
+            return
+        if sized and not any(has_size(overlap(frame, screen)) for screen in screens):
+            return
+        if role == "AXMenu" and not sized:  # a closed menu
+            return
+        # Other elements without a size are looked into: a third of what Slack shows is
+        # inside wrappers of no height.
+        kind = control_kind(role, subrole)
+        if kind is not None:
+            if sized and can_be_clicked(frame, screens, clip):
+                control = self._describe(element, len(self._held), kind, facts)
+                # A row and the text in it are one thing to the owner.
+                if control is not None and control.name != inside:
                     self._held.append((element, control))
-            if role != "AXMenuItem":  # an open submenu hangs from its item
-                return True
-        if time.monotonic() > deadline:
-            return False
-        (children,) = self._read_all(element, "AXChildren")
-        queue.extend(children or ())
-        return True
+                    inside = control.name
+            if kind not in _HOLDS_MORE:
+                return
+        if role == "AXMenu":  # it hangs outside what it was opened from
+            clip = None
+        elif role == "AXScrollArea" and sized:
+            clip = frame if clip is None else overlap(frame, clip)
+        queue.extend(_Node(child, clip, inside) for child in facts["AXChildren"] or ())
 
-    def _describe(self, element: Any, ref: int) -> Control | None:
-        """The element as a `Control`, or None when it has no name or no frame."""
-        role, subrole, title, description, position, size = self._read_all(
-            element, "AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXPosition", "AXSize"
-        )
-        kind, name = control_kind(role, subrole), control_name(title, description)
-        if kind is None or not name or position is None or size is None:
+    def _facts(self, element: Any) -> dict[str, Any]:
+        facts = dict(zip(_FACTS, self._read_all(element, *_FACTS), strict=True))
+        facts["frame"] = self._frame(facts["AXPosition"], facts["AXSize"])
+        return facts
+
+    def _frame(self, position: Any, size: Any) -> Frame | None:
+        if position is None or size is None:
             return None
         placed, point = self._ax.AXValueGetValue(position, self._ax.kAXValueCGPointType, None)
         sized, extent = self._ax.AXValueGetValue(size, self._ax.kAXValueCGSizeType, None)
         if not placed or not sized:
             return None
-        return control_from(ref, kind, name, (point.x, point.y), (extent.width, extent.height))
+        return point.x, point.y, extent.width, extent.height
+
+    def _describe(
+        self, element: Any, ref: int, kind: str, facts: Mapping[str, Any]
+    ) -> Control | None:
+        """The element as a `Control`; None when it has no name or no frame, is disabled,
+        or is content that offers no press."""
+        enabled, frame = facts["AXEnabled"], facts["frame"]
+        if frame is None or (enabled is not None and not enabled):
+            return None
+        name = control_name(facts["AXTitle"], facts["AXDescription"])
+        if not name:
+            label = facts["AXTitleUIElement"]
+            called = self._read_all(label, "AXTitle") if label is not None else ()
+            name = control_name(*called, facts["AXHelp"], facts["AXPlaceholderValue"])
+        if not name:
+            return None
+        pressable = self._can_focus(element) if kind == "field" else self._can_press(element)
+        if not pressable and kind in _ONLY_IF_PRESSED:
+            return None
+        return control_from(ref, kind, name, frame[:2], frame[2:], pressable)
 
     def _can_press(self, element: Any) -> bool:
+        self._in_time()
         error, actions = self._ax.AXUIElementCopyActionNames(element, None)
         if error == _AX_CANNOT_COMPLETE:
             raise TimeoutError("the application did not answer for its actions")
         return not error and "AXPress" in (actions or ())
+
+    def _can_focus(self, element: Any) -> bool:
+        self._in_time()
+        error, settable = self._ax.AXUIElementIsAttributeSettable(element, "AXFocused", None)
+        if error == _AX_CANNOT_COMPLETE:
+            raise TimeoutError("the application did not answer for its focus")
+        return not error and bool(settable)
 
     def focus_is_secure(self) -> bool:
         with self._pool():
@@ -358,11 +498,17 @@ class MacDesktopDriver:
         return round(size.width), round(size.height)
 
     def on_a_display(self, x: int, y: int) -> bool:
-        cg = self._cg
-        error, displays, _ = cg.CGGetActiveDisplayList(_MOST_DISPLAYS, None, None)
+        return any(
+            left <= x < left + width and top <= y < top + height
+            for left, top, width, height in self._displays()
+        )
+
+    def _displays(self) -> list[Frame]:
+        error, displays, _ = self._cg.CGGetActiveDisplayList(_MOST_DISPLAYS, None, None)
         if error:
             raise OSError(f"the displays could not be listed ({error})")
-        return any(cg.CGRectContainsPoint(cg.CGDisplayBounds(each), (x, y)) for each in displays)
+        bounds = [self._cg.CGDisplayBounds(each) for each in displays]
+        return [(b.origin.x, b.origin.y, b.size.width, b.size.height) for b in bounds]
 
     def owner_input(self) -> OwnerInput:
         hardware = self._cg.kCGEventSourceStateHIDSystemState
@@ -374,6 +520,7 @@ class MacDesktopDriver:
         """None when there is nothing there; `TimeoutError` when the application does
         not answer."""
         for _ in range(2):  # an application nobody has asked before can miss the first
+            self._in_time()
             error, value = self._ax.AXUIElementCopyAttributeValue(element, attribute, None)
             if error != _AX_CANNOT_COMPLETE:
                 break
@@ -386,6 +533,7 @@ class MacDesktopDriver:
     def _read_all(self, element: Any, *attributes: str) -> list[Any]:
         """Several attributes in one round trip, None for each that is not there;
         `TimeoutError` when the application does not answer."""
+        self._in_time()
         error, values = self._ax.AXUIElementCopyMultipleAttributeValues(
             element, attributes, 0, None
         )
@@ -394,6 +542,10 @@ class MacDesktopDriver:
         if error or values is None:
             return [None] * len(attributes)
         return [None if self._is_error(value) else value for value in values]
+
+    def _in_time(self) -> None:
+        if time.monotonic() > self._deadline:
+            raise _OutOfTime
 
     def _is_error(self, value: Any) -> bool:
         ax = self._ax
@@ -409,9 +561,15 @@ class MacDesktopDriver:
         element, _ = self._held[control.ref]
         with self._pool():
             self._ax.AXUIElementSetMessagingTimeout(element, self._press_timeout)
-            if self._describe(element, control.ref) != control:
+            role, subrole = self._read_all(element, "AXRole", "AXSubrole")
+            kind = control_kind(role, subrole)
+            now = kind and self._describe(element, control.ref, kind, self._facts(element))
+            if now != control:
                 return False
-            error = self._ax.AXUIElementPerformAction(element, "AXPress")
+            if kind == "field":  # pressing one is putting the keyboard in it
+                error = self._ax.AXUIElementSetAttributeValue(element, "AXFocused", True)
+            else:
+                error = self._ax.AXUIElementPerformAction(element, "AXPress")
         if error == _AX_CANNOT_COMPLETE:
             raise TimeoutError("the application did not answer the press")
         if error in (_AX_INVALID_ELEMENT, _AX_ACTION_UNSUPPORTED):

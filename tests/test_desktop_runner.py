@@ -230,6 +230,23 @@ async def test_one_match_in_a_partial_list_is_pressed_when_a_point_was_given():
     assert driver.pressed == ["저장"] and driver.clicks == [] and report.stopped == ""
 
 
+async def test_a_control_that_cannot_be_pressed_is_clicked_at_its_centre():
+    driver = FakeDriver()
+    driver.displays.append((-2056, 0, 2056, 1329))
+    driver.found = [Control(0, "button", "저장", -1000, 200, 40, 20, pressable=False)]
+    report = await run(driver, step("click", name="저장", x=5, y=5))
+    assert driver.pressed == [] and driver.clicks == [(-980, 210, 1, "left")]
+    assert report.outcomes[0].how == "pointer"
+    assert report.text() == "Sent: clicked '저장'."
+
+
+async def test_a_control_that_cannot_be_pressed_and_is_on_no_display_is_not_clicked():
+    driver = FakeDriver()
+    driver.found = [Control(0, "button", "저장", 9000, 200, 40, 20, pressable=False)]
+    report = await run(driver, step("click", name="저장"))
+    assert driver.acts() == [] and report.stopped == "not_sent"
+
+
 async def test_a_complete_list_needs_no_point():
     driver = FakeDriver("저장")
     driver.controls_truncated = False
