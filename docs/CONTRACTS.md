@@ -143,6 +143,33 @@ live-share pump's transport, which has no tool round in it.
     second endpoint getting tools cannot get them ungated. If you find yourself
     needing an exception, stop and flag it.
 
+    **One exception, 2026-12-30** ([ADR 0024](adr/0024-she-wakes-and-decides.md)):
+    a proactive **wake** - a turn with `origin='agent'` *and* kind `proactive_wake`,
+    both - may run exactly the nine tools in `tools/policy.py:WAKE_TOOLS`: `recall`,
+    `calendar_read`, `notes_read`, `search_news`, `hold`, `say`, `offer`,
+    `stay_quiet`, `next_wake_in`. `decide` allows them by tool name and turn kind
+    and reads nothing else for a wake - not the mode, not the allowlist, not a
+    standing grant, not `tool.risk` - so no setting widens the list, and anything
+    else a wake asks for is refused in `full` too. The same nine are refused on
+    every turn that is not a wake, the owner's included. Every other origin-agent
+    turn stays toolless, exactly as above. A wake's context holds text other people
+    wrote (recalled rows, search results, note bodies), so the list is safe only
+    because of what each tool can reach: `recall`, `notes_read` and `hold` send
+    nothing off the machine; `calendar_read` is a read-only call to the owner's own
+    account at a fixed endpoint; `search_news` sends one query string to one fixed
+    search service; `say` and `offer` go only to the owner; `stay_quiet` and
+    `next_wake_in` reach nothing. None takes a URL, a recipient, or a path outside
+    the notes root - a tool that does cannot join the list. `DAEMON_TOOLS_ENABLED`
+    off still refuses the five that read or set aside; the four outcomes stay, or
+    the switch would silently turn proactivity off. Each call leaves its
+    `tool_calls` row (12), allowed or refused, with `channel='proactive_wake'`.
+    And a gap closed in the other direction: **a voice session opened to speak her
+    line is an agent turn, not the owner's.** Its tool calls go to `decide` as
+    `origin='agent'` - and are refused - until the owner has spoken: the speech
+    gate opening after the line's first audio, or a user transcript being recorded,
+    whichever comes first (`daemon/voice/conversation.py`). Sessions the owner
+    starts are `owner` from the first moment, as before.
+
     **Extended 2026-09-01** ([ADR 0021](adr/0021-the-calendar-read-happens-before-the-gate.md)):
     a second kind, `calendar`, reads the owner's Google Calendar the same way -
     deterministic code, fixed read-only call, arguments chosen by code

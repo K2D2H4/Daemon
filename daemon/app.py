@@ -3062,6 +3062,7 @@ async def run_voice(
     face: FaceBus | None = None,
     on_spoke: Callable[[], None] | None = None,
     opening_already_logged: bool = False,
+    agent_opening: bool = False,
     pcm_sink: Callable[[bytes, float], None] | None = None,
     woke_at: float | None = None,
     catchup_lock: asyncio.Lock | None = None,
@@ -3087,6 +3088,9 @@ async def run_voice(
     needs `/usr/bin/say`; `opening_already_logged` says the opening is
     already in the conversation log, so the turn that speaks it must not be written
     down a second time (`VoiceConversation._skip_opening_record`).
+    `agent_opening`, passed by the same caller only, says the session opens on her
+    line rather than the owner's word, so its tool calls are `origin='agent'` until
+    the owner has spoken (`VoiceConversation._owner_spoke`, docs/CONTRACTS.md 10).
 
     Returns a shell exit code, because the caller is a CLI command.
     """
@@ -3413,6 +3417,7 @@ async def run_voice(
                 face=face,
                 on_spoke=on_spoke,
                 opening_already_logged=opening_already_logged,
+                agent_opening=agent_opening,
                 # Where the lip-sync ring is fed, when this process has one. It rides
                 # all the way down to `SpeechClock`, which is the one place that
                 # already computes when a chunk becomes *audible* rather than when it
@@ -3583,6 +3588,7 @@ async def _voice_attempts(
     face: FaceBus | None = None,
     on_spoke: Callable[[], None] | None = None,
     opening_already_logged: bool = False,
+    agent_opening: bool = False,
     pcm_sink: Callable[[bytes, float], None] | None = None,
     first_session: Any = None,
     cue: asyncio.Future[float] | None = None,
@@ -3674,6 +3680,9 @@ async def _voice_attempts(
             # later attempt's first assistant turn is an answer to the owner and
             # belongs in the log like any other voice turn.
             opening_already_logged=opening_already_logged and bool(pending_text),
+            # The same conjunction, for the same reason: only the attempt that
+            # still has her line to say opens on it.
+            agent_opening=agent_opening and bool(pending_text),
             on_first_audio=None if on_spoke is None else note_first_audio,
             screen_share=screen_share,
             screen_pump_factory=screen_pump_factory,
@@ -4047,6 +4056,9 @@ async def _speak_unprompted(
                 # the daemon speaking resets its own silence clock
                 # (daemon/memory/store.py).
                 opening_already_logged=True,
+                # Her line, not the owner's word: a tool call before the owner
+                # answers is an agent turn and is refused (docs/CONTRACTS.md 10).
+                agent_opening=True,
                 catchup_lock=catchup_lock,
             )
         except Exception:

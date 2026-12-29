@@ -32,7 +32,7 @@ from daemon.tools.builtin import (
     WriteFile,
     builtin_tools,
 )
-from daemon.tools.policy import ANY_CHANNEL, Command, ToolPolicy
+from daemon.tools.policy import ANY_CHANNEL, WAKE_TURN, Command, ToolPolicy
 from daemon.tools.runner import ToolRunner, TurnContext
 
 OWNER = "5502877373"
@@ -1460,3 +1460,69 @@ async def test_the_channel_the_runner_reports_is_the_one_the_grant_is_matched_on
     assert (await tools.execute([call], CONTEXT)).results[0].ok
     elsewhere = TurnContext(origin="owner", channel="voice", sender_id=OWNER)
     assert not (await tools.execute([call], elsewhere)).results[0].ok
+
+
+# --- the wake goes through the same runner (docs/CONTRACTS.md 10 and 12) ------
+
+
+async def test_wake_call_leaves_an_audit_row(store: Store, tmp_path: Path) -> None:
+    """Non-negotiable 12 has no exception for the wake: what she looked up while
+    nobody was there is exactly the part the owner cannot have watched. The refusal
+    is a row too - it is the evidence of what a wake tried and was not given."""
+
+    class Recall:
+        risk = "guarded"
+        spec = ToolSpec(name="recall", description="", parameters={"type": "object"})
+
+        def preview(self, arguments: Any) -> str:
+            return f"recall: {arguments.get('query', '')}"
+
+        async def run(self, arguments: Any) -> str:
+            return "어제 면접 준비 얘기를 했다"
+
+    registry = Registry()
+    for tool in builtin_tools(roots=[tmp_path]):
+        registry.register(tool)
+    registry.register(Recall())
+    tools = ToolRunner(registry, ToolPolicy(store, mode="full"), store)
+    wake = TurnContext(origin="agent", channel="proactive_wake", sender_id=None, kind=WAKE_TURN)
+
+    outcome = await tools.execute(
+        [
+            ToolCall(id="1", name="recall", arguments={"query": "면접"}),
+            ToolCall(id="2", name="run_command", arguments={"command": "ls"}),
+        ],
+        wake,
+    )
+
+    allowed, refused = outcome.results
+    assert allowed.ok and "면접" in allowed.content
+    assert not refused.ok and "not a wake tool" in refused.content
+    denied_row, allowed_row = store.recent_tool_calls()
+    assert (allowed_row["tool"], allowed_row["verdict"], allowed_row["ran"]) == (
+        "recall", "allow", 1,
+    )
+    assert (denied_row["tool"], denied_row["verdict"], denied_row["ran"]) == (
+        "run_command", "deny", 0,
+    )
+    for row in (allowed_row, denied_row):
+        assert row["origin"] == "agent"
+        assert row["channel"] == "proactive_wake"
+        assert row["sender_id"] is None
+
+
+async def test_an_agent_turn_that_only_names_the_wake_channel_gets_nothing(
+    store: Store, tmp_path: Path
+) -> None:
+    """The kind is what the runner carries from the context to `decide`, and it is
+    not the channel: the channel is a label for the audit row, and a label is not
+    an authority."""
+    (tmp_path / "a.md").write_text("hello")
+    posing = TurnContext(origin="agent", channel="proactive_wake", sender_id=None)
+    outcome = await runner(store, tmp_path, mode="full").execute(
+        [ToolCall(id="1", name="read_file", arguments={"path": str(tmp_path / "a.md")})],
+        posing,
+    )
+    assert not outcome.results[0].ok
+    (row,) = store.recent_tool_calls()
+    assert row["verdict"] == "deny" and row["ran"] == 0
