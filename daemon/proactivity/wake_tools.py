@@ -1,19 +1,23 @@
-"""What a wake may look at, and the session its tools share.
+"""What a wake may look at and do, and the session its tools share.
 
 Four read tools: her own memory, the owner's calendar, the owner's notes root, and a
-search that code runs for a query she wrote. `tools/policy.py:decide` allows exactly
+search that code runs for a query she wrote. Five outcome tools: `say`, `offer`,
+`hold`, `stay_quiet` and `next_wake_in`. `tools/policy.py:decide` allows exactly
 these names on a wake turn (docs/adr/0024); nothing here decides whether a call may
 run.
 
 A wake's context already holds text other people wrote, so the arguments are the
 attack surface: none of these takes a URL, a recipient, or a path outside the notes
 root, and the only thing that leaves the machine is a short query string to one fixed
-service. Everything that comes back goes to her inside `fence`.
+service. Everything that comes back goes to her inside `fence`. What goes out to the
+owner goes through `say` or `offer`, and what those refuse is at "what she can do"
+below.
 """
 
 from __future__ import annotations
 
 import codecs
+import logging
 import os
 import re
 import secrets
@@ -27,11 +31,15 @@ from typing import Any
 from daemon import timesense
 from daemon.llm.base import ToolSpec
 from daemon.memory.base import Recall, RecalledItem
-from daemon.proactivity import agenda, topics
+from daemon.memory.store import Store
+from daemon.proactivity import agenda, grounds, rails, topics
 from daemon.proactivity.base import Reading
-from daemon.proactivity.journal import Held, Journal, SearchHit, Sent
+from daemon.proactivity.delivery import ProactiveDelivery
+from daemon.proactivity.journal import Held, Journal, Quiet, SearchHit, Sent, SentKind
 from daemon.proactivity.judge import has_url
-from daemon.tools.base import Risk, ToolError
+from daemon.tools.base import Registry, Risk, ToolError
+
+logger = logging.getLogger(__name__)
 
 RECALL_MAX_ITEMS = 6
 RECALL_ITEM_CHARS = 300
@@ -40,6 +48,14 @@ NOTES_MAX_CHARS = 8000
 NOTES_MAX_NAMES = 200
 MAX_QUERY_CHARS = 80
 MAX_SEARCHES_PER_WAKE = 3
+SAY_MAX_CHARS = 500
+HOLD_MIN_MINUTES = 15
+HOLD_MAX_MINUTES = 24 * 60
+WAKE_MIN_MINUTES = 15
+WAKE_MAX_MINUTES = 6 * 60
+
+UNGROUNDED = "근거가 없는 말은 보내지 않는다"
+"""What she is told when a message cites nothing code can resolve."""
 
 _LOOKED_CHARS = 120
 _WEEKDAYS = "월화수목금토일"
@@ -475,3 +491,445 @@ class SearchNews:
             "\n".join(lines),
             session.nonce,
         )
+
+
+# --- what she can do ----------------------------------------------------------
+#
+# Five outcome tools. `say` and `offer` are the only code path by which a wake
+# reaches the owner, so the checks live in the tool itself rather than in whatever
+# calls it: grounds, links, the owner's quiet hold, the day's fuse, length - in that
+# order - and then the voice rail chooses the route. Each refusal is a `ToolError`
+# she reads in the same turn and a line in `session.refused`, which the journal
+# keeps: under a hold, that line is where what she would have said is written down.
+
+
+def _refused(session: WakeSession, tool: str, error: ToolError, text: object) -> None:
+    said = f" | {_one_line(text, SAY_MAX_CHARS)}" if isinstance(text, str) and text.strip() else ""
+    session.refused.append(f"{tool}: {error}{said}")
+
+
+def _message_text(arguments: Mapping[str, Any]) -> str:
+    text = _string(arguments, "text")
+    if not text.strip():
+        raise ToolError("`text` is empty. Write the message, or stay quiet.")
+    return text
+
+
+def _integer(arguments: Mapping[str, Any], key: str) -> int:
+    value = arguments.get(key)
+    # A provider may hand a JSON number over as 60.0; `True` is not a number here.
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ToolError(f"`{key}` must be a whole number of minutes.")
+    return value
+
+
+def _cited(arguments: Mapping[str, Any]) -> tuple[str, ...]:
+    """The ids she cited, in her order, each once. `[f:12]` is how an id is shown to
+    her, so the brackets are taken off rather than held against her."""
+    value = arguments.get("grounds")
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise ToolError(
+            '`grounds` must be a list of ids, like ["f:12", "s:2026-08-03:2"].'
+        )
+    return tuple(dict.fromkeys(item.strip().strip("[]").strip() for item in value))
+
+
+def _resolved(
+    cited: tuple[str, ...], session: WakeSession, store: Store
+) -> tuple[grounds.GroundKind, ...]:
+    """The kind of every cited ground, or the refusal that names the ones that failed."""
+    if not cited:
+        raise ToolError(
+            f"{UNGROUNDED}: no ground was cited. Cite the id of what this is about - "
+            "[f:N], [m:N], [e:N], [s:DATE:N] or [h:DATE:N] as shown to you - or stay quiet."
+        )
+    kinds = [grounds.resolve(ground, session=session, store=store) for ground in cited]
+    failed = [
+        _one_line(ground, 40) or "(empty)"
+        for ground, kind in zip(cited, kinds, strict=True)
+        if kind is None
+    ]
+    if failed:
+        raise ToolError(
+            f"{UNGROUNDED}: {', '.join(failed)} does not point at anything you can cite. "
+            "Use only ids shown to you; a fact that ended, a search result older than "
+            "48 hours and a later-list item already used or expired no longer count."
+        )
+    return tuple(kind for kind in kinds if kind is not None)
+
+
+def _points_elsewhere(text: str, cited: tuple[str, ...], session: WakeSession) -> bool:
+    """Whether `text` carries a pointer that is not a cited search result's own address.
+
+    A page, a note or a forwarded line can tell her to send the owner a link. The
+    only address that may go out is one code itself got back from the search and she
+    cited as this message's ground - whole, as its own word. So each
+    whitespace-separated word that *is* such an address is set aside, and what is
+    left must not look like a pointer at all (`judge.has_url`: a scheme, a bare
+    domain, an IP, a handle, a spelled-out dot).
+
+    Compared word by word rather than cut out as a substring: `<cited>?q=<secret>`,
+    `<cited>/../login` or `<cited>에서` is a different address that merely starts
+    with the cited one, and stays in what `has_url` reads.
+    """
+    hits = {**session.journal.search_hits(session.now), **session.hits}
+    allowed = {hits[ground].url for ground in cited if ground in hits and hits[ground].url}
+    return has_url(" ".join(word for word in text.split() if word not in allowed))
+
+
+_MESSAGE_PARAMETERS: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "text": {
+            "type": "string",
+            "description": "The message, in your own voice. At most 500 characters.",
+        },
+        "channel": {
+            "type": "string",
+            "enum": ["telegram", "voice", "both"],
+            "description": (
+                "telegram: a text. voice: spoken at the machine. both: spoken and "
+                "texted. Voice becomes a text when the owner may be in a call."
+            ),
+        },
+        "why": {"type": "string", "description": "Why this is worth saying now."},
+        "grounds": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": (
+                "Ids of what this is about, as shown to you: f:N, m:N, e:N, s:DATE:N, "
+                "h:DATE:N. At least one."
+            ),
+        },
+    },
+    "required": ["text", "channel", "why", "grounds"],
+}
+
+
+class _Message:
+    """`say` and `offer`: one message to the owner, now. They differ in `kind` only."""
+
+    risk: Risk = "safe"
+    spec: ToolSpec
+    kind: SentKind
+
+    def __init__(
+        self,
+        session: WakeSession,
+        *,
+        store: Store,
+        delivery: ProactiveDelivery,
+        quiet: Quiet,
+        voice_enabled: bool,
+    ) -> None:
+        self._session = session
+        self._store = store
+        self._delivery = delivery
+        self._quiet = quiet
+        self._voice_enabled = voice_enabled
+
+    def preview(self, arguments: Mapping[str, Any]) -> str:
+        channel = _one_line(arguments.get("channel", ""), 20)
+        return f"{self.kind} ({channel}): {_one_line(arguments.get('text', ''), _LOOKED_CHARS)}"
+
+    async def run(self, arguments: Mapping[str, Any]) -> str:
+        try:
+            return await self._send(arguments)
+        except ToolError as error:
+            _refused(self._session, self.kind, error, arguments.get("text"))
+            raise
+
+    async def _send(self, arguments: Mapping[str, Any]) -> str:
+        session = self._session
+        text = _message_text(arguments)
+        channel = arguments.get("channel")
+        if channel not in ("telegram", "voice", "both"):
+            raise ToolError('`channel` must be "telegram", "voice" or "both".')
+        why = _string(arguments, "why", default="")
+        cited = _cited(arguments)
+
+        kinds = _resolved(cited, session, self._store)
+        if _points_elsewhere(text, cited, session):
+            raise ToolError(
+                "The message points somewhere - a link, a domain, a handle. The only "
+                "address you may send is the address of a search result this message "
+                "cites in `grounds`, written exactly as it was shown and set apart by "
+                "spaces. Say it without the pointer, or cite that result."
+            )
+        try:
+            hold = self._quiet.current(session.now)
+        except OSError:
+            # Not "no hold": a hold that cannot be read is still the owner's word.
+            raise ToolError(
+                "The owner's quiet hold could not be read, so nothing is sent. Use "
+                "`hold` to keep this for later, or stay quiet."
+            ) from None
+        if hold is not None:
+            raise ToolError(
+                f"The owner asked for quiet until {_local(hold.until)}. Nothing may be "
+                "sent before then. Use `hold` to keep this for later, or stay quiet."
+            )
+        today = rails.messages_today(self._store, session.now)
+        if today >= rails.MAX_MESSAGES_PER_DAY:
+            logger.error(
+                "proactive: the message fuse is blown - %d say/offer today (limit %d); "
+                "nothing more is sent until local midnight",
+                today,
+                rails.MAX_MESSAGES_PER_DAY,
+            )
+            raise ToolError(
+                f"{today} messages have gone out today, which is the limit. Nothing "
+                "more is sent until midnight. Use `hold`, or stay quiet."
+            )
+        if len(text) > SAY_MAX_CHARS:
+            raise ToolError(
+                f"The message is {len(text)} characters; at most {SAY_MAX_CHARS}. Say less."
+            )
+
+        route, route_why = rails.voice_route(
+            channel, session.reading, voice_enabled=self._voice_enabled
+        )
+        delivered = await self._delivery.send(
+            text,
+            kind=self.kind,
+            route=route,
+            snapshot={
+                "asked": channel,
+                "route_why": route_why,
+                "ground_kinds": list(kinds),
+                **session.reading.as_snapshot(),
+            },
+            grounds=cited,
+            now=session.now,
+        )
+        if delivered.route is None:
+            raise ToolError(
+                f"The message could not be delivered ({route}), so it was not sent and "
+                "nothing was recorded. Use `hold` to keep it for later, or stay quiet."
+            )
+        session.sent.append(
+            Sent(delivered.utterance_id, self.kind, delivered.route, text, why, cited)
+        )
+        if route_why is not None:
+            return f"Sent as a text instead of by voice: {route_why}."
+        if delivered.route != route:
+            return f"Sent, but only by {delivered.route}; the other half failed."
+        return f"Sent ({delivered.route})."
+
+
+class Say(_Message):
+    kind: SentKind = "say"
+    spec = ToolSpec(
+        name="say",
+        description=(
+            "Send the owner a message now. It must be about something real: cite at "
+            "least one id in `grounds`. A message with no resolvable ground is refused."
+        ),
+        parameters=_MESSAGE_PARAMETERS,
+    )
+
+
+class Offer(_Message):
+    """A message that proposes doing something. Nothing but the message is stored:
+    the owner's yes is an ordinary turn of theirs, worked out afresh with their tools
+    (docs/adr/0024), so no argument chosen on a wake is ever run on their authority."""
+
+    kind: SentKind = "offer"
+    spec = ToolSpec(
+        name="offer",
+        description=(
+            "Like `say`, but the message proposes something you could do for the "
+            "owner (\"정리해 둘까요?\"). It does nothing itself and stores no action: if "
+            "the owner says yes, that is their turn. Cite grounds as for `say`."
+        ),
+        parameters=_MESSAGE_PARAMETERS,
+    )
+
+
+class Hold:
+    """Put something on the later list. Nothing is sent, so the quiet hold and the
+    message fuse do not apply - but it is about something real or it is not kept."""
+
+    risk: Risk = "safe"
+    spec = ToolSpec(
+        name="hold",
+        description=(
+            "Keep something for later instead of saying it now. It goes on your later "
+            "list with an id [h:DATE:N] you can cite when you do say it, and drops off "
+            "when it expires (15 minutes to 24 hours). Cite grounds as for `say`."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "text": {"type": "string", "description": "What to say later."},
+                "grounds": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Ids of what this is about. At least one.",
+                },
+                "expires_in_minutes": {
+                    "type": "integer",
+                    "description": "How long it stays worth saying, in minutes.",
+                },
+                "why": {"type": "string", "description": "Why it can wait."},
+            },
+            "required": ["text", "grounds", "expires_in_minutes", "why"],
+        },
+    )
+
+    def __init__(self, session: WakeSession, *, store: Store) -> None:
+        self._session = session
+        self._store = store
+
+    def preview(self, arguments: Mapping[str, Any]) -> str:
+        return f"hold: {_one_line(arguments.get('text', ''), _LOOKED_CHARS)}"
+
+    async def run(self, arguments: Mapping[str, Any]) -> str:
+        try:
+            return self._hold(arguments)
+        except ToolError as error:
+            _refused(self._session, "hold", error, arguments.get("text"))
+            raise
+
+    def _hold(self, arguments: Mapping[str, Any]) -> str:
+        session = self._session
+        text = _message_text(arguments)
+        cited = _cited(arguments)
+        _resolved(cited, session, self._store)
+        minutes = _integer(arguments, "expires_in_minutes")
+        # Every later wake reads the list back, so an item is no longer than a message.
+        if len(text) > SAY_MAX_CHARS:
+            raise ToolError(
+                f"The note is {len(text)} characters; at most {SAY_MAX_CHARS}. Keep less."
+            )
+        minutes = max(HOLD_MIN_MINUTES, min(HOLD_MAX_MINUTES, minutes))
+        held = Held(
+            session.journal.next_held_id(session.now),
+            text,
+            cited,
+            session.now + timedelta(minutes=minutes),
+        )
+        session.held.append(held)
+        return f"Kept for later as [{held.id}], until {_local(held.expires_at)}."
+
+
+class StayQuiet:
+    """End the wake without a word, and say why. The why is the whole record of a
+    silent wake, so it is not optional."""
+
+    risk: Risk = "safe"
+    spec = ToolSpec(
+        name="stay_quiet",
+        description="Say nothing this time. Give the reason in `why`.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "why": {"type": "string", "description": "Why nothing is worth saying now."}
+            },
+            "required": ["why"],
+        },
+    )
+
+    def __init__(self, session: WakeSession) -> None:
+        self._session = session
+
+    def preview(self, arguments: Mapping[str, Any]) -> str:
+        return f"stay_quiet: {_one_line(arguments.get('why', ''), _LOOKED_CHARS)}"
+
+    async def run(self, arguments: Mapping[str, Any]) -> str:
+        why = " ".join(_string(arguments, "why").split())
+        if not why:
+            raise ToolError("`why` is empty. Say in a sentence why you are staying quiet.")
+        self._session.quiet_why = why
+        return "Staying quiet."
+
+
+class NextWakeIn:
+    """When she looks again. The clamp is the scheduler's rail (15 minutes to 6
+    hours); the last call in a wake wins."""
+
+    risk: Risk = "safe"
+    spec = ToolSpec(
+        name="next_wake_in",
+        description=(
+            "Say when to wake next, in minutes from now (15 to 360), and why. Call it "
+            "before the wake ends."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "minutes": {"type": "integer", "description": "Minutes until the next wake."},
+                "why": {"type": "string", "description": "What you will look at then."},
+            },
+            "required": ["minutes", "why"],
+        },
+    )
+
+    def __init__(self, session: WakeSession) -> None:
+        self._session = session
+
+    def preview(self, arguments: Mapping[str, Any]) -> str:
+        minutes = _one_line(arguments.get("minutes", ""), 20)
+        return f"next_wake_in: {minutes} - {_one_line(arguments.get('why', ''), _LOOKED_CHARS)}"
+
+    async def run(self, arguments: Mapping[str, Any]) -> str:
+        asked = _integer(arguments, "minutes")
+        why = " ".join(_string(arguments, "why", default="").split())
+        minutes = max(WAKE_MIN_MINUTES, min(WAKE_MAX_MINUTES, asked))
+        session = self._session
+        session.next_wake = (timedelta(minutes=minutes), why)
+        when = _local(session.now + timedelta(minutes=minutes))
+        if minutes != asked:
+            return (
+                f"Next wake at {when}: {asked} minutes is outside {WAKE_MIN_MINUTES}-"
+                f"{WAKE_MAX_MINUTES}, so it is {minutes}."
+            )
+        return f"Next wake at {when}."
+
+
+# --- the registry -------------------------------------------------------------
+
+
+def wake_registry(
+    session: WakeSession,
+    *,
+    store: Store,
+    delivery: ProactiveDelivery,
+    quiet: Quiet,
+    recall: Recall | None,
+    bridge: topics.Bridge | None,
+    calendar_email: str,
+    notes_dir: Path | None,
+    voice_enabled: bool,
+    tools_enabled: bool,
+) -> Registry:
+    """The tools one wake is offered, built around its session.
+
+    The four outcomes always: `tools/policy.py` puts them above the owner's off
+    switch, because without them a wake could not even stay quiet. With the switch
+    on, `hold` and each reading tool whose dependency exists - a tool that could
+    only fail is not offered. `decide` is still what allows a call; this only
+    decides what there is to ask for.
+    """
+    registry = Registry()
+    if tools_enabled:
+        if recall is not None:
+            registry.register(RecallTool(recall, session))
+        if bridge is not None and calendar_email:
+            registry.register(CalendarRead(bridge, calendar_email, session))
+        if notes_dir is not None:
+            registry.register(NotesRead(notes_dir, session))
+        if bridge is not None:
+            registry.register(SearchNews(bridge, session))
+        registry.register(Hold(session, store=store))
+    registry.register(
+        Say(session, store=store, delivery=delivery, quiet=quiet, voice_enabled=voice_enabled)
+    )
+    registry.register(
+        Offer(session, store=store, delivery=delivery, quiet=quiet, voice_enabled=voice_enabled)
+    )
+    registry.register(StayQuiet(session))
+    registry.register(NextWakeIn(session))
+    return registry

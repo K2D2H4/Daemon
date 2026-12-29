@@ -2341,14 +2341,27 @@ class Store:
         route: str,
         gate_snapshot: str,
         now: datetime,
+        grounds: Sequence[str] = (),
     ) -> None:
         """Record one proactive utterance. `utterance_id` is a uuid the label
-        button echoes back, so it is chosen by the caller rather than by sqlite."""
+        button echoes back, so it is chosen by the caller rather than by sqlite.
+
+        `grounds` are the ids a wake's message cited (docs/adr/0024); the old
+        pipeline passes none."""
         self.conn.execute(
             "INSERT INTO proactive_utterances "
-            "(id, candidate_id, kind, text, spoken_at, route, gate_snapshot) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (utterance_id, candidate_id, kind, text, utc_iso(now), route, gate_snapshot),
+            "(id, candidate_id, kind, text, spoken_at, route, gate_snapshot, grounds) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                utterance_id,
+                candidate_id,
+                kind,
+                text,
+                utc_iso(now),
+                route,
+                gate_snapshot,
+                json.dumps(list(grounds), ensure_ascii=False),
+            ),
         )
         self.conn.commit()
 

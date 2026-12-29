@@ -98,6 +98,13 @@ PENDING_CLASSES: dict[str, str] = {
     "CalendarRead": "M3 - proactivity Part 2 Task 8 wires the wake",
     "NotesRead": "M3 - proactivity Part 2 Task 8 wires the wake",
     "SearchNews": "M3 - proactivity Part 2 Task 8 wires the wake",
+    # What a wake may do. Same blind spot: `wake_registry` builds all five in the
+    # module that defines them. Remove them when Task 8 wires it.
+    "Say": "M3 - proactivity Part 2 Task 8 wires the wake",
+    "Offer": "M3 - proactivity Part 2 Task 8 wires the wake",
+    "Hold": "M3 - proactivity Part 2 Task 8 wires the wake",
+    "StayQuiet": "M3 - proactivity Part 2 Task 8 wires the wake",
+    "NextWakeIn": "M3 - proactivity Part 2 Task 8 wires the wake",
 }
 
 PENDING_WIRING = {
@@ -132,6 +139,14 @@ PENDING_WIRING = {
         # acts, not one that silently drops the other.
         "M1c+ / PR-2b - the read `daemon doctor` needs so a grant is visible (rule 12). M1c",
         ("store.py",),
+    ),
+    # The one thing that builds a wake's nine tools, and so the name whose first
+    # caller outside its own module means the wake is wired. Every `say` and
+    # `offer` goes through what it assembles - grounds, the quiet hold, the fuse,
+    # the voice rail, `ProactiveDelivery.send` - and none of it runs until then.
+    "wake_registry": (
+        "M3 - proactivity Part 2 Task 8 wires the wake",
+        ("wake_tools.py",),
     ),
 }
 """Built, tested, and called by nothing - declared the way PENDING_CLASSES declares

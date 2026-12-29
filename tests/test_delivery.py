@@ -415,3 +415,105 @@ async def test_not_spoken_does_not_go_around_the_wake_loop(store: Store, data_di
 
     assert speaker.said == []
     assert result.route == "telegram"
+
+
+# --- send: a wake's message, which has no candidate --------------------------
+
+
+async def send(delivery: ProactiveDelivery, route: str = "telegram", **changes: Any) -> Any:
+    options: dict[str, Any] = {
+        "kind": "say",
+        "route": route,
+        "snapshot": {"asked": "telegram", "foreground_app": "Warp"},
+        "grounds": ["f:1", "s:2026-08-04:2"],
+        "now": NOW,
+    }
+    return await delivery.send("립싱크는 어떻게 됐어요?", **{**options, **changes})
+
+
+async def test_send_records_a_wake_message_with_its_grounds_and_no_candidate(
+    store: Store, data_dir: Path
+) -> None:
+    import json
+
+    channel = FakeChannel()
+    delivery, memory = delivery_for(store, data_dir, channel=channel)
+
+    result = await send(delivery, kind="offer")
+
+    assert result.route == "telegram" and result.sent_to_channel
+    row = store.utterances_since(since=NOW)[0]
+    assert row["id"] == result.utterance_id
+    assert (row["kind"], row["candidate_id"], row["route"]) == ("offer", None, "telegram")
+    assert json.loads(row["grounds"]) == ["f:1", "s:2026-08-04:2"]
+    assert json.loads(row["gate_snapshot"]) == {"asked": "telegram", "foreground_app": "Warp"}
+    # The same label buttons `deliver` attaches.
+    sent = channel.sent[0]
+    assert (sent.text, sent.labelable, sent.utterance_id, sent.recipient_id) == (
+        "립싱크는 어떻게 됐어요?",
+        True,
+        result.utterance_id,
+        None,
+    )
+    assert [m.content for m in await memory.recent()] == ["립싱크는 어떻게 됐어요?"]
+
+
+async def test_send_logs_its_message_as_proactive(store: Store, data_dir: Path) -> None:
+    """The same hygiene `deliver` keeps: her own line is not the owner talking."""
+    delivery, _ = delivery_for(store, data_dir, channel=FakeChannel(), speaker=FakeSpeaker())
+
+    await send(delivery, route="both")
+
+    row = store.conn.execute("SELECT * FROM messages").fetchone()
+    assert (row["session_kind"], row["origin"], row["role"]) == ("proactive", "agent", "assistant")
+    assert (row["modality"], row["channel"]) == ("voice", "both")
+    assert store.last_conversation_at() is None
+
+
+async def test_send_writes_the_row_before_the_message_leaves(
+    store: Store, data_dir: Path
+) -> None:
+    seen: list[bool] = []
+
+    class WatchingChannel(FakeChannel):
+        async def send(self, message: OutboundMessage) -> None:
+            assert message.utterance_id is not None
+            seen.append(store.label_utterance(message.utterance_id, "good", now=NOW))
+            await super().send(message)
+
+    delivery, _ = delivery_for(store, data_dir, channel=WatchingChannel())
+    await send(delivery)
+
+    assert seen == [True]
+
+
+async def test_send_corrects_the_route_to_what_was_achieved(store: Store, data_dir: Path) -> None:
+    delivery, _ = delivery_for(
+        store, data_dir, channel=FakeChannel(), speaker=FakeSpeaker(works=False)
+    )
+
+    result = await send(delivery, route="both")
+
+    assert result.route == "telegram" and not result.spoke_locally
+    assert store.utterances_since(since=NOW)[0]["route"] == "telegram"
+
+
+async def test_send_that_reaches_nobody_leaves_no_row_and_no_log(
+    store: Store, data_dir: Path
+) -> None:
+    delivery, memory = delivery_for(store, data_dir, channel=FakeChannel(fail=True))
+
+    result = await send(delivery)
+
+    assert not result and result.route is None
+    assert store.utterances_since(since=NOW) == []
+    assert await memory.recent() == []
+
+
+async def test_send_refuses_an_empty_message(store: Store, data_dir: Path) -> None:
+    delivery, _ = delivery_for(store, data_dir, channel=FakeChannel())
+
+    with pytest.raises(ValueError):
+        await delivery.send("", kind="say", route="telegram", snapshot={}, grounds=[], now=NOW)
+
+    assert store.utterances_since(since=NOW) == []
