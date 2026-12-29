@@ -37,6 +37,7 @@ from daemon.app import DB_FILENAME, create_app
 from daemon.channels.telegram import TelegramChannel as PRISTINE_CHANNEL
 from daemon.config import Settings
 from daemon.llm.base import Completion, Message, ToolCall
+from daemon.memory.base import LoggedMessage
 from daemon.memory.store import Store
 
 OWNER = 5502877373
@@ -998,21 +999,37 @@ SEED_DAY = "2026-08-04"
 
 
 def _seed_log(tmp_path: Path, date: str, turns: list[tuple[str, str]]) -> None:
-    """Write one day's markdown log the way `daemon/memory/log.py` renders it, so
-    the real `_build_io` -> reindex path mirrors messages the reflection pass reads."""
+    """One day as an earlier run left it: the markdown the way `daemon/memory/log.py`
+    renders it, and its mirror. Without the mirror the boot rebuilds the rows, and
+    reflection does not read a rebuilt row."""
     log_dir = tmp_path / "memory" / "log"
     log_dir.mkdir(parents=True, exist_ok=True)
     lines = [f"# {date}", ""]
     for minute, (role, content) in enumerate(turns):
         lines += [f"## {date}T02:{minute:02d}:00Z {role}", content, ""]
     (log_dir / f"{date}.md").write_text("\n".join(lines), encoding="utf-8")
+    store = Store.open(tmp_path / DB_FILENAME)
+    for minute, (role, content) in enumerate(turns):
+        store.insert_message(
+            LoggedMessage(
+                ts=datetime.fromisoformat(f"{date}T02:{minute:02d}:00+00:00"),
+                role=role,  # type: ignore[arg-type]
+                content=content,
+                origin="owner" if role == "user" else "agent",
+                session_kind="interactive",
+                modality="text",
+                channel="telegram",
+            ),
+            log_file=f"memory/log/{date}.md",
+        )
+    store.close()
 
 
 async def test_boot_catch_up_reflects_a_day_the_machine_was_off_for(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A day logged but never reflected on (nobody was awake at 04:00) is caught up
-    at boot. This drives the whole real path - `_build_io` -> reindex -> mirror ->
+    at boot. This drives the whole real path - `_build_io` -> mirror ->
     `catch_up` -> `run` - and asserts what the pass leaves behind: the reflection
     artifact on disk and the observation it concluded in the mirror.
     """

@@ -249,8 +249,9 @@ session costs coordinates their aim, and a second feed only adds more of them.
     voice, because narrating every call reads as clutter and the audit is the record
     that cannot be omitted or misrepresented by the model's prose. Tools are **on**
     by default, and the mode is **`full`** - a guarded
-    tool runs without asking. The safety is not the mode and not the switch: it is
-    rule 10, the origin gate, which no mode can turn off. `full` is the default
+    tool runs without asking. What no mode can turn off is rule 10, the origin gate, and
+    it covers only what rule 10 says it covers: in `full`, nothing in code stands between
+    what the model reads on an owner's turn and a tool. `full` is the default
     because a companion that stops to ask before every action on the owner's own
     machine is the "chat with extra steps" this product exists not to be; `ask` and
     `allowlist` remain for anyone who wants a prompt before the machine changes. So
@@ -375,6 +376,10 @@ And **M1c — PC control**, pulled forward from post-M4 (docs/PLAN.md 8.2, §10)
 
 > It can read a file, run a command it has been allowed to run, and ask before
 > anything else - and a forwarded message can do none of it.
+
+That was the milestone's gate, and it describes mode `ask`. The default has since become
+`full`, which asks about nothing (rule 12), and a forwarded message can do none of it only
+on the turn it arrives on (rule 10).
 
 One piece: `daemon/tools/`, plus tool calling in the provider contract and four
 tables in `daemon/memory/schema.sql`. Both frozen files were extended additively; nothing that

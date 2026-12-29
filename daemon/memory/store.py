@@ -1750,6 +1750,11 @@ class Store:
         can become a persona rule. Same reasoning as the tool digest
         (`reflection._clean_tool_facts`): what cannot be marked is not written.
 
+        So is a row rebuilt from the markdown (`reindexed`). Its origin is a guess from the
+        role, and the rebuild runs at every start, so a lost row used to bring a forward
+        back as the owner's. The price: a day whose rows were rebuilt before it was
+        reflected on teaches nothing.
+
         **Rule 2 used to be here too and is not any more** (2026-08-05). It
         excluded `recalled = 1` - rows recall had put in front of the model - and
         the exclusion was permanent. Two things measured on one real day of use:
@@ -1772,7 +1777,7 @@ class Store:
         return self.conn.execute(
             "SELECT * FROM messages WHERE log_file = ? "
             "AND session_kind IN ('interactive', 'voice') "
-            "AND origin != 'untrusted' "
+            "AND origin != 'untrusted' AND reindexed = 0 "
             "ORDER BY ts ASC, id ASC",
             (f"memory/log/{date}.md",),
         ).fetchall()

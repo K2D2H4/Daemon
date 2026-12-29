@@ -360,8 +360,8 @@ def test_the_description_changes_only_with_the_shell_on(
     assert off.description == (
         "Run one program on this computer and return its output. There is no "
         "shell: pipes, redirection and `;` are not available, so run one command "
-        "at a time. Unless the command is allowlisted the owner is asked first, "
-        "so prefer read_file and list_dir where they will do."
+        "at a time. Depending on the settings the owner is asked first, so prefer "
+        "read_file and list_dir where they will do."
     )
     words = ["Pipes", "&&", "redirection", "globbing", "control this", "background"]
     if sys.platform == "darwin":

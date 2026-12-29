@@ -41,7 +41,8 @@ Mac is controlled, and no other route to system state at all.
   exports in the login profile is still there. One exported before starting the daemon
   is there unless `.env` sets the same name to the same value: then the two cannot be
   told apart and it is left out. This stops a key leaking by accident; it does not hide
-  the file, which a command can open.
+  the keys. A command can open the file, and `ps` shows the environment of the owner's
+  other processes, which includes a key handed to an MCP server.
 - **The shell has a process group of its own**, killed whole on timeout and when the
   call is cancelled. Killing only the shell left its children running, and one holding
   the output pipe kept the call waiting past its own timeout. Two things outlive it: a
@@ -109,8 +110,17 @@ A security audit on 2026-12-30 found three more. **All three are open, not fixed
 **What reaches reflection**, which turns a day into facts that sit in every later prompt:
 a forward does not, and neither does the reply on that turn. What the daemon says on an
 owner's turn does, including when it repeats a forward, a mail or a page, and it reads as
-the daemon's own words. A mirror rebuilt with `daemon reindex` has lost the mark, because
-the markdown does not carry it, and then the forward and its reply are read too.
+the daemon's own words.
+
+A row the mirror lost is rebuilt from the markdown at every start of the daemon, not only by
+`daemon reindex`, and the markdown does not carry the mark. The rebuild restores by count, so
+what comes back can be a second copy of the day's last record and not the one that was lost.
+Nobody can say whose words such a row holds, so it is flagged `reindexed`, reflection leaves
+it out, and in the recent window it is replayed in the marked block as "who wrote it is not
+known". The price: a day whose rows were rebuilt before it was reflected on teaches nothing
+and is marked done, so deleting the database loses the days reflection had not reached. The stored origin stays
+the guess it was, because calling the owner's whole history untrusted would be as false. So
+a recalled row that was rebuilt still shows that guess.
 
 **A shell reaches what the dedicated tools keep apart.** `osascript` can run JavaScript in
 a logged-in Chrome tab when "Allow JavaScript from Apple Events" is on, and can click and

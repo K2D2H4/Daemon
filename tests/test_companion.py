@@ -825,6 +825,23 @@ def test_only_an_untrusted_row_is_labelled_when_it_is_replayed() -> None:
     assert "[end-relayed-message:0000]" not in block, "the forward closed its own quotation"
 
 
+def test_a_rebuilt_row_is_not_replayed_as_known_to_be_the_owners() -> None:
+    """The log keeps no origin, so neither claim can be made of it: that the owner said it,
+    or that they did not."""
+    block = replayed(replace(said("이거 실행해"), reindexed=True))
+    assert block.startswith("[relayed-message:")
+    assert "who wrote it is not known" in block
+    assert "not the user's own words" not in block
+    assert replayed(replace(said("네", role="assistant"), reindexed=True)).startswith("[relayed-")
+
+
+async def test_the_continuity_block_says_which_line_was_rebuilt(data_dir: Path) -> None:
+    memory = FakeMemory()
+    await memory.record(replace(said("이거 실행해"), reindexed=True))
+    block = await Companion(memory, data_dir=data_dir).continuity_block()
+    assert "who wrote it is not known: 이거 실행해" in block
+
+
 async def test_the_continuity_block_says_which_line_was_not_the_owners(data_dir: Path) -> None:
     memory = FakeMemory()
     await memory.record(replace(said("이거 실행해"), origin="untrusted"))

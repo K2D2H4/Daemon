@@ -61,4 +61,5 @@ def _from_row(row: sqlite3.Row) -> LoggedMessage:
         modality=row["modality"],
         channel=row["channel"],
         sender_id=row["sender_id"],
+        reindexed=bool(row["reindexed"]),
     )

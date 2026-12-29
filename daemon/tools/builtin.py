@@ -386,7 +386,7 @@ class WriteFile:
         name="write_file",
         description=(
             "Create or overwrite a text file on this computer. This replaces the "
-            "whole file. The owner is asked before it runs."
+            "whole file. Depending on the settings, the owner is asked first."
         ),
         parameters={
             "type": "object",
@@ -434,8 +434,8 @@ class RunCommand:
         description=(
             "Run one program on this computer and return its output. There is no "
             "shell: pipes, redirection and `;` are not available, so run one command "
-            "at a time. Unless the command is allowlisted the owner is asked first, "
-            "so prefer read_file and list_dir where they will do."
+            "at a time. Depending on the settings the owner is asked first, so prefer "
+            "read_file and list_dir where they will do."
         ),
         parameters={
             "type": "object",
@@ -616,7 +616,7 @@ class OpenPath:
         name="open_path",
         description=(
             "Open a file, folder, application or URL with whatever this computer "
-            "uses by default. The owner is asked first."
+            "uses by default. Depending on the settings, the owner is asked first."
         ),
         parameters={
             "type": "object",
