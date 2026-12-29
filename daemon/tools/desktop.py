@@ -56,9 +56,9 @@ class DesktopControl(Protocol):
         ...
 
     def new_request(self) -> None:
-        """The owner has begun a new utterance, or the words that stopped a batch are being
-        handed on (then after `owner_spoke`). A held batch stays held, and only the former
-        is taken for the owner having spoken since it was asked about."""
+        """The owner has begun a new utterance, or words that were already being said go on
+        (then after `owner_spoke`). Only the former counts for a held batch: the first is
+        the owner having spoken since they were asked, and a second ends the hold."""
         ...
 
     def confirmation_pending(self) -> bool: ...
@@ -232,7 +232,12 @@ class DesktopTool:
     def new_request(self) -> None:
         held = self._confirmations.pending()
         if held is not None and not self._words_ran_on:
-            held.spoken_since = True
+            if held.spoken_since:
+                # A second utterance, and the model took the first for no yes: it is over,
+                # and this one gets its look.
+                self._confirmations.take()
+            else:
+                held.spoken_since = True
         self._words_ran_on = False
         self._batches = self._old_numbers = 0
         self._last_sent = None

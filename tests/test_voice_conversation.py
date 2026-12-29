@@ -4816,7 +4816,7 @@ async def test_the_microphone_is_the_same_whether_or_not_a_batch_is_held(db: Any
     assert heard[0][-4:] == [_SILENCE] * 4
 
 
-def _mac_room(db: Any, *names: str) -> tuple[_Room, Any]:
+def _mac_room(db: Any, *names: str, **kwargs: Any) -> tuple[_Room, Any]:
     """The real `desktop` tool in the loop, over a Mac that is not there."""
     from tests.test_desktop_tool import rig
 
@@ -4825,7 +4825,9 @@ def _mac_room(db: Any, *names: str) -> tuple[_Room, Any]:
     registry = Registry()
     registry.register(mac.tool)
     runner = ToolRunner(registry, ToolPolicy(store, mode="full"), store)
-    conv = conversation(session, audio, tools=runner, vad=_GateVad(), desktop=mac.tool)
+    conv = conversation(
+        session, audio, tools=runner, vad=_GateVad(), desktop=mac.tool, **kwargs
+    )
     return _Room(mac.tool, session, audio, conv, store), mac
 
 
@@ -4916,6 +4918,106 @@ async def test_words_still_being_said_when_a_batch_is_held_are_not_its_answer(
         await _hear(it.audio, *_TALK, *_HANGOVER)  # "응"
         await it.session.say(_delete("d3", {"name": "삭제"}, confirmed=True))
         assert mac.driver.pressed == ["삭제"]
+
+
+@pytest.mark.parametrize("barge_in", [True, False])
+@pytest.mark.parametrize(
+    "cut", ["in a pause of the sentence", "at the first of the next words", "by another tool"]
+)
+async def test_words_begun_before_the_question_never_answer_it_however_they_were_cut(
+    db: Any, cut: str, barge_in: bool
+) -> None:
+    """Whatever shuts the gate in the middle of an utterance, the rest of it opens the gate
+    again. That opening is not a new utterance: it began before the question was put."""
+    it, mac = _mac_room(db, "삭제", barge_in=barge_in)
+    async with _talking(it.conv):
+        if cut == "in a pause of the sentence":
+            await _hear(it.audio, *_TALK, *[_ROOM] * 6)  # under 800 ms
+        elif cut == "at the first of the next words":
+            await _hear(it.audio, *_TALK, *_HANGOVER, *[_SPEECH_FRAME] * 5)  # under 384 ms
+        else:
+            await _hear(it.audio, *_TALK, _SPEECH_FRAME)
+        await it.session.say(_delete("d1", {"name": "삭제"}))
+        assert _result(it).startswith("Not sent. This would")
+        if cut == "by another tool":
+            await it.session.say(ToolCall(id="m", name="set_mood", arguments={"mood": "happy"}))
+            await _hear(it.audio, _SPEECH_FRAME)  # dropped: the tool has the floor
+        await it.session.say(b"\0" * 48, it.session.END)  # the microphone is back
+        await asyncio.sleep(0.01)
+        await _hear(it.audio, *_TALK, _SPEECH_FRAME, *_HANGOVER)  # and the words go on
+        assert it.desktop.confirmation_pending()
+
+        await it.session.say(_delete("d2", {"name": "삭제"}, confirmed=True))
+        assert _result(it).startswith("Not sent. This would") and mac.driver.pressed == []
+
+        await _question(it)
+        await _hear(it.audio, *_TALK, *_HANGOVER)  # "응"
+        await it.session.say(_delete("d3", {"name": "삭제"}, confirmed=True))
+        assert mac.driver.pressed == ["삭제"], "an utterance begun after the question is"
+
+
+@pytest.mark.parametrize("barge_in", [True, False])
+async def test_the_request_ending_while_the_microphone_is_held_does_not_cost_the_answer(
+    db: Any, barge_in: bool
+) -> None:
+    """The call can come inside the 800 ms after the last word. The rest of that quiet is
+    heard while the microphone is dropped, or the answer would pass for more of the request."""
+    it, mac = _mac_room(db, "삭제", barge_in=barge_in)
+    async with _talking(it.conv):
+        await _hear(it.audio, *_TALK, *[_ROOM] * 5)
+        await it.session.say(_delete("d1", {"name": "삭제"}))
+        sent = len(it.session.sent)
+        await _hear(it.audio, *_HANGOVER)
+        assert len(it.session.sent) == sent, "dropped: the answer to the call is owed"
+        await _question(it)
+        await _hear(it.audio, *_TALK, *_HANGOVER)  # "응"
+        await it.session.say(_delete("d2", {"name": "삭제"}, confirmed=True))
+        assert mac.driver.pressed == ["삭제"]
+
+
+async def test_the_request_ending_under_the_daemons_question_does_not_cost_the_answer(
+    db: Any,
+) -> None:
+    """The same in half-duplex, where the microphone is dropped while the daemon speaks."""
+    it, mac = _mac_room(db, "삭제", barge_in=False)
+    async with _talking(it.conv):
+        await _hear(it.audio, *_TALK, *[_ROOM] * 5)
+        await it.session.say(_delete("d1", {"name": "삭제"}), b"\0" * 9600)  # 200 ms of it
+        sent = len(it.session.sent)
+        await _hear(it.audio, *_HANGOVER)
+        assert len(it.session.sent) == sent, "dropped: the daemon is speaking"
+        await it.session.say(it.session.END)
+        await asyncio.sleep(0.21)
+        await _hear(it.audio, *_TALK, *_HANGOVER)  # "응"
+        await it.session.say(_delete("d2", {"name": "삭제"}, confirmed=True))
+        assert mac.driver.pressed == ["삭제"]
+
+
+async def test_after_a_refusal_the_next_request_gets_its_look_and_the_hold_is_over(
+    db: Any,
+) -> None:
+    """Only the answer is spared the look. A hold that has heard one and seen no yes from the
+    model is over when the owner speaks again."""
+    it, mac = _mac_room(db, "삭제")
+    async with _talking(it.conv):
+        await _hear(it.audio, *_TALK, *_HANGOVER)
+        await it.session.say(_delete("d1", {"name": "삭제"}))
+        await _question(it)
+        looks, shown = len(mac.looker.looks), len(it.session.images)
+        await _hear(it.audio, *_TALK, *_HANGOVER)  # "아니"
+        await it.session.say(
+            b"\0" * 48, _said("아니"), _said("안 했어요.", "assistant"), it.session.END
+        )
+        await asyncio.sleep(0.01)
+        assert len(mac.looker.looks) == looks and it.desktop.confirmation_pending()
+
+        await _hear(it.audio, *_TALK, _SPEECH_FRAME)  # "그럼 저 버튼 눌러 줘"
+        assert len(mac.looker.looks) == looks + 1 and len(it.session.images) == shown + 1
+        assert not it.desktop.confirmation_pending()
+        await _hear(it.audio, *_HANGOVER)
+
+        await it.session.say(_delete("d2", {"name": "삭제"}, confirmed=True))
+        assert _result(it).startswith("Not sent. This would") and mac.driver.pressed == []
 
 
 async def test_the_hold_runs_from_the_pictures_and_not_from_the_response(

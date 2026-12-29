@@ -446,7 +446,7 @@ counts and a p-value where two arms are compared:
 File layout inside `daemon/desktop/`; `pyobjc` versus `ctypes` for accessibility; the
 exact budgets and timeouts (start from Opensky's: 256 nodes, 64 controls, 160–240 ms);
 the settle delay before the post-action capture; the wording of results and of the
-spoken pause/confirm lines; the contents of the two word lists; where the held batch
+spoken pause/confirm lines; the contents of the pay/delete word list; where the held batch
 lives while it waits for the owner's answer; how much audio the speech gate keeps to
 forward after a mid-batch stop.
 

@@ -571,6 +571,8 @@ async def test_a_capture_that_hangs_gives_no_look_within_the_timeout(): ...
 
 ### Task 6: `DesktopTool`, the held confirmation, and wiring into the voice tool layer
 
+> **Superseded in part (spec §5 as rewritten 2026-12-29).** `is_yes`, `owner_answered` and the local yes/no judgement below are gone: the model judges the answer and says yes by calling again with `confirmed: true`.
+
 > **Amended 2026-12-29 (Task 5b, spec §3). Where this differs from the text below, this wins.**
 > - `DesktopTool.__init__(runner, *, looker: Looker, confirmations, settle_seconds=0.35, max_batches=20)` — no `capture`. After a batch that sent anything: sleep, `looker.look(force=True)`, and the `ToolOutput` carries one image per display plus `look.note` appended to the text. Tests that use `capture` returning `b"jpeg"` use a fake looker instead.
 > - `DesktopControl` gains `async def look_for_speech(self) -> Look | None` (`looker.look()`; Task 7 calls it) and `def new_request(self) -> None`.
@@ -728,6 +730,9 @@ async def test_speech_during_a_batch_stops_it_and_is_heard_afterwards():
 async def test_room_noise_during_a_batch_stops_nothing(): ...          # VAD scores non-speech
 async def test_speech_during_an_ordinary_tool_is_still_just_dropped(): # tool is not "desktop" -> Task 2 behaviour
 
+# Superseded by spec §5 as rewritten 2026-12-29: the tests from here to the end of this sketch that
+# read a transcript for a yes or a no, or relax the gate, describe a design that was removed. The
+# model judges the answer and calls again with `confirmed: true`; the daemon checks structure only.
 async def test_a_yes_runs_the_held_batch_and_tells_the_model():
     # desktop.confirmation_pending() True; a final user Transcript "응" arrives
     assert desktop.answered == ["응"]

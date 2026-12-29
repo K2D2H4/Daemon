@@ -544,6 +544,9 @@ class VoiceConversation:
         self._spoke_over = False
         """Whether they did, until they finish speaking."""
         self._stop_speech = bytearray()
+        self._batch_out_at = 0
+        """`SpeechGate.heard` when the last `desktop` batch's result and pictures had gone
+        out. An utterance that began by then is not an answer to what that result asks."""
 
         self._playback_until = 0.0
         """Loop-clock instant the speaker runs dry, so the idle budget can start
@@ -1018,7 +1021,7 @@ class VoiceConversation:
                     # tool runs the owner cannot barge in either; that is the price.
                     # Except over a `desktop` batch, above: stopping it is the point.
                     if self._speech_gate is not None:
-                        self._speech_gate.reset()
+                        self._speech_gate.drop(chunk)
                     continue
                 if (
                     self._answer_hold_until
@@ -1073,7 +1076,7 @@ class VoiceConversation:
                     # tracked when the speaker runs dry for the idle budget; the
                     # microphone gate needed the same number.
                     if self._speech_gate is not None:
-                        self._speech_gate.reset()
+                        self._speech_gate.drop(chunk)
                     continue
                 if self._face is not None and not (
                     asyncio.get_running_loop().time() < self._playback_until
@@ -1729,6 +1732,12 @@ class VoiceConversation:
         Not at its final transcript, which arrives after the tool calls it caused."""
         if self._desktop is None:
             return
+        assert self._speech_gate is not None
+        onset = self._speech_gate.onset
+        if onset is not None and onset <= self._batch_out_at:
+            # The gate was shut in the middle of these words - by a batch, a tool that had
+            # the floor, the daemon speaking - and this is the rest of them.
+            self._desktop.owner_spoke()
         self._desktop.new_request()
         self._look_until = 0.0
         if self._look is None or self._look.done():
@@ -1794,6 +1803,8 @@ class VoiceConversation:
         finally:
             self._batch_running = False
             self._stop_speech.clear()
+            if gate is not None:
+                self._batch_out_at = gate.heard
             if self._spoke_over:
                 # Those words are the next request, and they need the microphone at once:
                 # the rest of them, or the silence that ends them.

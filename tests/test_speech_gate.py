@@ -181,3 +181,79 @@ def test_speaking_ends_with_the_speech_and_not_with_the_hangover() -> None:
     assert g.speaking is True
     feed_all(g, [ROOM])
     assert g.open is True and g.speaking is False
+
+
+
+def test_an_utterance_begins_with_the_speech_that_would_open_the_gate() -> None:
+    g = gate()
+    feed_all(g, [ROOM] * 3 + [SPEECH] * 3)
+    assert g.onset is None and g.heard == 6, "three frames may be the daemon's own voice"
+    feed_all(g, [SPEECH])
+    assert g.onset == 4, "and it began with the first of the four"
+    feed_all(g, [SPEECH] * 2 + [ROOM] * 9 + [SPEECH] * 4)
+    assert g.onset == 4, "a pause shorter than the hangover is inside the utterance"
+    feed_all(g, [ROOM] * 10)
+    assert g.onset is None
+    feed_all(g, [SPEECH] * 3)
+    assert g.onset is None
+    feed_all(g, [SPEECH])
+    assert g.onset == 33
+
+
+def test_bursts_too_short_to_open_the_gate_are_nobody_talking() -> None:
+    g = gate()
+    feed_all(g, ([SPEECH] * 3 + [ROOM]) * 10)
+    assert g.onset is None
+    feed_all(g, [ROOM] * 25 + [SPEECH] * 4)
+    assert g.onset == 66, "and they are not the start of what is said after them"
+
+
+def test_a_word_cut_short_just_before_is_where_the_utterance_began() -> None:
+    g = gate()
+    feed_all(g, [ROOM] * 30 + [SPEECH] * 2 + [ROOM] * 3 + [SPEECH] * 4)
+    assert g.onset == 31
+
+
+def test_speech_scored_unevenly_is_an_utterance_from_its_first_frame_in_the_window() -> None:
+    g = gate(open_after_frames=100, density_window_frames=8, density_open_frames=5)
+    feed_all(g, [ROOM] * 20 + [SPEECH, ROOM, SPEECH, SPEECH, ROOM, SPEECH])
+    assert g.onset is None
+    feed_all(g, [SPEECH])
+    assert g.open is True and g.onset == 21
+
+
+def test_a_reset_does_not_end_the_utterance_it_cuts() -> None:
+    g = gate()
+    feed_all(g, [SPEECH] * 4 + [ROOM] * 2)
+    g.reset()
+    assert g.open is False and g.onset == 1
+    feed_all(g, [SPEECH] * 4)
+    assert g.open is True and g.onset == 1, "the same words, going on"
+
+
+def test_dropped_audio_is_forgotten_but_heard() -> None:
+    g = gate(open_after_frames=2, pre_roll_frames=4)
+    marked = [bytes([0x01, i]) * (FRAME_BYTES // 2) for i in range(3)]
+    feed_all(g, [SPEECH] * 2)
+    for frame in [SPEECH] * 6:  # more than enough to open it, were it listened to
+        g.drop(frame)
+    assert g.open is False and g.onset == 1 and g.heard == 8
+    for frame in marked:
+        g.drop(frame)
+    frames = split(feed_all(g, [SPEECH] * 2))
+    assert frames == [ZEROS, SPEECH, SPEECH], "nothing that was dropped is sent later"
+    assert g.onset == 1, "three frames of quiet are a pause"
+    for frame in [ROOM] * 10:
+        g.drop(frame)
+    assert g.onset is None, "the utterance ended while nothing was being sent"
+    for frame in [SPEECH] * 2:
+        g.drop(frame)
+    assert g.open is False and g.onset == 24, "and the next began"
+
+
+def test_dropped_audio_is_reframed_like_any_other() -> None:
+    g = gate(open_after_frames=2)
+    half = FRAME_BYTES // 2
+    for _ in range(4):
+        g.drop(SPEECH[:half])
+    assert g.heard == 2 and g.onset == 1

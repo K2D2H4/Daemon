@@ -335,6 +335,35 @@ async def test_an_answer_the_model_does_not_take_for_a_yes_runs_nothing_and_the_
     assert not it.tool.confirmation_pending()
 
 
+async def test_a_second_utterance_with_no_yes_to_the_first_ends_the_hold():
+    """"아니", and then something else: the look that goes with it is not held back, and a
+    yes the model sends late is asked about again."""
+    it = rig("삭제")
+    call = click("삭제", "delete")
+    await it.tool.run(call)
+    it.tool.new_request()  # "아니"
+    assert it.tool.confirmation_pending() and await it.tool.look_for_speech() is None
+    it.tool.new_request()  # "그럼 저 버튼 눌러 줘"
+    assert not it.tool.confirmation_pending()
+    assert (await it.tool.look_for_speech()).note == NOTE
+    assert (await it.tool.run(confirmed(call))).content.startswith("Not sent. This would")
+    assert it.driver.pressed == []
+
+
+async def test_words_that_ran_on_are_neither_the_answer_nor_the_utterance_after_it():
+    it = rig("삭제")
+    call = click("삭제", "delete")
+    await it.tool.run(call)
+    for _ in range(3):  # the request going on, cut twice more
+        it.tool.owner_spoke()
+        it.tool.new_request()
+    assert it.tool.confirmation_pending()
+    it.tool.new_request()  # "응"
+    it.tool.owner_spoke()
+    it.tool.new_request()  # and more of it, after a tool had the floor
+    assert "Sent: pressed '삭제'" in (await it.tool.run(confirmed(call))).content
+
+
 async def test_a_confirmed_call_after_a_minute_is_held_and_asked_about_again():
     now = Clock()
     it = rig("삭제", now=now)
