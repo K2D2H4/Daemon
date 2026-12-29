@@ -1062,9 +1062,9 @@ $$('.fchip').forEach(c=>c.addEventListener('click',()=>{FILTER=c.dataset.filter;
 // the origin of the turn that asked for it. A turn that is not the owner's own
 // words never reaches a tool (CONTRACTS 10), and this column is the evidence.
 function toolRow(r){
-  const cls=r.verdict==='deny'?'v-refused':(r.ok===false?'v-err':(r.ran?'v-ok':'v-blocked'));
+  const cls=r.verdict==='deny'?'v-refused':(r.ok===false?'v-err':(r.ok?'v-ok':'v-blocked'));
   const outcome=r.verdict==='deny'?('refused · '+(r.reason||'policy'))
-    :(!r.ran?'waiting':(r.ok?('ok'+(r.duration_ms!=null?` · ${r.duration_ms}ms`:'')):'failed'));
+    :(!r.ran?'waiting':r.ok===null?'started, outcome unknown':(r.ok?('ok'+(r.duration_ms!=null?` · ${r.duration_ms}ms`:'')):'failed'));
   return `<div class="trow"><span class="t">${stamp(r.ts)}</span>
     <span class="chip k-${r.verdict==='deny'?'refused':'tool'}">${esc(r.tool.split('__').pop())}</span>
     <span class="x" title="${esc(r.arguments||r.preview)}">${esc(r.preview||r.tool)}</span>

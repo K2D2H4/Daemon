@@ -44,6 +44,7 @@ from pathlib import Path, PurePath
 from typing import Any
 
 from daemon import clock
+from daemon.config import ENV_FILE
 from daemon.llm.base import ToolSpec
 from daemon.proactivity.base import Presence
 from daemon.tools.base import Risk, ToolError
@@ -102,10 +103,21 @@ DENIED_NAMES = frozenset(
 )
 """Path components that are refused outright, at any depth."""
 
+_DENIED_FOLDED = frozenset(name.casefold() for name in DENIED_NAMES)
+
 DENIED_GLOBS = ("*.pem", "*.key", "id_rsa*", "id_ed25519*", ".env", ".env.*", "*.sqlite3*")
 """Filenames that are refused. `.env` is here because it holds this daemon's own
 API keys, and a companion that can be talked into reading them out has handed over
 the user's billing."""
+
+
+def _is_env_file(path: Path) -> bool:
+    """Whether this is the daemon's own `.env` under a name that does not say so - a
+    hard link, which resolving a path does not see through."""
+    try:
+        return path.samefile(ENV_FILE)
+    except OSError:
+        return False
 
 
 class PathScope:
@@ -151,11 +163,12 @@ class PathScope:
                 "Ask the owner to widen DAEMON_TOOLS_ROOTS if that is wrong."
             )
 
-        parts = set(path.parts)
-        denied = parts & DENIED_NAMES
+        # Case is folded because a Mac's disk folds it: `.ENV` opens `.env`.
+        denied = [part for part in path.parts if part.casefold() in _DENIED_FOLDED]
         if denied:
-            raise ToolError(f"{path} is in {next(iter(denied))}, which is off limits")
-        if any(PurePath(path.name).match(pattern) for pattern in DENIED_GLOBS):
+            raise ToolError(f"{path} is in {denied[0]}, which is off limits")
+        name = PurePath(path.name.casefold())
+        if any(name.match(pattern) for pattern in DENIED_GLOBS) or _is_env_file(path):
             raise ToolError(f"{path.name} holds credentials, so it is off limits")
         return path
 

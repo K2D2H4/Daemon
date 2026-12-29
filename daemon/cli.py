@@ -1214,6 +1214,8 @@ def _tools(settings: Settings, args: Any) -> int:
             for row in rows:
                 ran = "ran" if row["ran"] else row["verdict"]
                 mark = "" if row["ok"] in (1, None) else " FAILED"
+                if row["ran"] and row["ok"] is None:
+                    mark = " (outcome unknown)"
                 print(f"  {row['ts']}  {ran:<6}{mark}  {row['preview']}")
                 if not row["ran"]:
                     print(f"                                    {row['reason']}")

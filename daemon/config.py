@@ -701,8 +701,9 @@ class Settings(BaseSettings):
     that stops to ask permission before every single action it takes there is the
     "chat window with extra steps" the product exists not to be. The boundary that
     stays is the one that cannot be configured off - **no tool runs on a turn that
-    is not the owner's own words** (tools/policy.py's origin gate), so a forward, an
-    inline-bot result or anything recall dug up still reaches nothing.
+    is not recorded as the owner's** (tools/policy.py's origin gate), so a forward or an
+    inline-bot result starts nothing on the turn it arrives on. What the model reads
+    during an owner's turn, recall included, is not gated (docs/adr/0022).
 
     The cautious settings are one line away and `daemon doctor` prints which is in
     force: `ask` asks about anything that changes the machine (each request carries a

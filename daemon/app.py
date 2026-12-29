@@ -2552,9 +2552,9 @@ async def run_voice(
                 except ImportError as exc:
                     logger.warning("voice screen sharing off (missing dependency): %s", exc)
             # Tools follow the owner's configured mode - `full` for this install, so a
-            # spoken turn runs guarded tools the same as the text path does. A
-            # microphone has no relay path, so a spoken turn is the owner's own words
-            # and the origin gate is the real boundary; pinning `allowlist` here
+            # spoken turn runs guarded tools the same as the text path does. A spoken
+            # turn counts as the owner's whoever spoke (CONTRACTS 10), so the origin
+            # gate stops nothing said in the room; pinning `allowlist` here
             # silently refused every guarded call the owner made by voice, `open_path`
             # among them. The one mode a spoken turn cannot honour is `ask`: it has
             # nowhere to surface an approval, so `ask` would pile up rows that lapse
@@ -2590,9 +2590,9 @@ async def run_voice(
         # (daemon/proactivity/judge.py, `Judge._persona`), because a background
         # tick has no `Companion` to ask.
         seed = await companion.persona()
-        # Owner, always: a microphone has no relay path, so a spoken turn is the
-        # owner's own words (daemon/voice/conversation.py `_record`), and the origin
-        # gate offers tools only to it. Empty when tools are off, which leaves the
+        # Owner, always: whoever the microphone hears counts as the owner, because
+        # nothing here can tell people apart (CONTRACTS 10), and the origin gate offers
+        # tools only to the owner. Empty when tools are off, which leaves the
         # session declaring none and so never yielding a tool call.
         tool_specs = companion.specs(origin="owner", surface="voice")
         # `set_mood` is declared here rather than by `Companion.specs`, and only with a

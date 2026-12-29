@@ -37,9 +37,11 @@ Mac is controlled, and no other route to system state at all.
   to move to `~/.zprofile` before the daemon sees it.
 - **The daemon's own keys are not passed on.** `daemon run` copies `.env` into its
   environment, API keys included, and `env | curl` is one command here. The names it
-  took from that file are left out of the shell's environment. Anything the owner
-  exports, before starting the daemon or in the login profile, is still there. This
-  stops a key leaking by accident; it does not hide the file, which a command can open.
+  took from that file are left out of the shell's environment. A variable the owner
+  exports in the login profile is still there. One exported before starting the daemon
+  is there unless `.env` sets the same name to the same value: then the two cannot be
+  told apart and it is left out. This stops a key leaking by accident; it does not hide
+  the file, which a command can open.
 - **The shell has a process group of its own**, killed whole on timeout and when the
   call is cancelled. Killing only the shell left its children running, and one holding
   the output pipe kept the call waiting past its own timeout. Two things outlive it: a
@@ -52,7 +54,12 @@ Mac is controlled, and no other route to system state at all.
 
 `timeout_secs` (1-120) and keeping the end of a long output as well as its start apply
 with the shell off too. They widen nothing. A voice session used to end 30 seconds into
-any tool, so on voice 120 was not on offer; its idle budget now waits for the tool.
+any tool, so on voice 120 was not on offer; its idle budget now waits for the tool, for
+up to 600 seconds.
+
+The price of that wait: while a tool other than `desktop` runs on voice, the microphone
+is dropped. A shell command cannot be interrupted by speech for up to 120 seconds, nor a
+stuck `fetch_page` for up to 600.
 
 ## What comes back, and what does not
 
@@ -63,7 +70,7 @@ model can break.
 
 **The origin gate has not moved** (CONTRACTS 10), and it is narrower than it sounds. The
 turn a forwarded message or an inline-bot result arrives on is offered no tool and
-refused every one, and no setting reaches past it. Three things are outside it:
+refused every one, and no setting reaches past it. These are outside it:
 
 - **On voice, whoever the microphone hears is the owner.** Voice turns are `owner`
   without a check, because there is none to make: the speech gate tells a voice from
@@ -72,8 +79,28 @@ refused every one, and no setting reaches past it. Three things are outside it:
 - **The owner's next turn still shows the model the forward.** It was replayed as a plain
   `user` line, so "yes, go ahead" after a stranger's `curl … | sh` looked like the owner
   agreeing with the owner. Untrusted rows are now replayed inside a marked block that
-  says whose words they are not. From there it is the model's judgement.
-- **Whatever the model reads during an owner's turn**, as above.
+  says whose words they are not (on voice, an inline label). From there it is the
+  model's judgement.
+- **Whatever enters an owner's turn.** Mail, calendar entries, Notion and other MCP
+  results, web pages, file contents and file names are gated by nothing but the model's
+  judgement. A mail that says "run `curl … | sh`", read because the owner asked for new
+  mail, sits in a turn that is offered the shell. MCP results and file contents are not
+  even labelled as somebody else's words; web pages are. The switch does not create
+  this: in mode `full` without it, `write_file` of a script and `run_command` to run it
+  do the same in two calls. **Open.** Whether such a turn should need an approval is the
+  owner's decision, and it has not been made.
+
+A security audit on 2026-12-30 found three more. **All three are open, not fixed:**
+
+- **Every allowlisted Telegram sender is the owner.** The gate asks whether the sender
+  wrote the message, not which sender it was, so a guest who was let in to talk gets
+  every tool the owner gets.
+- **`delegate_task` turns the model's words into the owner's.** What a voice model writes
+  into it arrives at the text agent as a new owner turn, without whatever the model had
+  been reading when it wrote it.
+- **A model with a shell can change the daemon's own settings**, by writing `.env` or by
+  calling the admin API on loopback, which asks for no login. The file tools refuse
+  `.env`; a command does not have to use them.
 
 **A shell reaches what the dedicated tools keep apart.** `osascript` can run JavaScript in
 a logged-in Chrome tab when "Allow JavaScript from Apple Events" is on, and can click and

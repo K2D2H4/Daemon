@@ -2435,3 +2435,29 @@ def test_doctor_prints_the_shell_line(
 ) -> None:
     assert cli.main(["doctor"]) == 0
     assert "[ok] shell: off (DAEMON_TOOLS_SHELL=true to turn it on)" in capsys.readouterr().out
+
+
+def test_the_tool_log_does_not_call_an_unfinished_run_a_success(
+    data_dir: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store = Store.open(data_dir / daemon_app.DB_FILENAME)
+    try:
+        store.record_tool_call(
+            tool="run_command",
+            arguments="{}",
+            preview="run `kill -9 $PPID`",
+            verdict="allow",
+            mode="full",
+            reason="",
+            origin="owner",
+            channel="telegram",
+            sender_id="1",
+            ran=True,
+            output_excerpt="started; how it ended was not recorded",
+        )
+    finally:
+        store.close()
+
+    assert cli.main(["tools", "log"]) == 0
+    (line,) = [x for x in capsys.readouterr().out.splitlines() if "kill -9" in x]
+    assert "outcome unknown" in line

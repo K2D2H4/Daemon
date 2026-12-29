@@ -1668,12 +1668,13 @@ class VoiceConversation:
         row (docs/CONTRACTS.md 12) - `receive()` yields the neutral `ToolCall`
         precisely so there is one tool path, not a voice-shaped copy of it.
 
-        `origin='owner'` without asking who is speaking: a microphone has no relay
-        path, so a spoken turn is the owner's own words (see `_record`). The gate in
-        `daemon/companion.py` only offered these tools because it agreed, and
-        `daemon/app.py` pins voice to `allowlist` mode - so the runner either runs
-        the call or refuses it with a reason the model can speak, and never parks it
-        for an approval nobody is watching a spoken turn to give.
+        `origin='owner'` without asking who is speaking: there is no check to make, so
+        whoever the microphone hears counts as the owner (CONTRACTS 10). The gate in
+        `daemon/companion.py` offered these tools on the same assumption, and
+        `daemon/app.py` runs voice in the configured mode with `ask` lowered to
+        `allowlist` - so the runner either runs the call or refuses it with a reason
+        the model can speak, and never parks it for an approval nobody is watching a
+        spoken turn to give.
 
         Answered from inside `receive()`'s loop because a blocking call waits: the
         tool call arrives before any audio and the model generates nothing until the

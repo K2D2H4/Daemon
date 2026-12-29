@@ -167,6 +167,8 @@ def _tool_rows(store: Store, limit: int) -> list[dict[str, Any]]:
             verdict, rule = "refused", _clip(row["reason"] or "policy")
         elif not ran:
             verdict, rule = "waiting", _clip(row["reason"] or "approval")
+        elif ok is None:
+            verdict, rule = "started", "how it ended was not recorded"
         elif ok:
             verdict, rule = "ok", ""
         else:

@@ -29,6 +29,11 @@ happened; the full output was already given to the model and, when it mattered,
 shown to the owner."""
 
 
+STARTED = "started; how it ended was not recorded"
+"""The excerpt of a row whose tool has not come back. It stays when the tool took the
+daemon down with it."""
+
+
 class AuditStore(Protocol):
     """The slice of `memory.store.Store` the runner needs."""
 
@@ -50,6 +55,16 @@ class AuditStore(Protocol):
         elapsed_ms: int | None = None,
         now: datetime | None = None,
     ) -> int: ...
+
+    def finish_tool_call(
+        self,
+        row_id: int,
+        *,
+        ok: bool,
+        output_excerpt: str,
+        elapsed_ms: int,
+        now: datetime | None = None,
+    ) -> None: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -274,6 +289,22 @@ class ToolRunner:
         reason: str,
         context: TurnContext,
     ) -> ToolResult:
+        # Before the tool, not after: a command can kill this process or lock the
+        # database, and then the one run worth asking about was the one with no row.
+        # If this raises, nothing has run.
+        row_id = self._audit.record_tool_call(
+            tool=name,
+            arguments=canonical_arguments(arguments),
+            preview=_preview(tool, arguments),
+            verdict="allow",
+            mode=self._policy.mode,
+            reason=reason,
+            origin=context.origin,
+            channel=context.channel,
+            sender_id=context.sender_id,
+            ran=True,
+            output_excerpt=STARTED,
+        )
         started = perf_counter()
         ok = True
         images: tuple[ImageBlock, ...] = ()
@@ -302,20 +333,8 @@ class ToolRunner:
             content = f"cancelled; part of it may have happened. {exc}".rstrip()
         elapsed_ms = int((perf_counter() - started) * 1000)
 
-        self._audit.record_tool_call(
-            tool=name,
-            arguments=canonical_arguments(arguments),
-            preview=_preview(tool, arguments),
-            verdict="allow",
-            mode=self._policy.mode,
-            reason=reason,
-            origin=context.origin,
-            channel=context.channel,
-            sender_id=context.sender_id,
-            ran=True,
-            ok=ok,
-            output_excerpt=content[:AUDIT_EXCERPT],
-            elapsed_ms=elapsed_ms,
+        self._audit.finish_tool_call(
+            row_id, ok=ok, output_excerpt=content[:AUDIT_EXCERPT], elapsed_ms=elapsed_ms
         )
         logger.info("tool.ran tool=%s ok=%s ms=%d", name, ok, elapsed_ms)
         if cancelled is not None:

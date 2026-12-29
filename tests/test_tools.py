@@ -1460,3 +1460,121 @@ async def test_the_channel_the_runner_reports_is_the_one_the_grant_is_matched_on
     assert (await tools.execute([call], CONTEXT)).results[0].ok
     elsewhere = TurnContext(origin="owner", channel="voice", sender_id=OWNER)
     assert not (await tools.execute([call], elsewhere)).results[0].ok
+
+
+# --- a protected file by another name ---------------------------------------------
+
+
+@pytest.fixture
+def keys(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The daemon's own `.env`, where the daemon looks for it."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "sub").mkdir()
+    env = tmp_path / ".env"
+    env.write_text("GEMINI_API_KEY=fake\n")
+    (tmp_path / "innocent").symlink_to(tmp_path / ".ENV")
+    (tmp_path / "hard").hardlink_to(env)
+    return env
+
+
+@pytest.mark.parametrize("spelling", [".env", ".ENV", ".Env", "innocent", "hard", "sub/../.eNv"])
+def test_the_env_file_is_refused_however_it_is_spelled(
+    scope: PathScope, keys: Path, tmp_path: Path, spelling: str
+) -> None:
+    """A Mac's disk does not care about case, so `.ENV` opened the keys that `.env`
+    was refused for - to read, and to write the daemon's own settings."""
+    path = str(tmp_path / spelling)
+    with pytest.raises(ToolError, match="off limits"):
+        asyncio.run(ReadFile(scope).run({"path": path}))
+    with pytest.raises(ToolError, match="off limits"):
+        asyncio.run(
+            WriteFile(scope).run({"path": path, "content": "DAEMON_TOOLS_SHELL=true"})
+        )
+    assert keys.read_text() == "GEMINI_API_KEY=fake\n"
+
+
+@pytest.mark.parametrize(
+    "name", [".SSH/config", ".Aws/credentials", "keychains/x", "Server.PEM", "ID_RSA", "d.SQLITE3"]
+)
+def test_the_other_protected_names_ignore_case_too(
+    scope: PathScope, tmp_path: Path, name: str
+) -> None:
+    with pytest.raises(ToolError, match="off limits"):
+        scope.resolve(str(tmp_path / name))
+
+
+# --- the audit row comes first ------------------------------------------------------
+
+
+class _Killed(BaseException):
+    """What a process that is killed looks like from inside: nothing catches it."""
+
+
+class _Probe:
+    risk = "safe"
+    spec = ToolSpec(name="probe", description="", parameters={"type": "object"})
+
+    def __init__(self, then: Any) -> None:
+        self._then = then
+
+    def preview(self, arguments: Any) -> str:
+        return "probe"
+
+    async def run(self, arguments: Any) -> str:
+        return self._then()
+
+
+PROBE = ToolCall(id="1", name="probe", arguments={})
+
+
+def probe_runner(store: Store, then: Any) -> ToolRunner:
+    registry = Registry()
+    registry.register(_Probe(then))
+    return ToolRunner(registry, ToolPolicy(store, mode="full"), store)
+
+
+async def test_a_tool_that_takes_the_daemon_down_leaves_a_row_saying_it_started(
+    store: Store,
+) -> None:
+    def die() -> str:
+        raise _Killed
+
+    with pytest.raises(_Killed):
+        await probe_runner(store, die).execute([PROBE], CONTEXT)
+
+    (row,) = store.recent_tool_calls()
+    assert (row["tool"], row["verdict"], row["ran"]) == ("probe", "allow", 1)
+    assert row["ok"] is None and row["elapsed_ms"] is None
+    assert row["output_excerpt"] == "started; how it ended was not recorded"
+
+
+async def test_the_row_is_completed_in_place(store: Store) -> None:
+    during: list[Any] = []
+
+    def look() -> str:
+        during.extend(store.recent_tool_calls())
+        return "fine"
+
+    await probe_runner(store, look).execute([PROBE], CONTEXT)
+
+    assert [row["ok"] for row in during] == [None]
+    (row,) = store.recent_tool_calls()
+    assert row["id"] == during[0]["id"]
+    assert (row["ran"], row["ok"], row["output_excerpt"]) == (1, 1, "fine")
+    assert row["elapsed_ms"] is not None
+
+
+async def test_a_tool_whose_row_cannot_be_written_does_not_run(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ran: list[bool] = []
+
+    def refuse(**_: Any) -> int:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(store, "record_tool_call", refuse)
+    with pytest.raises(sqlite3.OperationalError):
+        await probe_runner(store, lambda: ran.append(True) or "x").execute(
+            [PROBE], CONTEXT
+        )
+    assert ran == []

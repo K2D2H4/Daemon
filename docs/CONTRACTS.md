@@ -34,7 +34,7 @@ daemon/
                       implementation of the machine probes, not two.
     mcp.py            MCP client; the only file that imports the `mcp` package
     desktop.py        the `desktop` tool: voice only, nested by name (below)
-    runner.py         ToolRunner: decide -> execute -> audit, in that order
+    runner.py         ToolRunner: decide -> open the audit row -> execute -> complete it
   desktop/            the engine under tools/desktop.py: takes a checked batch, returns
                       what happened. Knows nothing of the model, the voice session or
                       the tool registry. Only app.py imports macos.py, the real driver.
@@ -164,7 +164,12 @@ session costs the model its aim.
     - **A forward is still in the window on the owner's next turn**, and that turn is
       offered tools. An `untrusted` row is therefore replayed inside a nonce-marked
       `relayed-message` block that says it is not the owner's own words
-      (`daemon/companion.py:replayed`). A label is something the model reads, not a gate.
+      (`daemon/companion.py:replayed`). A voice session's summary of the conversation so
+      far uses an inline label instead of the block (`render_continuity`). A label is
+      something the model reads, not a gate.
+    - **What the model reads during an owner's turn** - mail, calendar, MCP results, web
+      pages, files and their names - is not gated at all. ADR 0022 lists this and three
+      other open holes.
 
     **Extended 2026-09-01** ([ADR 0021](adr/0021-the-calendar-read-happens-before-the-gate.md)):
     a second kind, `calendar`, reads the owner's Google Calendar the same way -
@@ -220,6 +225,9 @@ session costs the model its aim.
     owner's ground-truth record of what touched the machine, readable with `daemon
     tools log`; a tool that ran without one is a defect, which is why `ToolRunner`
     owns decide, execute and audit together instead of exposing them separately.
+    The row is written before the tool runs, as `ran = 1` with `ok` NULL, and completed
+    when it returns (2026-12-30). One still NULL is a tool that is running or that took
+    the daemon down with it, and a tool whose row cannot be written does not run.
     **Split 2026-08-26** ([ADR 0018](adr/0018-a-declared-expression-is-not-a-tool-call.md)):
     that sentence is unchanged, and what is carved out is what counts as a tool call.
     **A value the model declares which touches nothing outside this process is not

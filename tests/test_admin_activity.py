@@ -271,3 +271,25 @@ def test_limit_is_clamped(tmp_path: Path) -> None:
 
     assert client.get("/admin/api/activity?limit=100000").status_code == 200
     assert client.get("/admin/api/tools/log?limit=-5").status_code == 200
+
+
+def test_a_run_whose_end_was_never_recorded_is_neither_ok_nor_failed(store: Store) -> None:
+    store.record_tool_call(
+        tool="run_command",
+        arguments="{}",
+        preview="run `kill -9 $PPID`",
+        verdict="allow",
+        mode="full",
+        reason="",
+        origin="owner",
+        channel="telegram",
+        sender_id="1",
+        ran=True,
+        output_excerpt="started; how it ended was not recorded",
+    )
+    (row,) = [
+        row
+        for row in activity_payload(store, limit=10)["items"]
+        if "kill -9" in row["text"]
+    ]
+    assert row["verdict"] == "started"

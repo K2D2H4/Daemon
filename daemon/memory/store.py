@@ -414,6 +414,26 @@ class Store:
         self.conn.commit()
         return int(cursor.lastrowid or 0)
 
+    def finish_tool_call(
+        self,
+        row_id: int,
+        *,
+        ok: bool,
+        output_excerpt: str,
+        elapsed_ms: int,
+        now: datetime | None = None,
+    ) -> None:
+        """Complete the row a tool's start left behind.
+
+        Until this runs the row says `ran = 1, ok = NULL`: it started, and nobody saw
+        it end. `ts` moves to the end as well, which is what it has always meant."""
+        self.conn.execute(
+            "UPDATE tool_calls SET ts = ?, ok = ?, output_excerpt = ?, elapsed_ms = ? "
+            "WHERE id = ?",
+            (utc_iso(now or datetime.now(UTC)), 1 if ok else 0, output_excerpt, elapsed_ms, row_id),
+        )
+        self.conn.commit()
+
     def recent_tool_calls(self, limit: int = 20) -> list[sqlite3.Row]:
         return self.conn.execute(
             "SELECT * FROM tool_calls ORDER BY id DESC LIMIT ?", (limit,)
@@ -1714,6 +1734,12 @@ class Store:
         excluded, because their content is the daemon's own speech and letting
         that become evidence is the self-amplifying loop the rule blocks.
 
+        A forward is excluded too (2026-12-30). Reflection labels a line by who
+        typed it, so one read as the owner speaking, and what it concludes has
+        nowhere to say otherwise: notes and observations carry no origin, and an
+        observation can become a persona rule. Same reasoning as the tool digest
+        (`reflection._clean_tool_facts`): what cannot be marked is not written.
+
         **Rule 2 used to be here too and is not any more** (2026-08-05). It
         excluded `recalled = 1` - rows recall had put in front of the model - and
         the exclusion was permanent. Two things measured on one real day of use:
@@ -1736,6 +1762,7 @@ class Store:
         return self.conn.execute(
             "SELECT * FROM messages WHERE log_file = ? "
             "AND session_kind IN ('interactive', 'voice') "
+            "AND origin != 'untrusted' "
             "ORDER BY ts ASC, id ASC",
             (f"memory/log/{date}.md",),
         ).fetchall()
