@@ -3012,6 +3012,17 @@ async def _proactive_wake_poll(
         return
 
     try:
+        # Before the wake, so that what she is shown about her own messages -
+        # answered, ignored - is current. On its own: a settle that fails costs her
+        # that, not the wake.
+        from daemon.proactivity import outcomes
+
+        with open_store(settings) as store:
+            outcomes.settle(store, now)
+    except Exception:
+        logger.exception("proactive wake: could not settle how earlier messages landed")
+
+    try:
         wake, close = await build_wake(
             settings,
             bridge=get_bridge(),
@@ -3063,14 +3074,43 @@ async def run_reflection_now(
 
     `lock` is `app.state.catchup_lock`: the same one the cron and the boot task
     take, because this is a third writer of the same append-only artifact.
+
+    After the days are reflected on, and under the same lock, how each message she
+    sent first landed is written down as observations (`_observe_outcomes`).
     """
     reflection_pass, close = await build_reflection(settings)
     try:
         async with lock if lock is not None else nullcontext():
-            return await reflection_pass.catch_up()
+            results = await reflection_pass.catch_up()
+            _observe_outcomes(settings)
+            return results
     finally:
         with suppress(Exception):
             await close()
+
+
+def _observe_outcomes(settings: Settings) -> None:
+    """The nightly half of `daemon/proactivity/outcomes.py`: settle, then one
+    `origin='system'` observation per settled message.
+
+    Swallows, unlike the pass it follows: the reflection above is already written
+    and its results are what the caller is waiting for, and a message not observed
+    tonight is still unobserved tomorrow night - nothing is lost by the wait. In
+    pipeline mode there are no wake rows and this writes nothing.
+    """
+    from daemon.clock import now as clock_now
+    from daemon.proactivity import outcomes
+
+    try:
+        now = clock_now()
+        with open_store(settings) as store:
+            outcomes.settle(store, now)
+            written = outcomes.write_observations(store, now)
+    except Exception:
+        logger.exception("reflection: could not write how her own messages landed")
+        return
+    if written:
+        logger.info("reflection: %d observation(s) on how her own messages landed", written)
 
 
 async def run_persona_evolution_now(

@@ -10,6 +10,7 @@ exists for, caught here at the one seam it cannot see (an argument, not a class)
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -24,9 +25,13 @@ from daemon.app import (
     _proactive_wake_poll,
     build_wake,
     create_app,
+    open_store,
+    run_reflection_now,
 )
 from daemon.config import Settings
 from daemon.face import FaceBus
+from daemon.memory.base import LoggedMessage
+from daemon.proactivity import outcomes
 from daemon.proactivity.base import Reading
 from daemon.proactivity.journal import Journal, WakeEntry
 from daemon.proactivity.wake import WakeResult
@@ -233,3 +238,158 @@ async def test_build_wake_asks_for_the_floor_only_from_a_resident_with_a_wake_lo
             assert say._delivery._ask_for_the_floor is floor
         finally:
             await close()
+
+
+# --- how her messages landed --------------------------------------------------
+
+NIGHT = datetime(2026, 8, 3, 19, 0, tzinfo=UTC)
+
+
+def _sent_and_answered(settings: Settings) -> None:
+    """A message she sent ten minutes before `NIGHT`, answered three minutes later."""
+    spoken = NIGHT - timedelta(minutes=10)
+    with open_store(settings) as store:
+        store.insert_utterance(
+            utterance_id="u1",
+            candidate_id=None,
+            kind="say",
+            text="MuseTalk 1.6이 나왔어요",
+            route="telegram",
+            gate_snapshot='{"ground_kinds": ["news"]}',
+            now=spoken,
+        )
+        store.insert_message(
+            LoggedMessage(
+                ts=spoken + timedelta(minutes=3),
+                role="user",
+                content="오 고마워",
+                origin="owner",
+                session_kind="interactive",
+                modality="text",
+                channel="telegram",
+            ),
+            log_file="memory/log/x.md",
+        )
+
+
+def _outcome(settings: Settings) -> str | None:
+    with open_store(settings) as store:
+        return store.utterances_since(since=NIGHT - timedelta(days=1))[0]["outcome"]
+
+
+@pytest.mark.parametrize("settle_fails", [False, True])
+async def test_a_wake_settles_her_earlier_messages_first_and_runs_even_if_that_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    no_probes: None,
+    settle_fails: bool,
+) -> None:
+    settings = _proactive(tmp_path, proactive_mode="wake")
+    _sent_and_answered(settings)
+    seen: list[str | None] = []
+
+    class Scripted:
+        async def run(self, trigger: str) -> WakeResult:
+            seen.append(_outcome(settings))
+            entry = WakeEntry(at=NIGHT, trigger=trigger)
+            return WakeResult(entry, NIGHT + timedelta(hours=1), (), journalled=True)
+
+    async def close() -> None:
+        return None
+
+    async def build(*_a: object, **_k: object) -> object:
+        return Scripted(), close
+
+    def broken(*_a: object) -> object:
+        raise RuntimeError("디스크 오류")
+
+    monkeypatch.setattr("daemon.clock.now", lambda: NIGHT)
+    monkeypatch.setattr("daemon.app.build_wake", build)
+    if settle_fails:
+        monkeypatch.setattr("daemon.proactivity.outcomes.settle", broken)
+    with caplog.at_level(logging.INFO, logger="daemon.app"):
+        await _proactive_wake_poll(settings, lambda: None, WakeSchedule(Journal(tmp_path)))
+
+    assert seen == [None if settle_fails else "replied"]
+    [line] = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
+    assert "silent" in line
+    errors = [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
+    assert len(errors) == (1 if settle_fails else 0)
+
+
+async def test_the_night_writes_down_how_her_messages_landed_under_the_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = _proactive(tmp_path, proactive_mode="wake")
+    _sent_and_answered(settings)
+    lock = asyncio.Lock()
+    order: list[str] = []
+
+    class Reflected:
+        async def catch_up(self) -> list[object]:
+            with open_store(settings) as store:
+                order.append(f"reflected with {store.count_observations()} observation(s)")
+            return []
+
+    async def close() -> None:
+        with open_store(settings) as store:
+            order.append(f"closed with {store.count_observations()} observation(s)")
+        assert not lock.locked()
+
+    async def build(_settings: Settings) -> object:
+        return Reflected(), close
+
+    def write(store: object, now: datetime) -> int:
+        assert lock.locked()
+        return real_write(store, now)
+
+    real_write = outcomes.write_observations
+    monkeypatch.setattr("daemon.clock.now", lambda: NIGHT)
+    monkeypatch.setattr("daemon.app.build_reflection", build)
+    monkeypatch.setattr("daemon.proactivity.outcomes.write_observations", write)
+
+    assert await run_reflection_now(settings, lock) == []
+    assert await run_reflection_now(settings, lock) == []
+
+    # Written after the reflection and before the lock is let go; and only once.
+    assert order == [
+        "reflected with 0 observation(s)",
+        "closed with 1 observation(s)",
+        "reflected with 1 observation(s)",
+        "closed with 1 observation(s)",
+    ]
+    with open_store(settings) as store:
+        [observation] = store.recent_observations()
+    assert observation["origin"] == "system"
+    assert observation["body"].endswith("→ 3분 뒤 답장")
+    assert "MuseTalk" not in observation["body"]
+
+
+async def test_a_night_that_cannot_write_them_still_returns_its_reflection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    settings = _proactive(tmp_path, proactive_mode="wake")
+    _sent_and_answered(settings)
+
+    class Reflected:
+        async def catch_up(self) -> list[str]:
+            return ["2026-08-02"]
+
+    async def close() -> None:
+        return None
+
+    async def build(_settings: Settings) -> object:
+        return Reflected(), close
+
+    def broken(*_a: object) -> int:
+        raise RuntimeError("디스크 오류")
+
+    monkeypatch.setattr("daemon.app.build_reflection", build)
+    monkeypatch.setattr("daemon.proactivity.outcomes.write_observations", broken)
+    with caplog.at_level(logging.ERROR, logger="daemon.app"):
+        assert await run_reflection_now(settings, None) == ["2026-08-02"]
+
+    assert "could not write how her own messages landed" in caplog.text
+    with open_store(settings) as store:
+        assert store.count_observations() == 0

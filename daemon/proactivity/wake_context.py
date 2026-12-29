@@ -28,6 +28,7 @@ from daemon.memory.store import Store
 from daemon.proactivity import agenda, candidates, rails, topics
 from daemon.proactivity.base import Reading
 from daemon.proactivity.journal import Journal, Quiet, end_of_local_day
+from daemon.proactivity.outcomes import IGNORED_AFTER
 from daemon.proactivity.wake_tools import fence
 
 CONTEXT_CHAR_BUDGET = 24_000
@@ -43,9 +44,6 @@ MAX_HITS = 30
 MAX_HELD = 20
 MAX_ENTITIES = 40
 SILENT_WHYS = 3
-IGNORED_AFTER = timedelta(hours=6)
-"""How long a message goes unanswered before it counts as ignored. Whatever settles
-`outcome` should share this constant."""
 _LAST_WROTE_DAYS = 30
 _WEEKDAYS = "월화수목금토일"
 _UNTRUSTED = "(untrusted source - not the user's own words)"

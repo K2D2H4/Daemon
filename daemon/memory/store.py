@@ -2432,6 +2432,65 @@ class Store:
         )
         self.conn.commit()
 
+    # --- how a wake's message landed (docs/adr/0024) -------------------------
+    # Only a wake's rows, `kind IN ('say', 'offer')`: the old pipeline's rows are
+    # never settled and never observed.
+
+    def pending_utterances(self, *, now: datetime) -> list[sqlite3.Row]:
+        """A wake's messages that have no outcome yet, oldest first. Nothing spoken
+        later than `now` is read, because a replay steps the clock through this."""
+        return self.conn.execute(
+            "SELECT * FROM proactive_utterances WHERE kind IN ('say', 'offer') "
+            "AND outcome IS NULL AND spoken_at <= ? ORDER BY spoken_at ASC, id ASC",
+            (utc_iso(now),),
+        ).fetchall()
+
+    def first_owner_message_after(self, ts: datetime, *, until: datetime) -> sqlite3.Row | None:
+        """The first thing the owner said to the daemon after `ts`, up to and
+        including `until`.
+
+        The columns `owner_rows_since` reads, for its reason: a forward is
+        `role='user'` too, and a voice row is `origin='owner'` whatever the
+        microphone heard, so only `quality='ok'` makes it the owner talking."""
+        return self.conn.execute(
+            "SELECT * FROM messages WHERE session_kind IN ('interactive', 'voice') "
+            "AND role = 'user' AND origin = 'owner' AND quality = 'ok' "
+            "AND ts > ? AND ts <= ? ORDER BY ts ASC, id ASC LIMIT 1",
+            (utc_iso(ts), utc_iso(until)),
+        ).fetchone()
+
+    def set_utterance_outcome(
+        self, utterance_id: str, outcome: str, *, latency_s: int | None = None
+    ) -> bool:
+        """Record how a message landed. False, and nothing changes, when it already
+        has an outcome: the first one stands.
+
+        `replied` also sets `responded`, the column `mark_responded` was meant to
+        fill and nothing calls."""
+        cursor = self.conn.execute(
+            "UPDATE proactive_utterances SET outcome = ?, reply_latency_s = ?, "
+            "responded = CASE WHEN ? = 'replied' THEN 1 ELSE responded END "
+            "WHERE id = ? AND outcome IS NULL",
+            (outcome, latency_s, outcome, utterance_id),
+        )
+        self.conn.commit()
+        return cursor.rowcount > 0
+
+    def unobserved_settled_utterances(self) -> list[sqlite3.Row]:
+        """A wake's messages with an outcome that no observation has been written
+        from yet, oldest first."""
+        return self.conn.execute(
+            "SELECT * FROM proactive_utterances WHERE kind IN ('say', 'offer') "
+            "AND outcome IS NOT NULL AND observed = 0 ORDER BY spoken_at ASC, id ASC"
+        ).fetchall()
+
+    def mark_utterances_observed(self, ids: Sequence[str]) -> None:
+        self.conn.executemany(
+            "UPDATE proactive_utterances SET observed = 1 WHERE id = ?",
+            [(utterance_id,) for utterance_id in ids],
+        )
+        self.conn.commit()
+
     def label_counts(self) -> dict[str, int]:
         """`good` / `bad` / `unlabeled` / `responded`. What `daemon doctor` prints,
         because "is it a stalker or a dead bot" is the M3 gate and it is not
