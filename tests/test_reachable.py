@@ -657,6 +657,21 @@ def test_the_lipsync_path_is_reachable_from_settings() -> None:
     assert "pcm_sink" in app, "the ring is fed from SpeechClock through the voice path"
 
 
+def test_the_memory_review_is_reachable_from_the_command_line() -> None:
+    """`daemon/memory/review.py` is two functions, not a class, so neither class
+    list above can hold it - and a cleanup nobody can run is the defect this file
+    is for. Reachable means: the parser knows `daemon memory review`, the command
+    plans *and* applies through the module, and the gateway it plans with is the
+    one `app.py` assembles rather than one built beside it."""
+    cli = (DAEMON / "cli.py").read_text(encoding="utf-8")
+    app = (DAEMON / "app.py").read_text(encoding="utf-8")
+    for name in ("plan_review(", "apply_review(", "save_plan(", "load_plan("):
+        assert name in cli, f"daemon/cli.py no longer calls {name}...)"
+    assert "app.build_memory_review(settings)" in cli
+    assert "async def build_memory_review(" in app
+    assert '"memory"' in cli and '"review"' in cli
+
+
 def test_every_pending_entry_names_its_milestone() -> None:
     """A gap without an owner is just a gap."""
     wiring = {name: reason for name, (reason, _allowed) in PENDING_WIRING.items()}

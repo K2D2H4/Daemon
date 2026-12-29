@@ -197,6 +197,27 @@ after everything earlier in the same pass has been applied, and a refused one is
 reported and downgraded to a plain addition rather than dropping the fact. A half-applied reflection is worse than a skipped one,
 because the day gets marked done either way.
 
+## The weekly memory pass, and the one-time review
+
+The nightly pass reads one day, so it can only touch a fact that day's talk
+touches. `daemon/memory/consolidation.py` runs Monday 05:30 (beside persona
+evolution, under the same `catchup_lock`) and shows one model call every active
+fact plus the owner's last seven days; each ruling - keep, confirm, retire,
+expire, merge, re-kind - is applied by code only on the owner's cited words, at
+most five removals a run, announced in `data/memory/consolidation/` and
+reversible from the admin. It then regenerates `data/memory/USER.md`, a view
+nothing reads back. Design and the override of ADR 0010:
+`docs/design/2026-12-29-memory-foundation-design.md` §4, `docs/adr/0022-facts-carry-age-and-evidence.md`.
+
+`daemon/memory/review.py` is the same idea run once, by hand, over a store that
+predates all of it (`daemon memory review`, design §8): label the old voice rows,
+find the words each existing fact rests on, rule on every fact, fix entity kinds
+and duplicates. It differs in the one way that matters for a command that ends
+facts: the plain command only **prints** the plan and saves it under
+`data/memory/review/`; `--apply` applies that saved plan with no second model
+call, and refuses if the facts changed since. The owner reading the whole plan is
+what stands in for the weekly cap, which does not apply here.
+
 ## The weekly persona pass
 
 `daemon/persona/evolve.py` runs at **05:00 local time on Monday** — one hour after

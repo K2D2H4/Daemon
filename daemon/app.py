@@ -62,6 +62,9 @@ if TYPE_CHECKING:  # the wake gate, used only in the signatures below
     from daemon.face_lipsync import Cache
     from daemon.face_lipsync.render import Driver, FrameClock, Renderer
     from daemon.face_lipsync.ring import PcmRing, Slot
+    from daemon.memory.curated import CuratedMemory
+    from daemon.memory.entities import EntityNotes
+    from daemon.memory.store import Store
     from daemon.voice.base import AudioIO, SpeechRecognizer
     from daemon.voice.wake import WakeGate
 
@@ -1268,6 +1271,44 @@ async def build_consolidation(
     return (
         Consolidation(
             settings.data_dir,
+            store,
+            gateway,
+            CuratedMemory(settings.data_dir, store),
+            EntityNotes(settings.data_dir, store),
+        ),
+        close,
+    )
+
+
+async def build_memory_review(
+    settings: Settings,
+) -> tuple[tuple[Store, LLMGateway, CuratedMemory, EntityNotes], Callable[[], Awaitable[None]]]:
+    """What `daemon memory review` needs, and the coroutine that releases it.
+
+    `build_consolidation` again - its own `Store`, the same gateway - but handed
+    back as parts, because the review is two functions (`memory/review.py`:
+    one that plans and writes nothing, one that applies a plan and calls no
+    model) rather than a pass object. `harden_existing` is left out on purpose:
+    the plain command promises to change nothing, permissions included.
+    """
+    from daemon.memory.curated import CuratedMemory
+    from daemon.memory.entities import EntityNotes
+    from daemon.memory.store import Store
+
+    store = Store.open(settings.data_dir / DB_FILENAME)
+    providers = _build_providers(settings)
+    gateway = LLMGateway(providers, settings.routing_table(), fallback=settings.fallback_route())
+
+    async def close() -> None:
+        store.close()
+        for provider in providers.values():
+            closer = getattr(provider, "aclose", None)
+            if closer is not None:
+                with suppress(Exception):
+                    await closer()
+
+    return (
+        (
             store,
             gateway,
             CuratedMemory(settings.data_dir, store),

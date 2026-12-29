@@ -2229,6 +2229,24 @@ class Store:
         ).fetchall()
         return rows[::-1]
 
+    def user_rows_mentioning(self, text: str, limit: int = 200) -> list[sqlite3.Row]:
+        """`user` rows whose content contains `text`, newest first - whatever
+        their label.
+
+        For the one-time review (`daemon/memory/review.py`), which asks of each
+        entity whether its name was ever said to the daemon or only overheard,
+        so it needs the set-aside rows as well as the `ok` ones and applies
+        `reflection._usable` itself. A substring, not FTS: a name is matched
+        inside "유젯에서" and "UJET.cx", which whole-token search misses.
+        `lower()` folds ASCII only, which is all the folding a name here needs -
+        Hangul has no case.
+        """
+        return self.conn.execute(
+            "SELECT * FROM messages WHERE role = 'user' "
+            "AND instr(lower(content), lower(?)) > 0 ORDER BY ts DESC, id DESC LIMIT ?",
+            (text, limit),
+        ).fetchall()
+
     def conversation_times(self, since: datetime) -> list[datetime]:
         """Just the timestamps. `pattern_time` reads two months of them to learn
         which hours this person talks in, and wants none of the text."""

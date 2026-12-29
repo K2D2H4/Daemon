@@ -335,6 +335,21 @@ def build_parser() -> argparse.ArgumentParser:
     )
     persona_forget.add_argument("id", type=int, help="the rule id, from `daemon persona`")
     persona_forget.add_argument("--why", required=True, help="why this rule should be retired")
+    memory = add(
+        "memory",
+        group="now and then",
+        help="`memory review`: show what a cleanup of stored memory would change",
+    )
+    memory_sub = memory.add_subparsers(dest="memory_command", required=True)
+    review = memory_sub.add_parser(
+        "review",
+        help="print the one-time cleanup plan for existing memory; changes nothing",
+    )
+    review.add_argument(
+        "--apply",
+        action="store_true",
+        help="apply the plan the last `daemon memory review` printed",
+    )
     tools = add(
         "tools",
         group="every day",
@@ -502,6 +517,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     if command == "persona":
         logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
         return asyncio.run(_persona(settings, args))
+    if command == "memory":
+        logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
+        return asyncio.run(_memory_review(settings, apply=args.apply))
     if command == "tools":
         return _tools(settings, args)
 
@@ -1393,6 +1411,72 @@ async def _reflect(settings: Settings, *, date: str | None, force: bool) -> int:
         for problem in result.problems:
             print(f"  ! {problem}")
     return OK if all(result.ok for result in results) else PROBLEM
+
+
+async def _memory_review(settings: Settings, *, apply: bool) -> int:
+    """`daemon memory review`: the one-time cleanup of memory stored before the
+    2026-12-29 foundation (its design §8).
+
+    Plain, it prints the plan, saves it beside the memory it describes and
+    changes nothing else. `--apply` applies **that saved plan** - it makes no
+    model call, so what happens is what was read, not a second answer - and
+    refuses when there is none or the facts have changed since.
+
+    Like `daemon reflect`, this is another process than the resident, so the
+    lock that serialises `core.md` rewrites inside it does not reach here; run
+    `--apply` when no conversation is in progress.
+    """
+    from daemon import app
+    from daemon.memory.review import (
+        apply_review,
+        format_plan,
+        load_plan,
+        plan_path,
+        plan_review,
+        save_plan,
+    )
+
+    saved = load_plan(settings.data_dir) if apply else None
+    if apply and saved is None:
+        print(
+            "daemon: no plan to apply - run `daemon memory review` first, read what it "
+            "prints, then `daemon memory review --apply`.",
+            file=sys.stderr,
+        )
+        return USAGE
+
+    (store, gateway, curated, notes), closing = await app.build_memory_review(settings)
+    try:
+        if saved is not None:
+            print(format_plan(saved))
+            outcome = await apply_review(saved, settings.data_dir, store, curated, notes)
+            for line in outcome.failed:
+                print(f"  ! {line}")
+            if outcome.artifact is None:
+                return PROBLEM
+            plan_path(settings.data_dir).unlink(missing_ok=True)
+            print(f"applied {outcome.applied} change(s); the record is {outcome.artifact}")
+            return PROBLEM if outcome.failed else OK
+
+        plan = await plan_review(
+            settings.data_dir,
+            store,
+            gateway,
+            wake_aliases=settings.wake_aliases,
+            owner_names=(settings.owner_name, settings.owner_address_form),
+            # There is no setting for the assistant's name; what it answers to
+            # is the closest thing (`entities.proactive_eligible`).
+            assistant_names=settings.wake_aliases,
+        )
+        path = save_plan(settings.data_dir, plan)
+        print(format_plan(plan))
+        print(
+            f"nothing was changed. This plan is saved at {path}; "
+            "`daemon memory review --apply` applies exactly it."
+        )
+        return OK if plan.status == "ok" else PROBLEM
+    finally:
+        await closing()
 
 
 async def _persona(settings: Settings, args: Any) -> int:
