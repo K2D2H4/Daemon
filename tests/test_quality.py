@@ -109,19 +109,42 @@ def test_hindi_chant_is_noise() -> None:
     assert classify_utterance("अल्लाह अल्लाह") == ("noise", "no_hangul")
 
 
-def test_english_fragment_is_noise() -> None:
-    assert classify_utterance("Give me a lap.") == ("noise", "no_hangul")
+@pytest.mark.parametrize(
+    "text",
+    ["la ¿Te la digo, güey?", "いつ の", "есть 100", "เย่ ๆ ๆ", "¿Cómo? Venga.", "ça", "¿Ah?"],
+)
+def test_another_script_is_noise(text: str) -> None:
+    """Real rows, each one Korean or a television heard as another language.
+    Nobody speaks to this daemon in kana, Thai, Cyrillic or accented Spanish."""
+    assert classify_utterance(text) == ("noise", "no_hangul")
 
 
 @pytest.mark.parametrize(
-    "text",
-    ["la ¿Te la digo, güey?", "Bella.", "いつ の", "Hier nicht ankommen, der ist ja so ein Spiel.",
-     "Esto, yo soy yo soy un", "{UNINTELLIGIBLE}", "what 2 3 4", "есть 100"],
+    "text", ["Give me a lap.", "Thank you.", "OK.", "No, no.", "Hello. Hello.", "Yep."]
 )
-def test_what_the_transcriber_made_of_room_sound_is_noise(text: str) -> None:
-    """Each of these is a real row: Korean, or a television, heard as another
-    language. None holds a word the owner said."""
-    assert classify_utterance(text) == ("noise", "no_hangul")
+def test_short_english_is_ok(text: str) -> None:
+    """The owner practises English interviews with the daemon, and a short English
+    sentence is what that sounds like. "Give me a lap." is almost certainly a
+    mis-hearing and nothing in the text says so - so it is kept, and whether it is
+    evidence of anything is verification's question, not the door's."""
+    assert classify_utterance(text) == ("ok", None)
+
+
+@pytest.mark.parametrize("text", ["Bella.", "Esto, yo soy yo soy un", "what 2 3 4"])
+def test_latin_letters_that_could_be_words_are_kept(text: str) -> None:
+    """The price of the rule above, pinned so it is a decision and not a surprise:
+    the wake word spelled the way the transcriber heard it, and unaccented Spanish,
+    are indistinguishable from English without a dictionary."""
+    assert classify_utterance(text) == ("ok", None)
+
+
+@pytest.mark.parametrize(
+    "text", ["la", "la la", "un", "Za", "de la", "e", "k x ^ 6Y", "{UNINTELLIGIBLE}", "2 3 4"]
+)
+def test_a_scrap_with_no_word_in_it_is_too_short(text: str) -> None:
+    """A Korean syllable spelled out in Latin letters, or the transcriber saying
+    in braces that it heard nothing."""
+    assert classify_utterance(text) == ("noise", "too_short")
 
 
 @pytest.mark.parametrize("text", ["Kubernetes 배포 어때?", "OK 고마워"])
@@ -137,8 +160,7 @@ def test_mixed_korean_english_is_ok(text: str) -> None:
      "How is your breath size?"],
 )
 def test_a_real_english_sentence_is_ok(text: str) -> None:
-    """The owner did hold one conversation in English. A whole sentence built on
-    English function words is not what a mis-heard Korean syllable looks like."""
+    """The owner did hold one conversation in English (08-31, ten turns)."""
     assert classify_utterance(text) == ("ok", None)
 
 
@@ -240,6 +262,31 @@ def test_wake_mismatch_session_is_ambient() -> None:
     labels = classify_session(turns, wake_aliases=ALIASES)
     assert set(labels) == {message_id for message_id, _, _ in turns}
     assert set(labels.values()) == {("ambient", "wake_mismatch")}
+
+
+@pytest.mark.parametrize(
+    "first",
+    [
+        "내일 김 대리한테 연락해야 하는 거 알려줘",
+        "오늘 엄마한테 연락 왔었어?",
+        "그 사람 번호 연락처에 저장해 줘",
+    ],
+)
+def test_the_wake_alias_as_an_ordinary_word_is_not_a_mismatch(first: str) -> None:
+    """`연락` is a wake alias and also just a word. The owner asking the daemon
+    about a call, a contact, a reminder is the owner talking to the daemon - and
+    each of these once came back with the whole session set aside."""
+    turns = _session([first, "응 그거.", "고마워.", "그래."])
+    assert classify_session(turns, wake_aliases=ALIASES) == {}
+
+
+def test_one_polite_sentence_does_not_make_a_wake_mismatch() -> None:
+    """The first transcript alone is not enough, even when it is polite and holds
+    the alias: the conversation that followed was plainly with the daemon."""
+    turns = _session(
+        ["어제 그분한테 연락 드렸어요.", "아니 그게 아니고.", "일정 다시 알려 줘.", "응.", "그래."]
+    )
+    assert classify_session(turns, wake_aliases=ALIASES) == {}
 
 
 @pytest.mark.parametrize(
@@ -510,7 +557,7 @@ async def test_reindex_restores_labels_and_owner_flips(data_dir: Path) -> None:
 
     await companion.record(_voice("내일 병원 가야 해.", at=0))
     await companion.record(_voice("अल्लाह अल्लाह", at=1))  # labelled at capture
-    await companion.record(_voice("Give me a lap.", at=2))  # labelled, then flipped
+    await companion.record(_voice("la la", at=2))  # labelled, then flipped
     flipped = writer.last_inserted_id
     await companion.record(_voice(MEETING[2], at=3))
     overheard = writer.last_inserted_id
@@ -532,7 +579,7 @@ async def test_reindex_restores_labels_and_owner_flips(data_dir: Path) -> None:
         assert _labels(rebuilt) == before
         # And what the labels are for still holds on the rebuilt mirror.
         assert [row["content"] for row in rebuilt.messages_for_day("2026-08-03")] == [
-            "내일 병원 가야 해.", "Give me a lap.", "그래.",
+            "내일 병원 가야 해.", "la la", "그래.",
         ]
         # Running it again changes nothing.
         assert reindex(data_dir, rebuilt) == 0
@@ -566,7 +613,7 @@ async def test_label_backfill_labels_an_unlabelled_log(data_dir: Path, store: St
     writer = FileMemoryWriter(data_dir, store)
     await writer.record(_voice("벨라", at=0))
     await writer.record(_voice("오늘 일정 알려 줘.", at=5))
-    await writer.record(_voice("Bella.", at=9))
+    await writer.record(_voice("la la", at=9))
     await writer.record(_text("Give me a lap.", at=20))
     # An hour later, a meeting nobody invited the daemon to.
     for index, text in enumerate(MEETING):
@@ -578,7 +625,7 @@ async def test_label_backfill_labels_an_unlabelled_log(data_dir: Path, store: St
     assert counts == {"ok": 2, "ambient": len(MEETING), "noise": 1}
     by_text = {content: (quality, reason) for content, quality, reason, _ in _labels(store)}
     assert by_text["오늘 일정 알려 줘."] == ("ok", None)
-    assert by_text["Bella."] == ("noise", "no_hangul")
+    assert by_text["la la"] == ("noise", "too_short")
     assert by_text["Give me a lap."] == ("ok", None)  # typed, not transcribed
     assert by_text[MEETING[0]] == ("ambient", "meeting_session")
     assert len(sidecar.load()) == len(MEETING) + 1

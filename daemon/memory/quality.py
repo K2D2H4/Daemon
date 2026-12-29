@@ -43,11 +43,18 @@ format itself is unchanged and the label never enters prose a model reads
 Measured on the owner's log, 2026-08-06 to 2026-12-29: 756 voice `user` rows in
 116 sessions (rows cut into sessions wherever 120 s pass in silence).
 
-*Noise.* 126 rows hold no Hangul. 114 are labelled; the 12 kept are English
-sentences of five words or more built on English function words, 10 of them one
-real conversation the owner held in English on 08-31. The cost of that exception
-is the other two ("It's a find the neurology song."), which is the direction
-the design asks for: err toward keeping. Two more rows are a bare "음.".
+*Noise.* 126 rows hold no Hangul. 46 are labelled `noise` - 24 in another
+script, 22 scraps with no word in them - one sits in an overheard session and is
+`ambient`, and 79 are kept. Two rows that do hold Hangul are a bare "음.".
+"Give me a lap." is among the kept, although it is almost certainly a mis-hearing:
+this owner practises English interviews with the daemon, a short English sentence
+is exactly what that sounds like, and nothing in the text tells the two apart. So
+anything written in Latin letters that could be English is kept, and what is left
+is what could not be anyone talking to the daemon in a language it is spoken to in:
+another script entirely (Hindi, Thai, kana, Cyrillic, an accented Spanish
+sentence), or a scrap with no word in it ("la", "un", "{UNINTELLIGIBLE}", a bare
+"음."). English that is in fact garbage is left for verification-before-storage to
+refuse as evidence; the door errs toward keeping.
 
 *Ambient.* Three conditions, all required, because each one alone is somebody's
 ordinary conversation:
@@ -62,15 +69,22 @@ ordinary conversation:
      having every session set aside.
 
 One session the three conditions miss by construction is caught by a fourth rule:
-the wake word sitting in the *middle* of the first transcript ("...해가지고 연락
-드렸어요", `연락` being a wake alias). Nobody called; the gate fired on a sentence.
-The rule is that narrow on purpose. "The first transcript does not contain the
-wake word" sounds like the same test and is true of 106 of the 113 sessions: the
-gate consumes the name, and what the model transcribes first is the question that
-followed it.
+the wake word as a word of its own in the *middle* of a politely spoken first
+transcript ("...해가지고 연락 드렸어요", `연락` being a wake alias), in a session that
+goes on politely. Nobody called; the gate fired on a sentence said to someone else.
+Every part of that is load-bearing, because `연락` is also just a word:
+
+  * "The first transcript does not contain the wake word" sounds like the same
+    test and is true of 106 of the 113 sessions - the gate consumes the name, and
+    what the model transcribes first is the question that followed it.
+  * The alias inside a longer word is not the alias: "연락처에 저장해 줘",
+    "연락해야 하는 거 알려줘".
+  * The alias as a whole word is still not enough: "오늘 엄마한테 연락 왔었어?" is
+    the owner asking the daemon a question. What separates it from 11-27 is who
+    is being spoken to, and the only trace of that in the text is register.
 
 Result on that log: five sessions set aside (09-07, 09-09, 11-27, 11-30, 12-08),
-139 rows with the daemon's replies; every one read by hand, none of them the owner
+140 rows with the daemon's replies; every one read by hand, none of them the owner
 talking to the daemon.
 
 Known miss, stated rather than hidden: a ten-turn overheard session of short polite
@@ -122,25 +136,26 @@ keeping: a transcript of "ㅇㅇ" is odd, and it is still Korean."""
 
 _SYLLABLE = re.compile(r"[\uAC00-\uD7A3]")
 _WORD = re.compile(r"[0-9A-Za-z\u3130-\u318F\uAC00-\uD7A3]+")
-_LATIN_WORD = re.compile(r"[A-Za-z']+")
+_LATIN_WORD = re.compile(r"[A-Za-z]+")
 
-ENGLISH_MIN_WORDS = 5
-"""Below this a Hangul-free transcript is a fragment, and on the real log a
-fragment is a mis-hearing: "Hello. Hello.", "Thank you.", "Give me a lap.",
-"It's who?" all sit between a wake word and a Korean sentence."""
+_FOREIGN_MARKS = "¿¡"
+"""Punctuation that only another language uses: "¿Ah?" has no accented letter in
+it and is still not English."""
 
-ENGLISH_MIN_FUNCTION_WORDS = 2
+_TRANSCRIBER_MARK = re.compile(r"\{[^{}]*\}|<[^<>]*>")
+"""`{UNINTELLIGIBLE}`, `<noise>`: the transcriber saying it heard nothing, in
+letters. Not words anyone said."""
 
-_ENGLISH_FUNCTION_WORDS = frozenset(
-    """i i'm you your we it it's the is are can can't could will would don't does did
-    what how why when where who to of for with and but that this my not have""".split()
+ENGLISH_MIN_WORD_LETTERS = 3
+"""A Latin-letter utterance with a word this long could be English, and is kept.
+Below it, only the handful of English words that really are that short count."""
+
+_SHORT_ENGLISH = frozenset(
+    "i ok no hi oh go so ah yo me my we he it is am do up on in at to of or if".split()
 )
-"""What an English sentence is built on and a Spanish or German one is not.
-
-Deliberately missing the short words those languages share with English - `a`,
-`me`, `no`, `has`, `an`, `in`, `on`, `do`, `was`, `so`, `am` - because the rows
-this has to reject are exactly "Esto, yo soy yo soy un" and "Boah! Kiwi war zu
-so."."""
+"""English words of one or two letters. What this exists to tell apart is "OK."
+and "No, no." - things the owner says - from "la", "un", "da", "Za", "de la": a
+Korean syllable the transcriber spelled out in Latin letters."""
 
 _FILLERS = frozenset({"음", "음음", "흠", "으음", "흐음", "엄", "으", "에"})
 """Hesitation sounds, and nothing that can be an answer. `응`, `네`, `어`, `아니`
@@ -159,20 +174,23 @@ def classify_utterance(text: str) -> tuple[Quality, str | None]:
         if words and all(word in _FILLERS for word in words):
             return "noise", "too_short"
         return "ok", None
-    if _plausible_english(text):
+    if any(not char.isascii() and (char.isalpha() or char in _FOREIGN_MARKS) for char in text):
+        # Another script, or Latin with an accent: Devanagari, kana, Thai,
+        # Cyrillic, "¿Cómo? Venga.". Not Korean and not English, which are the
+        # two languages anyone speaks to this daemon in.
+        return "noise", "no_hangul"
+    if _could_be_english(text):
         return "ok", None
-    return "noise", "no_hangul"
+    return "noise", "too_short"
 
 
-def _plausible_english(text: str) -> bool:
-    if any(char.isalpha() and not char.isascii() for char in text):
-        # An accent, a kana, a Devanagari letter: whatever this is, it is not the
-        # English sentence the exception is for.
-        return False
-    words = [word.lower() for word in _LATIN_WORD.findall(text)]
-    if len(words) < ENGLISH_MIN_WORDS:
-        return False
-    return len(_ENGLISH_FUNCTION_WORDS.intersection(words)) >= ENGLISH_MIN_FUNCTION_WORDS
+def _could_be_english(text: str) -> bool:
+    """Generous on purpose - see the module docstring. A word of three letters or
+    more, or one of the few real English words shorter than that."""
+    words = [word.lower() for word in _LATIN_WORD.findall(_TRANSCRIBER_MARK.sub(" ", text))]
+    return any(
+        len(word) >= ENGLISH_MIN_WORD_LETTERS or word in _SHORT_ENGLISH for word in words
+    )
 
 
 # --- one session -------------------------------------------------------------
@@ -235,7 +253,7 @@ def classify_session(
     aliases = tuple(alias for alias in (a.strip() for a in wake_aliases) if alias)
     if any(_addresses_daemon(text, aliases) for text in users):
         return {}
-    if _wake_word_mid_sentence(users[0], aliases):
+    if _wake_fired_on_someone_elses_sentence(users, aliases):
         reason = "wake_mismatch"
     elif _looks_like_a_meeting(turns, users):
         reason = "meeting_session"
@@ -257,11 +275,26 @@ def _addresses_daemon(text: str, aliases: Sequence[str]) -> bool:
     return any(alias + suffix in called for alias in aliases for suffix in _VOCATIVE)
 
 
-def _wake_word_mid_sentence(first: str, aliases: Sequence[str]) -> bool:
+def _wake_fired_on_someone_elses_sentence(users: Sequence[str], aliases: Sequence[str]) -> bool:
+    """The `wake_mismatch` rule. Three things, all of them:
+
+      * the alias stands as a word of its own, two or more words into the first
+        transcript - `연락처` and `연락해야` are other words;
+      * that transcript is politely spoken - "연락 드렸어요" is said to a person,
+        "연락 왔었어?" is asked of the daemon;
+      * and the session as a whole is polite speech, by the same share a meeting
+        needs, so one polite sentence does not set a conversation aside.
+
+    The caller has already established that nobody addressed the daemon.
+    """
+    first = users[0]
     words = _WORD.findall(first)
-    return any(
-        word.startswith(alias) for word in words[WAKE_MID_SENTENCE_INDEX:] for alias in aliases
-    )
+    if not any(word in aliases for word in words[WAKE_MID_SENTENCE_INDEX:]):
+        return False
+    if not _POLITE.search(first):
+        return False
+    polite = sum(1 for text in users if _POLITE.search(text))
+    return polite / len(users) >= MEETING_POLITE_SHARE
 
 
 def _looks_like_a_meeting(turns: Sequence[tuple[int, str, str]], users: Sequence[str]) -> bool:

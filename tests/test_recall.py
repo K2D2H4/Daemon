@@ -1009,7 +1009,6 @@ async def test_associate_degrades_to_the_keyword_lane_like_search_does(
     assert [item.reason for item in hits] == ["keyword"]
 
 
-
 # --- the door (daemon/memory/quality.py) -------------------------------------
 
 

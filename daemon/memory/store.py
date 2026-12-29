@@ -1016,7 +1016,7 @@ class Store:
         overwritten by another owner write.
 
         **This writes the mirror only.** A label that must survive a rebuild has
-        to reach `memory/quality.jsonl` first - `quality.label_message` is the
+        to reach `memory/quality.jsonl` first - `quality.QualityDoor.label` is the
         write-through, and the one caller that may skip it is `reindex`, which is
         copying the sidecar back.
         """
