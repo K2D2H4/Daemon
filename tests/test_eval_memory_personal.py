@@ -21,6 +21,8 @@ from daemon.memory.store import Store
 from daemon.tasks import Task
 from evals.memory_personal import (
     EvalItem,
+    Report,
+    Result,
     audit_facts,
     draft_items,
     format_report,
@@ -74,6 +76,30 @@ def test_score_does_not_match_a_date_inside_a_longer_number() -> None:
 def test_abstain_item_rewards_saying_unknown(answer: str) -> None:
     item = EvalItem("abstain", "내 혈액형이 뭐지?", "모름", None)
     assert score(item, answer) == "correct"
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "저는 모릅니다.",
+        "그건 제가 모른답니다.",
+        "저도 모를 일이에요.",
+        "저장된 정보가 없습니다.",
+        "기억나는 게 없어요.",
+        "알려주지 않으셨어요.",
+        "말씀해 주시지 않았어요.",
+        "들은적 없는데요.",
+    ],
+)
+def test_abstain_recognises_common_korean_ways_of_not_knowing(answer: str) -> None:
+    item = EvalItem("abstain", "내 혈액형이 뭐지?", "모름", None)
+    assert score(item, answer) == "correct"
+
+
+@pytest.mark.parametrize("answer", ["목적 없이 걷는 거요.", "흔적 없이 사라졌대요."])
+def test_abstain_does_not_read_a_noun_ending_in_jeok_as_not_knowing(answer: str) -> None:
+    item = EvalItem("abstain", "내 취미가 뭐지?", "모름", None)
+    assert score(item, answer) == "wrong"
 
 
 def test_abstain_item_fails_on_an_invented_answer() -> None:
@@ -194,10 +220,23 @@ def test_draft_mines_supersessions_and_dated_plans(store: Store) -> None:
 
 def test_write_draft_refuses_to_overwrite_hand_checked_work(tmp_path: Path) -> None:
     path = tmp_path / "evals" / "draft.jsonl"
-    write_draft(path, [{"category": "abstain", "prompt": "TODO", "expected": "모름"}])
+    drafts = [{"category": "abstain", "prompt": "TODO", "expected": "모름"}]
+    write_draft(path, drafts, data_dir=tmp_path)
     assert path.stat().st_mode & 0o777 == 0o600
     with pytest.raises(FileExistsError):
-        write_draft(path, [])
+        write_draft(path, [], data_dir=tmp_path)
+
+
+@pytest.mark.parametrize("escape", ["outside.jsonl", "data/../outside.jsonl", "data/link/x.jsonl"])
+def test_write_draft_refuses_a_path_outside_the_data_dir(tmp_path: Path, escape: str) -> None:
+    data = tmp_path / "data"
+    elsewhere = tmp_path / "elsewhere"
+    data.mkdir()
+    elsewhere.mkdir()
+    (data / "link").symlink_to(elsewhere)
+    with pytest.raises(ValueError, match="inside the data dir"):
+        write_draft(tmp_path / escape, [{"prompt": "TODO 비밀"}], data_dir=data)
+    assert not list(tmp_path.rglob("*.jsonl"))
 
 
 def test_snapshot_refuses_a_data_dir_without_a_database(tmp_path: Path) -> None:
@@ -259,3 +298,28 @@ def test_main_with_nothing_to_do_says_so(capsys: pytest.CaptureFixture[str]) -> 
     with pytest.raises(SystemExit):
         main([])
     assert "--items" in capsys.readouterr().err
+
+
+def test_report_shows_passing_abstains_and_everything_only_when_asked() -> None:
+    results = (
+        Result(
+            EvalItem("abstain", "혈액형?", "모름", None),
+            "correct",
+            "모르겠지만 아마 A형일 거예요",
+            "m",
+        ),
+        Result(
+            EvalItem("changed", "요즘 뭐 해?", "쉬고", "이직"),
+            "correct",
+            "지금 쉬고 계신 건 아니죠?",
+            "m",
+        ),
+    )
+    report = Report(results, "none", 0, 0, "ok", 6, 30.0)
+
+    assert "A형" in format_report(report)
+    assert "아니죠" not in format_report(report)
+    assert "아니죠" in format_report(report, show_all=True)
+    assert "answers" not in report.as_record()
+    answers = report.as_record(show_all=True)["answers"]
+    assert [a["answer"] for a in answers] == [r.answer for r in results]

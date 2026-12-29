@@ -30,8 +30,10 @@ One JSON object per line:
 case, so write `expected` as the shortest phrase that settles the question, with
 the alternatives Korean conjugation needs - "휴식 중" alone fails "쉬고 계시잖아요".
 It cannot read negation ("이직 준비 안 하시죠" reads as stale) or a guess hedged
-behind "모르겠지만". **Read the failures before quoting a number**; they are printed
-with the answer that earned them.
+behind "모르겠지만". **Read the answers before quoting a number.** Failures are
+printed with the answer that earned them, and so are passing `abstain` items, where
+a hedged guess hides; `--show-all` prints every answer (and puts them in `--json`),
+which is how a negated `expected` ("쉬고 계신 건 아니죠?") is caught.
 
 The four outcomes are `correct`, `stale`, `wrong` and `abstained`. Stale is kept
 apart from wrong because they are different defects: serving the old value is the
@@ -89,10 +91,14 @@ UNCHECKED = "TODO"
 nobody has read cannot end up in a score."""
 
 _UNKNOWN_RE = re.compile(
-    r"모르|몰라|몰랐"
-    r"|(기억|정보|기록)(이|에|은|는)?\s*(전혀\s*)?(없|안\s*나)"
+    r"모르|몰라|몰랐|모릅|모른|모를"
+    r"|(기억|정보|기록)(이|가|에|은|는|도)?\s*(전혀\s*)?(없|안\s*나)"
     r"|기억나지\s*않"
-    r"|(적|바)(이|은|는)?\s*없"
+    r"|기억나는\s*(게|건|것(이|은|도)?)\s*(전혀\s*)?없"
+    r"|(알려|말해|말씀해|얘기해|이야기해)\s*(주|주시|주신)?지(는|도)?\s*않"
+    # 적/바 only as its own word or after a verb's modifier ("들은적"), so that
+    # "목적 없이" and "흔적 없이" are not read as never having heard.
+    r"|(?<=[\s은신한던준본])(적|바)(이|가|은|는|도)?\s*없"
     r"|알\s*수(가|는)?\s*없"
     r"|don'?t\s+know"
 )
@@ -264,8 +270,11 @@ def draft_items(store: Store) -> list[dict[str, object]]:
     return drafts
 
 
-def write_draft(path: Path, drafts: Sequence[dict[str, object]]) -> None:
-    """Owner-only, and never over an existing file: that file may be hand-checked."""
+def write_draft(path: Path, drafts: Sequence[dict[str, object]], *, data_dir: Path) -> None:
+    """Owner-only, only inside the data dir - the candidates are the owner's words
+    verbatim - and never over an existing file, which may be hand-checked."""
+    if not path.resolve().is_relative_to(data_dir.resolve()):
+        raise ValueError(f"--draft must be inside the data dir {data_dir}, not {path}")
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
@@ -302,10 +311,11 @@ class Report:
             category[result.verdict] = category.get(result.verdict, 0) + 1
         return counts
 
-    def as_record(self) -> dict[str, object]:
-        """The run as data, carrying its conditions - and no prompt or answer, so
-        the record can be pasted somewhere without the owner's life in it."""
-        return {
+    def as_record(self, *, show_all: bool = False) -> dict[str, object]:
+        """The run as data, carrying its conditions - and, unless `show_all` asks,
+        no prompt or answer, so the record can be pasted somewhere without the
+        owner's life in it."""
+        record: dict[str, object] = {
             "measured_at": clock.now_iso(),
             "models": sorted({r.model for r in self.results if r.model}),
             "items": len(self.results),
@@ -319,6 +329,17 @@ class Report:
             "recent_window": 0,
             "tools": False,
         }
+        if show_all:
+            record["answers"] = [
+                {
+                    "category": r.item.category,
+                    "prompt": r.item.prompt,
+                    "verdict": r.verdict,
+                    "answer": r.answer,
+                }
+                for r in self.results
+            ]
+        return record
 
 
 async def run(
@@ -373,7 +394,7 @@ async def run(
 # --- reporting --------------------------------------------------------------
 
 
-def format_report(report: Report) -> str:
+def format_report(report: Report, *, show_all: bool = False) -> str:
     record = report.as_record()
     lines = [
         f"personal memory eval: {len(report.results)} items, {record['measured_at']}",
@@ -388,7 +409,8 @@ def format_report(report: Report) -> str:
         tally = ", ".join(f"{name}={count}" for name, count in sorted(verdicts.items()))
         lines.append(f"  {category}: {tally} (of {sum(verdicts.values())})")
     for result in report.results:
-        if result.verdict != "correct":
+        # A passing abstain is printed too: a hedged guess scores as one.
+        if show_all or result.verdict != "correct" or result.item.category == "abstain":
             lines.append("")
             lines.append(f"[{result.verdict}] {result.item.category}: {result.item.prompt}")
             lines.append(f"    expected {result.item.expected!r}, stale {result.item.stale!r}")
@@ -444,6 +466,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--audit-facts", type=int, metavar="N", help="print N facts and evidence")
     parser.add_argument("--draft", type=Path, help="write candidate items to check by hand")
     parser.add_argument("--json", action="store_true", help="print the run record, counts only")
+    parser.add_argument(
+        "--show-all", action="store_true", help="print every answer, and put them in --json"
+    )
     args = parser.parse_args(argv)
     if args.items is None and args.audit_facts is None and args.draft is None:
         parser.error("give --items, --audit-facts or --draft")
@@ -452,11 +477,12 @@ def main(argv: list[str] | None = None) -> int:
         from daemon.config import Settings
 
         with tempfile.TemporaryDirectory(prefix="daemon-personal-eval-") as tmp:
-            store = snapshot(Settings().data_dir, Path(tmp))
+            data_dir = Settings().data_dir
+            store = snapshot(data_dir, Path(tmp))
             try:
                 if args.draft is not None:
                     drafts = draft_items(store)
-                    write_draft(args.draft, drafts)
+                    write_draft(args.draft, drafts, data_dir=data_dir)
                     print(f"wrote {len(drafts)} candidates to {args.draft}")
                 if args.audit_facts is not None:
                     print(format_audit(audit_facts(store, args.audit_facts, seed=0), seed=0))
@@ -466,9 +492,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.items is None:
         return 0
     report = asyncio.run(_run_configured(load_items(args.items)))
-    print(format_report(report))
+    print(format_report(report, show_all=args.show_all))
     if args.json:
-        print(json.dumps(report.as_record(), indent=2, ensure_ascii=False))
+        print(json.dumps(report.as_record(show_all=args.show_all), indent=2, ensure_ascii=False))
     return 0 if any(result.verdict != "error" for result in report.results) else 1
 
 
