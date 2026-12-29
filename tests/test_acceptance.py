@@ -2480,7 +2480,7 @@ async def test_the_wake_round_hands_a_waiting_line_to_the_speaker(
     async def fake_build(settings: Any) -> tuple[Any, Any]:
         return StoodDownGate(), close_gate
 
-    async def fake_speak(settings: Any, taken: Any, shared: Any) -> None:
+    async def fake_speak(settings: Any, taken: Any, shared: Any, **_kw: Any) -> None:
         text, future = taken
         spoken.append(text)
         assert closed, "the gate must be closed before anything speaks"
@@ -2533,7 +2533,7 @@ async def test_a_round_that_ends_with_an_empty_mailbox_speaks_nothing(
 
         return EndedGate(), close_gate
 
-    async def fake_speak(settings: Any, taken: Any, shared: Any) -> None:
+    async def fake_speak(settings: Any, taken: Any, shared: Any, **_kw: Any) -> None:
         spoken.append(taken[0])
 
     import daemon.app as app_module

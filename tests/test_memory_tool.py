@@ -630,3 +630,52 @@ async def test_the_assembled_tool_layer_hands_it_the_lock(
 
     runtime = await _build_voice_runtime(settings, store, None, None, catchup_lock=lock)
     assert runtime.tools._registry.get(CORRECT_TOOL_NAME)._lock is lock
+
+
+# --- its own connection --------------------------------------------------------
+
+
+async def test_a_commit_elsewhere_cannot_make_a_correction_durable_before_the_markdown(
+    tier: curated.CuratedMemory,
+    store: Store,
+    data_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`set_status` holds the status change uncommitted across the await that
+    fsyncs `core.md`. On the connection the conversation writes through, any
+    other coroutine's commit in that window - a message recorded, an audit row -
+    makes it durable with no markdown behind it, and a failed write can then roll
+    nothing back. So the tool is given a connection nothing else commits on
+    (`daemon/app.py:_build_tools`); here the conversation's connection commits
+    mid-write and the write then fails, the worst ordering there is."""
+    fact = await _fact(tier)
+    _say(store, "그거 이제 아니야")
+    own = Store(sqlite3.connect(tmp_path / "daemon.sqlite3"))
+    tool = CorrectMemory(curated.CuratedMemory(data_dir, own), own, owns_store=True)
+    file_before = curated.core_path(data_dir).read_bytes()
+
+    async def commit_elsewhere_then_fail(*_a: object, **_k: object) -> None:
+        store.conn.commit()
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(curated.asyncio, "to_thread", commit_elsewhere_then_fail)
+    with pytest.raises(OSError):
+        await tool.run({"fact_id": fact, "action": "expire", "note": ""})
+
+    assert _row(store, fact)["status"] == "active"
+    assert json.loads(_row(store, fact)["evidence"]) == [41]
+    assert curated.core_path(data_dir).read_bytes() == file_before
+
+    # Owning the connection means closing it, and only once.
+    await tool.aclose()
+    await tool.aclose()
+    with pytest.raises(sqlite3.ProgrammingError):
+        own.conn.execute("SELECT 1")
+
+
+async def test_a_borrowed_connection_is_not_closed(
+    tool: CorrectMemory, store: Store
+) -> None:
+    await tool.aclose()
+    assert store.conn.execute("SELECT 1").fetchone()[0] == 1

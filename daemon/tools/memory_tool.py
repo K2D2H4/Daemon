@@ -83,14 +83,24 @@ class CorrectMemory:
         *,
         lock: asyncio.Lock | None = None,
         lock_timeout: float = LOCK_WAIT_SECONDS,
+        owns_store: bool = False,
     ) -> None:
         """`lock` is `app.state.catchup_lock` - the one the 04:00 pass, the boot
         catch-up and the admin's fact buttons all take. `core.md` is rewritten
         whole from what one connection can see, so two writers at once lose
         whichever rendered first; markdown-first only holds with one writer at a
-        time. None only where no other writer shares this process."""
+        time. None only where no other writer shares this process.
+
+        `store` must be a connection nothing else writes through, and `curated`
+        must be built on that same one. `set_status` holds the status change
+        uncommitted across the await that fsyncs `core.md`; on a connection
+        shared with the conversation, another coroutine's commit in that window
+        would make the change durable before the markdown exists - the
+        unrecoverable direction of non-negotiable 1. `owns_store=True` hands the
+        connection's lifetime to this tool, which closes it in `aclose`."""
         self._curated = curated
         self._store = store
+        self._owns_store = owns_store
         self._lock = lock
         self._lock_timeout = lock_timeout
         self.spec = ToolSpec(
@@ -131,6 +141,13 @@ class CorrectMemory:
                 "required": ["fact_id", "action", "note"],
             },
         )
+
+    async def aclose(self) -> None:
+        """Close the connection this tool was given to own. `ToolRunner.aclose`
+        walks the registry for exactly this."""
+        if self._owns_store:
+            self._owns_store = False
+            self._store.close()
 
     def preview(self, arguments: Mapping[str, Any]) -> str:
         note = " ".join(str(arguments.get("note") or "").split())[:_NOTE_PREVIEW]

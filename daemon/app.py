@@ -2396,6 +2396,7 @@ async def run_voice(
     opening_already_logged: bool = False,
     pcm_sink: Callable[[bytes, float], None] | None = None,
     woke_at: float | None = None,
+    catchup_lock: asyncio.Lock | None = None,
 ) -> int:
     """One spoken conversation at this machine, then exit.
 
@@ -2532,7 +2533,15 @@ async def run_voice(
             # `DAEMON_TOOLS_ENABLED` is false, exactly like text.
             voice_mode = "allowlist" if settings.tools_mode == "ask" else settings.tools_mode
             tools, mcp_bridge, _tools_status = await _build_tools(
-                settings, store, mode=voice_mode, screen_share=screen_share, face=face
+                settings,
+                store,
+                mode=voice_mode,
+                screen_share=screen_share,
+                face=face,
+                # The resident's wake rounds pass `app.state.catchup_lock` even
+                # here, on the fallback where no runtime was prebuilt: this
+                # conversation still shares a process with the 04:00 pass.
+                catchup_lock=catchup_lock,
             )
         else:
             screen_share = shared.screen_share
@@ -3206,7 +3215,9 @@ async def _wake_round(
         # reason to spin either; the caller's own guard handles the pacing.
         taken = mic_floor.take()
         if taken is not None:
-            await _speak_unprompted(settings, taken, shared)
+            await _speak_unprompted(
+                settings, taken, shared, catchup_lock=getattr(state, "catchup_lock", None)
+            )
         # Whether the microphone was *working* is the frame count, which is the one
         # number that separates a quiet room from a dead capture stream
         # (daemon/voice/wake.py:WakeCounters). A gate without counters - a test's
@@ -3242,6 +3253,10 @@ async def _wake_round(
         # over made the daemon puzzle over a word nobody said.
         opening_text=CALLED_BY_NAME if name_only else "",
         shared=shared,
+        # Only read on the fallback where `shared` is None and `run_voice` builds
+        # its own tool layer: `correct_memory` must wait behind the nightly pass
+        # there too (`_build_tools`).
+        catchup_lock=getattr(state, "catchup_lock", None),
         # `state` is `app.state` when this round is the resident's own (the
         # injected-round tests pass none) - the same bus the text loop publishes
         # to, so the face reflects a spoken turn exactly as it does a typed one.
@@ -3260,7 +3275,11 @@ async def _wake_round(
 
 
 async def _speak_unprompted(
-    settings: Settings, taken: tuple[str, asyncio.Future[bool]], shared: VoiceRuntime | None
+    settings: Settings,
+    taken: tuple[str, asyncio.Future[bool]],
+    shared: VoiceRuntime | None,
+    *,
+    catchup_lock: asyncio.Lock | None = None,
 ) -> None:
     """Say a proactive line at this machine, then listen for the answer.
 
@@ -3355,6 +3374,7 @@ async def _speak_unprompted(
                 # the daemon speaking resets its own silence clock
                 # (daemon/memory/store.py).
                 opening_already_logged=True,
+                catchup_lock=catchup_lock,
             )
         except Exception:
             # Never raises into the wake loop. A round is the microphone, so a
@@ -3727,10 +3747,14 @@ async def _build_tools(
     the send either way.
 
     `catchup_lock` is `app.state.catchup_lock`, handed to `correct_memory` so a
-    correction and the 04:00 pass never rewrite `core.md` at once. The resident's
-    two tool layers (text, and the boot-once voice runtime) pass it. `None` is a
-    caller in another process - a standalone `daemon voice`, `daemon proactive` -
-    where there is no pass to collide with in this process and no lock to share.
+    correction and the 04:00 pass never rewrite `core.md` at once. Every tool
+    layer built inside the resident passes it: the text path, the boot-once voice
+    runtime, and the per-wake fallback (`_wake_round` -> `run_voice`) when that
+    runtime could not be prebuilt. `None` means the caller has no such lock to
+    give - a standalone `daemon voice` or `daemon proactive`, which are their own
+    processes, and the resident's proactive tick, whose turns are never the
+    owner's and so never reach the tool. A separate process is NOT thereby safe
+    from the resident's pass; it is only that an asyncio lock cannot cross one.
     """
     if not settings.tools_enabled:
         return None, None, "off (DAEMON_TOOLS_ENABLED)"
@@ -3769,10 +3793,20 @@ async def _build_tools(
     # losing the correction path should not cost the rest of the tool layer.
     try:
         from daemon.memory.curated import CuratedMemory
+        from daemon.memory.store import Store
         from daemon.tools.memory_tool import CorrectMemory
 
+        # Its own connection, the way the admin route and the nightly pass each
+        # have one. `set_status` leaves the status change uncommitted across the
+        # await that fsyncs core.md, and on the resident's shared connection any
+        # other coroutine's commit in that window - a message being recorded, an
+        # audit row - would make it durable before the markdown exists. The tool
+        # closes it (`aclose`, walked by the runner at shutdown).
+        own = Store.open(settings.data_dir / DB_FILENAME)
         registry.register(
-            CorrectMemory(CuratedMemory(settings.data_dir, store), store, lock=catchup_lock)
+            CorrectMemory(
+                CuratedMemory(settings.data_dir, own), own, lock=catchup_lock, owns_store=True
+            )
         )
     except Exception as exc:
         logger.error("correct_memory could not be built, continuing without it: %s", exc)

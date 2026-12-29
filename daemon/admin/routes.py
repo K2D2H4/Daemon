@@ -498,10 +498,13 @@ async def message_quality(request: Request, message_id: int) -> JSONResponse:
 
 
 OWNER_CORRECTION = "owner_correction"
+"""`memory_entries.status_reason` when the owner marks a fact wrong or outdated
+on this page. The same word `correct_memory` writes - it is the same act, and
+`status_by` (`owner` here, `correction` there) is what tells a click from a
+sentence."""
+
 OWNER_RESTORE = "owner_restore"
-"""`memory_entries.status_reason` for what the owner does on this page. The first
-is the same word `correct_memory` writes - it is the same act, and `status_by`
-(`owner` here, `correction` there) is what tells a click from a sentence."""
+"""`memory_entries.status_reason` when the owner puts an ended fact back."""
 
 FACT_STATUSES = ("active", "retired", "expired")
 """`memory_entries.status`, exactly. `retired` is the page's "Wrong" (it was never
@@ -554,16 +557,36 @@ async def memory_fact_status(request: Request, fact_id: int) -> JSONResponse:
                     now=clock.now(),
                 )
         except sqlite3.IntegrityError:
+            # `set_entry_status` has rolled back, so these reads see the table as
+            # it stands. Only the one collision this route can explain gets the
+            # explanation: an IntegrityError for any other reason is a defect, and
+            # telling the owner to go and retire some other fact would send them
+            # to fix something that is not broken.
+            holder = _key_holder(store, fact_id) if status == "active" else None
+            if holder is None:
+                raise
             raise HTTPException(
                 status_code=409,
                 detail=(
-                    f"fact {fact_id} was replaced by a newer fact that is still "
+                    f"fact {fact_id} was replaced by fact {holder}, which is still "
                     "active. Mark that one wrong or outdated first, then restore "
                     "this one."
                 ),
             ) from None
     # False only means the fact was already in that status.
     return JSONResponse({"id": fact_id, "status": status, "by": "owner", "changed": changed})
+
+
+def _key_holder(store: Any, fact_id: int) -> int | None:
+    """The id of the *other* active fact holding this fact's supersession key,
+    or None when that is not what is in the way."""
+    row = store.entry_by_id(fact_id)
+    if row is None or not row["supersession_key"]:
+        return None
+    holder = store.active_entry_for_key(row["supersession_key"])
+    if holder is None or int(holder["id"]) == fact_id:
+        return None
+    return int(holder["id"])
 
 
 @router.get("/api/persona")

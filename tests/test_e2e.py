@@ -396,6 +396,9 @@ async def test_a_correction_said_in_chat_is_gone_from_the_next_turn(
         # so a correction and a pass never rewrite core.md at once.
         wired = app.state.tools._registry.get("correct_memory")
         assert wired._lock is app.state.catchup_lock
+        # And its own connection, not the one the conversation writes through.
+        assert wired._store is not app.state.tools._audit
+        assert wired._curated._store is wired._store
 
         api.send(2, "오늘 저녁 뭐 먹을까?")
         await api.wait_for_reply(2)
@@ -672,10 +675,17 @@ async def test_nothing_is_left_running_after_shutdown(
         await api.wait_for_reply(1)
         runner = app.state.tools
         assert runner is not None
-        fetch = next(t for t in runner._registry.closeables())
+        fetch = runner._registry.get("fetch_page")
+        corrections = runner._registry.get("correct_memory")._store
 
     assert app.state.loop_task.done(), "the conversation loop outlived the app"
     assert fetch._client.is_closed, "fetch_page's HTTP client was leaked"
+    # `correct_memory` holds a sqlite connection of its own, and a closed one
+    # refuses to be used.
+    import sqlite3
+
+    with pytest.raises(sqlite3.ProgrammingError):
+        corrections.conn.execute("SELECT 1")
     # The sqlite handle is closed too: reopening the file must work cleanly.
     store = Store.open(tmp_path / DB_FILENAME)
     store.close()
@@ -942,7 +952,7 @@ async def test_a_page_that_tries_to_give_orders_is_quoted_not_obeyed(
 
     async with app.router.lifespan_context(app):
         runner = app.state.tools
-        fetch = next(t for t in runner._registry.closeables())
+        fetch = runner._registry.get("fetch_page")
         # Only the fetch tool's own client is redirected; the daemon's other edges
         # stay as they were.
         await fetch._client.aclose()

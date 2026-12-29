@@ -1523,7 +1523,9 @@ def test_admin_restore_into_a_held_key_is_a_409_not_a_500(tmp_path: Path) -> Non
     response = client.post(f"/admin/api/memory/{old}/status", json={"status": "active"})
 
     assert response.status_code == 409
-    assert "still active" in response.json()["detail"]
+    assert response.json()["detail"].startswith(
+        f"fact {old} was replaced by fact {new}, which is still active."
+    )
     assert _fact_row(tmp_path, old)[0] == "retired"
     assert _fact_row(tmp_path, new)[0] == "active"
     assert (tmp_path / "memory" / "core.md").read_bytes() == file_before
@@ -1531,6 +1533,33 @@ def test_admin_restore_into_a_held_key_is_a_409_not_a_500(tmp_path: Path) -> Non
     assert client.post(f"/admin/api/memory/{new}/status", json={"status": "expired"}).is_success
     assert client.post(f"/admin/api/memory/{old}/status", json={"status": "active"}).is_success
     assert _core(tmp_path).active == ["연희동에 산다"]
+
+
+def test_admin_fact_status_does_not_explain_an_integrity_error_it_cannot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the held-key collision gets the "replaced by a newer fact" sentence.
+    Any other IntegrityError is a defect, and telling the owner to go and retire
+    some other fact would send them to fix something that is not broken - so it
+    is raised, not dressed up. Two shapes: a restore of a fact with no key at
+    all, and a failure on a ruling that is not a restore."""
+    import sqlite3
+
+    from daemon.admin import routes as routes_mod
+
+    job, _ = _facts_install(tmp_path)
+    client = _fact_client(tmp_path)
+    assert client.post(f"/admin/api/memory/{job}/status", json={"status": "expired"}).is_success
+
+    async def broken(self: object, *_a: object, **_k: object) -> bool:
+        raise sqlite3.IntegrityError("CHECK constraint failed: something else")
+
+    monkeypatch.setattr(routes_mod.CuratedMemory, "set_status", broken)
+
+    for status in ("active", "retired"):
+        with pytest.raises(sqlite3.IntegrityError, match="something else"):
+            client.post(f"/admin/api/memory/{job}/status", json={"status": status})
+    assert _fact_row(tmp_path, job)[0] == "expired"
 
 
 @pytest.mark.parametrize(

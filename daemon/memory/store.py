@@ -1541,6 +1541,16 @@ class Store:
             "SELECT * FROM memory_entries WHERE id = ?", (int(entry_id),)
         ).fetchone()
 
+    def active_entry_for_key(self, supersession_key: str) -> sqlite3.Row | None:
+        """The active fact holding a supersession key, or None. At most one can:
+        that is what the unique index is. Straight from the table rather than
+        through `active_entries`, which hides a row past its `valid_until` - that
+        row still holds the key as far as the index is concerned."""
+        return self.conn.execute(
+            "SELECT * FROM memory_entries WHERE status = 'active' AND supersession_key = ?",
+            (supersession_key,),
+        ).fetchone()
+
     def add_entry_evidence(
         self, entry_id: int, message_id: int, *, commit: bool = True
     ) -> None:
