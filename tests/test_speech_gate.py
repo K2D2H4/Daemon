@@ -171,3 +171,27 @@ def test_open_reports_the_state_for_the_caller() -> None:
     assert g.open is True
     feed_all(g, [ROOM] * 3)
     assert g.open is False
+
+
+def test_relaxed_opens_on_a_short_run_and_restores_on_exit() -> None:
+    g = gate(open_after_frames=12)
+    with g.relaxed(4):
+        feed_all(g, [SPEECH] * 3)
+        assert g.open is False
+        feed_all(g, [SPEECH])
+        assert g.open is True
+    g.reset()
+    feed_all(g, [SPEECH] * 11)
+    assert g.open is False
+    feed_all(g, [SPEECH])
+    assert g.open is True
+
+
+def test_speaking_ends_with_the_speech_and_not_with_the_hangover() -> None:
+    g = gate()
+    feed_all(g, [SPEECH] * 3)
+    assert g.speaking is False
+    feed_all(g, [SPEECH])
+    assert g.speaking is True
+    feed_all(g, [ROOM])
+    assert g.open is True and g.speaking is False

@@ -33,6 +33,8 @@ owner says after.
 from __future__ import annotations
 
 from collections import deque
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 from daemon.voice.base import VoiceActivityDetector
 
@@ -96,6 +98,23 @@ class SpeechGate:
         self._speech_run = 0
         self._silence_run = 0
         self.open = False
+
+    @property
+    def speaking(self) -> bool:
+        """Open, and the last frame was speech: false through the hangover, which is
+        `open` for 800 ms after the last word."""
+        return self.open and self._silence_run == 0
+
+    @contextmanager
+    def relaxed(self, open_after_frames: int) -> Iterator[None]:
+        """Opens on a shorter run while entered. For a bare "응", and only where the
+        daemon's own voice cannot be in the room: `OPEN_AFTER_FRAMES` is what keeps that
+        out."""
+        usual, self._open_after = self._open_after, max(1, open_after_frames)
+        try:
+            yield
+        finally:
+            self._open_after = usual
 
     def feed(self, block: bytes) -> bytes:
         """Audio to send for the frames this block completed. Empty when none did."""

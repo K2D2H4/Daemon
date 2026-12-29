@@ -2732,6 +2732,7 @@ async def run_voice(
                 # was queued - a second tap would have to repeat that arithmetic, and
                 # the copy that drifts is the one that makes the mouth look dubbed.
                 pcm_sink=pcm_sink,
+                desktop=shared.desktop if shared is not None else None,
             )
         finally:
             with suppress(Exception):
@@ -2853,6 +2854,7 @@ async def _voice_attempts(
     on_spoke: Callable[[], None] | None = None,
     opening_already_logged: bool = False,
     pcm_sink: Callable[[bytes, float], None] | None = None,
+    desktop: Any = None,
 ) -> int:
     """Hold a conversation, and pick it back up if the session is cut.
 
@@ -2943,6 +2945,7 @@ async def _voice_attempts(
             # the new turn's timestamps make (daemon/face_lipsync/ring.py).
             pcm_sink=pcm_sink,
             vad=speech_vad,
+            desktop=desktop,
         )
         failure: Exception | None = None
         try:

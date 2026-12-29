@@ -245,7 +245,16 @@ async def test_each_voice_session_is_told_the_rules_and_starts_from_number_1(
         resets: list[int] = []
         if on:
             monkeypatch.setattr(runtime.desktop, "new_session", lambda: resets.append(1))
+        attempts = app_module._voice_attempts
+
+        async def spy(*args: Any, **kwargs: Any) -> int:
+            handed.append(kwargs["desktop"])
+            return await attempts(*args, **kwargs)
+
+        handed: list[Any] = []
+        monkeypatch.setattr(app_module, "_voice_attempts", spy)
         await app_module.run_voice(settings, shared=runtime)
+        assert handed == [runtime.desktop]
     assert (DESKTOP_TOOL_NAME in {spec.name for spec in offered["tools"]}) is on
     assert (DESKTOP_CONTRACT in offered["system_instruction"]) is on
     assert resets == ([1] if on else [])

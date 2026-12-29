@@ -165,6 +165,23 @@ async def test_owner_spoke_stops_the_running_batch():
     assert "Stopped" not in (await it.tool.run(keys("b"))).content
 
 
+async def test_speech_that_began_before_the_batch_stops_that_batch_only():
+    it = rig("저장")
+    it.tool.owner_spoke()
+    out = await it.tool.run(keys("a"))
+    assert it.driver.acts() == [] and "Stopped: the owner spoke" in out.content
+    await it.tool.run(keys("b"))
+    assert it.driver.count("chord") == 1
+
+
+async def test_a_new_request_forgets_speech_no_batch_was_stopped_by():
+    it = rig("저장")
+    it.tool.owner_spoke()  # and then the call never reached the tool
+    it.tool.new_request()
+    await it.tool.run(keys("a"))
+    assert it.driver.count("chord") == 1
+
+
 async def test_a_second_batch_while_one_runs_is_refused_and_not_queued():
     it = rig("저장")
     release, started = threading.Event(), asyncio.Event()
@@ -410,6 +427,15 @@ async def test_the_same_batch_twice_in_a_row_is_skipped_once():
     it.tool.new_request()
     await it.tool.run(click("저장"))
     assert it.driver.pressed == ["저장"] * 3
+
+
+async def test_an_old_number_in_between_ends_the_repeat():
+    it = rig("저장")
+    await it.tool.look_for_speech()
+    await it.tool.run(click("저장"))  # its own look makes 1 old
+    assert "older picture" in (await it.tool.run(mark(1))).content
+    await it.tool.run(click("저장"))
+    assert it.driver.pressed == ["저장"] * 2
 
 
 async def test_more_than_20_batches_in_one_request_is_refused():

@@ -894,6 +894,17 @@ async def test_send_images_emits_one_clientContent_turn_with_the_pixels_and_the_
     assert connection.messages("realtimeInput") == [], "not the live-share transport"
 
 
+async def test_send_images_can_leave_the_turn_open() -> None:
+    """The look sent while the owner is speaking: the turn is theirs to end."""
+    connection = FakeConnection(SETUP_COMPLETE)
+    async with session(connection) as live:
+        await live.send_images([b"\xff\xd8one"], "display 1", turn_complete=False)
+
+    (client,) = connection.messages("clientContent")
+    assert client["turnComplete"] is False
+    assert len(client["turns"][0]["parts"]) == 2
+
+
 async def test_every_display_is_one_part_of_one_turn_not_a_turn_each() -> None:
     """`turnComplete: true` asks for an answer, so a turn per monitor is an answer
     per monitor with each interrupting the last. `all_displays` on two screens has

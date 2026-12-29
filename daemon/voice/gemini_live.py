@@ -608,13 +608,15 @@ class GeminiLiveSession:
             }
         )
 
-    async def send_images(self, jpegs: Sequence[bytes], note: str) -> None:
+    async def send_images(
+        self, jpegs: Sequence[bytes], note: str, *, turn_complete: bool = True
+    ) -> None:
         """The captured JPEGs as `clientContent` image parts, one turn, with their
         framing in the same turn. See `daemon.voice.base.VoiceSession.send_images`
         for the measurements that fix the transport, its position in the exchange,
         and why every image belongs in a single turn.
 
-        `turnComplete: true`, unlike `send_context`: the point is for the model to
+        `turnComplete: true` by default, unlike `send_context`: the point is for the model to
         answer the question it is already holding, now that it can see. The
         interrupt that makes `clientContent` dangerous for recall is what makes it
         right here - it replaces an answer composed from a caption alone. It is
@@ -634,7 +636,12 @@ class GeminiLiveSession:
             # for the turn, not once per image - the framing is about the turn.
             parts.append({"text": note})
         await self._send(
-            {"clientContent": {"turns": [{"role": "user", "parts": parts}], "turnComplete": True}}
+            {
+                "clientContent": {
+                    "turns": [{"role": "user", "parts": parts}],
+                    "turnComplete": turn_complete,
+                }
+            }
         )
 
     async def send_context(self, text: str) -> None:

@@ -53,7 +53,8 @@ class DesktopControl(Protocol):
     """What the voice conversation is handed."""
 
     def owner_spoke(self) -> None:
-        """Stops the running batch before its next step."""
+        """Stops the running batch before its next step, or the one about to start: speech
+        that is under way when a call arrives counts too."""
         ...
 
     def new_request(self) -> None:
@@ -130,11 +131,13 @@ class DesktopTool:
             self._drop_hold()
         if self._running:
             return ToolOutput(_BUSY)
-        self._running, self._owner_spoke = True, False
+        self._running = True
         try:
             return await self._run(arguments, approved[1] if approved else None)
         finally:
-            self._running = False
+            # Cleared here and not at the start, where it would forget an owner who was
+            # already speaking.
+            self._running = self._owner_spoke = False
 
     async def _run(
         self, arguments: Mapping[str, Any], held_front: tuple[int, int] | None
@@ -167,6 +170,7 @@ class DesktopTool:
             # Nothing is awaited between this and the hold. An old number is never asked
             # about: there is no saying what it would press, and a yes could not press it.
             if self._runner.has_old_number(steps):
+                self._last_sent = None
                 return await self._old_number(Report((), "stale_picture", len(steps)))
             if asks:
                 if front is None:
@@ -233,6 +237,7 @@ class DesktopTool:
     def new_request(self) -> None:
         self._batches = self._old_numbers = 0
         self._last_sent = None
+        self._owner_spoke = False  # for a call that never reached `run`
 
     def new_session(self) -> None:
         """A new voice session: its model has seen no pictures and asked no question."""

@@ -131,6 +131,7 @@ class FakeSession:
         self.sent: list[bytes] = []
         self.frames: list[bytes] = []
         self.images: list[tuple[list[bytes], str]] = []
+        self.image_turns: list[bool] = []
         self.texts: list[str] = []
         self.contexts: list[str] = []
         self.sent_while_generating: list[str] = []
@@ -160,7 +161,10 @@ class FakeSession:
     async def send_frame(self, jpeg: bytes) -> None:
         self.frames.append(jpeg)
 
-    async def send_images(self, jpegs: Sequence[bytes], note: str) -> None:
+    async def send_images(
+        self, jpegs: Sequence[bytes], note: str, *, turn_complete: bool = True
+    ) -> None:
+        self.image_turns.append(turn_complete)
         # Appended as ONE entry, not one per image: a call is a turn, and a turn per
         # image is a generation request per image. A fake that flattened them could
         # not tell the fixed behaviour from the bug.
@@ -2849,6 +2853,7 @@ async def test_the_microphone_is_dropped_while_a_tool_runs_even_after_audio_bega
             tool.release.set()
             while not session.tool_responses or conv._tool_running:  # noqa: ASYNC110
                 await asyncio.sleep(POLL)
+            conv._on_audio(asyncio.get_running_loop().time(), 48)  # the answer begins
             audio.mic.put_nowait(b"owner")
             await audio.mic.join()
             assert session.sent == [b"owner"], "the microphone never came back"
@@ -3061,7 +3066,9 @@ async def test_an_undeliverable_image_costs_the_image_and_not_the_turn() -> None
     from daemon.llm.base import ImageBlock
 
     class Blind(FakeSession):
-        async def send_images(self, jpegs: Sequence[bytes], note: str) -> None:
+        async def send_images(
+            self, jpegs: Sequence[bytes], note: str, *, turn_complete: bool = True
+        ) -> None:
             raise RuntimeError("the socket went")
 
     session = Blind()
@@ -4215,3 +4222,711 @@ async def test_a_tool_the_model_asked_for_is_not_cancelled_by_the_silence_timer(
 
     assert budget.whens, "the tool ran on a budget that was still counting down"
     assert budget.whens[0] >= loop.time() + conv._idle_timeout - 1.0
+
+
+# --- the microphone after a tool response ---------------------------------------
+
+
+@pytest.fixture
+def short_hold(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert conversation_module.TOOL_ANSWER_HOLD_SECONDS == 1.5
+    monkeypatch.setattr(conversation_module, "TOOL_ANSWER_HOLD_SECONDS", 0.05)
+
+
+class _LiveSession(FakeSession):
+    """A session the test speaks for, one event at a time. `END` is a turn boundary."""
+
+    END = object()
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.wire: asyncio.Queue[Any] = asyncio.Queue()
+        self.order: list[str] = []
+
+    async def receive(self) -> Any:
+        while True:
+            item = await self.wire.get()
+            if item is self.END:
+                self.wire.task_done()
+                return
+            yield item
+            self.wire.task_done()
+
+    async def say(self, *items: Any) -> None:
+        """Returns once the conversation has dealt with all of them."""
+        for item in items:
+            self.wire.put_nowait(item)
+        await self.wire.join()
+        for _ in range(5):
+            await asyncio.sleep(0)
+
+    async def send_audio(self, chunk: bytes) -> None:
+        self.order.append("audio")
+        await super().send_audio(chunk)
+
+    async def send_images(
+        self, jpegs: Sequence[bytes], note: str, *, turn_complete: bool = True
+    ) -> None:
+        self.order.append("images")
+        await super().send_images(jpegs, note, turn_complete=turn_complete)
+
+    async def send_text(self, text: str) -> None:
+        self.order.append("text")
+        await super().send_text(text)
+
+    async def send_context(self, text: str) -> None:
+        self.order.append("context")
+        await super().send_context(text)
+
+    async def send_tool_response(self, results: Sequence[ToolResult]) -> None:
+        self.order.append("response")
+        await super().send_tool_response(results)
+
+
+@contextlib.asynccontextmanager
+async def _talking(conv: VoiceConversation) -> Any:
+    task = asyncio.create_task(conv.run())
+    try:
+        async with asyncio.timeout(RUN_LIMIT):
+            yield
+            assert not task.done(), "the conversation ended by itself"
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+async def _hear(audio: _FedAudio, *chunks: bytes) -> None:
+    """Returns once the microphone loop has dealt with all of them."""
+    for chunk in chunks:
+        audio.mic.put_nowait(chunk)
+    await audio.mic.join()
+
+
+@pytest.mark.parametrize("barge_in", [True, False])
+@pytest.mark.parametrize("spoke_first", [True, False])
+@pytest.mark.parametrize("boundary", [True, False])
+async def test_the_microphone_stays_dropped_after_a_tool_response_until_the_answer(
+    db: Any, tmp_path: pathlib.Path, barge_in: bool, spoke_first: bool, boundary: bool
+) -> None:
+    """The server hears the room in the gap after a tool response and cancels the answer
+    it was about to give. A turn boundary inside the gap does not end it."""
+    session, audio = _LiveSession(), _FedAudio()
+    conv = conversation(session, audio, tools=tool_runner(db, tmp_path)[0], barge_in=barge_in)
+    async with _talking(conv):
+        call = ToolCall(id="c1", name="list_dir", arguments={"path": str(tmp_path)})
+        await session.say(*([b"\0" * 48] if spoke_first else []), call)
+        if boundary:
+            await session.say(session.END)
+        await asyncio.sleep(0.01)  # the 1 ms of audio above has been played
+        assert session.tool_responses
+        await _hear(audio, b"room")
+        assert session.sent == []
+
+        await session.say(b"\0" * 48)
+        if not barge_in:  # there, the end of the answer and not its start
+            await _hear(audio, b"room")
+            assert session.sent == []
+            await session.say(session.END)
+            await asyncio.sleep(0.01)
+        await _hear(audio, b"owner")
+        assert session.sent == [b"owner"]
+
+
+@pytest.mark.parametrize("barge_in", [True, False])
+@pytest.mark.parametrize("spoke_first", [True, False])
+@pytest.mark.parametrize("name", ["list_dir", "set_mood"])
+async def test_a_tool_answer_that_does_not_come_gives_the_microphone_back(
+    db: Any,
+    tmp_path: pathlib.Path,
+    short_hold: None,
+    barge_in: bool,
+    spoke_first: bool,
+    name: str,
+) -> None:
+    session, audio = _LiveSession(), _FedAudio()
+    conv = conversation(session, audio, tools=tool_runner(db, tmp_path)[0], barge_in=barge_in)
+    async with _talking(conv):
+        await session.say(
+            *([b"\0" * 48] if spoke_first else []), ToolCall(id="c1", name=name, arguments={})
+        )
+        await _hear(audio, b"room")
+        assert session.sent == []
+        await asyncio.sleep(0.08)
+        await _hear(audio, b"owner")
+        assert session.sent == [b"owner"]
+
+
+# --- desktop control (docs/superpowers/specs/2026-12-29-desktop-control-design.md) ------
+
+from daemon.desktop.confirm import is_yes  # noqa: E402
+from daemon.desktop.look import Look  # noqa: E402
+from daemon.llm.base import ImageBlock  # noqa: E402
+from daemon.tools.base import ToolOutput  # noqa: E402
+
+_SILENCE = bytes(_VAD_FRAME_BYTES)
+_ROOM = _room_frames(1)[0]
+_TALK = [_SPEECH_FRAME] * 12
+_HANGOVER = [_ROOM] * 25
+_ASK = "Not sent. This would delete it. Ask the owner."
+
+
+class _Desktop:
+    """The `desktop` tool as the conversation sees it, without a Mac."""
+
+    risk = "guarded"
+    spec = ToolSpec(name="desktop", description="", parameters={"type": "object"})
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        self.answered: list[str] = []
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+        self.release.set()
+        self.asks = False
+        self.output = ToolOutput("Sent: 1 step.", images=(ImageBlock(b"after", "image/jpeg"),))
+        self.looks: list[Look | None | Exception] = []
+        self.look_gate = asyncio.Event()
+        self.look_gate.set()
+        self.held: Any = None
+        self.approved: Any = None
+
+    def preview(self, arguments: Any) -> str:
+        return "a batch"
+
+    async def run(self, arguments: Any) -> ToolOutput:
+        approved, self.approved = self.approved, None
+        self.held = None
+        self.calls.append("run")
+        self.started.set()
+        await self.release.wait()
+        if self.asks and arguments is not approved:
+            self.held = arguments
+            return ToolOutput(_ASK)
+        return self.output
+
+    def owner_spoke(self) -> None:
+        self.calls.append("owner_spoke")
+
+    def new_request(self) -> None:
+        self.calls.append("new_request")
+
+    def confirmation_pending(self) -> bool:
+        return self.held is not None
+
+    def owner_answered(self, utterance: str) -> Any:
+        self.answered.append(utterance)
+        held, self.held = self.held, None
+        self.approved = held if is_yes(utterance) else None
+        return self.approved
+
+    async def look_for_speech(self) -> Look | None:
+        self.calls.append("look")
+        await self.look_gate.wait()
+        look = self.looks.pop(0) if self.looks else None
+        if isinstance(look, Exception):
+            raise look
+        return look
+
+
+@dataclass
+class _Room:
+    desktop: _Desktop
+    session: _LiveSession
+    audio: _FedAudio
+    conv: VoiceConversation
+    store: Store
+
+
+def _room(db: Any, **kwargs: Any) -> _Room:
+    desktop, session, audio, store = _Desktop(), _LiveSession(), _FedAudio(), Store(db)
+    registry = Registry()
+    held = _HeldTool()
+    held.release.set()
+    for tool in (desktop, held):
+        registry.register(tool)
+    runner = ToolRunner(registry, ToolPolicy(store, mode="full"), store)
+    conv = conversation(
+        session, audio, tools=runner, vad=_GateVad(), desktop=desktop, **kwargs
+    )
+    return _Room(desktop, session, audio, conv, store)
+
+
+def _batch(call_id: str = "d1") -> ToolCall:
+    return ToolCall(id=call_id, name="desktop", arguments={"steps": [{"action": "wait"}]})
+
+
+def _said(text: str, role: str = "user") -> Transcript:
+    return Transcript(text=text, role=role, final=True)
+
+
+async def _ask_the_owner(it: _Room, request: str = "이 파일 지워 줘") -> None:
+    """The request, the batch that waits for a yes, and the question, heard to its end."""
+    it.desktop.asks = True
+    await _hear(it.audio, *_TALK, *_HANGOVER)
+    await it.session.say(_batch(), b"\0" * 48, _said(request), _said("지울까요?", "assistant"))
+    await it.session.say(it.session.END)
+    await asyncio.sleep(0.01)
+    it.session.order.clear()
+
+
+# The look
+
+
+async def test_the_owner_starting_to_speak_sends_one_look(db: Any) -> None:
+    it = _room(db)
+    it.desktop.looks = [Look((b"one", b"two"), "Display 1, display 2."), Look((b"new",), "D")]
+    async with _talking(it.conv):
+        await _hear(it.audio, _ROOM, *_TALK, *[_SPEECH_FRAME] * 20)
+        assert it.session.images == [([b"one", b"two"], "Display 1, display 2.")]
+        assert it.session.image_turns == [False], "a look must not end the owner's turn"
+        assert it.desktop.calls == ["new_request", "look"]
+        await _hear(it.audio, *_HANGOVER, *_TALK)
+        assert len(it.session.images) == 2
+        assert it.desktop.calls == ["new_request", "look"] * 2
+
+
+async def test_a_look_with_nothing_new_sends_nothing(db: Any) -> None:
+    it = _room(db)
+    async with _talking(it.conv):
+        await _hear(it.audio, *_TALK, _SPEECH_FRAME)
+        assert it.desktop.calls == ["new_request", "look"] and it.session.images == []
+
+
+async def test_room_sound_is_neither_a_look_nor_a_request(db: Any) -> None:
+    it = _room(db)
+    async with _talking(it.conv):
+        await _hear(it.audio, *[_ROOM] * 40, *[_SPEECH_FRAME] * 8, *[_ROOM] * 5)
+        assert it.desktop.calls == []
+
+
+async def test_a_look_that_fails_costs_only_itself(db: Any) -> None:
+    it = _room(db)
+    it.desktop.looks = [RuntimeError("no screen"), Look((b"one",), "D")]
+    async with _talking(it.conv):
+        await _hear(it.audio, *_TALK, _SPEECH_FRAME)
+        assert _frames(it.session.sent)[-13:] == [_SPEECH_FRAME] * 13
+        await _hear(it.audio, *_HANGOVER, *_TALK, _SPEECH_FRAME)
+        assert it.session.images == [([b"one"], "D")]
+
+
+async def test_audio_does_not_wait_for_a_look_and_only_one_is_in_flight(db: Any) -> None:
+    it = _room(db)
+    it.desktop.look_gate.clear()
+    async with _talking(it.conv):
+        await _hear(it.audio, *_TALK, *[_SPEECH_FRAME] * 5)
+        assert _frames(it.session.sent)[-17:] == [_SPEECH_FRAME] * 17
+        await _hear(it.audio, *_HANGOVER, *_TALK)
+        assert it.desktop.calls == ["new_request", "look", "new_request"]
+
+
+async def test_a_look_ending_with_the_conversation_is_cancelled(db: Any) -> None:
+    it = _room(db)
+    it.desktop.look_gate.clear()
+    async with _talking(it.conv):
+        await _hear(it.audio, *_TALK)
+    assert it.conv._look is not None and it.conv._look.cancelled()
+
+
+async def test_a_tool_call_does_not_wait_for_a_look_which_goes_out_when_it_is_safe(
+    db: Any,
+) -> None:
+    """Sent while a call is pending it would cancel the call, and sent while the model
+    speaks or is about to it would cut the answer."""
+    it = _room(db)
+    it.desktop.look_gate.clear()
+    it.desktop.looks = [Look((b"one",), "D")]
+    async with _talking(it.conv):
+        await _hear(it.audio, *_TALK)
+        await it.session.say(ToolCall(id="c1", name="held", arguments={}))
+        assert it.session.tool_responses
+        it.desktop.look_gate.set()
+        await it.session.say(it.session.END)
+        assert it.session.images == [], "the answer to the tool round was still to come"
+        await it.session.say(b"\0" * 48)
+        assert it.session.images == []
+        await it.session.say(it.session.END)
+        assert it.session.images == [([b"one"], "D")] and it.session.image_turns == [False]
+
+
+async def test_a_look_ready_after_the_owner_went_quiet_waits_for_the_turn_to_end(
+    db: Any,
+) -> None:
+    it = _room(db)
+    it.desktop.look_gate.clear()
+    it.desktop.looks = [Look((b"one",), "D")]
+    async with _talking(it.conv):
+        await _hear(it.audio, *_TALK, *_HANGOVER)
+        it.desktop.look_gate.set()
+        await _hear(it.audio, _ROOM, _ROOM)
+        assert it.session.images == [], "the server is composing the answer by now"
+        await it.session.say(b"\0" * 48, _said("저장 눌러 줘"), it.session.END)
+        assert len(it.session.images) == 1
+
+
+async def test_the_pictures_after_a_batch_replace_a_look_not_yet_sent(db: Any) -> None:
+    it = _room(db)
+    it.desktop.look_gate.clear()
+    it.desktop.looks = [Look((b"old",), "D")]
+    it.desktop.release.clear()
+    async with _talking(it.conv):
+        await _hear(it.audio, *_TALK, *_HANGOVER)
+        it.session.wire.put_nowait(_batch())
+        await it.desktop.started.wait()
+        it.desktop.look_gate.set()
+        await asyncio.sleep(0.01)
+        it.desktop.release.set()
+        await it.session.say(b"\0" * 48, it.session.END)
+        assert [jpegs for jpegs, _ in it.session.images] == [[b"after"]]
+
+
+async def test_desktop_control_never_starts_the_screen_share(db: Any) -> None:
+    from daemon.voice.screen_share import ScreenShareController
+
+    share = ScreenShareController()
+    it = _room(db, screen_share=share, screen_pump_factory=lambda session: _FakePump())
+    async with _talking(it.conv):
+        await _hear(it.audio, *_TALK)
+        assert not share.active and it.session.frames == []
+
+
+# The pictures after a batch
+
+
+async def test_the_pictures_after_a_batch_carry_the_desktop_note(db: Any) -> None:
+    from daemon.tools.screen import after_desktop_note
+
+    it = _room(db)
+    async with _talking(it.conv):
+        await it.session.say(_batch())
+        assert it.session.images == [([b"after"], after_desktop_note())]
+        assert it.session.image_turns == [True]
+        assert it.session.order[-2:] == ["response", "images"]
+    assert after_desktop_note() == (
+        "The owner's screens after those steps. Do not repeat what the result says was "
+        "sent. If nothing is left to do, say so in one short sentence. Otherwise do the "
+        "next step."
+    )
+
+
+# Stopping
+
+
+@pytest.mark.parametrize("barge_in", [True, False])
+async def test_speech_during_a_batch_stops_it_and_is_heard_afterwards(
+    db: Any, barge_in: bool
+) -> None:
+    it = _room(db, barge_in=barge_in)
+    it.desktop.release.clear()
+    async with _talking(it.conv):
+        it.session.wire.put_nowait(b"\0" * 48)  # the model speaks before it calls
+        it.session.wire.put_nowait(_batch())
+        await it.desktop.started.wait()
+        marked = bytes([0x01, 0x07]) * (_VAD_FRAME_BYTES // 2)
+        await _hear(it.audio, marked, *_TALK, *[_SPEECH_FRAME] * 5)
+        assert it.desktop.calls == ["run", "owner_spoke"]
+        assert it.session.sent == [], "audio during a pending call cancels it"
+
+        it.desktop.release.set()
+        await it.session.say()
+        held = [marked] + [_SPEECH_FRAME] * 17
+        assert _frames(it.session.sent) == held
+        assert it.session.order[-3:] == ["response", "images", "audio"]
+        assert it.session.image_turns == [False], "the owner's words decide what is next"
+        await asyncio.sleep(0.01)  # the 1 ms spoken before the call has been played
+        await _hear(it.audio, _SPEECH_FRAME, *_HANGOVER, _ROOM)
+        live = [_SPEECH_FRAME, *_HANGOVER, _SILENCE]
+        assert _frames(it.session.sent) == held + live, "nothing is held after a stop"
+        assert it.desktop.calls == ["run", "owner_spoke", "new_request"]
+
+
+async def test_a_short_word_that_ended_inside_the_batch_is_still_heard(db: Any) -> None:
+    it = _room(db)
+    it.desktop.release.clear()
+    async with _talking(it.conv):
+        it.session.wire.put_nowait(_batch())
+        await it.desktop.started.wait()
+        await _hear(it.audio, *_TALK, *_HANGOVER, *[_ROOM] * 10)
+        it.desktop.release.set()
+        await it.session.say()
+        assert _frames(it.session.sent)[:12] == _TALK
+        before = len(_frames(it.session.sent))
+        await _hear(it.audio, _ROOM, _ROOM)  # the silence that ends their turn
+        assert _frames(it.session.sent)[before:] == [_SILENCE] * 2
+
+
+async def test_what_is_kept_of_speech_during_a_batch_is_bounded(db: Any) -> None:
+    it = _room(db)
+    it.desktop.release.clear()
+    async with _talking(it.conv):
+        it.session.wire.put_nowait(_batch())
+        await it.desktop.started.wait()
+        last = b"\x10\x05" * (_VAD_FRAME_BYTES // 2)
+        await _hear(it.audio, *[_SPEECH_FRAME] * 300, last)
+        it.desktop.release.set()
+        await it.session.say()
+        sent = b"".join(it.session.sent)
+        assert len(sent) == 5 * 16_000 * 2 and sent.endswith(last)
+
+
+async def test_room_noise_during_a_batch_stops_nothing(db: Any) -> None:
+    it = _room(db)
+    it.desktop.release.clear()
+    async with _talking(it.conv):
+        it.session.wire.put_nowait(_batch())
+        await it.desktop.started.wait()
+        await _hear(it.audio, *[_ROOM] * 40, *[_SPEECH_FRAME] * 8, *[_ROOM] * 4)
+        it.desktop.release.set()
+        await it.session.say()
+        await _hear(it.audio, _ROOM)
+        assert it.desktop.calls == ["run"] and it.session.sent == []
+        assert it.session.image_turns == [True]
+
+
+async def test_speech_during_an_ordinary_tool_is_still_just_dropped(db: Any) -> None:
+    it = _room(db)
+    tool = it.conv._companion._tools._registry.get("held")
+    tool.release.clear()
+    async with _talking(it.conv):
+        it.session.wire.put_nowait(ToolCall(id="c1", name="held", arguments={}))
+        await tool.started.wait()
+        await _hear(it.audio, *_TALK, *_TALK)
+        tool.release.set()
+        await it.session.say(b"\0" * 48)
+        assert it.desktop.calls == [] and it.session.sent == []
+
+
+async def test_speech_that_began_just_before_a_batch_stops_it(db: Any) -> None:
+    it = _room(db)
+    it.desktop.release.clear()
+    async with _talking(it.conv):
+        await _hear(it.audio, *_TALK, _SPEECH_FRAME)
+        it.session.sent.clear()
+        it.session.wire.put_nowait(_batch())
+        await it.desktop.started.wait()
+        await _hear(it.audio, _SPEECH_FRAME)
+        assert it.desktop.calls == ["new_request", "look", "owner_spoke", "run"]
+        it.desktop.release.set()
+        await it.session.say()
+        assert _frames(it.session.sent) == [_SPEECH_FRAME]
+
+
+async def test_the_request_itself_does_not_stop_its_own_batch(db: Any) -> None:
+    """The gate stays open for 800 ms after the last word, and the call can come sooner."""
+    it = _room(db)
+    it.desktop.release.clear()
+    async with _talking(it.conv):
+        await _hear(it.audio, *_TALK, *[_ROOM] * 5)
+        assert it.conv._speech_gate.open
+        it.session.wire.put_nowait(_batch())
+        await it.desktop.started.wait()
+        await _hear(it.audio, *[_ROOM] * 10)
+        assert "owner_spoke" not in it.desktop.calls
+        await _hear(it.audio, *_TALK)
+        assert it.desktop.calls[-1] == "owner_spoke", "and new speech still does"
+        it.desktop.release.set()
+        await it.session.say()
+
+
+# The answer to "지울까요?"
+
+
+@pytest.mark.parametrize("barge_in", [True, False])
+async def test_a_yes_runs_the_held_batch_and_tells_the_model(db: Any, barge_in: bool) -> None:
+    it = _room(db, barge_in=barge_in)
+    async with _talking(it.conv):
+        # The request's own transcript arrives after the hold it caused.
+        await _ask_the_owner(it, "지워 줘")
+        assert it.desktop.answered == [] and it.desktop.confirmation_pending()
+
+        # A bare "응" is shorter than the 12 frames the gate wants otherwise.
+        await _hear(it.audio, *[_SPEECH_FRAME] * 4)
+        assert it.conv._speech_gate.open
+        await _hear(it.audio, *_HANGOVER)
+        it.session.order.clear()
+        await it.session.say(b"\0" * 48, _said("응"), _said("네.", "assistant"))
+        assert it.desktop.answered == [], "not before the turn is over"
+        await it.session.say(it.session.END)
+
+        assert it.desktop.answered == ["응"] and it.desktop.calls.count("run") == 2
+        assert it.session.order == ["context", "images"]
+        assert "Sent: 1 step." in it.session.contexts[-1]
+        assert it.session.images[-1][0] == [b"after"] and it.session.image_turns[-1] is True
+    rows = it.store.recent_tool_calls(limit=10)
+    assert [row["ran"] for row in rows if row["tool"] == "desktop"] == [1, 1]
+
+
+async def test_speech_stops_a_batch_the_owner_said_yes_to(db: Any) -> None:
+    it = _room(db)
+    async with _talking(it.conv):
+        await _ask_the_owner(it)
+        await _hear(it.audio, *_TALK, *_HANGOVER)
+        it.desktop.release.clear()
+        it.desktop.started.clear()
+        it.session.wire.put_nowait(_said("응"))
+        it.session.wire.put_nowait(it.session.END)
+        await it.desktop.started.wait()
+        it.session.sent.clear()
+        await _hear(it.audio, *_TALK)
+        assert it.desktop.calls[-1] == "owner_spoke" and it.session.sent == []
+        it.desktop.release.set()
+        while not it.session.sent:  # noqa: ASYNC110
+            await asyncio.sleep(POLL)
+        assert _frames(it.session.sent) == _TALK and it.session.image_turns == [False]
+
+
+async def test_a_no_tells_the_model_it_was_not_done(db: Any) -> None:
+    it = _room(db)
+    async with _talking(it.conv):
+        await _ask_the_owner(it)
+        await _hear(it.audio, *_TALK, *_HANGOVER)
+        await it.session.say(_said("아니 그거 말고"), it.session.END)
+        assert it.desktop.answered == ["아니 그거 말고"]
+        assert it.session.contexts[-1] == "The owner did not confirm; nothing was done."
+        assert it.desktop.calls.count("run") == 1 and it.session.images == []
+
+
+async def test_a_yes_that_sent_nothing_is_said_out_loud(db: Any) -> None:
+    """No picture follows it to ask for an answer, and the model has just said "네"."""
+    it = _room(db)
+    it.desktop.output = ToolOutput("Not done: the window in front changed while waiting.")
+    async with _talking(it.conv):
+        await _ask_the_owner(it)
+        await _hear(it.audio, *_TALK, *_HANGOVER)
+        await it.session.say(_said("응"), it.session.END)
+        assert "the window in front changed" in it.session.texts[-1]
+        assert it.session.images == []
+
+
+async def test_a_word_over_the_question_is_not_a_yes_and_ends_the_hold(db: Any) -> None:
+    """It may be a "no" the transcript garbled. Left held, the delete would go out on the
+    owner's next "응", which is to something else."""
+    it = _room(db)
+    it.desktop.asks = True
+    async with _talking(it.conv):
+        await it.session.say(_batch(), b"\0" * 48_000)  # one second of question
+        await _hear(it.audio, *_TALK, *_HANGOVER)
+        await it.session.say(_said("지워 줘"), it.session.END)
+        assert it.desktop.answered == [""] and it.desktop.calls.count("run") == 1
+        assert it.session.contexts[-1] == "The owner did not confirm; nothing was done."
+
+
+@pytest.mark.parametrize("over", ["the speaker", "an answer cut off"])
+async def test_only_speech_after_the_question_was_heard_can_be_a_yes(
+    db: Any, over: str
+) -> None:
+    """The turn can be over with the question still in the speaker. And cut off, it is over
+    in the speaker before the transcript of the request has been released: that one is the
+    request, and the batch stays held."""
+    it = _room(db)
+    it.desktop.asks = True
+    async with _talking(it.conv):
+        await it.session.say(_batch(), b"\0" * 48_000)
+        await it.session.say(it.session.END if over == "the speaker" else Interrupted())
+        await _hear(it.audio, *_TALK, *_HANGOVER)
+        await it.session.say(_said("지워 줘"), it.session.END)
+        assert it.desktop.answered == ([""] if over == "the speaker" else [])
+        assert it.desktop.calls.count("run") == 1
+
+
+async def test_words_that_ran_on_through_the_call_do_not_answer_it(db: Any) -> None:
+    it = _room(db)
+    it.desktop.asks = True
+    async with _talking(it.conv):
+        await _hear(it.audio, *_TALK, _SPEECH_FRAME)
+        await it.session.say(_batch(), b"\0" * 48, _said("지워 줘"), it.session.END)
+        assert it.desktop.answered == [""] and not it.desktop.confirmation_pending()
+
+
+async def test_the_gate_tightens_again_whenever_the_daemon_speaks(db: Any) -> None:
+    it = _room(db)
+    async with _talking(it.conv):
+        await _ask_the_owner(it)
+        await _hear(it.audio, _ROOM)
+        assert it.conv._speech_gate._open_after == 4
+        await it.session.say(b"\0" * 48_000, it.session.END)
+        await _hear(it.audio, _ROOM)
+        assert it.conv._speech_gate._open_after == 12
+
+
+async def test_the_rest_of_the_words_that_stopped_a_batch_are_heard_in_half_duplex(
+    db: Any,
+) -> None:
+    """The daemon's "응, 열게" may still be playing."""
+    it = _room(db, barge_in=False)
+    async with _talking(it.conv):
+        await _hear(it.audio, *_TALK, _SPEECH_FRAME)
+        await it.session.say(b"\0" * 48_000, _batch())
+        it.session.sent.clear()
+        await _hear(it.audio, _SPEECH_FRAME)
+        assert _frames(it.session.sent) == [_SPEECH_FRAME]
+
+
+@pytest.mark.parametrize("transcript_first", [True, False])
+async def test_a_yes_does_not_confirm_a_batch_held_after_it_was_said(
+    db: Any, transcript_first: bool
+) -> None:
+    """The model may call again on hearing "응", before the turn it was said in is over."""
+    it = _room(db)
+    async with _talking(it.conv):
+        await _ask_the_owner(it)
+        await _hear(it.audio, *_TALK, *_HANGOVER)
+        both = [_said("응"), _batch("d2")]
+        await it.session.say(*(both if transcript_first else both[::-1]), it.session.END)
+        assert it.desktop.answered == [] and it.desktop.confirmation_pending()
+
+
+async def test_no_pending_confirmation_means_transcripts_are_not_consulted(db: Any) -> None:
+    it = _room(db)
+    async with _talking(it.conv):
+        await _hear(it.audio, *_TALK, *_HANGOVER)
+        await it.session.say(_said("응"), it.session.END)
+        await _ask_the_owner(it)
+        await _hear(it.audio, *_TALK, *_HANGOVER)
+        it.desktop.held = None  # a minute went by
+        await it.session.say(_said("응"), it.session.END)
+        assert it.desktop.answered == []
+        assert not any("did not confirm" in text for text in it.session.contexts)
+
+
+@pytest.mark.parametrize("ends", ["answered", "expired"])
+async def test_the_gate_is_relaxed_only_while_a_confirmation_is_pending(
+    db: Any, ends: str
+) -> None:
+    it = _room(db)
+    gate = it.conv._speech_gate
+    it.desktop.asks = True
+    async with _talking(it.conv):
+        assert gate._open_after == 12
+        await it.session.say(_batch(), b"\0" * 4800)  # 100 ms of question
+        await _hear(it.audio, *[_SPEECH_FRAME] * 8)
+        assert gate._open_after == 12, "the daemon's own voice runs to 8 frames"
+        await it.session.say(_said("지울까요?", "assistant"), it.session.END)
+        await asyncio.sleep(0.12)
+        await _hear(it.audio, _SPEECH_FRAME)
+        assert gate._open_after == 4
+        assert not gate.open, "a run that began under the question does not count"
+        await _hear(it.audio, _ROOM)
+        if ends == "answered":
+            await _hear(it.audio, *[_SPEECH_FRAME] * 4, *_HANGOVER)
+            await it.session.say(_said("응"), it.session.END)
+        else:
+            it.desktop.held = None
+            await _hear(it.audio, _ROOM)
+        assert gate._open_after == 12
+
+
+async def test_desktop_reaches_the_conversation_through_voice_attempts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app_module, new_session, _built, companion = _attempts(FakeSession(Turn()))
+    seen: list[Any] = []
+
+    class Spy(VoiceConversation):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            seen.append(kwargs.get("desktop"))
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(conversation_module, "VoiceConversation", Spy)
+    desktop = _Desktop()
+    await app_module._voice_attempts(new_session, FakeAudio(), companion, Cut, desktop=desktop)
+    assert seen == [desktop]

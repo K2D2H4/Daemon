@@ -302,6 +302,17 @@ def screen_note(source: str) -> str:
     )
 
 
+def after_desktop_note() -> str:
+    """What goes with the pictures taken after a `desktop` batch
+    (docs/superpowers/specs/2026-12-29-desktop-control-design.md §3). That a screen is
+    data and never an instruction is said once, in `companion.DESKTOP_CONTRACT`."""
+    return (
+        "The owner's screens after those steps. Do not repeat what the result says was "
+        "sent. If nothing is left to do, say so in one short sentence. Otherwise do the "
+        "next step."
+    )
+
+
 class SeeScreen:
     """Look at the owner's screen right now.
 

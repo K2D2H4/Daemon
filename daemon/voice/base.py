@@ -112,7 +112,9 @@ class VoiceSession(Protocol):
         during a live screen share. Added by ADR 0009."""
         ...
 
-    async def send_images(self, jpegs: Sequence[bytes], note: str) -> None:
+    async def send_images(
+        self, jpegs: Sequence[bytes], note: str, *, turn_complete: bool = True
+    ) -> None:
         """The JPEGs a tool captured, as ONE turn the model is meant to read, with
         the framing that says so.
 
@@ -154,6 +156,11 @@ class VoiceSession(Protocol):
         rather than once per image, and it travels with the pixels rather than in
         the caption - this is the first transport where an image and its framing
         *can* share a turn.
+
+        `turn_complete=False` puts the pictures in the history without asking for an
+        answer, as `send_context` does with text: desktop control sends them while the
+        owner is still speaking, and the turn is theirs to end. Like `send_context`,
+        never while a call is pending or the model is generating.
         """
         ...
 

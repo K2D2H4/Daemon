@@ -452,6 +452,13 @@ async def test_send_context_adds_history_without_a_response():
     assert not conn.sent_of_type("response.create")  # context must not make the model answer
 
 
+async def test_send_images_takes_the_protocols_turn_complete_and_sends_nothing():
+    conn = FakeConnection(SESSION_UPDATED)
+    async with make(conn) as live:
+        await live.send_images([b"jpeg"], "note", turn_complete=False)
+    assert not conn.sent_of_type("conversation.item.create")
+
+
 async def test_send_text_prompts_a_response():
     conn = FakeConnection(SESSION_UPDATED)
     async with make(conn) as live:
