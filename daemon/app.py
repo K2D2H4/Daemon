@@ -3753,6 +3753,18 @@ async def _build_tools(
         logger.error("built-in tools could not be built, continuing without them: %s", exc)
         return None, None, f"unavailable: {exc}"
 
+    # Every surface, text and voice alike: "그거 이제 아니야" is said out loud at
+    # least as often as it is typed, and the schema is flat so a voice session is
+    # offered it (`Companion.specs`). Guarded like the optional tools below -
+    # losing the correction path should not cost the rest of the tool layer.
+    try:
+        from daemon.memory.curated import CuratedMemory
+        from daemon.tools.memory_tool import CorrectMemory
+
+        registry.register(CorrectMemory(CuratedMemory(settings.data_dir, store), store))
+    except Exception as exc:
+        logger.error("correct_memory could not be built, continuing without it: %s", exc)
+
     if delegate_wake is not None:
         # Voice-only: a spoken turn has no direct path to a nested-schema tool
         # (evals/voice_write_nudge_spike.py), so this is the one flat-schema tool

@@ -1532,6 +1532,41 @@ class Store:
         if commit:
             self.conn.commit()
 
+    def entry_by_id(self, entry_id: int) -> sqlite3.Row | None:
+        """One curated fact in whatever status it is in, or None. The `[#N]` a
+        correction names (`daemon/tools/memory_tool.py`) has to be looked up
+        among the ended facts too, so "already expired" can be told from "no
+        such fact"."""
+        return self.conn.execute(
+            "SELECT * FROM memory_entries WHERE id = ?", (int(entry_id),)
+        ).fetchone()
+
+    def add_entry_evidence(
+        self, entry_id: int, message_id: int, *, commit: bool = True
+    ) -> None:
+        """Append one message id to a fact's `evidence` and touch nothing else.
+
+        `confirm_entry` without the confirmation. The message an owner
+        correction cites is the one that *ended* the fact, and moving
+        `last_confirmed_at` for it would have a restored fact read "confirmed"
+        on the day the owner said it was wrong. Same no-duplicate and
+        unknown-id-is-a-no-op rules as `confirm_entry`; `commit=False` lets the
+        id ride the transaction that changes the status, so the two land - or
+        roll back - together.
+        """
+        row = self.entry_by_id(entry_id)
+        if row is None:
+            return
+        evidence = [int(item) for item in json.loads(row["evidence"])]
+        if int(message_id) not in evidence:
+            evidence.append(int(message_id))
+            self.conn.execute(
+                "UPDATE memory_entries SET evidence = ? WHERE id = ?",
+                (json.dumps(evidence), int(entry_id)),
+            )
+        if commit:
+            self.conn.commit()
+
     def expire_due(self, today: str, *, commit: bool = True) -> list[int]:
         """Expire every active fact whose hard end has passed, returning their
         ids. `today` is a LOCAL date 'YYYY-MM-DD', the same form `valid_until`
@@ -1599,6 +1634,12 @@ class Store:
     def count_retired_entries(self) -> int:
         row = self.conn.execute(
             "SELECT COUNT(*) AS n FROM memory_entries WHERE status = 'retired'"
+        ).fetchone()
+        return int(row["n"])
+
+    def count_expired_entries(self) -> int:
+        row = self.conn.execute(
+            "SELECT COUNT(*) AS n FROM memory_entries WHERE status = 'expired'"
         ).fetchone()
         return int(row["n"])
 

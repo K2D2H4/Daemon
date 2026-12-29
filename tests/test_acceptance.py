@@ -1013,9 +1013,9 @@ def test_the_default_install_has_tools_in_full_mode(tmp_path: Path) -> None:
         from daemon.app import _build_tools
 
         runner, bridge, status = asyncio.run(_build_tools(settings, store))
-        assert runner is not None and len(runner) == 7, "the built-ins, and not the browser"
+        assert runner is not None and len(runner) == 8, "built-ins + correct_memory, no browser"
         # MCP is on by default, so the bridge exists - but with no mcp.json it started
-        # no server, added no tool (the count is still 7) and recorded no failure.
+        # no server, added no tool (the count is still 8) and recorded no failure.
         assert bridge is not None and not bridge.failures, "mcp on, but empty"
         assert "mode=full" in status and "browser" not in status
     finally:
@@ -1040,7 +1040,7 @@ def test_switching_tools_on_assembles_them(tmp_path: Path) -> None:
         from daemon.app import _build_tools
 
         runner, bridge, status = asyncio.run(_build_tools(settings, store))
-        assert runner is not None and len(runner) == 7
+        assert runner is not None and len(runner) == 8
         assert bridge is None, "mcp is off, so no bridge should have been built"
         assert "mode=full" in status
     finally:
@@ -1841,7 +1841,7 @@ def test_the_browser_is_off_unless_asked_for(tmp_path: Path) -> None:
         from daemon.app import _build_tools
 
         runner, _bridge, status = asyncio.run(_build_tools(settings, store))
-        assert runner is not None and len(runner) == 7, "only the built-ins"
+        assert runner is not None and len(runner) == 8, "only the built-ins and correct_memory"
         assert "browser" not in status
     finally:
         store.close()
@@ -1864,7 +1864,7 @@ def test_switching_the_browser_on_adds_three_tools(tmp_path: Path) -> None:
         from daemon.app import _build_tools
 
         runner, _bridge, status = asyncio.run(_build_tools(settings, store))
-        assert runner is not None and len(runner) == 10
+        assert runner is not None and len(runner) == 11
         assert {"fetch_page", "list_tabs", "read_page"} <= {s.name for s in runner.specs()}
         assert "browser=Brave Browser" in status
         asyncio.run(runner.aclose())

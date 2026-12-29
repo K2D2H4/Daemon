@@ -105,6 +105,20 @@ replacement:
   or retire — never create, edit or delete; the triggering message id is stored as
   the evidence.
 
+  **What "the turn's user message" can mean depends on the transport, and the
+  text above is exact only for typed turns.** The text loop writes the owner's
+  message down before it calls the model, so while the tool runs that row exists:
+  its label is checked and its id is the evidence. A spoken turn's transcript is
+  written at the turn boundary, *after* its tool calls
+  (`daemon/voice/gemini_live.py` accumulates and flushes), so during a spoken
+  call the newest voice row is the previous utterance. The tool does not judge the
+  owner by that row or cite it (`daemon/tools/memory_tool.py:_turn_row`): a spoken
+  correction passes on the origin gate alone and records no evidence id, and an
+  overheard session — labelled `ambient` only when it ends — cannot be refused
+  while it is in progress. Accepted because every such change is announced and one
+  click from undone; the `tool_calls` audit row still records the call and its
+  `note`.
+
 Expiry by date (`valid_until` in the past) is deterministic code, not a model
 decision, and is not what this section is about.
 

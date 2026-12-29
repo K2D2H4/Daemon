@@ -13,6 +13,7 @@ Endpoints (docs/design/2026-08-07-m5-admin-web-design.md, "JSON API"):
     GET   /admin/api/proactive/today   today's rounds, budget and timeline marks
     GET   /admin/api/tools/log    tool calls and refusals with their policy decision
     GET   /admin/api/memory       curated facts, entity notes, the reflection history
+    POST  /admin/api/memory/{id}/status  {status} -> {id, status, changed}; 409 on a held key
     GET   /admin/api/persona      the anchor, learned rules with evidence, diaries
     GET   /admin/api/persona/seed the seed for editing, unbudgeted; 409 if undecodable
     PUT   /admin/api/persona/seed {text, sha256} -> {saved, sha256, lines, backup}
@@ -49,6 +50,7 @@ import json
 import logging
 import os
 import re
+import sqlite3
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
@@ -57,6 +59,7 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 
+from daemon import clock
 from daemon.admin.activity import (
     activity_payload,
     clamp_limit,
@@ -88,6 +91,7 @@ from daemon.app import (
 from daemon.config import GEMINI_LIVE_VOICES, OPENAI_REALTIME_VOICES, VOICE_PROVIDERS
 from daemon.llm.base import Message, ProviderError
 from daemon.mcp_catalog import CATALOG, lookup
+from daemon.memory.curated import CuratedMemory
 from daemon.memory.quality import OWNER_REASON, QUALITIES, QualityDoor, QualitySidecar
 from daemon.persona.rules import LearnedFileDiverged, LearnedRules
 from daemon.proactivity import agenda
@@ -491,6 +495,75 @@ async def message_quality(request: Request, message_id: int) -> JSONResponse:
     return JSONResponse(
         {"id": message_id, "quality": quality, "by": "owner", "changed": changed}
     )
+
+
+OWNER_CORRECTION = "owner_correction"
+OWNER_RESTORE = "owner_restore"
+"""`memory_entries.status_reason` for what the owner does on this page. The first
+is the same word `correct_memory` writes - it is the same act, and `status_by`
+(`owner` here, `correction` there) is what tells a click from a sentence."""
+
+FACT_STATUSES = ("active", "retired", "expired")
+"""`memory_entries.status`, exactly. `retired` is the page's "Wrong" (it was never
+true), `expired` its "Outdated" (it was and no longer is), `active` its "Restore"."""
+
+
+@router.post("/api/memory/{fact_id}/status")
+async def memory_fact_status(request: Request, fact_id: int) -> JSONResponse:
+    """The owner rules on one curated fact: wrong, outdated, or back.
+
+    The same move `correct_memory` makes mid-conversation
+    (daemon/tools/memory_tool.py), plus the one that tool cannot make - `active`,
+    which is what makes every ending reversible, the tool's and consolidation's
+    included (docs/adr/0022). Through `CuratedMemory.set_status`, so `core.md`
+    has the fact under its new heading before the mirror commits; nothing is
+    deleted in either direction.
+
+    A restore can be refused: if another active fact holds the same supersession
+    key - the fact that replaced this one - two active rows for one key is the
+    contradiction the index exists to prevent, and which of the two is true is
+    the owner's call. That is a 409 naming the way out, not a 500.
+    """
+    try:
+        body = await request.json()
+    except (json.JSONDecodeError, ValueError):
+        return JSONResponse({"detail": "body must be valid JSON"}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"detail": "body must be an object"}, status_code=400)
+    status = body.get("status")
+    if status not in FACT_STATUSES:
+        raise HTTPException(
+            status_code=400, detail="status must be one of " + ", ".join(FACT_STATUSES)
+        )
+
+    settings = request.app.state.settings
+    with open_store(settings) as store:
+        if store.entry_by_id(fact_id) is None:
+            raise HTTPException(status_code=404, detail=f"no fact with id {fact_id}")
+        try:
+            # The lock reflection holds for a pass (as `persona_forget` takes it
+            # for the learned rules): core.md is rewritten whole from what this
+            # connection can see, and a pass mid-write on its own connection has
+            # rows this one cannot.
+            async with request.app.state.catchup_lock:
+                changed = await CuratedMemory(settings.data_dir, store).set_status(
+                    fact_id,
+                    status,
+                    reason=OWNER_RESTORE if status == "active" else OWNER_CORRECTION,
+                    by="owner",
+                    now=clock.now(),
+                )
+        except sqlite3.IntegrityError:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"fact {fact_id} was replaced by a newer fact that is still "
+                    "active. Mark that one wrong or outdated first, then restore "
+                    "this one."
+                ),
+            ) from None
+    # False only means the fact was already in that status.
+    return JSONResponse({"id": fact_id, "status": status, "by": "owner", "changed": changed})
 
 
 @router.get("/api/persona")

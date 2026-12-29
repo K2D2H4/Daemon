@@ -147,6 +147,11 @@ def memory_payload(store: Store, data_dir: Path) -> dict[str, Any]:
             "triggers": _triggers(row["trigger_phrases"]),
             "key": row["supersession_key"],
             "status": row["status"],
+            # Why and by what a fact left 'active' (docs/adr/0022), and what
+            # replaced it if anything did - the history section's whole content.
+            "status_reason": row["status_reason"],
+            "status_by": row["status_by"],
+            "superseded_by": row["superseded_by"],
             "updated_at": row["updated_at"],
         }
         for row in fact_rows
@@ -156,7 +161,8 @@ def memory_payload(store: Store, data_dir: Path) -> dict[str, Any]:
     # the real corpus grows past it.
     facts_active = store.count_entries()
     facts_retired = store.count_retired_entries()
-    facts_list_truncated = len(fact_rows) < facts_active + facts_retired
+    facts_expired = store.count_expired_entries()
+    facts_list_truncated = len(fact_rows) < facts_active + facts_retired + facts_expired
 
     entity_rows = store.entities(MAX_ENTITIES)
     entity_paths = [
@@ -241,6 +247,7 @@ def memory_payload(store: Store, data_dir: Path) -> dict[str, Any]:
         "facts": facts,
         "facts_active": facts_active,
         "facts_retired": facts_retired,
+        "facts_expired": facts_expired,
         "facts_list_truncated": facts_list_truncated,
         "entities": entities,
         "entities_total": entities_total,

@@ -24,6 +24,7 @@ real browser on `127.0.0.1` sends exactly that Host, and `TestClient`'s default
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -1393,6 +1394,195 @@ def test_the_memory_tab_renders_set_aside_rows_with_a_flip_control(tmp_path: Pat
     assert "SET ASIDE" in html
     assert "/admin/api/messages/${id}/quality" in html
     assert "data-quality" in html
+
+
+# --- corrections: the owner rules on a curated fact ---------------------------
+# docs/design/2026-12-29-memory-foundation-design.md section 6. Wrong, outdated,
+# and - the half that makes every ending reversible - back. Each checks core.md
+# as well as the row, because the markdown is what a rebuild restores from.
+
+
+def _facts_install(tmp_path: Path) -> tuple[int, int]:
+    """Two active facts written the way reflection writes them."""
+    import asyncio
+    from datetime import UTC, datetime
+
+    from daemon.app import DB_FILENAME
+    from daemon.memory.curated import CuratedMemory
+    from daemon.memory.store import Store
+
+    learned = datetime(2026, 8, 3, 3, 0, tzinfo=UTC)
+    store = Store.open(tmp_path / DB_FILENAME)
+    try:
+        tier = CuratedMemory(tmp_path, store)
+        job = asyncio.run(tier.add("스타벅스에서 일한다", kind="state", now=learned))
+        home = asyncio.run(tier.add("연희동에 산다", kind="state", now=learned))
+    finally:
+        store.close()
+    return job, home
+
+
+def _fact_client(tmp_path: Path) -> TestClient:
+    """A client whose app carries the lock the lifespan would have made - the
+    route takes it, and this module assembles the app without its lifespan."""
+    import asyncio
+
+    app = create_app(_settings(tmp_path))
+    app.state.catchup_lock = asyncio.Lock()
+    return TestClient(app, base_url=LOOPBACK)
+
+
+def _fact_row(tmp_path: Path, fact_id: int) -> tuple[str, str | None, str | None]:
+    from daemon.app import DB_FILENAME
+    from daemon.memory.store import Store
+
+    store = Store.open(tmp_path / DB_FILENAME)
+    try:
+        row = store.entry_by_id(fact_id)
+        return row["status"], row["status_reason"], row["status_by"]
+    finally:
+        store.close()
+
+
+def _core(tmp_path: Path):
+    from daemon.memory.curated import read_core
+
+    return read_core(tmp_path)
+
+
+@pytest.mark.parametrize("status", ["retired", "expired"])
+def test_admin_marks_a_fact_wrong_or_outdated(tmp_path: Path, status: str) -> None:
+    job, _ = _facts_install(tmp_path)
+    client = _fact_client(tmp_path)
+
+    response = client.post(f"/admin/api/memory/{job}/status", json={"status": status})
+
+    assert response.status_code == 200
+    assert response.json() == {"id": job, "status": status, "by": "owner", "changed": True}
+    assert _fact_row(tmp_path, job) == (status, "owner_correction", "owner")
+    core = _core(tmp_path)
+    assert core.active == ["연희동에 산다"]
+    assert core.history == ["스타벅스에서 일한다"]
+    # And the page can say why: the payload carries who ended it and how.
+    listed = {f["id"]: f for f in client.get("/admin/api/memory").json()["facts"]}
+    assert (listed[job]["status"], listed[job]["status_reason"], listed[job]["status_by"]) == (
+        status,
+        "owner_correction",
+        "owner",
+    )
+    # The same ruling again changes nothing.
+    again = client.post(f"/admin/api/memory/{job}/status", json={"status": status})
+    assert again.status_code == 200 and again.json()["changed"] is False
+
+
+def test_admin_restore_returns_fact(tmp_path: Path) -> None:
+    """What makes `correct_memory` safe to run without asking: one click undoes
+    it. The fact is active again, in the mirror and under `## 지금`."""
+    job, _ = _facts_install(tmp_path)
+    client = _fact_client(tmp_path)
+    assert client.post(f"/admin/api/memory/{job}/status", json={"status": "expired"}).is_success
+    assert "스타벅스에서 일한다" not in _core(tmp_path).active
+
+    response = client.post(f"/admin/api/memory/{job}/status", json={"status": "active"})
+
+    assert response.status_code == 200
+    assert response.json() == {"id": job, "status": "active", "by": "owner", "changed": True}
+    assert _fact_row(tmp_path, job) == ("active", "owner_restore", "owner")
+    core = _core(tmp_path)
+    assert sorted(core.active) == ["스타벅스에서 일한다", "연희동에 산다"]
+    assert core.history == []
+    payload = client.get("/admin/api/memory").json()
+    counts = (payload["facts_active"], payload["facts_retired"], payload["facts_expired"])
+    assert counts == (2, 0, 0)
+
+
+def test_admin_restore_into_a_held_key_is_a_409_not_a_500(tmp_path: Path) -> None:
+    """The old address was replaced by the new one. Restoring the old one would
+    make two active facts for one key, which the index refuses - and the owner
+    has to be told what to do about it rather than shown a stack trace."""
+    import asyncio
+    from datetime import UTC, datetime
+
+    from daemon.app import DB_FILENAME
+    from daemon.memory.curated import CuratedMemory
+    from daemon.memory.store import Store
+
+    when = datetime(2026, 8, 3, 3, 0, tzinfo=UTC)
+    store = Store.open(tmp_path / DB_FILENAME)
+    try:
+        tier = CuratedMemory(tmp_path, store)
+        old = asyncio.run(tier.add("연희동에 산다", supersession_key="home", now=when))
+        new = asyncio.run(
+            tier.add("망원동에 산다", supersession_key="home", supersedes=old, now=when)
+        )
+    finally:
+        store.close()
+    file_before = (tmp_path / "memory" / "core.md").read_bytes()
+    client = _fact_client(tmp_path)
+
+    response = client.post(f"/admin/api/memory/{old}/status", json={"status": "active"})
+
+    assert response.status_code == 409
+    assert "still active" in response.json()["detail"]
+    assert _fact_row(tmp_path, old)[0] == "retired"
+    assert _fact_row(tmp_path, new)[0] == "active"
+    assert (tmp_path / "memory" / "core.md").read_bytes() == file_before
+    # The way out the message names works.
+    assert client.post(f"/admin/api/memory/{new}/status", json={"status": "expired"}).is_success
+    assert client.post(f"/admin/api/memory/{old}/status", json={"status": "active"}).is_success
+    assert _core(tmp_path).active == ["연희동에 산다"]
+
+
+@pytest.mark.parametrize(
+    "body", [{"status": "deleted"}, {"status": None}, {}, ["active"], {"status": "ok"}]
+)
+def test_admin_fact_status_refuses_a_status_outside_the_vocabulary(
+    tmp_path: Path, body: object
+) -> None:
+    job, _ = _facts_install(tmp_path)
+    client = _fact_client(tmp_path)
+
+    response = client.post(f"/admin/api/memory/{job}/status", json=body)
+
+    assert response.status_code == 400
+    assert _fact_row(tmp_path, job)[0] == "active"
+
+
+def test_admin_fact_status_of_a_missing_fact_is_404(tmp_path: Path) -> None:
+    _facts_install(tmp_path)
+    client = _fact_client(tmp_path)
+
+    response = client.post("/admin/api/memory/999/status", json={"status": "retired"})
+
+    assert response.status_code == 404
+
+
+def test_admin_fact_status_is_refused_cross_site(tmp_path: Path) -> None:
+    job, _ = _facts_install(tmp_path)
+    client = _fact_client(tmp_path)
+
+    response = client.post(
+        f"/admin/api/memory/{job}/status",
+        json={"status": "retired"},
+        headers={"sec-fetch-site": "cross-site"},
+    )
+
+    assert response.status_code == 403
+    assert _fact_row(tmp_path, job)[0] == "active"
+
+
+def test_the_memory_tab_draws_the_fact_actions_and_a_history(tmp_path: Path) -> None:
+    """An endpoint with no control is a correction only curl can make. English
+    copy only: the page's pixel font has no Hangul."""
+    html = _served_index(tmp_path)
+
+    assert "HISTORY" in html and 'id="history-list"' in html
+    assert "/admin/api/memory/${id}/status" in html
+    for label, status in (("Wrong", "retired"), ("Outdated", "expired"), ("Restore", "active")):
+        assert f'data-to="{status}">{label}</button>' in html
+    start = html.index("function factRow(")
+    drawn = html[start : html.index("async function setFactStatus(")]
+    assert not re.search("[가-힣]", drawn)
 
 
 def test_patch_sets_owner_name_and_survives_restart(tmp_path: Path) -> None:
