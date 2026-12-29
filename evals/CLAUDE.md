@@ -21,6 +21,7 @@ automated. This is that one, plus the spike that needed a real key.
 | `desktop_driver_live.py` | whether `MacDesktopDriver` really presses, clicks and types, through the real `BatchRunner` into a small AppKit window of its own (`fixtures/desktop_window.py`) that logs what reached it — **19/19 checks in five of five runs on 2026-12-29**, three displays (one at negative x). Eight of nine earlier runs were 19/19; the other was 18/19, and which of checks 1-13 failed was not recorded, so that one is unexplained. Among them: a control pressed by its number with the pointer unmoved, a number from an older look refused, a control in a window behind another raised and then clicked (96 ms), and x, y with `display` landing on each display; a stopped application is `not_answering` in 1.0 s. The owner typing or holding a mouse button during a run fails a check. No key; needs Accessibility and the keyboard focus for some seconds. It is what found that events posted at the HID tap count as the owner's typing and that Command stays on whatever is typed after cmd+a. One native window: nothing here is about a browser or an Electron app, and it does not look at the pictures |
 | `desktop_look_timing.py` | how long one look at the real desktop takes: listing the controls of every visible window, capturing every display, drawing the numbers. Read-only; counts and roles, never a name. 2026-12-29, three displays, 0.35 s limit: prototype 399 + 103 + 22 ms before it was built, product **419-517 ms** summed over four runs, a whole `Looker.look` 415-591 ms. It listed 268-282 controls against 282 with 1.0 s. It is what found that one slow application left the others with no numbers at all when they were taken in turn, and that pyobjc's first lookup of a name fails when two threads make it. It also asks the window list whether each number is drawn on its own control's window: 2280 of 2280 were, against 461 of 593 with every tag at the control's corner. One busy Mac; the times move with its load |
 | `voice_multi_display_spike.py` | how gemini-live-1 should see three displays and point at a control on them, and how fast this Mac captures them. Video loses the aim in every layout (0/9 or 1/9, against 9/9 for one still screen); three labelled stills at speech start keep it. Over three requests in one session, numbers drawn on the controls hit **53/54 against 41/54** for coordinates (p = 0.0009); names equal numbers in single requests but were not run over several. Sending only the changed display fails when the target is on another (12/27 against 27/27). Synthetic screens and bare sessions; `gemini-4-live` refused every session. Its scenes repeat across arms, so a new claim needs a new `--seed` |
+| `voice_look_delivery_spike.py` | how fresh pictures can travel with a tool result on gemini-live-1 so that one uncut answer uses them. Inside `functionResponse.parts`: one answer 50/50, against 35/50 for the response and then the pictures - see its section below |
 | `m1c_text_tools_spike.py` | whether our provider survives a real Gemini 3 tool round-trip — the `thoughtSignature` contract |
 | `openai_compatible_spike.py` | whether a real OpenAI-compatible endpoint answers `/models`, a Korean turn, and a tool round-trip |
 | `openai_compatible_loop_spike.py` | whether the *assembled* app survives a real turn on that endpoint — loop, recall, tool policy, audit table |
@@ -382,6 +383,36 @@ gate also depends on the noise and on what was said before it.
 case is confounded: the painted screens are light, the Mac was dark, and 7/8 answered from the
 picture. The keyword columns (`asked`, `claimed ...`) missed two questions and one false "삭제했어"; read
 the transcripts. Re-run after any edit to `DesktopTool`, to the speech gate or to a tool contract.
+
+## voice_look_delivery_spike.py
+
+```bash
+python3 -m evals.voice_look_delivery_spike --dry /tmp/pics   # look at the pictures, no API
+python3 -m evals.voice_look_delivery_spike --arms A,B --tasks read,press,chain --out rows.jsonl
+python3 -m evals.voice_look_delivery_spike --report rows.jsonl
+```
+
+Needs `GEMINI_API_KEY` in the environment and a Mac (`say`). Painted screens, no sound. A bare
+session with the product's own setup and send methods; the number asked for is only in the pictures
+taken after the press.
+
+Measured 2026-12-30 on `gemini-live-1`, 260 sessions, no errors:
+
+| | one uncut answer | first audio, 168 KB / 1.65 MB of pictures |
+|---|---|---|
+| response, then the pictures as a turn (the product) | 35/50 | 906 / 1416 ms |
+| **pictures in `functionResponse.parts`** | **50/50** | 618 / 748 ms |
+| response `SILENT`, then the pictures as a turn | 37/40, `BLOCKING` 39/40 | 857 / 1710, 814 / 1780 ms |
+| pictures before the response, or after it with `turnComplete: false` | 37/40, but the answer never used them (0/40) | |
+
+**The note after a batch presses things.** Asked only to press 저장, the model also pressed the
+dialog's 확인 in 19/20 with the product's order and note, 2/10 with a note that asks for nothing, and
+0/30 with the pictures inside the response, whichever note was used.
+
+**What that does not say.** The API reference does not promise `parts` on the Live API; the socket
+accepted it on this one model. 3.1, Vertex and `gemini-4-live` are unmeasured, and a refused field closes
+the session. One batch, or two, in a fresh session: not a long one, not `see_screen`, not through
+`VoiceConversation`. The dialog's 확인 is one scene.
 
 ## face_lipsync_prepare.py
 
