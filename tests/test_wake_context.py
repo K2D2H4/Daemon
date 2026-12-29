@@ -220,6 +220,19 @@ async def test_merged_owner_alias_is_still_the_owner(data_dir: Path, store: Stor
     assert "Daehyun" not in out
 
 
+@pytest.mark.parametrize("aliases", ['"김대현"', "[1, 2]", '{"현": 1}', "5", "null"])
+async def test_aliases_that_are_not_a_list_of_names_count_as_none(
+    data_dir: Path, store: Store, aliases: str
+) -> None:
+    store.upsert_entity(name="Kiwi", kind="pet", file="Kiwi.md", now=NOW - timedelta(days=1))
+    store.conn.execute("UPDATE entities SET aliases = ?", (aliases,))
+
+    # "현" is one character of the string above: iterating it would drop Kiwi.
+    out = (await assemble(data_dir, store, owner_names=("현",))).text
+
+    assert "Kiwi (pet)" in block_of(out, "유저의 주변")
+
+
 async def test_ambient_rows_are_not_open_threads(data_dir: Path, store: Store) -> None:
     # Two days ago, so "내일" fell due yesterday and its follow-up window is open.
     earlier = NOW - timedelta(days=2)
@@ -232,6 +245,8 @@ async def test_ambient_rows_are_not_open_threads(data_dir: Path, store: Store) -
     assert f"[m:{said}]" in loops
     assert f"[m:{heard}]" not in out
     assert "발표" not in out
+    assert loops.count(END) == 2, "the header names it once and the block ends with it"
+    assert loops.endswith(END)
 
 
 async def test_an_untrusted_line_says_so_inside_the_fence(data_dir: Path, store: Store) -> None:
@@ -246,7 +261,7 @@ async def test_an_untrusted_line_says_so_inside_the_fence(data_dir: Path, store:
 
 
 async def test_sent_messages_show_what_happened_next(data_dir: Path, store: Store) -> None:
-    for key, hours in (("a", 6), ("b", 5), ("c", 4), ("d", 3), ("e", 2), ("f", 1)):
+    for key, hours in (("a", 6), ("b", 5), ("c", 4), ("d", 8), ("e", 2), ("f", 1)):
         utter(store, key, f"메시지-{key}", NOW - timedelta(hours=hours))
     utter(store, "old", "그저께 한 말", NOW - timedelta(hours=30))
     landed = "UPDATE proactive_utterances SET outcome = ?, reply_latency_s = ? WHERE id = ?"
@@ -402,6 +417,8 @@ async def test_rows_after_now_are_not_read(data_dir: Path, store: Store) -> None
     utter(store, "u", "미래의발화", later)
     utter(store, "v", "지난발화", NOW - timedelta(hours=1))
     store.label_utterance("v", "bad", now=later)
+    utter(store, "w", "답없는발화", NOW - timedelta(hours=1))
+    store.conn.execute("UPDATE proactive_utterances SET outcome = 'ignored' WHERE id = 'w'")
     store.conn.execute(
         "UPDATE proactive_utterances SET outcome = 'replied', reply_latency_s = 7200 WHERE id = 'v'"
     )
@@ -418,6 +435,7 @@ async def test_rows_after_now_are_not_read(data_dir: Path, store: Store) -> None
 
     assert "미래의" not in out
     assert "지난발화 → 아직" in out
+    assert "답없는발화 → 아직" in out
     assert "30일 넘음" in out
     assert "깨어난 횟수: 0/100" in out
 

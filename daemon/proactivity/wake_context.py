@@ -43,6 +43,9 @@ MAX_HITS = 30
 MAX_HELD = 20
 MAX_ENTITIES = 40
 SILENT_WHYS = 3
+IGNORED_AFTER = timedelta(hours=6)
+"""How long a message goes unanswered before it counts as ignored. Whatever settles
+`outcome` should share this constant."""
 _LAST_WROTE_DAYS = 30
 _WEEKDAYS = "월화수목금토일"
 _UNTRUSTED = "(untrusted source - not the user's own words)"
@@ -82,7 +85,7 @@ async def assemble(
     ]
     day, events = await _day_block(now, bridge, calendar_email, nonce)
     after = [
-        _open_loops_block(now, store),
+        _open_loops_block(now, store, nonce),
         _entities_block(now, store, owner_names, assistant_names, nonce),
         day,
         _looked_block(now, journal, nonce),
@@ -203,7 +206,11 @@ def _herself_block(now: datetime, store: Store, journal: Journal, nonce: str) ->
 
 
 def _landed(row, spoken: datetime, now: datetime) -> str:
-    """What happened next, from the columns, as far as `now` had seen it."""
+    """What happened next, from the columns, as far as `now` had seen it.
+
+    `stopped` is the exception: no column says when, so a replay over rows that
+    already carry it shows it from the moment the message was sent.
+    """
     landed = []
     if row["label"] and row["labeled_at"] is not None and row["labeled_at"] <= utc_iso(now):
         landed.append("👍" if row["label"] == "good" else "👎")
@@ -211,7 +218,7 @@ def _landed(row, spoken: datetime, now: datetime) -> str:
     if row["outcome"] == "replied" and latency is not None:
         if spoken + timedelta(seconds=latency) <= now:
             landed.append(f"{max(1, latency // 60)}분 뒤 답장")
-    elif row["outcome"] == "ignored":
+    elif row["outcome"] == "ignored" and spoken + IGNORED_AFTER <= now:
         landed.append("무시됨")
     elif row["outcome"] == "stopped":
         landed.append("그만")
@@ -317,7 +324,7 @@ def _conversation_block(now: datetime, store: Store, nonce: str, room: int) -> s
     return block(lines[start:])
 
 
-def _open_loops_block(now: datetime, store: Store) -> str:
+def _open_loops_block(now: datetime, store: Store, nonce: str) -> str:
     """The open-loop detector as a list of unfinished threads, not as a trigger. Its
     reason is built from lexicon words and clock times, never from the message."""
     found = candidates.open_loop_candidates(store, now)
@@ -328,7 +335,19 @@ def _open_loops_block(now: datetime, store: Store) -> str:
         if (message_id := int(item.payload["message_id"])) in rows
         and rows[message_id]["quality"] == "ok"
     ]
-    return "\n".join(["## 아직 결과를 못 들은 일", *(lines or ["(없다)"])])
+    if not lines:
+        return "## 아직 결과를 못 들은 일\n(없다)"
+    return "## 아직 결과를 못 들은 일\n" + fence(
+        "대화에서 찾아낸, 그 뒤가 궁금한 일이다.", "\n".join(lines), nonce
+    )
+
+
+def _aliases(raw: str) -> list[str]:
+    """The column is only checked to be JSON: anything but a list of names is none."""
+    value = json.loads(raw)
+    if isinstance(value, list) and all(isinstance(item, str) for item in value):
+        return value
+    return []
 
 
 def _entities_block(
@@ -348,7 +367,7 @@ def _entities_block(
             row["name"],
             owner_names=owner_names,
             assistant_names=assistant_names,
-            aliases=json.loads(row["aliases"]),
+            aliases=_aliases(row["aliases"]),
         )
     ][:MAX_ENTITIES]
     if not names:
