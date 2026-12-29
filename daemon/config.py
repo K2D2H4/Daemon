@@ -681,7 +681,8 @@ class Settings(BaseSettings):
     The switch is not what makes it safe. The default `tools_mode` is `full`, so a
     guarded tool runs without asking (see that field for the trade and how to make it
     cautious again); the boundary that always holds is the origin gate - no tool at
-    all runs on a turn that is not the owner's own words (tools/policy.py). The one
+    all runs on a turn that is not recorded as the owner's (tools/policy.py), which says
+    nothing about what the model reads during one that is (docs/adr/0022). The one
     capability that reads an authenticated session the owner never named - the
     browser group - stays off behind its own switch; MCP has its own switch too but
     defaults on, because it launches nothing until the owner has configured a server.

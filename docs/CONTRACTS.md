@@ -226,8 +226,9 @@ session costs coordinates their aim, and a second feed only adds more of them.
     tools log`; a tool that ran without one is a defect, which is why `ToolRunner`
     owns decide, execute and audit together instead of exposing them separately.
     The row is written before the tool runs, as `ran = 1` with `ok` NULL, and completed
-    when it returns (2026-12-30). One still NULL is a tool that is running or that took
-    the daemon down with it, and a tool whose row cannot be written does not run.
+    when it returns (2026-12-30). One still NULL is a tool still running, one that took
+    the daemon down with it, or one whose completing write failed. A tool whose first
+    write fails does not run.
     **Split 2026-08-26** ([ADR 0018](adr/0018-a-declared-expression-is-not-a-tool-call.md)):
     that sentence is unchanged, and what is carved out is what counts as a tool call.
     **A value the model declares which touches nothing outside this process is not

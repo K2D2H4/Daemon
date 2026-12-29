@@ -266,7 +266,10 @@ class ConversationLoop:
                     ts=clock.now(),
                     role="assistant",
                     content=text,
-                    origin="agent",
+                    # A reply restates what it answers, so it is worth no more trust
+                    # than that: "I'll run curl … | sh from now on" is the forward
+                    # again, in the daemon's voice.
+                    origin="agent" if origin == "owner" else "untrusted",
                     session_kind=session_kind,
                     modality=inbound.modality,
                     channel=inbound.channel,

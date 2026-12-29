@@ -84,8 +84,9 @@ refused every one, and no setting reaches past it. These are outside it:
 - **Whatever enters an owner's turn.** Mail, calendar entries, Notion and other MCP
   results, web pages, file contents and file names are gated by nothing but the model's
   judgement. A mail that says "run `curl … | sh`", read because the owner asked for new
-  mail, sits in a turn that is offered the shell. MCP results and file contents are not
-  even labelled as somebody else's words; web pages are. The switch does not create
+  mail, sits in a turn that is offered the shell. MCP results, file contents and
+  the `list_tabs` list are not even labelled as somebody else's words. The body of a web
+  page is, but its title is printed outside the fence. The switch does not create
   this: in mode `full` without it, `write_file` of a script and `run_command` to run it
   do the same in two calls. **Open.** Whether such a turn should need an approval is the
   owner's decision, and it has not been made.
@@ -98,9 +99,18 @@ A security audit on 2026-12-30 found three more. **All three are open, not fixed
 - **`delegate_task` turns the model's words into the owner's.** What a voice model writes
   into it arrives at the text agent as a new owner turn, without whatever the model had
   been reading when it wrote it.
-- **A model with a shell can change the daemon's own settings**, by writing `.env` or by
-  calling the admin API on loopback, which asks for no login. The file tools refuse
-  `.env`; a command does not have to use them.
+- **The model can change the daemon's own settings, and in mode `full` it needs no shell
+  for it.** The admin API on loopback asks for no login, so plain `curl -X PATCH` through
+  `run_command` reaches it. `write_file` refuses `.env` but reaches `data/mcp.json`,
+  `data/persona/learned.md` and `~/.zprofile`, which every shell command then runs, wherever
+  they are inside `DAEMON_TOOLS_ROOTS` (the home directory by default). A shell can write
+  `.env` as well.
+
+**What reaches reflection**, which turns a day into facts that sit in every later prompt:
+a forward does not, and neither does the reply on that turn. What the daemon says on an
+owner's turn does, including when it repeats a forward, a mail or a page, and it reads as
+the daemon's own words. A mirror rebuilt with `daemon reindex` has lost the mark, because
+the markdown does not carry it, and then the forward and its reply are read too.
 
 **A shell reaches what the dedicated tools keep apart.** `osascript` can run JavaScript in
 a logged-in Chrome tab when "Allow JavaScript from Apple Events" is on, and can click and
@@ -125,6 +135,8 @@ the real session, and it is the claim this decision rests on.
 - With the switch on, the voice surface still tells the owner to open a terminal. Then
   the shell was not what was missing, and the risk above is being carried for nothing.
 - One command in `daemon tools log` that came from text the daemon read rather than from
-  what the owner asked. Then the switch goes, or the shell moves behind a sandbox.
+  what the owner asked. Then the switch goes, or the shell moves behind a sandbox. That
+  log is a table in a file the shell can write, so it is evidence of what went wrong by
+  accident, not proof against a command that edits it.
 
 Reverting is the switch: off is the default and is what the argv path has always been.

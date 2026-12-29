@@ -1578,3 +1578,35 @@ async def test_a_tool_whose_row_cannot_be_written_does_not_run(
             [PROBE], CONTEXT
         )
     assert ran == []
+
+
+async def test_a_locked_database_costs_one_call_and_not_every_call_after_it(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "daemon.sqlite3"
+    store = Store.open(path)
+    other = sqlite3.connect(path)
+    ran: list[bool] = []
+    tools = probe_runner(store, lambda: ran.append(True) or "x")
+    try:
+        other.execute("BEGIN IMMEDIATE")
+        other.execute("DELETE FROM tool_calls")
+        with pytest.raises(sqlite3.OperationalError):
+            await tools.execute([PROBE], CONTEXT)
+        store.recent_tool_calls()
+        other.commit()
+        assert ran == []
+
+        await tools.execute([PROBE], CONTEXT)
+        assert ran == [True]
+        assert [row["ok"] for row in store.recent_tool_calls()] == [1]
+    finally:
+        other.close()
+        store.close()
+
+
+async def test_output_sqlite_cannot_encode_still_completes_the_row(store: Store) -> None:
+    """A file name that is not UTF-8 arrives as a lone surrogate."""
+    await probe_runner(store, lambda: "a\udcffb").execute([PROBE], CONTEXT)
+    (row,) = store.recent_tool_calls()
+    assert (row["ok"], row["output_excerpt"]) == (1, "a\\udcffb")

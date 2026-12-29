@@ -333,8 +333,10 @@ class ToolRunner:
             content = f"cancelled; part of it may have happened. {exc}".rstrip()
         elapsed_ms = int((perf_counter() - started) * 1000)
 
+        # A file name that is not UTF-8 arrives as a lone surrogate, which sqlite refuses.
+        excerpt = content[:AUDIT_EXCERPT].encode("utf-8", "backslashreplace").decode()
         self._audit.finish_tool_call(
-            row_id, ok=ok, output_excerpt=content[:AUDIT_EXCERPT], elapsed_ms=elapsed_ms
+            row_id, ok=ok, output_excerpt=excerpt, elapsed_ms=elapsed_ms
         )
         logger.info("tool.ran tool=%s ok=%s ms=%d", name, ok, elapsed_ms)
         if cancelled is not None:

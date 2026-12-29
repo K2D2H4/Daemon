@@ -464,3 +464,42 @@ def test_an_interrupted_v8_migration_leaves_the_original_table_intact(
         "found=7 and retry the rebuild, not believe the new version already landed"
     )
     conn2.close()
+
+
+@pytest.mark.parametrize("write", ["message", "start", "finish"])
+def test_a_write_that_met_a_lock_does_not_poison_the_connection(
+    tmp_path: Path, write: str
+) -> None:
+    """A failed INSERT leaves sqlite inside the transaction it had opened. The next read
+    pinned that snapshot, so once anyone else had committed every later write failed as
+    "database is locked", with nothing holding a lock, until a restart."""
+    path = tmp_path / "daemon.sqlite3"
+    store = Store.open(path)
+    other = sqlite3.connect(path)
+
+    def start() -> int:
+        return store.record_tool_call(
+            tool="t", arguments="{}", preview="t", verdict="allow", mode="full", reason="",
+            origin="owner", channel="cli", sender_id=None, ran=True,
+        )
+
+    row = start()
+    writes = {
+        "message": lambda: store.insert_message(message("x"), log_file="memory/log/a.md"),
+        "start": start,
+        "finish": lambda: store.finish_tool_call(row, ok=True, output_excerpt="", elapsed_ms=1),
+    }
+    try:
+        other.execute("BEGIN IMMEDIATE")
+        other.execute("UPDATE tool_calls SET reason = 'theirs'")
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            writes[write]()
+        store.recent_tool_calls()
+        other.commit()
+
+        for again in writes.values():
+            again()
+        assert store.recent_tool_calls()[-1]["ok"] == 1
+    finally:
+        other.close()
+        store.close()

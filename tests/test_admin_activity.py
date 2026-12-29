@@ -293,3 +293,4 @@ def test_a_run_whose_end_was_never_recorded_is_neither_ok_nor_failed(store: Stor
         if "kill -9" in row["text"]
     ]
     assert row["verdict"] == "started"
+    assert row["rule"] == "running, or how it ended was not recorded"
