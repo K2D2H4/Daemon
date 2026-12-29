@@ -732,7 +732,7 @@ async def test_a_yes_runs_the_held_batch_and_tells_the_model():
     # desktop.confirmation_pending() True; a final user Transcript "응" arrives
     assert desktop.answered == ["응"]
     # the ToolOutput it returned goes to the model: send_context(result text) then send_images(...)
-async def test_a_no_tells_the_model_it_was_not_done(): ...             # send_context("The owner did not confirm; nothing was done.")
+async def test_a_no_tells_the_model_it_was_not_done(): ...             # send_text("The owner did not confirm; nothing was done."): every hold that ends without running is spoken (Ruling V)
 async def test_no_pending_confirmation_means_transcripts_are_not_consulted(): ...
 async def test_the_gate_is_relaxed_only_while_a_confirmation_is_pending():
     # threshold 4 while pending, back to OPEN_AFTER_FRAMES (12) once answered or expired

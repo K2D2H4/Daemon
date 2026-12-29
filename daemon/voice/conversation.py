@@ -1022,7 +1022,9 @@ class VoiceConversation:
         if answered:
             await self._send_look(session)
         self.ended = getattr(session, "ended", None)
-        if self.ended is None:  # or nobody could be told how it went
+        # Not once the session is over, when nobody could be told how it went, and not at an
+        # empty boundary before the answer to a tool round, which it would cut off.
+        if self.ended is None and not self._owes_tool_answer():
             await self._settle_answer(session)
         if produced:
             self.turns += 1
@@ -1782,9 +1784,10 @@ class VoiceConversation:
         if self._answer is not None:
             self._answer = ""  # they went on, perhaps to take it back
         if self._question is not None:
-            # Relaxed means the question was over and the room quiet. Once speech did not
-            # count, its transcript is still to come, and later speech must not vouch for it.
-            self._answer_counts = self._relaxed is not None and self._answer_counts is not False
+            # Relaxed means the question was over and the room quiet. Only the first speech
+            # can count: the transcript comes at the turn boundary and may hold one utterance
+            # of two, so a second may be the "아니" after a "응", or the "응" after a "안 해".
+            self._answer_counts = self._relaxed is not None and self._answer_counts is None
         if self._look is None or self._look.done():
             self._look = asyncio.create_task(self._look_now(session), name="voice-look")
 
@@ -1893,6 +1896,7 @@ class VoiceConversation:
         elif not self._question_heard():
             self._tighten_gate()
         elif self._relaxed is None and not gate.open and gate.quiet_frames >= ANSWER_QUIET_FRAMES:
+            gate.forget_before_quiet()  # or a cough would send the end of an earlier "안 해"
             self._relaxed = gate.relaxed(ANSWER_OPEN_FRAMES)
             self._relaxed.__enter__()
 
@@ -1919,6 +1923,8 @@ class VoiceConversation:
                 logger.exception("voice: could not say that the held batch had lapsed")
             return
         self._spoke_over = False
+        assert self._speech_gate is not None
+        talking = self._speech_gate.open  # `_batch` shuts it in a pause between words
         async with self._batch(session):
             self._tool_running = True
             try:
@@ -1929,18 +1935,22 @@ class VoiceConversation:
                 self._tool_running = False
             try:
                 if result is None:
-                    await self._tell(session, NOT_CONFIRMED if answer else NOT_COUNTED)
+                    await self._tell(
+                        session, NOT_CONFIRMED if answer else NOT_COUNTED, talking=talking
+                    )
                 else:
                     await self._tell_outcome(session, result)
             except Exception:
                 logger.exception("voice: could not say how the confirmed batch went")
         self._defer_idle_close()
 
-    async def _tell(self, session: VoiceSession, text: str) -> None:
+    async def _tell(
+        self, session: VoiceSession, text: str, *, talking: bool = False
+    ) -> None:
         """Have the model say it: the owner may have been told already that it was done.
         While they are talking it only reads it, and what they are saying gets the answer."""
         assert self._speech_gate is not None
-        if self._spoke_over or self._speech_gate.speaking:
+        if talking or self._spoke_over or self._speech_gate.open:
             await session.send_context(text)
             return
         self._awaiting_since = asyncio.get_running_loop().time()

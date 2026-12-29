@@ -4953,6 +4953,91 @@ async def test_a_bare_yes_after_the_question_runs_it(db: Any, barge_in: bool) ->
         assert it.desktop.answered == ["응"] and it.desktop.calls.count("run") == 2
 
 
+@pytest.mark.parametrize("barge_in", [True, False])
+async def test_speech_from_before_the_quiet_never_reaches_the_server(
+    db: Any, barge_in: bool
+) -> None:
+    """"안" under the question, "해" too short to open the gate, and then a cough that does:
+    the second of audio kept from before an opening must not hand over the old "해"."""
+    early = b"\x10\x07" * (_VAD_FRAME_BYTES // 2)
+    quiet = [bytes([0x02, i]) * (_VAD_FRAME_BYTES // 2) for i in range(12)]
+    it = _room(db, barge_in=barge_in)
+    it.desktop.asks = True
+    async with _talking(it.conv):
+        await it.session.say(_batch(), b"\0" * 9600, _said("지워 줘"), it.session.END)
+        await _hear(it.audio, *[early] * 3)
+        await asyncio.sleep(0.21)
+        await _hear(it.audio, *[early] * 6, *quiet)
+        await _hear(it.audio, *[_SPEECH_FRAME] * 4, _ROOM)
+        sent = _frames(it.session.sent)
+        assert sent.count(_SPEECH_FRAME) == 4, "the cough did open it"
+        assert early not in sent
+        at = sent.index(_SPEECH_FRAME)
+        assert sent[at - 10 : at] == quiet[-10:], "the start of an answer may be in there"
+
+
+async def test_a_second_utterance_before_the_transcript_takes_the_yes_back(db: Any) -> None:
+    """Gemini releases transcripts at the turn boundary, and this one only has the "응"."""
+    it = _room(db)
+    async with _talking(it.conv):
+        await _ask_the_owner(it)
+        await _hear(it.audio, *[_SPEECH_FRAME] * 5, *_HANGOVER)
+        await _hear(it.audio, *[_SPEECH_FRAME] * 6, *_HANGOVER)  # "아니"
+        await it.session.say(_said("응"), it.session.END)
+        assert it.desktop.answered == [""] and it.desktop.calls.count("run") == 1
+        (text,) = it.session.texts
+        assert "not taken as a yes" in text
+
+
+async def test_a_cough_before_a_yes_costs_a_spoken_refusal(db: Any) -> None:
+    """The accepted price of the test above: the two look the same from here."""
+    it = _room(db)
+    async with _talking(it.conv):
+        await _ask_the_owner(it)
+        await _hear(it.audio, *[_SPEECH_FRAME] * 4, *_HANGOVER)
+        await it.session.say(it.session.END)  # nothing to transcribe
+        assert it.desktop.answered == [] and it.session.texts == []
+        await _hear(it.audio, *_TALK, *_HANGOVER)
+        await it.session.say(_said("응"), it.session.END)
+        assert it.desktop.answered == [""] and it.desktop.calls.count("run") == 1
+        assert "not taken as a yes" in it.session.texts[-1]
+
+
+@pytest.mark.parametrize("lapsed", [True, False])
+async def test_a_refusal_waits_for_the_answer_to_a_tool_round(db: Any, lapsed: bool) -> None:
+    """"아니, 날씨 알려 줘": an empty boundary comes between the response and the answer, and
+    a prompt sent there would cut the answer off."""
+    it = _room(db)
+    async with _talking(it.conv):
+        await _ask_the_owner(it)
+        if lapsed:
+            it.desktop.held = None
+        await _hear(it.audio, *_TALK, *_HANGOVER)
+        await it.session.say(ToolCall(id="c1", name="held", arguments={}))
+        assert it.session.tool_responses
+        await it.session.say(_said("아니, 날씨 알려 줘"), it.session.END)
+        assert it.session.texts == [], "the answer to the tool round was still to come"
+        await it.session.say(b"\0" * 48)
+        assert it.session.texts == []
+        await it.session.say(it.session.END)
+        (text,) = it.session.texts
+        assert ("more than a minute" if lapsed else "did not confirm") in text
+
+
+@pytest.mark.parametrize("lapsed", [True, False])
+async def test_a_refusal_does_not_go_out_in_a_pause_between_words(db: Any, lapsed: bool) -> None:
+    it = _room(db)
+    async with _talking(it.conv):
+        await _ask_the_owner(it)
+        await _hear(it.audio, *_TALK, *_HANGOVER)
+        await it.session.say(_said("아니"))
+        if lapsed:
+            it.desktop.held = None
+        await _hear(it.audio, *_TALK, _ROOM)
+        await it.session.say(it.session.END)
+        assert it.session.texts == [] and "nothing was sent" in it.session.contexts[-1]
+
+
 async def test_later_speech_does_not_vouch_for_an_answer_that_did_not_count(db: Any) -> None:
     """The transcript of the first is still on its way when the second begins."""
     it = _room(db)

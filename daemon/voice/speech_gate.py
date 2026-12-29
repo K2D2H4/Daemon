@@ -157,6 +157,13 @@ class SpeechGate:
             return head
         return bytes(len(frame))
 
+    def forget_before_quiet(self) -> None:
+        """Drop what is kept from before the last `quiet_frames`, so that the next opening
+        cannot send it. The quiet itself stays: the VAD can be late on the start of a word."""
+        while len(self._pre_roll) > self.quiet_frames:
+            self._pre_roll.popleft()
+        self._recent.clear()
+
     def reset(self) -> None:
         """Forget what came before: the pre-roll, a run in progress, the VAD's
         context. Called whenever the caller drops microphone audio, so the gate does
