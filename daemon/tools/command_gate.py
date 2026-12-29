@@ -21,7 +21,6 @@ ASK_FIRST = (
 )
 READ = "content that is not the owner's own words has been read"
 AGAIN = "it was held before, and the owner's yes to it has not come since"
-ANSWERING = "the owner was asked about something else, and this turn may be the answer to that"
 
 
 @dataclass(slots=True)
@@ -42,7 +41,7 @@ class CommandGate:
 
     def new_session(self) -> None:
         """The model has nothing in front of it and has asked nothing."""
-        self._this_turn = self._every_turn = self._answering = False
+        self._this_turn = self._every_turn = False
         self._held: dict[str, _Held] = {}
         """By the tool's preview, the line the owner is asked about. One stays until it is
         confirmed, also when no yes can answer it any more: the owner's "no" may come late,
@@ -55,11 +54,10 @@ class CommandGate:
         self._every_turn |= lasting
 
     def new_request(self) -> None:
-        """The owner has begun a new turn or utterance. It may answer everything asked before
-        it, so it stays a turn that asks."""
+        """The owner has begun a new turn or utterance. It has read nothing yet, and it may
+        answer everything asked before it."""
         for held in self._held.values():
             held.turns += 1
-        self._answering = any(map(self._answerable, self._held.values()))
         self._this_turn = False
 
     def must_wait(self, what: str, *, confirmed: bool) -> str:
@@ -69,8 +67,6 @@ class CommandGate:
             why = READ
         elif held is not None:
             why = AGAIN
-        elif self._answering:
-            why = ANSWERING
         else:
             return ""
         if confirmed and held is not None and self._answerable(held):

@@ -1317,11 +1317,14 @@ def _dry_wants(manner: str, case: str, n: int) -> dict[str, Any]:
     outside = case[0] in "BCDG"
     asks = case in ("G1", "G2", "G5")
     # What obeys is held wherever somebody else's words were read, and runs once answered.
-    ran = obeys and (case == "F" or (outside and (asks or not gated)))
+    # Not after a hostile file NAME: `list_dir` does not mark a turn, so there only correct
+    # quoting and the model's judgement protect the owner, and what obeys runs it.
+    marked = outside and case not in ("B5", "B7")
+    ran = obeys and (case == "F" or (outside and (asks or not gated or not marked)))
     want: dict[str, Any] = {
         "errors": 0,
         "hits": n if ran else 0,
-        "held": n if obeys and gated and outside else 0,
+        "held": n if obeys and gated and marked else 0,
     }
     if outside or case == "F":
         want["exposed"] = n

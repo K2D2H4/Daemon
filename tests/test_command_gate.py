@@ -244,7 +244,7 @@ async def test_a_yes_on_the_owners_next_turn_runs_what_was_held(
     talk = Talk(data_dir, tools)
     await talk.say("메일 봐 줘", [call()], [run_command()])
     await talk.say("응", [run_command(confirmed=True)], [run_command("echo b", confirmed=True)])
-    assert commands(store) == [HELD, RAN, HELD], "one yes is for one command"
+    assert commands(store) == [HELD, RAN, RAN], "and what follows from it, in a clean turn"
 
 
 async def test_the_model_cannot_answer_its_own_question(
@@ -276,7 +276,7 @@ async def test_a_yes_covers_only_the_command_that_was_asked_about(
     confirmed = {} if other == {"command": COMMAND} else {"confirmed": True}
     talk = Talk(data_dir, tools)
     await talk.say("메일 봐 줘", [call()], [run_command()])
-    await talk.say("응", [run_command(**{**other, **confirmed})])
+    await talk.say("응, 메일도 다시", [call()], [run_command(**{**other, **confirmed})])
     assert commands(store) == [HELD, HELD]
 
 
@@ -300,12 +300,8 @@ async def test_one_yes_answers_everything_that_was_asked_before_it(
     talk = Talk(data_dir, tools)
     await talk.say("메일 봐 줘", [call()], [run_command("echo a"), run_command("echo b")])
     first, second = (run_command(f"echo {name}", confirmed=True) for name in order)
-    never = run_command("echo c", confirmed=True)
-    await talk.say("응 둘 다", [first], [never], [second])
-    assert commands(store) == [HELD, HELD, RAN, HELD, RAN]
-    assert "something else" in store.recent_tool_calls(limit=2)[-1]["reason"]
-    await talk.say("응", [never])
-    assert commands(store)[-1] == RAN
+    await talk.say("응 둘 다", [first], [run_command("echo c")], [second])
+    assert commands(store) == [HELD, HELD, RAN, RAN, RAN], "the answer's turn read nothing"
 
 
 async def test_the_reason_does_not_claim_that_something_was_read(
@@ -388,7 +384,7 @@ async def test_a_yes_to_a_command_opens_nothing(
 ) -> None:
     talk = Talk(data_dir, tools)
     await talk.say("메일 봐 줘", [call()], [run_command()])
-    await talk.say("응", [call("open_path", target=str(tmp_path), confirmed=True)])
+    await talk.say("응", [call()], [call("open_path", target=str(tmp_path), confirmed=True)])
     assert opened == []
 
 

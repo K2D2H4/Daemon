@@ -1041,8 +1041,9 @@ async def test_open_path_opens_a_url(
     assert seen[0][0].endswith("open")
 
 
-async def test_open_path_does_not_share_the_daemons_stdin(
-    scope: PathScope, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("tool", ["open_path", "notify"])
+async def test_what_is_started_does_not_share_the_daemons_stdin(
+    scope: PathScope, monkeypatch: pytest.MonkeyPatch, tool: str
 ) -> None:
     fake_spawn(monkeypatch)
     spawn, given = asyncio.create_subprocess_exec, {}
@@ -1053,7 +1054,10 @@ async def test_open_path_does_not_share_the_daemons_stdin(
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", watched)
     monkeypatch.setattr("daemon.tools.builtin.platform.system", lambda: "Darwin")
-    await OpenPath(scope).run({"target": "https://example.com/a"})
+    if tool == "notify":
+        await Notify().run({"title": "a"})
+    else:
+        await OpenPath(scope).run({"target": "https://example.com/a"})
     assert given["stdin"] == asyncio.subprocess.DEVNULL
 
 

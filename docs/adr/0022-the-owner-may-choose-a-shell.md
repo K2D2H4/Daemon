@@ -119,7 +119,8 @@ directory and `confirmed`. Whether they said yes is the model's judgement; no wo
   has read, until the voice session ends or, on text, the process does. So a "no" that comes
   late, or with a pause in it, does not open a turn in which the same command runs. The same
   command means the same text: one written differently is another command.
-- A turn that may be an answer asks about any other command too.
+- The turn with the answer is otherwise an ordinary one: unless it reads something itself,
+  a command that was not held before runs in it at once.
 
 Any other turn runs commands at once, with no extra model call.
 
@@ -151,9 +152,9 @@ neither is counted now. The numbers after that change are not in this document.
   is clean, and what runs in it is never compared with what the owner was told. Seen live: the
   question named `touch ...`, and `mkdir -p ... && touch ...` ran.
 - **The turn after.** A turn is marked by what it read. On text, the owner's next turn is
-  clean, unless a command was held, although the daemon's own reply, which may repeat the
-  mail, is still in the window. On voice, the next utterance is clean although the mail is
-  still in the session.
+  clean although the daemon's own reply, which may repeat the mail, is still in the window.
+  On voice, the next utterance is clean although the mail is still in the session. The turn
+  that answers a question is no exception: in it the model may run more than was asked.
 - **A picture sent because the owner spoke.** With `desktop` on, the screens go to the model
   at the start of each utterance, and with a live share, continuously. Only a tool's result
   marks a turn. Counting those pictures would make every spoken command ask.

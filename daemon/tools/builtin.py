@@ -796,6 +796,7 @@ class Notify:
         process = await asyncio.create_subprocess_exec(
             executable,
             *argv[1:],
+            stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.PIPE,
         )
