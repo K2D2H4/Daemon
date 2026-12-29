@@ -2400,6 +2400,20 @@ async def test_run_voice_follows_the_owners_tool_mode(
     )
 
 
+async def test_run_voice_carries_the_shell_into_the_tool_and_the_rules(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """DAEMON_TOOLS_SHELL reaches two places, the tool and the instruction. Either one
+    alone is a model told of a command line it lacks, or never told of the one it has."""
+    settings = _voice_settings(tmp_path, DAEMON_TOOLS_SHELL="true")
+    code, _seen, captured = await _run_voice_capturing(settings, monkeypatch)
+
+    assert code == 0
+    (spec,) = [spec for spec in captured["tools"] if spec.name == "run_command"]
+    assert "zsh" in spec.description
+    assert "`osascript`" in captured["system_instruction"]
+
+
 # --- live screen share is gated on the provider (PR #79 review, Finding 1) ----
 # `OpenAIRealtimeSession.send_frame` is a deliberate no-op - no realtime video
 # input channel - so registering the live-share start/stop tools for it would

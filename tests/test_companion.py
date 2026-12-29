@@ -773,3 +773,30 @@ async def test_no_repeated_phrase_means_no_tic_block(data_dir: Path) -> None:
     blocks = await companion.context("응", history=history)
 
     assert not [block for block in blocks if block.startswith("[verbal-tics]")]
+
+
+# --- the command line (DAEMON_TOOLS_SHELL, docs/adr/0022) ---------------------
+
+
+@pytest.mark.parametrize("surface", ["text", "voice"])
+def test_the_instruction_changes_only_with_the_shell_on(data_dir: Path, surface: str) -> None:
+    def rules(**kw: Any) -> list[str]:
+        tools: Any = FakeTools("run_command")
+        companion = Companion(FakeMemory(), data_dir=data_dir, tools=tools, **kw)
+        return companion.tool_rules(origin="owner", surface=surface).split("\n- ")
+
+    off, on = rules(), rules(shell=True)
+    assert "\n- ".join(off) == TOOL_CONTRACT == "\n- ".join(rules(shell=False))
+
+    dropped = [rule for rule in off if rule not in on]
+    added = [rule for rule in on if rule not in off]
+    assert len(dropped) == 1 and dropped[0].startswith("Prefer read_file and list_dir")
+    assert len(added) == 2
+    command_line, irreversible = added
+    for name in (
+        "osascript", "shortcuts run", "pmset", "networksetup", "defaults", "open", "log", "mdfind",
+    ):
+        assert f"`{name}`" in command_line
+    assert "never tell the owner to run something you can run" in command_line.lower()
+    assert "deletes files or cannot be undone" in irreversible
+    assert "one sentence" in irreversible

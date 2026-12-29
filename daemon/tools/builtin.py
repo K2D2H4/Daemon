@@ -7,11 +7,18 @@ would otherwise have to go and do by hand mid-conversation.
 
 Two rules the whole file follows.
 
-**No shell.** `run_command` execs an argv vector; it never spawns `sh`. So there
-is no quoting to get wrong, no `$(...)`, and a metacharacter is a parse error
-rather than a second command. This costs pipes - `ls | grep x` cannot be
-expressed - and buys the elimination of the entire injection class. Policy mode
-`full` does not change it: `full` means "do not ask", not "add a shell".
+**No shell, unless the owner has chosen one.** By default `run_command` execs an
+argv vector; it never spawns `sh`. So there is no quoting to get wrong, no `$(...)`,
+and a metacharacter is a parse error rather than a second command. This costs pipes -
+`ls | grep x` cannot be expressed - and buys the elimination of the entire injection
+class. Policy mode `full` does not change it: `full` means "do not ask", not "add a
+shell".
+
+`DAEMON_TOOLS_SHELL` does (docs/adr/0022). With it on, the command is one string
+handed to `/bin/zsh -lc`, and the injection class is back for the owner's own turns:
+a filename or a line of a web page the model pastes into a command is read by the
+shell. What stands between a stranger and it is the origin gate (tools/policy.py),
+which no switch moves.
 
 **No data ever becomes code.** The one place that was tempting is `notify`, where
 the obvious `osascript -e 'display notification "TEXT"'` lets a title containing a
@@ -22,12 +29,14 @@ handler instead, so the script is a constant.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 import platform
 import re
 import shlex
 import shutil
+import signal
 from collections.abc import Mapping, Sequence
 from datetime import datetime
 from pathlib import Path, PurePath
@@ -47,6 +56,14 @@ DEFAULT_MAX_OUTPUT = 4000
 re-sent on every subsequent round of the same turn, so a `cat` of something large
 would cost more than the answer is worth."""
 
+SHELL = "/bin/zsh"
+SHELL_MAX_OUTPUT = 12_000
+"""The least room `run_command` gets with the shell on. A pipeline is one round where
+separate calls were several, so its output is worth more of the context."""
+
+MAX_COMMAND_TIMEOUT_SECS = 120
+"""The longest one call may ask for with `timeout_secs`."""
+
 READ_MAX_BYTES = 200_000
 """Ceiling on a single `read_file`, before truncation to MAX_OUTPUT. Stops a
 multi-gigabyte file being pulled into memory to then be thrown away."""
@@ -59,12 +76,13 @@ Measured, because the obvious `communicate()` does not do this: a command writin
 thousand characters of it away. One `cat` of the wrong file was enough to take the
 process down. Beyond this the output is drained and discarded rather than the child
 being killed - a command may print a lot and then do something useful, and the
-existing timeout already bounds how long it has."""
+existing timeout already bounds how long it has. Half of it is the start of the
+output and half the end, because the end is where the error is."""
 
 SHELL_OPERATORS = (";", "&&", "||", "|", "`", "$(", ">", "<", "&", "\n")
-"""Rejected in a command string. Not a security control - there is no shell to
-inject into - but a correctness one: without it `ls; rm x` would exec a program
-literally named `ls;` and the failure would read as "command not found".
+"""Rejected in a command string while there is no shell. Not a security control -
+there is no shell to inject into - but a correctness one: without it `ls; rm x` would
+exec a program literally named `ls;` and the failure would read as "command not found".
 """
 
 DENIED_NAMES = frozenset(
@@ -148,6 +166,26 @@ def _truncate(text: str, limit: int) -> str:
     return f"{text[:limit]}\n… [{dropped} more characters, not shown]"
 
 
+def _ends(head: bytes, dropped: int, tail: bytes, limit: int) -> str:
+    """A command's output with the middle cut out, saying how many characters went.
+
+    `dropped` is what `_drain` had already discarded between the two."""
+    if dropped:
+        text = head.decode("utf-8", errors="replace") + tail.decode("utf-8", errors="replace")
+    else:
+        text = (head + tail).decode("utf-8", errors="replace")
+    text = text.rstrip()
+    if not dropped and len(text) <= limit:
+        return text
+    limit = min(limit, len(text))
+    dropped += len(text) - limit
+    last = limit // 2
+    return (
+        f"{text[: limit - last]}\n… [{dropped} more characters, not shown]\n"
+        f"{text[len(text) - last :]}"
+    )
+
+
 def _looks_binary(raw: bytes) -> bool:
     """Whether a file should be refused as text rather than decoded to gibberish.
 
@@ -166,28 +204,46 @@ def _looks_binary(raw: bytes) -> bool:
     return text.count("�") / len(text) > 0.30
 
 
-async def _drain(process: asyncio.subprocess.Process, cap: int) -> bytes:
-    """Read a child's output, keeping at most `cap` bytes of it.
+_UTF8_CONTINUATION = bytes(range(0x80, 0xC0))
+
+
+async def _drain(process: asyncio.subprocess.Process, cap: int) -> tuple[bytes, int, bytes]:
+    """Read a child's output, keeping at most `cap` bytes of it: the first half, how
+    many characters were dropped after it, and the last half.
 
     Reading with `communicate()` keeps everything, which is how 200 MB of stdout
     became 651 MB of RSS before any of it was truncated. Draining past the cap
     rather than stopping matters: a pipe nobody reads fills up and the child blocks
     on write forever, so the timeout would fire instead of the command finishing.
     """
-    kept: list[bytes] = []
-    held = 0
+    head, tail = bytearray(), bytearray()
+    dropped = 0
+    half = cap // 2
     stream = process.stdout
     if stream is not None:
         while True:
             chunk = await stream.read(65536)
             if not chunk:
                 break
-            if held < cap:
-                room = cap - held
-                kept.append(chunk[:room])
-                held += min(room, len(chunk))
+            room = half - len(head)
+            head += chunk[:room]
+            tail += chunk[room:]
+            excess = len(tail) - half
+            if excess > 0:
+                dropped += len(tail[:excess].translate(None, _UTF8_CONTINUATION))
+                del tail[:excess]
     await process.wait()
-    return b"".join(kept)
+    return bytes(head), dropped, bytes(tail)
+
+
+def _kill_group(process: asyncio.subprocess.Process) -> None:
+    """Kill a shell and everything it started. `kill()` reaches the shell alone, and its
+    children carry on without it."""
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        # Already gone. macOS says EPERM rather than ESRCH for a group of zombies.
+        pass
 
 
 # --- filesystem -------------------------------------------------------------
@@ -378,6 +434,13 @@ class RunCommand:
                     "type": "string",
                     "description": "Directory to run it in. Defaults to the owner's home.",
                 },
+                "timeout_secs": {
+                    "type": "integer",
+                    "description": (
+                        "Seconds to let it run, 1 to 120. Leave it out unless the command "
+                        "is slow."
+                    ),
+                },
             },
             "required": ["command"],
         },
@@ -389,10 +452,29 @@ class RunCommand:
         *,
         timeout_secs: float = DEFAULT_TIMEOUT_SECS,
         max_output: int = DEFAULT_MAX_OUTPUT,
+        shell: bool = False,
     ) -> None:
         self._scope = scope
         self._timeout = timeout_secs
-        self._max_output = max_output
+        self._max_output = max(max_output, SHELL_MAX_OUTPUT) if shell else max_output
+        self._shell = shell
+        if shell:
+            properties = {
+                **self.spec.parameters["properties"],
+                "command": {
+                    "type": "string",
+                    "description": "The zsh command line, e.g. 'ps aux | grep -i safari'.",
+                },
+            }
+            self.spec = ToolSpec(
+                name=self.spec.name,
+                description=(
+                    "Run a zsh command line on this computer and return its output. Pipes, "
+                    "`&&`, redirection and globbing work. This is how to inspect and "
+                    "control this Mac."
+                ),
+                parameters={**self.spec.parameters, "properties": properties},
+            )
 
     def preview(self, arguments: Mapping[str, Any]) -> str:
         command = arguments.get("command", "?")
@@ -403,6 +485,10 @@ class RunCommand:
         raw = arguments.get("command")
         if not isinstance(raw, str) or not raw.strip():
             raise ToolError("command must be a non-empty string")
+        if self._shell:
+            # -l for the owner's own PATH: the resident's, under launchd, has no
+            # Homebrew in it, so every binary from there was "not installed".
+            return [SHELL, "-lc", raw]
         for operator in SHELL_OPERATORS:
             if operator in raw:
                 raise ToolError(
@@ -421,8 +507,21 @@ class RunCommand:
             raise ToolError("command must name a program")
         return argv
 
+    def _seconds(self, arguments: Mapping[str, Any]) -> float:
+        raw = arguments.get("timeout_secs")
+        if raw is None:
+            return self._timeout
+        # A whole float is accepted: some providers carry every number as one.
+        whole = isinstance(raw, int | float) and not isinstance(raw, bool) and raw % 1 == 0
+        if not whole or not 1 <= raw <= MAX_COMMAND_TIMEOUT_SECS:
+            raise ToolError(
+                f"timeout_secs must be a whole number between 1 and {MAX_COMMAND_TIMEOUT_SECS}"
+            )
+        return float(raw)
+
     async def run(self, arguments: Mapping[str, Any]) -> str:
         argv = self.argv(arguments)
+        timeout = self._seconds(arguments)
         raw_cwd = arguments.get("cwd")
         cwd = self._scope.resolve(raw_cwd) if raw_cwd else self._scope.roots[0]
         if not cwd.is_dir():
@@ -442,26 +541,42 @@ class RunCommand:
                 # and two streams would need interleaving to make sense of anyway.
                 stderr=asyncio.subprocess.STDOUT,
                 stdin=asyncio.subprocess.DEVNULL,
+                # A group of its own, so that stopping the shell stops its children.
+                start_new_session=self._shell,
             )
         except OSError as exc:
             raise ToolError(f"{argv[0]} could not be started: {exc}") from exc
 
         try:
-            stdout = await asyncio.wait_for(
-                _drain(process, OUTPUT_READ_CAP), timeout=self._timeout
+            head, dropped, tail = await asyncio.wait_for(
+                _drain(process, OUTPUT_READ_CAP), timeout=timeout
             )
+        except asyncio.CancelledError:
+            # The voice session ended, or the daemon is stopping. In its own session the
+            # shell is out of reach of whatever stops this process, so it is stopped here.
+            if self._shell:
+                _kill_group(process)
+            raise
         except TimeoutError:
             # Killed, then reaped: without the second await the process is left a
             # zombie and asyncio complains at shutdown, on a path that by
             # definition only runs when something is already wrong.
-            process.kill()
-            await process.wait()
+            if self._shell:
+                _kill_group(process)
+                # Bounded: `wait` also waits for the output pipe to close, and a child
+                # that left the group (a daemon does) can hold it open for as long as it
+                # lives.
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(process.wait(), timeout=1)
+            else:
+                process.kill()
+                await process.wait()
             raise ToolError(
-                f"`{' '.join(argv)}` was still running after {self._timeout:.0f}s and was "
+                f"`{' '.join(argv)}` was still running after {timeout:.0f}s and was "
                 "stopped. Nothing about the result is known."
             ) from None
 
-        output = _truncate(stdout.decode("utf-8", errors="replace").rstrip(), self._max_output)
+        output = _ends(head, dropped, tail, self._max_output)
         code = process.returncode
         if code == 0:
             return output or "(no output)"
@@ -714,6 +829,7 @@ def builtin_tools(
     timeout_secs: float = DEFAULT_TIMEOUT_SECS,
     max_output: int = DEFAULT_MAX_OUTPUT,
     presence: Presence | None = None,
+    shell: bool = False,
 ) -> list[Any]:
     """Every built-in, in the order the model will see them.
 
@@ -727,6 +843,6 @@ def builtin_tools(
         SystemState(presence),
         Notify(),
         WriteFile(scope),
-        RunCommand(scope, timeout_secs=timeout_secs, max_output=max_output),
+        RunCommand(scope, timeout_secs=timeout_secs, max_output=max_output, shell=shell),
         OpenPath(scope, timeout_secs=timeout_secs),
     ]

@@ -23,6 +23,7 @@ also fails, because a stale PENDING is how this file would quietly stop working.
 
 from __future__ import annotations
 
+import ast
 import pathlib
 import re
 
@@ -526,6 +527,20 @@ def test_the_voice_path_reads_its_tool_rules_through_the_companion() -> None:
         "app.py imports TOOL_CONTRACT - the voice path is one edit from the bare "
         "constant again, which is how it lost the Google account hint"
     )
+
+
+def test_every_companion_the_app_builds_is_told_about_the_shell() -> None:
+    """Text, delegated work and voice each build their own `Companion`. One built without
+    `shell=` offers the command line and still says to prefer read_file over it."""
+    tree = ast.parse((DAEMON / "app.py").read_text(encoding="utf-8"))
+    built = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "Companion"
+    ]
+    assert len(built) == 3
+    for call in built:
+        assert "shell" in {keyword.arg for keyword in call.keywords}, f"app.py:{call.lineno}"
 
 
 def test_every_declared_wiring_gap_names_a_real_seam() -> None:

@@ -226,7 +226,18 @@ live-share pump's transport, which has no tool round in it.
     values travel as `argv`:
     - `notify`'s AppleScript (a title with a quote in it would be AppleScript),
     - `read_page`'s JavaScript (it runs in a logged-in session),
-    - `run_command` (there is no shell, so an argv vector, never a string).
+    - `run_command` (by default there is no shell, so an argv vector, never a string).
+
+    **Reversed behind a switch 2026-12-30**
+    ([ADR 0022](adr/0022-the-owner-may-choose-a-shell.md)), for `run_command` only: this
+    used to read "there is no shell", with no exception. With `DAEMON_TOOLS_SHELL=true`
+    the owner has chosen one, and the command is a string `/bin/zsh -lc` reads. The
+    injection class this rule removed is then back for the owner's own turns - text the
+    model copies into a command can become a command. Rule 10, the origin gate, is what
+    stands between a stranger and it, and nothing about that rule changed. The switch is
+    off by default and refused with any mode but `full`, because the other modes judge an
+    argv and a shell string cannot be judged that way. The two scripts above stay
+    constants whatever the switch says.
 
     **There must be no tool that runs model-supplied code in the browser.** Not
     `execute_javascript`, not an `eval` parameter, not a `script` argument. The

@@ -1084,6 +1084,12 @@ Daemon의 수신 메시지는 **남의 말을 실어올 수 있다.** `authored_
 통째로 사라지고, 대신 파이프를 잃는다(`ls | grep x` 불가). `full` 모드도 이걸 바꾸지
 않는다 — `full`은 "묻지 말라"이고 "셸을 달라"가 아니다.
 
+> **2026-12-30 스위치 뒤에서 뒤집음** ([ADR 0022](adr/0022-the-owner-may-choose-a-shell.md)).
+> 위 문단은 이제 **기본값**에 대한 설명이다. `DAEMON_TOOLS_SHELL=true`(그리고
+> `DAEMON_TOOLS_MODE=full`)면 명령은 `/bin/zsh -lc`가 읽는 문자열이고, 없앴던 인젝션
+> 계열은 유저 자신의 턴에 한해 되돌아온다. 남과 셸 사이를 막는 것은 §10.2의 오리진
+> 게이트이며 그건 그대로다.
+
 같은 원칙의 두 번째 적용: `notify`의 AppleScript는 **상수**이고 값은 `on run argv`로
 넘긴다. `-e 'display notification "TEXT"'`로 조립하면 제목에 인용부호 하나로 임의
 AppleScript가 실행된다.

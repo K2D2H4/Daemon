@@ -704,6 +704,15 @@ class Settings(BaseSettings):
     refuses every guarded tool. Pick one of those if unattended `rm -rf` is a risk
     worth a prompt to you."""
 
+    tools_shell: bool = Field(default=False, alias="DAEMON_TOOLS_SHELL")
+    """Whether `run_command` is a zsh command line (docs/adr/0022).
+
+    Off, it runs one program from an argv vector and a pipe is refused. On, the command
+    is a string `/bin/zsh -lc` reads, so pipes, `&&` and `$(...)` work, and so does
+    anything a hostile filename manages to smuggle into one. Only with
+    `tools_mode=full`: the other modes judge an argv vector, and a shell string has
+    none to judge."""
+
     tools_allowlist: Annotated[tuple[str, ...], NoDecode] = Field(
         default=(), alias="DAEMON_TOOLS_ALLOWLIST"
     )
@@ -1156,6 +1165,12 @@ class Settings(BaseSettings):
             problems.append(
                 f"unknown DAEMON_TOOLS_MODE {self.tools_mode!r}; expected one of "
                 f"{', '.join(TOOL_MODES)}"
+            )
+        if self.tools_shell and self.tools_mode != "full":
+            problems.append(
+                f"DAEMON_TOOLS_SHELL is on but DAEMON_TOOLS_MODE is {self.tools_mode!r}; "
+                "the shell needs `full`, because the other modes judge a command by its "
+                "argv and a shell string cannot be judged that way"
             )
         if self.gemini_thinking_level not in THINKING_LEVELS:
             problems.append(

@@ -1168,6 +1168,7 @@ def _tools(settings: Settings, args: Any) -> int:
                 roots=settings.tools_roots,
                 timeout_secs=settings.tools_timeout_secs,
                 max_output=settings.tools_max_output,
+                shell=settings.tools_shell,
             )
             if settings.browser_enabled:
                 # Listed here too, or this command answers "what may it do" with
@@ -1555,6 +1556,7 @@ def _doctor() -> int:
             _persona_check(settings),
             _proactivity_check(settings),
             _tools_check(settings),
+            _shell_check(settings),
             _screen_check(settings),
             _desktop_check(settings),
             *_ollama_checks(settings),
@@ -1679,6 +1681,22 @@ def _tools_check(settings: Settings) -> Check:
             "tools", True, detail + " - runs everything without asking; only the origin gate holds"
         )
     return Check("tools", True, detail)
+
+
+def _shell_check(settings: Settings) -> Check:
+    """Whether `run_command` is a shell. Its own line because it is the one switch that
+    puts back a class of attack the default removes (docs/adr/0022)."""
+    if not settings.tools_shell:
+        return Check("shell", True, "off (DAEMON_TOOLS_SHELL=true to turn it on)")
+    if settings.tools_mode != "full":
+        # `Settings` refuses to load this pair, so doctor normally says it on the
+        # config line. Kept for a `Settings` that did not come through the validator.
+        return Check(
+            "shell", False, f"on but the tool mode is not full (mode={settings.tools_mode})"
+        )
+    if not settings.tools_enabled:
+        return Check("shell", True, "off (DAEMON_TOOLS_ENABLED is off, so no tool runs)")
+    return Check("shell", True, "on - run_command is a /bin/zsh command line")
 
 
 def _screen_check(settings: Settings) -> Check:

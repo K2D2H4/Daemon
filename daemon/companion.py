@@ -189,6 +189,26 @@ in 20 without it). Small sample and probabilistic, so this is a nudge, not a
 guarantee; it costs nothing on the text path, which already complied.
 """
 
+_PREFER_READING = """- Prefer read_file and list_dir over run_command; they run without \
+interrupting the owner for approval."""
+
+_COMMAND_LINE = """- You can run terminal commands and control this Mac from the command \
+line yourself, with `run_command`: `osascript` (volume, dark mode, notifications, telling \
+an app to do something), `shortcuts run`, `pmset`, `networksetup`, `defaults`, `open`, \
+`/usr/bin/log` (a bare `log` is a zsh builtin, not this), `mdfind`. Never tell the owner \
+to run something you can run.
+- Before a command that deletes files or cannot be undone, ask the owner first, in one \
+sentence, and wait for the answer."""
+
+SHELL_TOOL_CONTRACT = TOOL_CONTRACT.replace(_PREFER_READING, _COMMAND_LINE)
+"""`TOOL_CONTRACT` when `run_command` is a shell (DAEMON_TOOLS_SHELL, docs/adr/0022).
+
+The line it drops is half of why the command line went unused: on 2026-12-29 the daemon
+told the owner to open a terminal and look for themselves, with this tool on and nothing
+refusing it. Which command cannot be undone is the model's judgement; no list in code
+makes it.
+"""
+
 DESKTOP_CONTRACT = """You can work the owner's computer with `desktop`, on numbered \
 pictures of every screen. Rules, in order of importance:
 
@@ -231,6 +251,7 @@ class Companion:
         recall_limit: int = 6,
         resolve_id: ResolveId | None = None,
         tools: ToolRunner | None = None,
+        shell: bool = False,
     ) -> None:
         self._memory = memory
         self._data_dir = Path(data_dir)
@@ -238,6 +259,7 @@ class Companion:
         self._recall_limit = recall_limit
         self._resolve_id = resolve_id
         self._tools = tools
+        self._contract = SHELL_TOOL_CONTRACT if shell else TOOL_CONTRACT
         self._pending: list[tuple[int, str]] = []
 
     # --- what goes in front of the model ------------------------------------
@@ -351,7 +373,7 @@ class Companion:
             else None
         )
         hint = google_account_hint(specs, email)
-        return f"{TOOL_CONTRACT}\n\n{hint}" if hint else TOOL_CONTRACT
+        return f"{self._contract}\n\n{hint}" if hint else self._contract
 
     def recall_block(
         self,

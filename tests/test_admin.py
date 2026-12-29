@@ -1231,3 +1231,12 @@ def test_the_calendar_field_is_a_click_open_select_not_a_datalist(tmp_path: Path
     # `modelOptsFor` has to know this field or the list comes back empty.
     opts = html.index("function modelOptsFor(")
     assert "calendar_accounts" in html[opts : html.index("\nfunction ", opts + 1)]
+
+
+def test_the_shell_switch_is_on_the_settings_page_and_needs_full_mode(tmp_path: Path) -> None:
+    from daemon.admin import settings_io
+
+    assert settings_io.BOOL_FIELDS["tools_shell"] == "DAEMON_TOOLS_SHELL"
+    page = _served_index(tmp_path)
+    assert "toggles(['tools_enabled','tools_shell'," in page
+    assert "tools_shell:'" in page, "the switch has no explanation beside it"

@@ -1348,11 +1348,12 @@ $('#chat-in').addEventListener('keydown',e=>{if(e.key==='Enter')sendChat();});
 
 // --- settings ---------------------------------------------------------------
 let SETTINGS=null, PENDING=null;
-const BOOLS=['voice_enabled','mcp_enabled','browser_enabled','tools_enabled',
+const BOOLS=['voice_enabled','mcp_enabled','browser_enabled','tools_enabled','tools_shell',
   'screen_enabled','wake_enabled','voice_barge_in','proactive_enabled','proactive_judge_local'];
 const SECRETS=['anthropic_api_key','openai_api_key','gemini_api_key','telegram_bot_token','openai_compatible_api_key'];
 const EXPLAIN={
   tools_enabled:'The master switch for PC control. Off means no tool runs, whatever the mode says.',
+  tools_shell:'Make run_command a real zsh command line: pipes, redirection, control of this Mac. Needs tools_mode full.',
   browser_enabled:'Give the model fetch_page, list_tabs and read_page.',
   screen_enabled:'Let it see the screen: see_screen, and screen sharing during a voice call.',
   mcp_enabled:'Let this page install MCP servers. Their tools still pass the origin gate.',
@@ -1560,7 +1561,7 @@ function renderSettings(){
   const toggles=names=>names.map(b=>fieldToggle(b,e[b])).join('');
   let h='';
   h+=card('MODEL','<div class="grid2">'+brainField(val('provider',e.provider),e,o)+'</div>');
-  h+=card('CAPABILITIES',toggles(['tools_enabled','browser_enabled','screen_enabled','mcp_enabled','proactive_enabled'])
+  h+=card('CAPABILITIES',toggles(['tools_enabled','tools_shell','browser_enabled','screen_enabled','mcp_enabled','proactive_enabled'])
     +'<div class="grid2" style="margin-top:16px">'+fieldStr('tools_mode',e.tools_mode,o.tool_modes)
     +fieldCombo('calendar_email',e.calendar_email,o.calendar_accounts)+'</div>'
     +'<div style="margin-top:12px"><button class="btn" id="cal-test" type="button">Test calendar</button>'

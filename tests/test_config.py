@@ -1266,3 +1266,23 @@ def test_openai_compatible_base_url_must_be_http() -> None:
             _env_file=None,
             **{**COMPAT_ENV, "DAEMON_OPENAI_COMPATIBLE_BASE_URL": "api.deepseek.com"},
         )
+
+
+# --- DAEMON_TOOLS_SHELL ------------------------------------------------------
+
+
+def test_the_shell_is_off_by_default_and_on_with_full_mode() -> None:
+    base = dict(provider="ollama", ollama_model="gemma3:4b")
+    assert make_settings(**base).tools_shell is False
+    assert make_settings(**base, DAEMON_TOOLS_SHELL="true").tools_shell is True
+
+
+@pytest.mark.parametrize("mode", ["off", "allowlist", "ask"])
+def test_shell_needs_full_mode(mode: str) -> None:
+    base = dict(provider="ollama", ollama_model="gemma3:4b", DAEMON_TOOLS_MODE=mode)
+    assert make_settings(**base).tools_shell is False
+    with pytest.raises(ConfigError) as caught:
+        make_settings(**base, DAEMON_TOOLS_SHELL="true")
+    message = str(caught.value)
+    assert "DAEMON_TOOLS_SHELL" in message and f"DAEMON_TOOLS_MODE is {mode!r}" in message
+    assert "argv" in message, "the message has to say why, not only that"

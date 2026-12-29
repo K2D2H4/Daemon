@@ -460,6 +460,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
                 recall_limit=settings.recall_limit,
                 resolve_id=resolve_id,
                 tools=tools,
+                shell=settings.tools_shell,
             ),
             max_tool_rounds=settings.tools_max_rounds,
             face=app.state.face,
@@ -494,6 +495,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
                     recall_limit=settings.recall_limit,
                     resolve_id=resolve_id,
                     tools=tools,
+                    shell=settings.tools_shell,
                 )
 
             run_request = build_run_request(
@@ -2578,6 +2580,7 @@ async def run_voice(
             # the words the owner was most likely to ask about later.
             resolve_id=_id_resolver(writer),
             tools=tools,
+            shell=settings.tools_shell,
         )
         # Seed and learned rules both, same as the text path, and through the same
         # `Companion.persona` -> `load_persona`: a conversation surface is a
@@ -3693,6 +3696,7 @@ async def _build_tools(
             timeout_secs=settings.tools_timeout_secs,
             max_output=settings.tools_max_output,
             presence=MachinePresence(),
+            shell=settings.tools_shell,
         ):
             registry.register(tool)
     except Exception as exc:
@@ -3827,10 +3831,11 @@ async def _build_tools(
     )
     browser = f", browser={settings.browser_app}" if settings.browser_enabled else ""
     screen = ", screen=on" if settings.screen_enabled else ""
+    shell = ", shell=on" if settings.tools_shell else ""
     return (
         runner,
         bridge,
-        f"ready, {len(registry)} tools, mode={effective_mode}{browser}{screen}",
+        f"ready, {len(registry)} tools, mode={effective_mode}{shell}{browser}{screen}",
     )
 
 

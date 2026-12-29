@@ -2293,3 +2293,33 @@ def test_doctor_names_topic_as_the_uncapped_sixth_kind(data_dir: Path) -> None:
     check = cli._proactivity_check(settings)
 
     assert "topic uncapped" in check.detail
+
+
+def test_doctor_reports_the_shell(monkeypatch: pytest.MonkeyPatch, data_dir: Path) -> None:
+    off = cli._shell_check(Settings())
+    assert (off.name, off.ok) == ("shell", True)
+    assert off.detail == "off (DAEMON_TOOLS_SHELL=true to turn it on)"
+
+    monkeypatch.setenv("DAEMON_TOOLS_SHELL", "true")
+    on = cli._shell_check(Settings())
+    assert on.ok is True and on.detail.startswith("on ") and "/bin/zsh" in on.detail
+
+    # `Settings` refuses this pair, so it is built past the validator.
+    clash = cli._shell_check(Settings().model_copy(update={"tools_mode": "ask"}))
+    assert clash.ok is False
+    assert clash.detail.startswith("on but the tool mode is not full")
+
+
+def test_doctor_does_not_call_the_shell_on_when_tools_are_off(
+    monkeypatch: pytest.MonkeyPatch, data_dir: Path
+) -> None:
+    monkeypatch.setenv("DAEMON_TOOLS_SHELL", "true")
+    monkeypatch.setenv("DAEMON_TOOLS_ENABLED", "false")
+    assert cli._shell_check(Settings()).detail.startswith("off (DAEMON_TOOLS_ENABLED")
+
+
+def test_doctor_prints_the_shell_line(
+    data_dir: Path, reachable_ollama: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cli.main(["doctor"]) == 0
+    assert "[ok] shell: off (DAEMON_TOOLS_SHELL=true to turn it on)" in capsys.readouterr().out
