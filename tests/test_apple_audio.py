@@ -737,7 +737,10 @@ async def test_the_converter_status_comes_back_in_the_return_tuple(
     stops that regression."""
     stream = audio.record()
     pending = asyncio.create_task(anext(stream))  # type: ignore[arg-type]
-    await asyncio.sleep(0)
+    # `record()` installs the tap on a thread, which one turn of the loop does not wait for.
+    async with asyncio.timeout(5.0):
+        while not (framework.engines and framework.engines[-1].inputNode().taps):
+            await asyncio.sleep(0.001)
 
     tone = np.full(4800, 0.4, dtype="<f4")
     tap_of(framework)(input_buffer(framework, tone), None)
