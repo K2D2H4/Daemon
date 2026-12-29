@@ -1184,6 +1184,51 @@ def test_doctor_names_no_endpoint_for_a_named_hosted_provider(
     assert "endpoint=" not in out
 
 
+def _desktop_settings(monkeypatch: pytest.MonkeyPatch, model: str) -> Settings:
+    monkeypatch.setenv("DAEMON_SCREEN_ENABLED", "true")
+    monkeypatch.setenv("DAEMON_DESKTOP_ENABLED", "true")
+    monkeypatch.setenv("DAEMON_GEMINI_LIVE_MODEL", model)
+    return Settings()
+
+
+def test_doctor_desktop_off_is_ok(
+    data_dir: Path, reachable_ollama: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cli.main(["doctor"]) == 0
+
+    out = capsys.readouterr().out
+    assert "[ok] desktop: off (DAEMON_DESKTOP_ENABLED=true to turn it on)" in out
+
+
+def test_doctor_desktop_on_without_grant_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("daemon.desktop.access.accessibility_trusted", lambda: False)
+
+    check = cli._desktop_check(_desktop_settings(monkeypatch, "gemini-live-1"))
+
+    assert check.ok is False
+    assert "Privacy & Security > Accessibility" in check.detail
+    assert "Daemon" in check.detail
+
+
+def test_doctor_desktop_on_wrong_model_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("daemon.desktop.access.accessibility_trusted", lambda: True)
+
+    check = cli._desktop_check(
+        _desktop_settings(monkeypatch, "gemini-3.1-flash-live-preview")
+    )
+
+    assert check.ok is False
+    assert "gemini-3.1-flash-live-preview" in check.detail
+
+
+def test_doctor_desktop_on_and_granted_is_ok(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("daemon.desktop.access.accessibility_trusted", lambda: True)
+
+    check = cli._desktop_check(_desktop_settings(monkeypatch, "gemini-3.8-live"))
+
+    assert check == cli.Check("desktop", True, "on, Accessibility granted")
+
+
 def test_doctor_explains_a_config_it_cannot_even_load(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -32,6 +32,7 @@ from typing import Any
 
 from daemon import __version__
 from daemon.config import (
+    DESKTOP_VOICE_MODELS,
     ENV_FILE,
     OLLAMA,
     OPENAI_COMPATIBLE,
@@ -1555,6 +1556,7 @@ def _doctor() -> int:
             _proactivity_check(settings),
             _tools_check(settings),
             _screen_check(settings),
+            _desktop_check(settings),
             *_ollama_checks(settings),
         ]
         admin = _admin_url(settings)
@@ -1727,6 +1729,33 @@ def _screen_check(settings: Settings) -> Check:
             "Settings > Privacy & Security > Screen Recording, then restart me",
         )
     return Check("screen", True, "on, Screen Recording granted")
+
+
+def _desktop_check(settings: Settings) -> Check:
+    """Whether Daemon may control the desktop: the switch, a live model that can
+    drive it, and the Accessibility grant - which macOS otherwise withholds without
+    an error, so this is where it gets said.
+    """
+    if not settings.desktop_enabled:
+        return Check("desktop", True, "off (DAEMON_DESKTOP_ENABLED=true to turn it on)")
+    if settings.gemini_live_model not in DESKTOP_VOICE_MODELS:
+        return Check(
+            "desktop",
+            False,
+            f"on, but DAEMON_GEMINI_LIVE_MODEL={settings.gemini_live_model or '<unset>'} "
+            f"cannot drive it - use one of {', '.join(sorted(DESKTOP_VOICE_MODELS))}",
+        )
+
+    from daemon.desktop.access import accessibility_trusted
+
+    if not accessibility_trusted():
+        return Check(
+            "desktop",
+            False,
+            "on, but Accessibility not yet granted - add Daemon in System "
+            "Settings > Privacy & Security > Accessibility, then restart me",
+        )
+    return Check("desktop", True, "on, Accessibility granted")
 
 
 def _proactivity_check(settings: Settings) -> Check:

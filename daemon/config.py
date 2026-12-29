@@ -139,6 +139,9 @@ A constant rather than a probe: the admin's model lists authenticate with an API
 key, and this catalogue is not visible to one. `gemini-3.5-transcribe-live-preview`
 is deliberately absent - it transcribes and does not speak."""
 
+DESKTOP_VOICE_MODELS = frozenset({"gemini-live-1", "gemini-3.8-live"})
+"""Live models desktop control is offered on; `daemon doctor` names any other."""
+
 VERTEX_LIVE_LOCATIONS = ("us-central1", "us-east1", "us-east4", "us-west1", "europe-west4")
 """Regions that listed a live model on 2026-09-02. asia-northeast1,
 asia-northeast3 (Seoul) and asia-southeast1 listed none, so a Korean self-hoster's
@@ -785,6 +788,11 @@ class Settings(BaseSettings):
     """Maximum dhash Hamming distance for two frames to count as duplicates and be
     skipped, so an unchanging screen does not resend the same frame every tick."""
 
+    desktop_enabled: bool = Field(default=False, alias="DAEMON_DESKTOP_ENABLED")
+    """Whether Daemon may control the owner's desktop. Its own switch for the reason
+    DAEMON_SCREEN_ENABLED is one: acting on the screen is a further decision than
+    seeing it."""
+
     face_lipsync_enabled: bool = Field(default=False, alias="DAEMON_FACE_LIPSYNC_ENABLED")
     """Whether the face's mouth is rendered from the audio it is speaking.
 
@@ -1188,6 +1196,16 @@ class Settings(BaseSettings):
             problems.append(
                 "DAEMON_SCREEN_ENABLED is on but DAEMON_TOOLS_ENABLED is off; the "
                 "screen tools are tools, so nothing would register them"
+            )
+        if self.desktop_enabled and not self.tools_enabled:
+            problems.append(
+                "DAEMON_DESKTOP_ENABLED is on but DAEMON_TOOLS_ENABLED is off; the "
+                "desktop tools are tools, so nothing would register them"
+            )
+        if self.desktop_enabled and not self.screen_enabled:
+            problems.append(
+                "DAEMON_DESKTOP_ENABLED is on but DAEMON_SCREEN_ENABLED is off; desktop "
+                "control has to see the screen it acts on"
             )
         if not SERVICE_LABEL_RE.match(self.service_label):
             problems.append(

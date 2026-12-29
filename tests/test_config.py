@@ -1172,6 +1172,34 @@ def test_screen_enabled_requires_tools() -> None:
         )
 
 
+def test_desktop_defaults_off() -> None:
+    settings = make_settings(provider="ollama", ollama_model="gemma3:4b")
+    assert settings.desktop_enabled is False
+
+
+def test_desktop_enabled_requires_screen() -> None:
+    """Desktop control acts on what it sees; without the screen it is blind."""
+    with pytest.raises(ConfigError, match="DAEMON_DESKTOP_ENABLED.*DAEMON_SCREEN_ENABLED"):
+        make_settings(
+            provider="ollama",
+            ollama_model="gemma3:4b",
+            DAEMON_TOOLS_ENABLED=True,
+            DAEMON_SCREEN_ENABLED=False,
+            DAEMON_DESKTOP_ENABLED=True,
+        )
+
+
+def test_desktop_enabled_requires_tools() -> None:
+    with pytest.raises(ConfigError, match="DAEMON_DESKTOP_ENABLED.*DAEMON_TOOLS_ENABLED"):
+        make_settings(
+            provider="ollama",
+            ollama_model="gemma3:4b",
+            DAEMON_TOOLS_ENABLED=False,
+            DAEMON_SCREEN_ENABLED=True,
+            DAEMON_DESKTOP_ENABLED=True,
+        )
+
+
 def test_a_chromium_relative_can_be_named() -> None:
     """Brave, Arc and Edge share Chrome's AppleScript dictionary, so one setting
     covers the family."""
