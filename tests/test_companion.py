@@ -21,9 +21,10 @@ from test_loop import FakeMemory, FakeRecall, Ids, recalled
 
 from daemon import clock, timesense
 from daemon.companion import TOOL_CONTRACT, Companion, google_account_hint, render_recall
+from daemon.desktop.plan import desktop_parameters
 from daemon.llm.base import ToolSpec
 from daemon.memory.base import LoggedMessage, RecalledItem
-from daemon.tools.schema import DELEGATE_TOOL_NAME
+from daemon.tools.schema import DELEGATE_TOOL_NAME, DESKTOP_TOOL_NAME
 
 
 def said(text: str, role: str = "user") -> LoggedMessage:
@@ -194,6 +195,37 @@ def test_non_owner_gets_nothing_on_either_surface(data_dir: Path) -> None:
 
     assert companion.specs(origin="untrusted", surface="voice") == ()
     assert companion.specs(origin="untrusted", surface="text") == ()
+
+
+_DESKTOP_SPEC = ToolSpec(
+    name=DESKTOP_TOOL_NAME, description="", parameters=desktop_parameters()
+)
+
+
+def test_voice_is_offered_the_desktop_tool_though_its_schema_is_nested(data_dir: Path) -> None:
+    companion = Companion(
+        FakeMemory(), data_dir=data_dir, tools=_SurfaceRunner(_NESTED_SPEC, _DESKTOP_SPEC)
+    )
+
+    names = {s.name for s in companion.specs(origin="owner", surface="voice")}
+
+    assert names == {DESKTOP_TOOL_NAME}
+
+
+def test_text_is_never_offered_the_desktop_tool(data_dir: Path) -> None:
+    companion = Companion(
+        FakeMemory(), data_dir=data_dir, tools=_SurfaceRunner(_FLAT_SPEC, _DESKTOP_SPEC)
+    )
+
+    assert {s.name for s in companion.specs(origin="owner")} == {"open_path"}
+
+
+def test_an_untrusted_turn_is_not_offered_the_desktop_tool(data_dir: Path) -> None:
+    companion = Companion(
+        FakeMemory(), data_dir=data_dir, tools=_SurfaceRunner(_FLAT_SPEC, _DESKTOP_SPEC)
+    )
+
+    assert companion.specs(origin="untrusted", surface="voice") == ()
 
 
 def test_google_account_hint_names_the_account_when_a_google_tool_is_offered() -> None:

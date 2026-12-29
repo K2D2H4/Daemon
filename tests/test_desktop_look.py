@@ -16,7 +16,7 @@ from PIL import Image
 from daemon.desktop.driver import Control, Display
 from daemon.desktop.look import Look, Looker
 from daemon.desktop.macos import shown_parts
-from daemon.desktop.marks import Marks, StaleMark
+from daemon.desktop.marks import Marks, StaleMark, UnknownMark
 
 YELLOW, GREY = (255, 221, 0), (90, 90, 90)
 MAIN, LEFT, RIGHT = (
@@ -44,6 +44,7 @@ class FakeDriver:
             Control(1, "button", "취소", -1000, 600, 80, 30, pid=2, window=2),
         ]
         self.limits: list[float] = []
+        self.closed = 0
 
     def _record(self, method: str) -> None:
         self.calls.append(method)
@@ -62,6 +63,9 @@ class FakeDriver:
         self._record("visible_controls")
         self.limits.append(limit_seconds)
         return list(self.found)
+
+    def close(self) -> None:
+        self.closed += 1
 
 
 def looker(driver: FakeDriver, marks: Marks | None = None, **settings: Any) -> Looker:
@@ -324,3 +328,24 @@ async def test_a_display_that_comes_between_the_count_and_the_capture_gives_no_l
 
     driver.on["capture"] = unplugged
     assert await looker(driver).look() is None
+
+
+async def test_after_a_reset_the_same_screens_are_numbered_from_1_again():
+    driver, marks = FakeDriver(), Marks()
+    look = looker(driver, marks)
+    await look.look()
+    assert await look.look() is None
+    look.reset()
+    assert await look.look() is not None
+    assert marks.resolve(1).number == 1
+    with pytest.raises(UnknownMark):
+        marks.resolve(3)
+
+
+async def test_a_closed_looker_ends_the_drivers_threads_too_and_gives_no_look():
+    driver = FakeDriver()
+    look = looker(driver)
+    await look.look()
+    look.close()
+    assert driver.closed == 1
+    assert await look.look() is None

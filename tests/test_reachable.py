@@ -236,6 +236,15 @@ WIRED_CLASSES = (
     # runtime does).
     "SendMessage",
 
+    # Desktop control by voice: `_build_voice_runtime` assembles all six when the
+    # switch, the live model and the Accessibility grant allow it.
+    "MacDesktopDriver",
+    "Marks",
+    "BatchRunner",
+    "Looker",
+    "Confirmations",
+    "DesktopTool",
+
     # The face: `create_app` builds the one bus for the process and hands it to
     # `ConversationLoop`, `ToolRunner` and the voice conversation, all by keyword.
     # `FaceState` and `OneShot` stay off this list on purpose - `FaceBus` is the

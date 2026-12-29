@@ -144,3 +144,8 @@ class DesktopDriver(Protocol):
         the key count and from `button_down`: the runner compares against one baseline per
         batch and would read its own typing as the owner taking over."""
         ...
+
+    def close(self) -> None:
+        """Ends the threads `visible_controls` uses, without waiting for one still
+        running. `Looker.close` calls it."""
+        ...

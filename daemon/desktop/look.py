@@ -52,6 +52,16 @@ class Looker:
         self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="desktop-look")
         self._abandoned: Future[Any] | None = None  # a call that overran
 
+    def reset(self) -> None:
+        """For a new voice session: numbers from 1, and nothing seen yet."""
+        self._marks.reset()
+
+    def close(self) -> None:
+        """Ends the look's thread and the driver's, without waiting for a call still
+        running."""
+        self._worker.shutdown(wait=False, cancel_futures=True)
+        self._driver.close()
+
     async def look(self, *, force: bool = False) -> Look | None:
         """None when the screens are what the last look returned showed, whose numbers then
         stay live; `force` looks anyway. Also None, never an exception, when the Mac does

@@ -1510,3 +1510,9 @@ def test_every_display_is_captured_in_order_and_the_kit_is_asked_about_them_once
     asked.clear()
     driver.capture(1024)
     assert len(refreshed) == 2  # what it knew may have been the reason
+
+
+def test_closing_ends_the_listing_threads(driver):
+    driver.close()
+    with pytest.raises(RuntimeError):
+        driver._walkers.submit(int)

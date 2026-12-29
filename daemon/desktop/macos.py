@@ -658,6 +658,9 @@ class MacDesktopDriver:
         self._marked = {held.control.ref: held for held in marked}
         return [held.control for held in marked]
 
+    def close(self) -> None:
+        self._walkers.shutdown(wait=False, cancel_futures=True)
+
     def _front_first(self, windows: Sequence[_Window]) -> list[int]:
         """Their places from front to back, that of the window in front before the rest: on
         several displays it need not be the topmost."""

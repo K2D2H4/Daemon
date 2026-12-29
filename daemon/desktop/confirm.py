@@ -1,0 +1,63 @@
+"""The batch that waits for the owner's yes, and what counts as one. Pure code, no model:
+docs/superpowers/specs/2026-12-29-desktop-control-design.md §5."""
+
+from __future__ import annotations
+
+import re
+import time
+import unicodedata
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+
+from daemon.desktop.plan import Step
+
+CONFIRM_TTL_SECONDS = 60.0
+
+# All of the utterance must be made of these. One word that is not here - "아니", "말고",
+# "but", the name of a file - makes it something other than a plain yes.
+_YES = re.compile(
+    r"(?:(?:"
+    r"응|어|그래|그래요|네|넵|예|맞아|맞아요|좋아|좋아요|오케이"
+    r"|해|해요|해 ?줘|해 ?줘요|해 ?주세요|진행해|진행해 ?줘"
+    r"|지워|지워요|지워 ?줘|지워 ?주세요|삭제해|삭제해 ?줘|결제해|결제해 ?줘"
+    r"|yes|yeah|yep|yup|sure|ok|okay|do it|go ahead|delete it|please"
+    r")(?: |$))+"
+)
+
+
+@dataclass(frozen=True, slots=True)
+class Held:
+    steps: tuple[Step, ...]
+    what: str  # the line the model was told to ask about
+    at: float
+
+
+def is_yes(utterance: str) -> bool:
+    text = unicodedata.normalize("NFKC", utterance).casefold()
+    if "?" in text:  # "응?" is "what?"
+        return False
+    return _YES.fullmatch(" ".join(re.sub(r"[^\w\s]", " ", text).split())) is not None
+
+
+class Confirmations:
+    """At most one held batch."""
+
+    def __init__(self, *, now: Callable[[], float] = time.monotonic) -> None:
+        self._now = now
+        self._held: Held | None = None
+
+    def hold(self, steps: Sequence[Step], what: str) -> None:
+        """Replaces any earlier hold."""
+        self._held = Held(tuple(steps), what, self._now())
+
+    def pending(self) -> Held | None:
+        """None once `CONFIRM_TTL_SECONDS` have passed."""
+        if self._held is not None and self._now() - self._held.at > CONFIRM_TTL_SECONDS:
+            self._held = None
+        return self._held
+
+    def answer(self, utterance: str) -> tuple[Step, ...] | None:
+        """The held steps on a yes. Whatever was said, nothing is held afterwards."""
+        held = self.pending()
+        self._held = None
+        return held.steps if held is not None and is_yes(utterance) else None

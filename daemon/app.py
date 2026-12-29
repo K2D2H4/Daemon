@@ -33,9 +33,10 @@ from fastapi import FastAPI
 from daemon import __version__, mic_floor
 from daemon.channels.base import Channel
 from daemon.clock import now_iso
-from daemon.companion import Companion, ResolveId
+from daemon.companion import DESKTOP_CONTRACT, Companion, ResolveId
 from daemon.config import (
     ANTHROPIC,
+    DESKTOP_VOICE_MODELS,
     ENV_FILE,
     GEMINI,
     OLLAMA,
@@ -44,6 +45,7 @@ from daemon.config import (
     ConfigError,
     Settings,
 )
+from daemon.desktop.access import accessibility_trusted
 from daemon.face import MOOD_TOOL, MOOD_VOICE_INSTRUCTION
 from daemon.face_clips import ClipQueue, wanted
 from daemon.llm.base import Provider, ToolSpec
@@ -55,6 +57,7 @@ from daemon.persona.evolve import EvolutionResult, PersonaEvolution
 from daemon.proactivity.tick import ProactiveTick
 from daemon.reflection import Reflection, Result
 from daemon.tasks import Task
+from daemon.tools.schema import DESKTOP_TOOL_NAME
 
 if TYPE_CHECKING:  # the wake gate, used only in the signatures below
     from daemon.face import FaceBus
@@ -2273,6 +2276,52 @@ class VoiceRuntime:
     tools: Any
     mcp: Any
     screen_share: Any
+    # The `DesktopTool` in `tools`, or None when desktop control is not on offer.
+    desktop: Any = None
+
+
+def _build_desktop(settings: Settings) -> Any:
+    """The `desktop` tool, or None when it is off or cannot work here - with the reason in
+    the log, because a tool that is not registered says nothing itself."""
+    trusted = accessibility_trusted()
+    # Said by the resident about itself: `daemon doctor` can only ask for its own process.
+    logger.info("desktop: accessibility trusted=%s", trusted)
+    if not settings.desktop_enabled:
+        return None
+    route = settings.route_for(Task.CHAT_VOICE)
+    if route.provider != "gemini" or route.model not in DESKTOP_VOICE_MODELS:
+        logger.warning(
+            "desktop control off: live model %r on %r is not one that can drive it (%s)",
+            route.model,
+            route.provider,
+            ", ".join(sorted(DESKTOP_VOICE_MODELS)),
+        )
+        return None
+    if not trusted:
+        logger.warning(
+            "desktop control off: Accessibility is not granted to this process (System "
+            "Settings > Privacy & Security > Accessibility, then restart)"
+        )
+        return None
+    try:
+        from daemon.desktop.confirm import Confirmations
+        from daemon.desktop.look import Looker
+        from daemon.desktop.macos import MacDesktopDriver
+        from daemon.desktop.marks import Marks
+        from daemon.desktop.runner import BatchRunner
+        from daemon.tools.desktop import DesktopTool
+
+        driver, marks = MacDesktopDriver(), Marks()
+        return DesktopTool(
+            # One `Marks`: a number means what the newest look drew it on.
+            BatchRunner(driver, marks=marks),
+            looker=Looker(driver, marks, long_edge=settings.screen_max_px),
+            confirmations=Confirmations(),
+        )
+    except Exception as exc:
+        # Guarded like the screen tools: losing this must not cost the voice.
+        logger.error("desktop control could not be built, continuing without: %s", exc)
+        return None
 
 
 async def _build_voice_runtime(
@@ -2293,8 +2342,11 @@ async def _build_voice_runtime(
     the text registry has. The price is a second set of MCP connections held open -
     paid once at boot instead of on every single wake word.
     """
+    desktop = _build_desktop(settings)
     screen_share = None
-    if settings.screen_enabled:
+    # Not beside desktop control: a second kind of picture in the session breaks the aim
+    # (docs/superpowers/specs/2026-12-29-desktop-control-design.md §3).
+    if settings.screen_enabled and desktop is None:
         route = settings.route_for(Task.CHAT_VOICE)
         if route.provider not in VIDEO_CAPABLE_VOICE_PROVIDERS:
             # See VIDEO_CAPABLE_VOICE_PROVIDERS: this provider's session drops
@@ -2323,9 +2375,17 @@ async def _build_voice_runtime(
         delegate_wake=delegate_wake,
         channel=channel,
         face=face,
+        desktop=desktop,
     )
     return VoiceRuntime(
-        store=store, writer=writer, recall=recall, tools=tools, mcp=mcp, screen_share=screen_share
+        store=store,
+        writer=writer,
+        recall=recall,
+        tools=tools,
+        mcp=mcp,
+        screen_share=screen_share,
+        # Without a tool layer nothing can call it.
+        desktop=desktop if tools is not None else None,
     )
 
 
@@ -2548,6 +2608,9 @@ async def run_voice(
                 # spent 11 of 18 tool calls failing on an invented `user_google_email`
                 # (2026-09-02, daemon/companion.py `tool_rules`).
                 companion.tool_rules(origin="owner", surface="voice") if tool_specs else "",
+                DESKTOP_CONTRACT
+                if any(spec.name == DESKTOP_TOOL_NAME for spec in tool_specs)
+                else "",
                 MOOD_VOICE_INSTRUCTION if mood_specs else "",
             )
             if block
@@ -2575,6 +2638,8 @@ async def run_voice(
             """A fresh session per attempt. Reconnecting means starting clean: the
             old one carries a half-flushed transcript, a partial-transcript queue
             nobody will read again, and a log filter holding the API key."""
+            if shared is not None and shared.desktop is not None:
+                shared.desktop.new_session()
             if route.provider == "openai":
                 return OpenAIRealtimeSession(
                     api_key=settings.openai_api_key,
@@ -3553,6 +3618,7 @@ async def _build_tools(
     delegate_wake: asyncio.Event | None = None,
     channel: Any = None,
     face: FaceBus | None = None,
+    desktop: Any = None,
 ) -> tuple[Any, Any, str]:
     """Assemble the tool layer. Returns (runner, mcp bridge, status).
 
@@ -3587,6 +3653,9 @@ async def _build_tools(
     channel that failed to build - means the tool is not registered at all, because
     a tool that cannot deliver is worse than a missing one: the audio model reports
     the send either way.
+
+    `desktop` is the `DesktopTool`, also only from `_build_voice_runtime`. It takes the
+    place of the screen tools: its own numbered stills are how that session sees.
     """
     if not settings.tools_enabled:
         return None, None, "off (DAEMON_TOOLS_ENABLED)"
@@ -3649,6 +3718,10 @@ async def _build_tools(
             )
         )
 
+    if desktop is not None:
+        registry.register(desktop)
+        logger.info("desktop control on")
+
     if settings.browser_enabled:
         # Guarded like the built-ins above: a name collision or an import failure
         # here would otherwise raise out of startup and take the whole daemon with
@@ -3666,7 +3739,7 @@ async def _build_tools(
         except Exception as exc:
             logger.error("browser tools could not be built, continuing without: %s", exc)
 
-    if settings.screen_enabled:
+    if settings.screen_enabled and desktop is None:
         # Guarded like the browser block above: a failure here loses only the
         # screen tool, not startup.
         try:
