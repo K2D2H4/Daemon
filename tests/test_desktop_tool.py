@@ -391,6 +391,17 @@ async def test_a_confirmed_call_with_other_steps_is_a_new_hold_for_those_steps()
     assert it.driver.pressed == ["휴지통 비우기"]
 
 
+@pytest.mark.parametrize(("asked", "again"), [("none", "delete"), ("delete", "none")])
+async def test_a_yes_counts_when_the_model_changes_its_label(asked, again):
+    """`effect` is what the model calls the step, not part of what would be done."""
+    it = rig("삭제")
+    await it.tool.look_for_speech()
+    held = await it.tool.run(mark(1, asked))
+    assert held.content.startswith("Not sent. This would")
+    out = await yes(it, mark(1, again))
+    assert "Sent: pressed '삭제'" in out.content and it.driver.pressed == ["삭제"]
+
+
 @pytest.mark.parametrize("held", [True, False])
 async def test_confirmed_on_a_batch_that_needs_no_yes_is_ignored(held):
     it = rig("삭제", "저장")

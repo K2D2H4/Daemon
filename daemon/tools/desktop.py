@@ -149,7 +149,7 @@ class DesktopTool:
             raise ToolError(str(error)) from error
         steps, waiting = cut_for_fresh_look(batch)
 
-        yes = held is not None and held.spoken_since and held.steps == steps
+        yes = held is not None and held.spoken_since and _acts(held.steps) == _acts(steps)
         held_front = held.front if held is not None and yes else None
         if held_front is not None:
             # Not `has_old_number`: nothing has looked since these were held, and if
@@ -271,6 +271,12 @@ def _plan(arguments: Mapping[str, Any]) -> Mapping[str, Any]:
     if not isinstance(arguments, Mapping):
         return arguments
     return {key: value for key, value in arguments.items() if key != "confirmed"}
+
+
+def _acts(steps: Sequence[Step]) -> tuple[Step, ...]:
+    """What would be done, without `effect`: that is what the model calls it, and it calls
+    a press `none` before the question and `delete` after the yes."""
+    return tuple(replace(step, effect="none") for step in steps)
 
 
 def _what(steps: Sequence[Step], names: Sequence[str | None]) -> str:

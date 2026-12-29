@@ -342,7 +342,8 @@ exactly what will be deleted or paid. Then:
   `confirmed: true`.** A no is the model not calling: it says nothing was done, and
   the hold lapses after a minute.
 - **What the daemon still checks is structural, never the words:** a `confirmed` call
-  runs only if (a) a hold exists whose steps are the same, less than a minute old;
+  runs only if (a) a hold exists whose steps do the same (action, target, text, keys,
+  order, display; not `effect`, the model's own label), less than a minute old;
   (b) the window in front is the one it was held against; and (c) the owner began a
   new utterance after the question went out — so the model cannot confirm its own
   question in the same breath, and nothing on the screen can produce one. Otherwise
