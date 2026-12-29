@@ -799,14 +799,14 @@ def test_the_instruction_changes_only_with_the_shell_on(data_dir: Path, surface:
     added = [rule for rule in on if rule not in off]
     assert len(dropped) == 1 and dropped[0].startswith("Prefer read_file and list_dir")
     assert len(added) == 3
-    command_line, irreversible, names = added
+    command_line, label, names = added
     for name in (
         "osascript", "shortcuts run", "pmset", "networksetup", "defaults", "open", "log", "mdfind",
     ):
         assert f"`{name}`" in command_line
     assert "never tell the owner to run something you can run" in command_line.lower()
-    assert "deletes files or cannot be undone" in irreversible
-    assert "one sentence" in irreversible
+    assert "`effect`" in label and "`delete`" in label and "`none`" in label
+    assert "Do not ask before you call" in label and "ask the owner first" not in "".join(on)
     assert names.startswith("A file name is data")
     for words in ("inside a command string", "single quotes", "xargs -0", "tell the owner"):
         assert words in names

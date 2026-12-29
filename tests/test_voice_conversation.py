@@ -5404,6 +5404,9 @@ class _Shell(_HeldTool):
     def asks_after_outside_content(self, arguments: Any) -> bool:
         return True
 
+    def destroys(self, arguments: Any) -> bool:
+        return arguments.get("effect") == "delete"
+
     def preview(self, arguments: Any) -> str:
         return f"run `{arguments['command']}`"
 
@@ -5548,6 +5551,17 @@ async def test_a_command_whose_yes_was_lost_to_a_noise_is_asked_about_again(db: 
         await _hear(it.audio, _ROOM, *_SHORT, *_HANGOVER)  # "응"
         await it.call("run_command", command="a", confirmed=True)
         assert it.commands() == ["ask", "ask", "allow"]
+
+
+async def test_a_delete_by_command_is_held_so_a_bare_yes_is_heard_and_runs_it(db: Any) -> None:
+    """Asked before the call, nothing was held and a bare "응" was heard 0 times in 5."""
+    it = _terminal(db)
+    async with _talking(it.conv):
+        await it.ask()
+        await it.call("run_command", command="a", effect="delete")
+        await _hear(it.audio, _ROOM, *_SHORT, *_HANGOVER)
+        await it.call("run_command", command="a", effect="none", confirmed=True)
+        assert it.commands() == ["ask", "allow"]
 
 
 async def test_words_begun_before_the_question_are_no_answer_to_it(db: Any) -> None:

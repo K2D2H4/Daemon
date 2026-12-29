@@ -264,7 +264,8 @@ class ToolRunner:
             and _would_start(tool, call.arguments)
             and tool.asks_after_outside_content(call.arguments)
         ):
-            why = context.commands.must_wait(preview, confirmed=confirmed)
+            destroys = hasattr(tool, "destroys") and tool.destroys(call.arguments)
+            why = context.commands.must_wait(preview, confirmed=confirmed, destroys=destroys)
         if why:
             self._audit.record_tool_call(
                 tool=call.name,

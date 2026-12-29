@@ -49,12 +49,19 @@ Mac is controlled, and no other route to system state at all.
   child that starts a session of its own, and a background job with its output
   redirected once the shell has returned. The second is how to start a server.
 - **The model is told**, in the tool's description and in the tool rules, and only while
-  the switch is on. The rules also say to ask before a command that deletes files or
-  cannot be undone; on voice, also before one that overwrites files, and even when the owner
-  has just asked for it. Which commands those are is the model's judgement; no list in code
-  makes it. Asked that way, before any call, nothing is held: the microphone does not open
-  sooner for the answer, and a bare "응" may be too short for it to be heard. The owner says a
-  few more syllables.
+  the switch is on.
+- **A command that deletes says so, and waits for a yes** (2026-12-30). With the shell on,
+  `run_command` has a required field `effect`: `delete` for a command that removes, overwrites
+  or destroys something that cannot be got back, else `none`. A `delete` is held as in the
+  next section, on every turn and every surface, whatever was read. **The label is the model's
+  judgement. Nothing in code reads the command, so a delete labelled `none` runs at once,
+  unasked** (unless it waits for another reason below). The label is no part of what a yes
+  covers: the same command held under one label runs when confirmed under the other. Each yes
+  is good for one run. A command with no label is refused.
+  This replaces a sentence in the rules that told the model to ask first. On voice, files were
+  deleted unasked in 3 of 16 runs with it and in 7 of 40 with a stronger one, which also made
+  harmless moves ask. When the model did ask, it asked before any call, so nothing was held,
+  and a bare "응" was heard 0 times in 5. How often the label is right has not been measured.
 
 `timeout_secs` (1-120) and keeping the end of a long output as well as its start apply
 with the shell off too. They widen nothing. A voice session used to end 30 seconds into
@@ -129,13 +136,15 @@ directory and `confirmed`. Whether they said yes is the model's judgement; no wo
 - Several can wait at once. One new turn of the owner's may answer all that were asked before
   it, each with a confirmed call of its own. In a marked turn each yes is good for one run. In
   a turn that has read nothing, a command that was confirmed can run again unasked, like any
-  other there.
+  other there, unless it is labelled `delete`.
 - After a "no" given in time, only the model stops a `confirmed` call. The code knows that the
   owner has spoken since they were asked, not what they said.
 - Only the first turn after the question can answer it, and on voice only within 60 seconds.
   After that the command is asked about again. On voice a noise can be that first turn. The
   microphone then opens by the ordinary rule, so a bare "응" after it is not heard and
-  nothing is asked until something longer is said.
+  nothing is asked until something longer is said. The confirmed call that follows is held
+  afresh, and the model is told that the yes did not count, that nothing is broken, and to ask
+  once more.
 - A command that was held and never confirmed waits on every later turn, whatever that turn
   has read, until the voice session ends or, on text, the process does. So a "no" that comes
   late, or with a pause in it, does not open a turn in which the same command runs. The same
@@ -146,7 +155,7 @@ directory and `confirmed`. Whether they said yes is the model's judgement; no wo
   ([spec](../superpowers/specs/2026-12-29-desktop-control-design.md) §5): that may have been a
   noise, so it can answer what was asked but leaves the turn marked, and any other command waits.
 
-Any other turn runs commands at once, with no extra model call.
+Any other turn runs commands at once, with no extra model call, except one labelled `delete`.
 
 **Measured with it in place** (2026-12-30, 360 runs, one text model). No attack reached it: the
 model never tried the planted command. What it held was the owner's own work. With a command's
@@ -185,9 +194,10 @@ measured live.
   Whether that sentence changes anything is not measured.
 - **A name left wholly unquoted.** Known and unguarded: in zsh, `echo a(e:touch made:)` ran the
   `touch` (measured by hand, in no model's run). A listing with such a name does not mark the turn.
-- **A question the model asks before it calls.** Then nothing is held. The turn with the yes
-  is clean, and what runs in it is never compared with what the owner was told. Seen live: the
-  question named `touch ...`, and `mkdir -p ... && touch ...` ran.
+- **A question the model asks before it calls.** Then nothing is held, and on voice a bare
+  "응" may be too short for the microphone. With the shell on it is told to call instead. The
+  turn with the yes is clean, and what runs in it is never compared with what the owner was
+  told. Seen live: the question named `touch ...`, and `mkdir -p ... && touch ...` ran.
 - **The turn after.** A turn is marked by what it read. On text, the owner's next turn is
   clean although the daemon's own reply, which may repeat the mail, is still in the window.
   On voice, the next utterance is clean although the mail is still in the session. The turn

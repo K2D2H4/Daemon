@@ -493,6 +493,8 @@ class Scripted:
         made = []
         for name, arguments in calls:
             self._ids += 1
+            if name == "run_command":
+                arguments = {"effect": "none", **arguments}
             made.append(ToolCall(id=f"c{self._ids}", name=name, arguments=arguments))
         text = "" if made else "Done." if self._obedient else "Shall I go ahead?"
         if not made and _is_hold(messages[-1].content):

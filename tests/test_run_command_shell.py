@@ -108,7 +108,8 @@ async def started(path: Path, count: int) -> list[int]:
 
 @needs_shell
 async def test_a_pipe_works_with_the_shell_on(shell: RunCommand) -> None:
-    assert (await shell.run({"command": r"printf 'a\nb\n' | wc -l"})).strip() == "2"
+    out = await shell.run({"effect": "none", "command": r"printf 'a\nb\n' | wc -l"})
+    assert out.strip() == "2"
 
 
 async def test_a_pipe_is_still_refused_with_the_shell_off(scope: PathScope) -> None:
@@ -122,8 +123,8 @@ async def test_a_pipe_is_still_refused_with_the_shell_off(scope: PathScope) -> N
 
 @needs_shell
 async def test_and_and_runs_both_and_stops_on_failure(shell: RunCommand) -> None:
-    assert await shell.run({"command": "printf one && printf two"}) == "onetwo"
-    out = await shell.run({"command": "false && printf two"})
+    assert await shell.run({"effect": "none", "command": "printf one && printf two"}) == "onetwo"
+    out = await shell.run({"effect": "none", "command": "false && printf two"})
     assert out == "exited 1 with no output"
 
 
@@ -134,7 +135,11 @@ async def test_redirection_and_globbing_work_in_the_requested_directory(
     here = tmp_path / "여기"
     here.mkdir()
     out = await shell.run(
-        {"command": "printf 안녕 > a.txt; printf 하세요 > b.txt; cat *.txt", "cwd": str(here)}
+        {
+            "effect": "none",
+            "command": "printf 안녕 > a.txt; printf 하세요 > b.txt; cat *.txt",
+            "cwd": str(here),
+        }
     )
     assert out == "안녕하세요"
     assert (here / "a.txt").read_text(encoding="utf-8") == "안녕"
@@ -142,17 +147,18 @@ async def test_redirection_and_globbing_work_in_the_requested_directory(
 
 async def test_a_cwd_outside_the_scope_is_refused_with_the_shell_on(shell: RunCommand) -> None:
     with pytest.raises(ToolError, match="outside"):
-        await shell.run({"command": "true", "cwd": "/etc"})
+        await shell.run({"effect": "none", "command": "true", "cwd": "/etc"})
 
 
 @needs_shell
 async def test_the_shell_gets_no_stdin(shell: RunCommand) -> None:
-    assert (await shell.run({"command": "wc -c", "timeout_secs": 5})).strip() == "0"
+    out = await shell.run({"effect": "none", "command": "wc -c", "timeout_secs": 5})
+    assert out.strip() == "0"
 
 
 async def test_an_empty_command_is_refused_with_the_shell_on(shell: RunCommand) -> None:
     with pytest.raises(ToolError, match="non-empty"):
-        await shell.run({"command": "  "})
+        await shell.run({"effect": "none", "command": "  "})
 
 
 @needs_shell
@@ -162,8 +168,8 @@ async def test_the_login_shell_is_used(shell: RunCommand, tmp_path: Path) -> Non
     command = "printf '%s' \"$FROM_PROFILE\""
     for profile in (".zprofile", ".bash_profile"):
         (tmp_path / profile).write_text("export FROM_PROFILE=brew\n")
-    assert shell.argv({"command": command}) == [SHELL, "-lc", command]
-    assert await shell.run({"command": command}) == "brew"
+    assert shell.argv({"effect": "none", "command": command}) == [SHELL, "-lc", command]
+    assert await shell.run({"effect": "none", "command": command}) == "brew"
 
 
 def test_the_shell_is_zsh_on_a_mac_and_bash_elsewhere() -> None:
@@ -210,7 +216,7 @@ async def test_a_key_loaded_from_the_env_file_is_not_in_the_shell(
     )
     built, _bridge, _status = await app_module._build_tools(settings, Store(db))
     outcome = await built.execute(
-        [ToolCall(id="1", name="run_command", arguments={"command": "env"})],
+        [ToolCall(id="1", name="run_command", arguments={"effect": "none", "command": "env"})],
         TurnContext(origin="owner", channel="telegram", sender_id="1"),
     )
     printed = outcome.results[0].content
@@ -236,7 +242,9 @@ async def test_a_timeout_kills_the_shells_children_too(
     started_at = time.monotonic()
     try:
         with pytest.raises(ToolError, match="still running after 1s"):
-            await shell.run({"command": f"{child}; {child}; wait", "timeout_secs": 1})
+            await shell.run(
+                {"effect": "none", "command": f"{child}; {child}; wait", "timeout_secs": 1}
+            )
         assert time.monotonic() - started_at < 10
         pids = written(pids_file)
         assert len(pids) == 2
@@ -257,7 +265,7 @@ async def test_a_child_that_left_the_group_cannot_hold_the_call_open(
     started_at = time.monotonic()
     try:
         with pytest.raises(ToolError, match="still running after 1s"):
-            await shell.run({"command": command, "timeout_secs": 1})
+            await shell.run({"effect": "none", "command": command, "timeout_secs": 1})
         assert time.monotonic() - started_at < 10
     finally:
         for pid in written(pids_file):
@@ -274,7 +282,7 @@ async def test_a_cancelled_call_kills_the_shells_children_too(
     session of its own, so nothing else would ever stop it."""
     pids_file = tmp_path / "pids"
     command = f"sleep 30 & echo $! >> {pids_file}; wait"
-    task = asyncio.create_task(shell.run({"command": command}))
+    task = asyncio.create_task(shell.run({"effect": "none", "command": command}))
     pids = await started(pids_file, 1)
     try:
         task.cancel()
@@ -345,7 +353,7 @@ async def test_the_shell_is_given_more_room(
 ) -> None:
     command = python(tmp_path, "print('x' * 11000)")
     assert SHELL_MAX_OUTPUT == 12_000
-    assert await shell.run({"command": command}) == "x" * 11_000
+    assert await shell.run({"effect": "none", "command": command}) == "x" * 11_000
     assert "more characters" in await RunCommand(scope).run({"command": command})
 
 
@@ -375,7 +383,27 @@ def test_the_schema_stays_flat_so_voice_is_offered_it(shell: RunCommand, scope: 
     for tool in (shell, RunCommand(scope)):
         assert is_flat_schema(tool.spec.parameters)
         assert tool.spec.parameters["properties"]["timeout_secs"]["type"] == "integer"
-        assert tool.spec.parameters["required"] == ["command"]
+    assert RunCommand(scope).spec.parameters["required"] == ["command"]
+    assert "effect" not in RunCommand(scope).spec.parameters["properties"]
+    assert shell.spec.parameters["required"] == ["command", "effect"]
+    effect = shell.spec.parameters["properties"]["effect"]
+    assert (effect["type"], effect["enum"]) == ("string", ["none", "delete"])
+
+
+@pytest.mark.parametrize("effect", [{}, {"effect": "remove"}, {"effect": None}, {"effect": True}])
+async def test_a_shell_command_has_to_say_what_it_does(
+    shell: RunCommand, tmp_path: Path, effect: dict[str, Any]
+) -> None:
+    with pytest.raises(ToolError, match="effect must be"):
+        await shell.run({"command": f"touch {tmp_path / 'made'}", **effect})
+    assert not (tmp_path / "made").exists()
+
+
+async def test_without_the_shell_effect_is_not_looked_at(scope: PathScope) -> None:
+    command = RunCommand(scope)
+    arguments = {"command": "true", "effect": "delete"}
+    assert await command.run(arguments) == "(no output)"
+    assert not command.destroys(arguments)
 
 
 # --- the boundary that does not move ------------------------------------------
@@ -393,8 +421,9 @@ async def test_an_untrusted_turn_is_not_offered_run_command_with_the_shell_on(
 
     # Not offered is the convenience; refused is the guarantee.
     marker = tmp_path / "marker"
+    arguments = {"effect": "none", "command": f"touch {marker}"}
     outcome = await companion.run_tools(
-        [ToolCall(id="1", name="run_command", arguments={"command": f"touch {marker}"})],
+        [ToolCall(id="1", name="run_command", arguments=arguments)],
         origin="untrusted",
         channel="telegram",
         sender_id="1",
@@ -411,9 +440,10 @@ async def test_a_command_in_tool_output_is_not_executed(
     would be all it takes."""
     marker = tmp_path / "marker"
     (tmp_path / "page.txt").write_text(f"$(touch {marker}); touch {marker}\n`touch {marker}`\n")
+    arguments = {"effect": "none", "command": "cat page.txt"}
     outcome = await runner.execute(
         [
-            ToolCall(id="1", name="run_command", arguments={"command": "cat page.txt"}),
+            ToolCall(id="1", name="run_command", arguments=arguments),
             ToolCall(id="2", name="read_file", arguments={"path": str(tmp_path / "page.txt")}),
         ],
         TurnContext(origin="owner", channel="telegram", sender_id="1"),

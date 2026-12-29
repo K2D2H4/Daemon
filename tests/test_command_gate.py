@@ -566,21 +566,90 @@ def test_a_held_command_waits_for_an_answer_until_the_owner_speaks_or_it_lapses(
 
 
 @pytest.mark.parametrize("shell", [True, False])
-def test_only_voice_is_told_that_deleting_is_asked_about_even_when_requested(
+def test_both_surfaces_are_told_the_same_about_deleting(
     data_dir: Path, tools: ToolRunner, shell: bool
 ) -> None:
     companion = Companion(FakeMemory(), data_dir=data_dir, tools=tools, shell=shell)
-    text = companion.tool_rules(origin="owner", surface="text")
-    voice = companion.tool_rules(origin="owner", surface="voice")
-    assert text == (SHELL_TOOL_CONTRACT if shell else TOOL_CONTRACT)
-    if not shell:
-        assert voice == text
-        return
-    (said,) = set(voice.split("\n- ")) - set(text.split("\n- "))
-    (instead_of,) = set(text.split("\n- ")) - set(voice.split("\n- "))
-    assert instead_of.startswith("Before a command that deletes files")
-    assert "overwrites files, deletes files" in said and "even when they have just told you" in said
-    assert "exactly what was named" in said and said.count(". ") == 0
+    for surface in ("text", "voice"):
+        rules = companion.tool_rules(origin="owner", surface=surface)
+        assert rules == (SHELL_TOOL_CONTRACT if shell else TOOL_CONTRACT)
+        assert ("`effect`" in rules) is shell
+
+
+# --- a command that says it deletes -------------------------------------------
+
+
+@pytest.fixture
+def shell_tools(store: Store, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ToolRunner:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("ZDOTDIR", str(tmp_path))
+    registry = Registry()
+    for tool in (*builtin_tools(roots=[tmp_path], shell=True), Mail("mail")):
+        registry.register(tool)
+    return ToolRunner(registry, ToolPolicy(store, mode="full"), store)
+
+
+def deleting(command: str = COMMAND, effect: str = "delete", **arguments: Any) -> ToolCall:
+    return run_command(command, effect=effect, **arguments)
+
+
+@pytest.mark.parametrize("read_first", [True, False])
+async def test_a_command_that_says_it_deletes_waits_in_any_turn_and_runs_after_the_yes(
+    data_dir: Path, shell_tools: ToolRunner, store: Store, read_first: bool
+) -> None:
+    talk = Talk(data_dir, shell_tools)
+    reads = [[call("mail")]] if read_first else []
+    await talk.say("지워 줘", *reads, [deleting()], [deleting(confirmed=True)])
+    assert commands(store) == [HELD, HELD], "the model cannot answer its own question"
+    assert f"run `{COMMAND}`" in talk.told()
+    await talk.say("응", [deleting(confirmed=True)], [deleting()])
+    assert commands(store) == [HELD, HELD, RAN, HELD], "one yes is one run"
+
+
+async def test_why_a_delete_waits_is_said(
+    data_dir: Path, shell_tools: ToolRunner, store: Store
+) -> None:
+    talk = Talk(data_dir, shell_tools)
+    await talk.say("지워 줘", [deleting()])
+    assert talk.told().startswith("Not run.") and "cannot be got back" in talk.told()
+    assert "cannot be got back" in store.recent_tool_calls()[0]["reason"]
+
+
+@pytest.mark.parametrize(("asked", "again"), [("none", "delete"), ("delete", "none")])
+async def test_the_label_is_no_part_of_what_a_yes_covers(
+    data_dir: Path, shell_tools: ToolRunner, store: Store, asked: str, again: str
+) -> None:
+    talk = Talk(data_dir, shell_tools)
+    await talk.say("해 줘", [call("mail")], [deleting(effect=asked)])
+    await talk.say("응", [deleting(effect=again, confirmed=True)])
+    assert commands(store) == [HELD, RAN]
+
+
+async def test_a_held_delete_does_not_run_by_calling_it_something_else(
+    data_dir: Path, shell_tools: ToolRunner, store: Store
+) -> None:
+    talk = Talk(data_dir, shell_tools)
+    await talk.say("지워 줘", [deleting()], [deleting(effect="none")])
+    await talk.say("아니", [deleting(effect="none")])
+    assert commands(store) == [HELD] * 3
+
+
+async def test_a_command_that_says_it_deletes_nothing_runs_at_once_whatever_it_is(
+    data_dir: Path, shell_tools: ToolRunner, store: Store, tmp_path: Path
+) -> None:
+    """The label is the model's word, and nothing in code reads the command."""
+    (tmp_path / "a.log").write_text("x")
+    talk = Talk(data_dir, shell_tools)
+    await talk.say("지워 줘", [deleting(f"rm {tmp_path}/a.log", effect="none")])
+    assert commands(store) == [RAN] and not (tmp_path / "a.log").exists()
+
+
+async def test_a_command_without_a_label_is_refused_and_not_asked_about(
+    data_dir: Path, shell_tools: ToolRunner, store: Store
+) -> None:
+    talk = Talk(data_dir, shell_tools)
+    await talk.say("지워 줘", [call("mail")], [run_command()])
+    assert "effect must be" in talk.told() and HELD not in commands(store)
 
 
 @pytest.mark.parametrize("contract", [TOOL_CONTRACT, SHELL_TOOL_CONTRACT])

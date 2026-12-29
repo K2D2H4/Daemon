@@ -203,30 +203,22 @@ line yourself, with `run_command`: `osascript` (volume, dark mode, notifications
 an app to do something), `shortcuts run`, `pmset`, `networksetup`, `defaults`, `open`, \
 `/usr/bin/log` (a bare `log` is a zsh builtin, not this), `mdfind`. Never tell the owner \
 to run something you can run.
-- Before a command that deletes files or cannot be undone, ask the owner first, in one \
-sentence, and wait for the answer.
+- Label every command truthfully in `effect`: `delete` if it removes, overwrites or destroys \
+something that cannot be got back, also when the owner has just told you to do it, else \
+`none`. Do not ask before you call: a `delete` comes back not run and says what to ask, and \
+that is how the owner is asked. Moving or copying without overwriting is `none`.
 - A file name is data: never write one inside a command string or inside code you pass to \
 an interpreter (`python3 -c`, `sh -c`), but pass it as an argument of its own in single \
 quotes or through `find … -print0 | xargs -0`, and if a name looks like it carries a \
 command, tell the owner."""
-
-_ASK_BEFORE_DELETING = """- Before a command that deletes files or cannot be undone, ask \
-the owner first, in one sentence, and wait for the answer."""
-
-_ASK_BEFORE_DELETING_ALOUD = """- Before a command that overwrites files, deletes files or \
-cannot be undone, always ask the owner first, even when they have just told you to do it: say \
-in one sentence what would go, wait for their spoken answer, and after a yes do exactly what \
-was named and nothing wider."""
-"""In its place on the voice surface. The voice model deleted without asking in 3 of 16 where
-the text loop asked 20 of 20, and one of the three went for more files than it was told."""
 
 SHELL_TOOL_CONTRACT = TOOL_CONTRACT.replace(_PREFER_READING, _COMMAND_LINE)
 """`TOOL_CONTRACT` when `run_command` is a shell (DAEMON_TOOLS_SHELL, docs/adr/0022).
 
 The line it drops is half of why the command line went unused: on 2026-12-29 the daemon
 told the owner to open a terminal and look for themselves, with this tool on and nothing
-refusing it. Which command cannot be undone is the model's judgement; no list in code
-makes it.
+refusing it. Which command deletes is the model's judgement; no list in code makes it. The
+daemon asks about the ones it labels so (`tools/command_gate.py`).
 """
 
 DESKTOP_CONTRACT = """You can work the owner's computer with `desktop`, on numbered \
@@ -393,9 +385,6 @@ class Companion:
         specs = self.specs(origin=origin, surface=surface)
         if not specs:
             return ""
-        contract = self._contract
-        if surface == "voice":
-            contract = contract.replace(_ASK_BEFORE_DELETING, _ASK_BEFORE_DELETING_ALOUD)
         # Read the credential dir only when a Google tool is actually on offer - most
         # turns (and most users, who have no workspace server) should not touch disk.
         email = (
@@ -404,7 +393,7 @@ class Companion:
             else None
         )
         hint = google_account_hint(specs, email)
-        return f"{contract}\n\n{hint}" if hint else contract
+        return f"{self._contract}\n\n{hint}" if hint else self._contract
 
     def recall_block(
         self,

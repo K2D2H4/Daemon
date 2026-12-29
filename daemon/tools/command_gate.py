@@ -1,10 +1,11 @@
 """A command waits for the owner's yes once something that is not theirs has been read, and
 so does opening anything on this computer, which can run it (`run_command`, `open_path`).
+With the shell on, so does a command the model labels as deleting, whatever was read.
 
-Structure only: which tools ran, whose words are in the history, whether the owner has begun
-a new turn since they were asked. No word of a command, of what was read or of the answer is
-looked at; whether the answer was a yes is for the model to judge. The same shape as the
-`desktop` tool's (`daemon/desktop/confirm.py`). Docs: docs/adr/0022.
+Structure only: the label, which tools ran, whose words are in the history, whether the owner
+has begun a new turn since they were asked. No word of a command, of what was read or of the
+answer is looked at; whether the answer was a yes is for the model to judge. The same shape as
+the `desktop` tool's (`daemon/desktop/confirm.py`). Docs: docs/adr/0022.
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ ASK_AGAIN = (
 """After the ask-first text of a call that said `confirmed`, here and in `desktop`. With that
 text alone, which it had been given before, the model told the owner that it was stuck."""
 READ = "content that is not the owner's own words has been read"
+DELETES = "it removes or overwrites something that cannot be got back"
 AGAIN = "it was held before, and the owner's yes to it has not come since"
 
 
@@ -69,11 +71,13 @@ class CommandGate:
         if not maybe_noise:
             self._this_turn = False
 
-    def must_wait(self, what: str, *, confirmed: bool) -> str:
-        """Why this call is held rather than run, or "". In a marked turn each yes is good for one
-        run. In a clean one a call that was confirmed is not held again."""
+    def must_wait(self, what: str, *, confirmed: bool, destroys: bool = False) -> str:
+        """Why this call is held rather than run, or "". In a marked turn, or when it `destroys`,
+        each yes is good for one run. Otherwise a call that was confirmed is not held again."""
         held = self._held.get(what)
-        if self._this_turn or self._every_turn:
+        if destroys:
+            why = DELETES
+        elif self._this_turn or self._every_turn:
             why = READ
         elif held is not None:
             why = AGAIN

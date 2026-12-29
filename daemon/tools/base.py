@@ -21,7 +21,8 @@ A command's output may too and is not counted (docs/adr/0022). After such a tool
 waits for the owner's yes (`command_gate.py`). A tool that does not say is taken not to. One
 that says False can still say it of a single result, with `ToolOutput`. A
 tool that can start a program has `asks_after_outside_content(arguments)`: whether this call
-is one that waits.
+is one that waits. It may also have `destroys(arguments)`: whether the call says that it
+deletes, and so waits whatever was read.
 """
 
 from __future__ import annotations

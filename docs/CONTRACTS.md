@@ -185,7 +185,8 @@ session costs coordinates their aim, and a second feed only adds more of them.
     but a web address, is held until the owner says yes on a later turn
     (`daemon/tools/command_gate.py`, asked by `ToolRunner` after `decide`). What was held
     stays so until that yes, also on turns that read nothing. It holds in every mode and has
-    no setting. What was read is known by structure and never by its
+    no setting. With the shell on, a command the model labels `effect: delete` is held the same
+    way on any turn. That label is the model's judgement: a delete labelled `none` is not held. What was read is known by structure and never by its
     words: a tool declares `brings_outside_content`, a row has an origin, a delegated task
     is one. A command's own output does not count, and a `list_dir` listing counts only when
     a name in it could act inside quotes or end them (ADR 0022).
@@ -274,7 +275,8 @@ session costs coordinates their aim, and a second feed only adds more of them.
     tool runs without asking. What no mode can turn off is rule 10, the origin gate, and
     it covers only what rule 10 says it covers: in `full`, nothing in code stands between
     what the model reads on an owner's turn and a tool, except that a command, or
-    opening something on this computer, then waits for a yes. `full` is the default
+    opening something on this computer, then waits for a yes. (A shell command the model
+    labels as deleting waits too, whatever was read.) `full` is the default
     because a companion that stops to ask before every action on the owner's own
     machine is the "chat with extra steps" this product exists not to be; `ask` and
     `allowlist` remain for anyone who wants a prompt before the machine changes. So

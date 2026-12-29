@@ -384,11 +384,11 @@ exactly what will be deleted or paid. Then:
   is not heard at all: the hold waits until something longer is said or its minute is over.
   It is the same after a first answer the model found unclear. What (c) proves is therefore that somebody or something was heard after the question,
   not that it was a yes: that is for the model to judge from what it hears.
-- **The shorter rule needs a hold.** When the model asks before it calls, as the voice rules
-  have it do for a shell command that deletes or overwrites
-  ([ADR 0022](../../adr/0022-the-owner-may-choose-a-shell.md)), nothing is held, the daemon
-  does not know that a question is open, and a bare "응" may not be heard. The owner has to say
-  a few more syllables ("응, 지워 줘").
+- **The shorter rule needs a hold.** When the model asks before it calls, nothing is held, the
+  daemon does not know that a question is open, and a bare "응" may not be heard. The owner has
+  to say a few more syllables ("응, 지워 줘"). So the rules for a shell command that deletes have
+  the model call and let the hold ask
+  ([ADR 0022](../../adr/0022-the-owner-may-choose-a-shell.md)).
 - The audit row of a confirmed run shows the steps as the confirming call labelled them,
   `effect` included, which may differ from the label they were held under.
 

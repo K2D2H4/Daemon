@@ -450,6 +450,11 @@ class WriteFile:
 # --- execution --------------------------------------------------------------
 
 
+COMMAND_EFFECTS = ("none", "delete")
+"""What the model says a shell command does. Of the words `desktop` has for its steps, the
+one that waits for a yes."""
+
+
 class RunCommand:
     risk: Risk = "guarded"
     # Its output can hold anything, but a job of several commands would ask at each one
@@ -515,6 +520,15 @@ class RunCommand:
                     "type": "string",
                     "description": "The command line, e.g. 'ps aux | grep -i safari'.",
                 },
+                "effect": {
+                    "type": "string",
+                    "enum": list(COMMAND_EFFECTS),
+                    "description": (
+                        "`delete` if the command removes, overwrites or otherwise destroys "
+                        "something that cannot be got back, else `none`. A `delete` is held "
+                        "until the owner says yes, and the result says what to ask them."
+                    ),
+                },
             }
             self.spec = ToolSpec(
                 name=self.spec.name,
@@ -524,11 +538,19 @@ class RunCommand:
                     "the output of a background job, or it is waited for and stopped. This "
                     f"is how to inspect and control this {'Mac' if zsh else 'computer'}."
                 ),
-                parameters={**self.spec.parameters, "properties": properties},
+                parameters={
+                    **self.spec.parameters,
+                    "properties": properties,
+                    "required": ["command", "effect"],
+                },
             )
 
     def asks_after_outside_content(self, arguments: Mapping[str, Any]) -> bool:
         return True
+
+    def destroys(self, arguments: Mapping[str, Any]) -> bool:
+        """The model's word for it: nothing here reads the command (docs/adr/0022)."""
+        return self._shell and arguments.get("effect") == "delete"
 
     def preview(self, arguments: Mapping[str, Any]) -> str:
         command = arguments.get("command", "?")
@@ -540,6 +562,11 @@ class RunCommand:
         if not isinstance(raw, str) or not raw.strip():
             raise ToolError("command must be a non-empty string")
         if self._shell:
+            if arguments.get("effect") not in COMMAND_EFFECTS:
+                raise ToolError(
+                    "effect must be `delete` if the command removes or overwrites something "
+                    "that cannot be got back, else `none`"
+                )
             # -l for the owner's own PATH: the resident's, under launchd, has no
             # Homebrew in it, so every binary from there was "not installed".
             return [SHELL, "-lc", raw]
