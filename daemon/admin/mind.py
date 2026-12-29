@@ -135,8 +135,14 @@ def _rel(data_dir: Path, path: Path) -> str:
 def memory_payload(store: Store, data_dir: Path) -> dict[str, Any]:
     """Curated facts, entity notes and the reflection history."""
     from daemon import reflection as reflection_mod
+    from daemon.memory import consolidation as consolidation_mod
 
     budget = BodyBudget(MAX_BODY_BYTES)
+
+    # First in line for the budget because it is first on the page: `USER.md`,
+    # the generated view of the active facts (daemon/memory/consolidation.py).
+    # Read-only here as everywhere - there is no route that writes it.
+    profile = _file_view(data_dir, consolidation_mod.PROFILE_FILE.as_posix(), budget)
 
     fact_rows = store.recent_entries(MAX_FACTS)
     facts = [
@@ -240,6 +246,8 @@ def memory_payload(store: Store, data_dir: Path) -> dict[str, Any]:
     quality_counts = store.count_messages_by_quality()
 
     return {
+        "profile": profile,
+        "consolidation": _last_consolidation(data_dir, fact_rows, budget),
         "labelled": labelled,
         "labelled_ambient": quality_counts["ambient"],
         "labelled_noise": quality_counts["noise"],
@@ -260,6 +268,49 @@ def memory_payload(store: Store, data_dir: Path) -> dict[str, Any]:
         ),
         "reflections_bodies_truncated": reflect_cut,
         "pending_days": reflection_mod.pending_days(data_dir),
+    }
+
+
+def _last_consolidation(
+    data_dir: Path, fact_rows: list[Any], budget: BodyBudget
+) -> dict[str, Any] | None:
+    """The newest weekly pass: its artifact, and what it ended that is still
+    ended. None when the pass has never written one.
+
+    The counts are read off the columns (`status_by='consolidation'`, ended on
+    or after that week's Monday), not parsed out of the artifact's prose: the
+    file is for a person, and a number scraped from it would be a second place
+    the same fact could be wrong. So a fact the owner has since restored is not
+    counted - the line says what is in effect, and the artifact below it says
+    what was done. A merge is a retirement that points at its winner.
+    """
+    from daemon.clock import parse_iso
+    from daemon.memory import consolidation as consolidation_mod
+    from daemon.memory.log import local_date
+
+    path = consolidation_mod.latest_artifact(data_dir)
+    if path is None:
+        return None
+    week = path.stem
+    ended = [
+        row
+        for row in fact_rows
+        if row["status_by"] == "consolidation"
+        and row["status"] != "active"
+        and local_date(parse_iso(row["updated_at"])) >= week
+    ]
+    text = _read(path)
+    return {
+        "date": week,
+        "expired": sum(1 for row in ended if row["status"] == "expired"),
+        "merged": sum(
+            1 for row in ended if row["status"] == "retired" and row["superseded_by"] is not None
+        ),
+        "retired": sum(
+            1 for row in ended if row["status"] == "retired" and row["superseded_by"] is None
+        ),
+        "body": None if text is None else budget.take(text),
+        "file": _rel(data_dir, path),
     }
 
 

@@ -12,7 +12,8 @@ Endpoints (docs/design/2026-08-07-m5-admin-web-design.md, "JSON API"):
     GET   /admin/api/activity     the merged decision log (proactivity, tools, reflection)
     GET   /admin/api/proactive/today   today's rounds, budget and timeline marks
     GET   /admin/api/tools/log    tool calls and refusals with their policy decision
-    GET   /admin/api/memory       curated facts, entity notes, the reflection history
+    GET   /admin/api/memory       USER.md, the last weekly tidy-up, curated facts,
+                                  entity notes, the reflection history
     POST  /admin/api/memory/{id}/status  {status} -> {id, status, changed}; 409 on a held key
     GET   /admin/api/persona      the anchor, learned rules with evidence, diaries
     GET   /admin/api/persona/seed the seed for editing, unbudgeted; 409 if undecodable

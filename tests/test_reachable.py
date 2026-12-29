@@ -207,6 +207,10 @@ WIRED_CLASSES = (
     # pass nobody can verify, the same reason `Reflection` is wired the same way.
     "PersonaEvolution",
     "LearnedRules",
+    # The weekly memory pass (design 2026-12-29 §4). `app.build_consolidation`
+    # constructs it for the Monday job and the boot catch-up; it is also the
+    # first thing in daemon/ to call `EntityNotes.merge` and `set_entity_kind`.
+    "Consolidation",
     # The wake gate, built by `app.wake_events` - which is also what
     # `daemon wake test` drives. Being *named* here is not enough on its own: this
     # file only asks whether something calls `WakeGate(...)`, and it was called with

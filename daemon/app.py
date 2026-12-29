@@ -50,6 +50,7 @@ from daemon.llm.base import Provider, ToolSpec
 from daemon.llm.gateway import LLMGateway
 from daemon.loop import ConversationLoop
 from daemon.memory.base import MemoryWriter, Recall
+from daemon.memory.consolidation import Consolidation, ConsolidationResult
 from daemon.ollama_process import LocalOllama
 from daemon.persona.evolve import EvolutionResult, PersonaEvolution
 from daemon.proactivity.tick import ProactiveTick
@@ -162,6 +163,13 @@ PERSONA_HOUR = 5
 """Weekly persona-evolution pass: Monday, 05:00 local - one hour after reflection
 so a week's worth of observations has already had its last night's reflection
 land before evolution reads them."""
+
+CONSOLIDATION_MINUTE = 30
+"""Weekly memory consolidation: the same Monday, half an hour after persona
+evolution starts. Beside it rather than on top of it only so the two logs read
+in order - both take `catchup_lock`, so the minute decides nothing about safety,
+and the order between them does not matter: one reads observations, the other
+the curated tier."""
 
 
 def create_app(
@@ -345,6 +353,23 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         # machine asleep on Monday morning should still evolve when it wakes -
         # `PersonaEvolution.run`'s own diary-file gate covers a late run, so one
         # catch-up is enough and there is no `catch_up` loop here to misfire.
+        max_instances=1,
+        coalesce=True,
+        misfire_grace_time=None,
+    )
+    scheduler.add_job(
+        _consolidation_tick,
+        "cron",
+        day_of_week=PERSONA_DAY,
+        hour=PERSONA_HOUR,
+        minute=CONSOLIDATION_MINUTE,
+        timezone=None,
+        args=[settings, catchup_lock],
+        id="memory-consolidation",
+        # Same guards again. `Consolidation.run`'s weekly artifact makes a late
+        # or repeated fire a no-op at zero model cost, and a week the model
+        # could not be reached writes no artifact, so the next fire - or the
+        # next boot - is the retry.
         max_instances=1,
         coalesce=True,
         misfire_grace_time=None,
@@ -1210,6 +1235,46 @@ async def build_reflection(settings: Settings) -> tuple[Reflection, Callable[[],
                     await closer()
 
     return Reflection(settings.data_dir, store, gateway), close
+
+
+async def build_consolidation(
+    settings: Settings,
+) -> tuple[Consolidation, Callable[[], Awaitable[None]]]:
+    """A `Consolidation` and the coroutine that releases what it holds.
+
+    `build_reflection` again, and its own `Store` for the reason that one has
+    one: the pass rewrites `core.md` with a transaction held open across an
+    fsync, and doing that on the connection the conversation loop writes through
+    would put a turn's insert inside it.
+    """
+    from daemon.fs import harden_existing
+    from daemon.memory.curated import CuratedMemory
+    from daemon.memory.entities import EntityNotes
+    from daemon.memory.store import Store
+
+    harden_existing(settings.data_dir)
+    store = Store.open(settings.data_dir / DB_FILENAME)
+    providers = _build_providers(settings)
+    gateway = LLMGateway(providers, settings.routing_table(), fallback=settings.fallback_route())
+
+    async def close() -> None:
+        store.close()
+        for provider in providers.values():
+            closer = getattr(provider, "aclose", None)
+            if closer is not None:
+                with suppress(Exception):
+                    await closer()
+
+    return (
+        Consolidation(
+            settings.data_dir,
+            store,
+            gateway,
+            CuratedMemory(settings.data_dir, store),
+            EntityNotes(settings.data_dir, store),
+        ),
+        close,
+    )
 
 
 async def build_persona_evolution(
@@ -2195,6 +2260,54 @@ async def run_persona_evolution_now(
             await close()
 
 
+async def run_consolidation_now(
+    settings: Settings, lock: asyncio.Lock | None, *, force: bool = False
+) -> ConsolidationResult:
+    """Run the weekly memory pass now, and raise if it could not. Same split as
+    `run_reflection_now`.
+
+    `lock` is `app.state.catchup_lock`, held for the whole run, the model call
+    included: the pass rules on the sheet it read, and `correct_memory` - which
+    takes this lock with a three-second wait - changing a fact between the read
+    and the write is the race the lock is for. The cost is a correction made
+    while the call is out being told to try again in a moment.
+    """
+    from daemon.clock import now as clock_now
+
+    consolidation, close = await build_consolidation(settings)
+    try:
+        async with lock if lock is not None else nullcontext():
+            return await consolidation.run(clock_now(), force=force)
+    finally:
+        with suppress(Exception):
+            await close()
+
+
+async def _consolidation_tick(settings: Settings, lock: asyncio.Lock | None = None) -> None:
+    """The weekly memory pass. Catches everything, same reason as the others.
+
+    Logged at INFO whatever happened: `skipped` and `unavailable` are the two
+    outcomes that write nothing, and they have to be tellable apart from a pass
+    that never fired.
+    """
+    try:
+        result = await run_consolidation_now(settings, lock)
+    except Exception as exc:  # noqa: BLE001 - the tick must survive a bad config
+        logger.error("memory consolidation tick failed: %s", exc)
+        return
+    logger.info(
+        "memory consolidation: %s (%d applied, %d deferred, %d rejected; entities "
+        "%d applied, %d rejected)%s",
+        result.status,
+        len(result.applied),
+        len(result.deferred),
+        len(result.rejected),
+        len(result.entities_applied),
+        len(result.entities_rejected),
+        f" {result.detail}" if result.detail else "",
+    )
+
+
 async def _reflect_tick(settings: Settings, lock: asyncio.Lock | None = None) -> None:
     """The scheduled pass. Catches everything: a job that raises inside
     APScheduler is logged once and then the schedule carries on, which reads as a
@@ -2271,6 +2384,10 @@ async def _boot_catchup(settings: Settings, lock: asyncio.Lock) -> None:
     try:
         await _reflect_tick(settings, lock)
         await _persona_tick(settings, lock)
+        # Last, and for the same machine-was-off reason. Its weekly artifact is
+        # the "already ran" guard; a week the model was unreachable left none,
+        # which is exactly the week this retries.
+        await _consolidation_tick(settings, lock)
     except Exception:
         logger.exception("boot catch-up failed")
 

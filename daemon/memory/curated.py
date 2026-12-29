@@ -375,6 +375,36 @@ class CuratedMemory:
         await self._write_then_commit(now)
         return True
 
+    async def confirm(
+        self, entry_id: int, message_ids: Sequence[int], when: datetime, *, now: datetime
+    ) -> None:
+        """Record that the owner said a fact again: markdown first, then the
+        mirror. `when` is when they said it, `now` the moment of the rewrite.
+
+        A file write for what looks like two columns, because one of them is on
+        the page: a state's stamp is the day it was last confirmed (`stamp`), so
+        a confirmation that only reached the mirror would leave `core.md` saying
+        "9/2 확인" about a fact the owner repeated yesterday. Same three steps as
+        `set_status`; the caller - the weekly pass - has already checked that the
+        ids are the owner's words.
+        """
+        for message_id in message_ids:
+            self._store.confirm_entry(entry_id, message_id, when, commit=False)
+        await self._write_then_commit(now)
+
+    async def set_kind(
+        self, entry_id: int, kind: Literal["trait", "state"], *, now: datetime
+    ) -> bool:
+        """Re-kind one active fact: markdown first, then the mirror. False - and
+        nothing written - when there is no such active fact or it already is
+        that kind. The kind is the first word of the stamp, hence the rewrite.
+        """
+        if not self._store.set_entry_kind(entry_id, kind, commit=False):
+            self._store.conn.rollback()
+            return False
+        await self._write_then_commit(now)
+        return True
+
     async def _write_then_commit(self, moment: datetime) -> None:
         """Steps 2 and 3 of the write order, shared by everything that changes
         the tier. The caller has run step 1 uncommitted on this connection.

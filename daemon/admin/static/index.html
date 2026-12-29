@@ -538,6 +538,13 @@ textarea[disabled]{opacity:.5}
     <div><span class="lab">MEMORY</span>
       <p class="cap" id="memory-summary" style="margin:8px 0 0">—</p></div>
     <div class="card">
+      <div class="card-head"><span class="card-title">PROFILE</span>
+        <span class="right cap" id="profile-file"></span></div>
+      <p class="cap" style="margin:0 0 10px;max-width:640px">A generated, read-only view of what she holds as true. Editing the file changes nothing — to correct a fact use Wrong / Outdated under FACTS, or tell her in conversation.</p>
+      <div id="profile-view"><p class="empty">Loading…</p></div>
+      <div id="tidy-view" style="margin-top:10px"></div>
+    </div>
+    <div class="card">
       <div class="card-head"><span class="card-title">FACTS</span>
         <span class="right cap" id="fact-count"></span></div>
       <div id="fact-list"><p class="empty">Loading…</p></div>
@@ -1146,11 +1153,17 @@ function factRow(f){
 // newer fact, or its own end date passing.
 const FACT_BY={owner:"by you, here",correction:"by you, in conversation",
   consolidation:"by the weekly tidy-up",expiry:"automatically",review:"by review"};
-const FACT_WHY={owner_correction:"you said so",rebuilt:"restored from core.md, cause not kept",
+const FACT_WHY={duplicate:"the same as another fact",stale:"not confirmed in a long while",
+  ended:"you said it was over",withdrawn:"you said otherwise",
+  owner_correction:"you said so",rebuilt:"restored from core.md, cause not kept",
   superseded:"a newer fact took its place",valid_until:"its end date passed"};
 function historyRow(f){
   const id=Number(f.id);
-  const why=['#'+id,FACT_WHY[f.status_reason]||f.status_reason,FACT_BY[f.status_by]||f.status_by,
+  // The weekly pass writes `word: the model's reason`; the word is ours to
+  // translate, the rest is hers and is shown as she gave it.
+  const [word,...rest]=String(f.status_reason||'').split(': ');
+  const reason=FACT_WHY[word]?FACT_WHY[word]+(rest.length?' ('+rest.join(': ')+')':''):f.status_reason;
+  const why=['#'+id,reason,FACT_BY[f.status_by]||f.status_by,
     f.superseded_by!=null?`replaced by #${f.superseded_by}`:null].filter(Boolean).join(' · ');
   return detailRow({extra:' muted',chipClass:'k-refused',chip:f.status,body:f.body,
     ts:f.updated_at,metaClips:true,meta:why,
@@ -1216,6 +1229,19 @@ async function loadMemory(){
       +(m.pending_days.length?` · ${m.pending_days.length} day(s) waiting`
         +' (today is reflected after midnight; `daemon reflect --date` forces it)':'')
       +' · loads when you open this view';
+    // USER.md and the weekly pass that writes it (daemon/memory/consolidation.py).
+    // The counts are what that pass ended and is still ended; its artifact, in
+    // the disclosure, is the full announcement - applied, deferred, refused.
+    const p=m.profile,c=m.consolidation;
+    $('#profile-file').textContent=p.file+(p.truncated?' · not loaded (too large)':'');
+    $('#profile-view').innerHTML=p.text!=null?`<pre class="well">${esc(p.text)}</pre>`
+      :'<p class="empty">No profile yet. The weekly tidy-up writes it on Monday morning.</p>';
+    const done=c?[[c.expired,'expired'],[c.merged,'merged'],[c.retired,'retired']]
+      .filter(x=>x[0]).map(x=>x[0]+' '+x[1]).join(', '):'';
+    $('#tidy-view').innerHTML=c
+      ?disclose(`Last weekly tidy-up: week of ${c.date} · ${done||'nothing ended'}`
+        +' · every change is in HISTORY with a Restore',c.body,c.file)
+      :'<p class="cap muted">The weekly tidy-up has not run yet.</p>';
     const held=m.facts.filter(f=>f.status==='active'),ended=m.facts.filter(f=>f.status!=='active');
     $('#fact-count').textContent=`${m.facts_active} active`
       +(m.facts_list_truncated?' · not all facts shown':'');
@@ -1245,6 +1271,7 @@ async function loadMemory(){
     const msg=`<p class="empty">${esc(e.message)}</p>`;
     $('#fact-list').innerHTML=msg;$('#entity-list').innerHTML=msg;$('#reflect-list').innerHTML=msg;
     $('#label-list').innerHTML=msg;$('#history-list').innerHTML=msg;
+    $('#profile-view').innerHTML=msg;$('#tidy-view').innerHTML='';
   }
 }
 function ruleRow(r){

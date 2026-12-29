@@ -349,7 +349,17 @@ async def test_a_forwarded_message_cannot_reach_the_machine(
 async def _seed_fact(tmp_path: Path, body: str) -> int:
     """One curated fact on disk before the daemon boots, written the way the
     nightly pass writes it: core.md first, then the mirror."""
+    from daemon import clock
+    from daemon.memory import consolidation
     from daemon.memory.curated import CuratedMemory
+
+    # This week's consolidation is marked done. With a fact on the sheet and no
+    # marker, the boot catch-up runs the weekly pass, which makes a model call
+    # of its own and holds the lock `correct_memory` waits on - and these tests
+    # count the conversation's calls. The pass has its own file.
+    marker = consolidation.artifact_path(tmp_path, consolidation.week_start(clock.now()))
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text("# done\n", encoding="utf-8")
 
     store = Store.open(tmp_path / DB_FILENAME)
     try:

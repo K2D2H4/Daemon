@@ -1584,6 +1584,55 @@ class Store:
         if commit:
             self.conn.commit()
 
+    def set_entry_kind(
+        self, entry_id: int, kind: Literal["trait", "state"], *, commit: bool = True
+    ) -> bool:
+        """Re-kind one active fact. False when there is no such active fact or it
+        already has that kind.
+
+        Like every other v10 column this only ever arrives as an argument from
+        code (non-negotiable 3); the weekly pass is the caller, after its own
+        evidence check (`daemon/memory/consolidation.py`). `updated_at` is left
+        alone for the reason `confirm_entry` gives: it orders the injection
+        budget, and being reclassified does not make a fact newer. The column's
+        CHECK refuses anything outside the two kinds.
+
+        `commit=False` is for `memory.curated.CuratedMemory.set_kind`: the kind
+        is in the stamp `core.md` shows, so the file is rewritten before this
+        becomes durable.
+        """
+        try:
+            cursor = self.conn.execute(
+                "UPDATE memory_entries SET kind = ? "
+                "WHERE id = ? AND status = 'active' AND kind IS NOT ?",
+                (kind, int(entry_id), kind),
+            )
+        except Exception:
+            self.conn.rollback()
+            raise
+        if commit:
+            self.conn.commit()
+        return cursor.rowcount > 0
+
+    def set_entry_successor(
+        self, entry_id: int, successor_id: int, *, commit: bool = True
+    ) -> None:
+        """Point one fact at the fact that stands in its place.
+
+        `insert_entry` sets `superseded_by` when a new fact retires an old one in
+        the same breath. This is for the other case: the weekly pass retiring a
+        duplicate in favour of a fact that already exists
+        (`daemon/memory/consolidation.py`). It changes no status - the caller
+        retires the row in the same transaction, which is why `commit=False`
+        exists - and a restore clears the pointer again (`set_entry_status`).
+        """
+        self.conn.execute(
+            "UPDATE memory_entries SET superseded_by = ? WHERE id = ?",
+            (int(successor_id), int(entry_id)),
+        )
+        if commit:
+            self.conn.commit()
+
     def expire_due(self, today: str, *, commit: bool = True) -> list[int]:
         """Expire every active fact whose hard end has passed, returning their
         ids. `today` is a LOCAL date 'YYYY-MM-DD', the same form `valid_until`
@@ -2160,6 +2209,25 @@ class Store:
             "AND ts >= ? AND ts <= ? ORDER BY ts ASC, id ASC",
             (utc_iso(start), utc_iso(end)),
         ).fetchall()
+
+    def owner_rows_since(self, since: datetime, limit: int = 400) -> list[sqlite3.Row]:
+        """What the owner said to the daemon since `since`, in reading order -
+        the newest `limit` of it.
+
+        The weekly pass's window (`daemon/memory/consolidation.py`). The same
+        three columns reflection's evidence rule reads (`reflection._usable`),
+        applied in the query so that nothing else is even shown: `role='user'`,
+        `origin='owner'`, `quality='ok'`, in a session the owner was part of.
+        A range over `ts` rather than `log_file`, unlike `messages_for_day`:
+        "the last seven days" is a duration, not a set of local days.
+        """
+        rows = self.conn.execute(
+            "SELECT * FROM messages WHERE session_kind IN ('interactive', 'voice') "
+            "AND role = 'user' AND origin = 'owner' AND quality = 'ok' AND ts >= ? "
+            "ORDER BY ts DESC, id DESC LIMIT ?",
+            (utc_iso(since), limit),
+        ).fetchall()
+        return rows[::-1]
 
     def conversation_times(self, since: datetime) -> list[datetime]:
         """Just the timestamps. `pattern_time` reads two months of them to learn
