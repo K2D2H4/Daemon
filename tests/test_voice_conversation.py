@@ -28,7 +28,7 @@ from websockets.exceptions import ConnectionClosedOK
 from websockets.frames import Close
 
 from daemon.companion import Companion
-from daemon.llm.base import ToolCall
+from daemon.llm.base import ToolCall, ToolSpec
 from daemon.memory.base import LoggedMessage, RecalledItem
 from daemon.memory.store import Store
 from daemon.tools.base import Registry, ToolResult
@@ -2785,6 +2785,94 @@ async def test_the_microphone_holds_while_a_tool_answer_is_pending() -> None:
         "a chunk crossed while the tool answer was pending - the exact audio the "
         "server answers with a tool-call cancellation"
     )
+
+
+class _HeldTool:
+    """A tool that does not return until the test says so."""
+
+    risk = "safe"
+    spec = ToolSpec(name="held", description="", parameters={"type": "object"})
+
+    def __init__(self) -> None:
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+
+    def preview(self, arguments: Any) -> str:
+        return "held"
+
+    async def run(self, arguments: Any) -> str:
+        self.started.set()
+        await self.release.wait()
+        return "사물함은 4827번"
+
+
+class _FedAudio(FakeAudio):
+    """A microphone the test speaks into while the conversation runs."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.mic: asyncio.Queue[bytes] = asyncio.Queue()
+
+    async def record(self) -> Any:
+        while True:
+            yield await self.mic.get()
+            self.mic.task_done()
+
+
+async def test_the_microphone_is_dropped_while_a_tool_runs_even_after_audio_began(
+    db: Any,
+) -> None:
+    """gemini-live-1 speaks before it calls the tool, so `_generating` is already set
+    when the call arrives and the rule above let the room through. Measured through the
+    real loop (evals/voice_live1_loop_spike.py): in every session where the model spoke
+    first and the room was not quiet, the server cancelled the call and the result was
+    never spoken."""
+    tool = _HeldTool()
+    registry = Registry()
+    registry.register(tool)
+    store = Store(db)
+    session = FakeSession(b"on it", Calls(ToolCall(id="c1", name="held", arguments={})), Hang())
+    audio = _FedAudio()
+    conv = conversation(
+        session, audio, tools=ToolRunner(registry, ToolPolicy(store, mode="full"), store)
+    )
+    talking = asyncio.create_task(conv.run())
+    try:
+        async with asyncio.timeout(RUN_LIMIT):
+            await tool.started.wait()
+            assert conv._generating, "the model has to have spoken first"
+            assert conv._tool_running
+            audio.mic.put_nowait(b"room")
+            await audio.mic.join()
+            assert session.sent == [], "the room reached the server while the tool ran"
+
+            tool.release.set()
+            while not session.tool_responses or conv._tool_running:  # noqa: ASYNC110
+                await asyncio.sleep(POLL)
+            audio.mic.put_nowait(b"owner")
+            await audio.mic.join()
+            assert session.sent == [b"owner"], "the microphone never came back"
+    finally:
+        talking.cancel()
+        await asyncio.gather(talking, return_exceptions=True)
+
+
+async def test_a_tool_response_that_fails_still_gives_the_microphone_back(
+    db: Any, tmp_path: pathlib.Path
+) -> None:
+    class Broken(FakeSession):
+        async def send_tool_response(self, results: Sequence[ToolResult]) -> None:
+            assert conv._tool_running, "the floor was given up before the response went out"
+            raise ConnectionError("the socket went")
+
+    session = Broken()
+    runner, _ = tool_runner(db, tmp_path)
+    conv = conversation(session, tools=runner)
+
+    with pytest.raises(ConnectionError):
+        await conv._run_tool_call(session, ToolCall(id="c1", name="list_dir", arguments={}))
+
+    assert not conv._tool_running
 
 
 async def test_half_duplex_holds_the_microphone_while_the_daemon_speaks() -> None:

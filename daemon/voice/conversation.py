@@ -564,6 +564,14 @@ class VoiceConversation:
         calls [...]` on every single tool call, and the daemon opened Finder and
         said nothing about it."""
 
+        self._tool_running = False
+        """Whether a tool is running right now: set just before `run_tools` is awaited,
+        cleared once `send_tool_response` has returned or either has failed.
+
+        Narrower than `_answering_tool`, which lasts until the turn ends, and needed
+        beside it because gemini-live-1 speaks *before* it calls: `_generating` is
+        then already set, so it cannot stand for "the answer has begun"."""
+
         self._deferred: list[RecalledItem] | None = None
         """Recall that arrived mid-answer and is waiting for the turn to end."""
 
@@ -931,7 +939,7 @@ class VoiceConversation:
     ) -> None:
         try:
             async for chunk in microphone:
-                if self._answering_tool and not self._generating:
+                if self._tool_running or (self._answering_tool and not self._generating):
                     # The floor belongs to the tool. Between "the model asked" and
                     # its first audio back, the server's activity detection reads
                     # any mic sound - a breath, a mumble, the room - as the user
@@ -943,6 +951,12 @@ class VoiceConversation:
                     # queued. The moment audio flows, `_generating` is set and the
                     # microphone resumes - barge-in over the spoken result works
                     # exactly as before.
+                    #
+                    # `_tool_running` covers the model that speaks first: on
+                    # gemini-live-1 `_generating` is already set when the call
+                    # arrives, and room sound during a 1.5 s tool cost the answer in
+                    # 5 of 5 such sessions (evals/voice_live1_loop_spike.py). While a
+                    # tool runs the owner cannot barge in either; that is the price.
                     if self._speech_gate is not None:
                         self._speech_gate.reset()
                     continue
@@ -1587,22 +1601,26 @@ class VoiceConversation:
             await self._set_mood(session, call)
             return
         self._answering_tool = True
-        outcome = await self._companion.run_tools(
-            [call], origin="owner", channel=self._channel, sender_id=None
-        )
+        self._tool_running = True
+        try:
+            outcome = await self._companion.run_tools(
+                [call], origin="owner", channel=self._channel, sender_id=None
+            )
+            # Response first, THEN the pixels. Both halves are measured (see
+            # `VoiceSession.send_image`): a `clientContent` image arriving while the
+            # call is still pending cancels it and the session goes silent, and the
+            # `realtimeInput.video` frame this used to send before the response never
+            # entered the prompt at all. So the call is unblocked first and the image
+            # follows as its own turn, which is also the turn that carries its framing.
+            await session.send_tool_response(_caption_only(outcome.results))
+        finally:
+            self._tool_running = False
         # What ran is not narrated back - not spoken, and no longer logged here
         # either (docs/CONTRACTS.md 12). The owner's ground-truth record is the
         # `tool_calls` audit row the runner writes for every executed call
         # (`daemon tools log`); the runner also logs each run at INFO. A spoken turn
         # has no reply line to fold a notice into, and reading raw commands aloud is
         # exactly the clutter this removal is about.
-        # Response first, THEN the pixels. Both halves are measured (see
-        # `VoiceSession.send_image`): a `clientContent` image arriving while the
-        # call is still pending cancels it and the session goes silent, and the
-        # `realtimeInput.video` frame this used to send before the response never
-        # entered the prompt at all. So the call is unblocked first and the image
-        # follows as its own turn, which is also the turn that carries its framing.
-        await session.send_tool_response(_caption_only(outcome.results))
         # The answer to a tool round arrives in a later turn, with boundaries in
         # between (ANSWER_PATIENCE_SECONDS).
         self._awaiting_since = asyncio.get_running_loop().time()
