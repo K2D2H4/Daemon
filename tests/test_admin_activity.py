@@ -394,3 +394,28 @@ def test_an_unreadable_hold_is_reported_as_a_hold(
 
     assert quiet["until"] is None
     assert "could not be read" in quiet["why"]
+
+
+@pytest.mark.parametrize(
+    ("mode", "budget"),
+    [("wake", {"used": 1, "total": 30}), ("pipeline", {"used": 2, "total": 5})],
+)
+def test_todays_budget_counts_what_the_mode_is_limited_by(
+    tmp_path: Path, store: Store, mode: str, budget: dict
+) -> None:
+    """A wake's fuse counts `say`/`offer` out of 30; the pipeline's budget is
+    unchanged and counts every utterance."""
+    for utterance_id, kind in (("u1", "say"), ("u2", "silence")):
+        store.insert_utterance(
+            utterance_id=utterance_id,
+            candidate_id=None,
+            kind=kind,
+            text="hi",
+            route="telegram",
+            gate_snapshot="{}",
+            now=clock_now(),
+        )
+
+    settings = _settings(tmp_path, proactive_mode=mode, proactive_daily_budget=5)
+
+    assert today_payload(store, settings)["budget"] == budget

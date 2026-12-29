@@ -346,6 +346,12 @@ def today_payload(store: Store, settings: Settings) -> dict[str, Any]:
         if candidate > now:
             next_allowed = utc_iso(candidate)
 
+    # A wake is limited by its message fuse, not by the pipeline's daily budget.
+    if settings.proactive_mode == "wake":
+        used, total = rails.messages_today(store, now), rails.MAX_MESSAGES_PER_DAY
+    else:
+        used, total = len(spoken), settings.proactive_daily_budget
+
     return {
         "rounds": len(rounds),
         "spoke": len(spoken),
@@ -355,7 +361,7 @@ def today_payload(store: Store, settings: Settings) -> dict[str, Any]:
         "tool_calls": len(tool_calls),
         "refusals": sum(1 for row in tool_calls if row["verdict"] == "deny"),
         "reflections": reflections,
-        "budget": {"used": len(spoken), "total": settings.proactive_daily_budget},
+        "budget": {"used": used, "total": total},
         "next_allowed_at": next_allowed,
         "quiet_hours": _quiet_window(settings),
         "cooldown_minutes": cooldown,
@@ -366,6 +372,18 @@ def today_payload(store: Store, settings: Settings) -> dict[str, Any]:
 
 
 # --- wakes ------------------------------------------------------------------
+
+
+def _encodable(value: Any) -> Any:
+    """`value` with every lone surrogate replaced. The journal keeps the ones a
+    model's tool arguments carried, and one is enough to fail a whole response."""
+    if isinstance(value, str):
+        return value.encode("utf-8", "replace").decode()
+    if isinstance(value, dict):
+        return {key: _encodable(item) for key, item in value.items()}
+    if isinstance(value, list | tuple):
+        return [_encodable(item) for item in value]
+    return value
 
 
 def _held_view(held: Held) -> dict[str, Any]:
@@ -397,7 +415,7 @@ def quiet_view(quiet: Quiet, now: datetime) -> dict[str, Any] | None:
         return {"until": None, "by": None, "why": why}
     if hold is None:
         return None
-    return {"until": utc_iso(hold.until), "by": hold.by, "why": hold.why}
+    return _encodable({"until": utc_iso(hold.until), "by": hold.by, "why": hold.why})
 
 
 def wakes_payload(
@@ -412,7 +430,7 @@ def wakes_payload(
     cost = None
     if price_in or price_out:
         cost = (tokens_in * price_in + tokens_out * price_out) / 1_000_000
-    return {
+    return _encodable({
         "mode": settings.proactive_mode,
         "wakes": [_wake_view(entry) for entry in reversed(entries)],
         "quiet": quiet_view(quiet, now),
@@ -432,7 +450,7 @@ def wakes_payload(
             for row in store.active_persona_rules(scope="proactive")
         ],
         "later": [_held_view(held) for held in journal.held_open(now)],
-    }
+    })
 
 
 # --- tools ------------------------------------------------------------------

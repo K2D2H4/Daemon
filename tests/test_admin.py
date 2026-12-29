@@ -36,7 +36,7 @@ from daemon.admin.settings_io import current_settings_payload
 from daemon.app import create_app
 from daemon.config import Route, Settings
 from daemon.llm.gateway import LLMGateway
-from daemon.proactivity.journal import Quiet
+from daemon.proactivity.journal import Held, Journal, Quiet, WakeEntry
 from daemon.tasks import Task
 
 # The admin guard rejects any Host that is not loopback (defeats DNS-rebinding).
@@ -1789,3 +1789,33 @@ def test_the_settings_page_saves_the_two_prices(tmp_path: Path) -> None:
     page = _served_index(tmp_path)
     for name in wanted:
         assert f"fieldNum('{name}'" in page
+
+
+def test_a_lone_surrogate_in_the_journal_does_not_take_the_view_down(tmp_path: Path) -> None:
+    """A model's tool arguments can carry one, the journal keeps it, and it cannot
+    be encoded into a response."""
+    client = TestClient(create_app(_settings(tmp_path)), base_url=LOOPBACK)
+    now = datetime.now(UTC)
+    held = Held("h:1", "later\ud800", (), now + timedelta(days=1))
+    Journal(tmp_path).append(
+        WakeEntry(at=now, trigger="scheduled", held=(held,), quiet_why="x\ud800")
+    )
+    Quiet(tmp_path).set(now + timedelta(hours=2), by="owner", why="shh\ud800", now=now)
+
+    got = client.get("/admin/api/proactive/wakes")
+
+    assert got.status_code == 200
+    assert got.json()["wakes"][0]["quiet_why"] == "x?"
+    assert got.json()["later"][0]["text"] == "later?"
+    assert got.json()["quiet"]["why"] == "shh?"
+    until = (now + timedelta(hours=3)).isoformat()
+    assert client.post("/admin/api/proactive/quiet", json={"until": until}).status_code == 200
+
+
+def test_a_failed_load_leaves_neither_hold_button_clickable(tmp_path: Path) -> None:
+    html = _served_index(tmp_path)
+    start = html.index("async function loadProactive(")
+    catch = html[html.index("catch(e){", start) : html.index("async function setQuiet(")]
+
+    assert "#pro-pause" in catch and "#pro-resume" in catch
+    assert "style.display='none'" in catch

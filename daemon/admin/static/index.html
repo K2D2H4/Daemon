@@ -1167,6 +1167,7 @@ async function loadProactive(){
     $('#pro-note').textContent=e.message;
     ['#pro-wakes','#pro-quiet','#pro-fuses','#pro-usage','#pro-rules','#pro-later']
       .forEach(id=>{$(id).textContent='—';});
+    ['#pro-pause','#pro-resume'].forEach(id=>{$(id).style.display='none';});
   }
 }
 async function setQuiet(until){
