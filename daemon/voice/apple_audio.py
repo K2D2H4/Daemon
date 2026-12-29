@@ -215,6 +215,9 @@ class VoiceProcessingAudio:
         """Assemble the engine, once. Order matters - see the module docstring."""
         if self._engine is not None:
             return self._engine
+        # The start as well as the end: with only "engine built" in the log, a build
+        # that began late and one that ran long read the same (2026-12-29).
+        self._timing("engine build started")
         avf = self._modules()
         engine = avf.AVAudioEngine.alloc().init()
         source = engine.inputNode()

@@ -4,8 +4,9 @@ Measured on the owner's resident (2026-12-29, `gemini-live-1`, API-key transport
 the wake word was followed by ~1.2 s of audio-engine build inside the ready cue's
 `play`, *then* a 0.65-0.75 s WebSocket handshake, *then* the context and the
 opening, *then* ~0.55 s to the first audio. Nothing in the first two depends on the
-other, so the handshake now starts before the engine is built
-(`daemon/voice/preopen.py`), and the opening goes out the moment `setupComplete`
+other, so the handshake now runs while the engine is built
+(`daemon/voice/preopen.py`) - the engine first, since the chime waits on it and it
+needs nothing from the persona - and the opening goes out the moment `setupComplete`
 lands instead of waiting for the cue - the reply queues behind the cue on the same
 player.
 
@@ -432,7 +433,7 @@ async def test_run_voice_overlaps_the_handshake_with_the_engine_build(
         app_module.run_voice(_voice_settings(tmp_path), opening_text=CALLED_BY_NAME)
     )
     await asyncio.wait_for(audio.building.wait(), LIMIT)
-    session = built[0]
+    session = await _first(built)
     await asyncio.wait_for(session.handshaking.wait(), LIMIT)
     # Both in flight at once: that is the whole saving.
     assert "handshake" in events and "engine building" in events
@@ -450,9 +451,66 @@ async def test_run_voice_overlaps_the_handshake_with_the_engine_build(
     assert session.closed
 
 
-async def test_run_voice_closes_the_pre_opened_session_when_audio_cannot_be_built(
+async def test_run_voice_starts_the_engine_before_the_persona_is_assembled(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The chime's path was the persona-and-tools preamble *then* the engine build:
+    0.14 s warm and 1.15 s on the first round after a restart, read off the
+    resident's log (2026-12-29), spent before the engine was even asked for. The
+    build needs nothing from the persona, so it starts first and the preamble runs
+    beside it - and the handshake, which does need the persona, still starts the
+    moment the preamble is done."""
+    from daemon import app as app_module
+    from daemon.companion import Companion
+
+    events: list[str] = []
+    audio = EngineAudio(events=events)
+    preamble = asyncio.Event()
+    in_preamble = asyncio.Event()
+    real_persona = Companion.persona
+
+    async def slow_persona(self: Companion) -> str:
+        in_preamble.set()
+        await preamble.wait()
+        return await real_persona(self)
+
+    monkeypatch.setattr(Companion, "persona", slow_persona)
+    built = _patch_run_voice(
+        monkeypatch,
+        lambda: SlowHandshake(Says("assistant", "네?"), b"\x01" * 4800, Turn(), events=events),
+        lambda: audio,
+    )
+    run = asyncio.ensure_future(
+        app_module.run_voice(_voice_settings(tmp_path), opening_text=CALLED_BY_NAME)
+    )
+    await asyncio.wait_for(in_preamble.wait(), LIMIT)
+    await asyncio.wait_for(audio.building.wait(), LIMIT)
+    assert built == [], "the session was built before the persona it carries"
+    preamble.set()
+    session = await _first(built)
+    await asyncio.wait_for(session.handshaking.wait(), LIMIT)
+    # Still overlapped: the handshake runs while the engine is building.
+    assert not audio.engine_ready.is_set()
+    session.release.set()
+    audio.engine_ready.set()
+    assert await asyncio.wait_for(run, LIMIT) == 0
+    assert len(built) == 1 and session.enters == 1
+    assert audio.played[0] != b"\x01" * 4800, "the reply reached the speaker before the cue"
+
+
+async def _first(built: list[Any]) -> Any:
+    for _ in range(200):
+        if built:
+            return built[0]
+        await asyncio.sleep(0)
+    raise AssertionError("no session was ever built")
+
+
+async def test_run_voice_opens_no_session_when_audio_cannot_be_built(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The device is built before the session now, so a device that cannot be built
+    never dials at all - nothing to bill, no key filter left installed."""
     from daemon import app as app_module
 
     def no_audio() -> Any:
@@ -466,8 +524,29 @@ async def test_run_voice_closes_the_pre_opened_session_when_audio_cannot_be_buil
     built = _patch_run_voice(monkeypatch, ready, no_audio)
     with pytest.raises(RuntimeError):
         await asyncio.wait_for(app_module.run_voice(_voice_settings(tmp_path)), LIMIT)
-    assert len(built) == 1
-    assert built[0].closed, "the pre-opened socket outlived the failure"
+    assert built == [], "a session was dialled for a device that does not exist"
+
+
+async def test_run_voice_closes_the_pre_opened_session_when_the_preamble_fails_late(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The engine and its cue now start before the persona, so a failure in between
+    must still settle the cue and close the device it was building."""
+    from daemon import app as app_module
+    from daemon.companion import Companion
+
+    audio = EngineAudio()
+
+    async def broken_persona(self: Companion) -> str:
+        await asyncio.wait_for(audio.building.wait(), LIMIT)
+        raise OSError("persona.md is unreadable")
+
+    monkeypatch.setattr(Companion, "persona", broken_persona)
+    built = _patch_run_voice(monkeypatch, SlowHandshake, lambda: audio)
+    with pytest.raises(OSError):
+        await asyncio.wait_for(app_module.run_voice(_voice_settings(tmp_path)), LIMIT)
+    assert built == []
+    assert audio.closed, "the device being built outlived the failed round"
 
 
 async def test_run_voice_closes_the_pre_opened_session_when_cancelled(
@@ -481,7 +560,7 @@ async def test_run_voice_closes_the_pre_opened_session_when_cancelled(
     built = _patch_run_voice(monkeypatch, SlowHandshake, lambda: audio)
     run = asyncio.ensure_future(app_module.run_voice(_voice_settings(tmp_path)))
     await asyncio.wait_for(audio.building.wait(), LIMIT)
-    await asyncio.wait_for(built[0].handshaking.wait(), LIMIT)
+    await asyncio.wait_for((await _first(built)).handshaking.wait(), LIMIT)
     run.cancel()
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(run, LIMIT)

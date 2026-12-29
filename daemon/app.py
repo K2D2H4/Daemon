@@ -2449,6 +2449,8 @@ async def run_voice(
     # its own, which is what `owns` guards.
     owns = shared is None
     store = Store.open(settings.data_dir / DB_FILENAME) if owns else shared.store
+    audio: AudioIO | None = None
+    cue: asyncio.Task[float] | None = None
     try:
         if owns:
             reindex(settings.data_dir, store)
@@ -2508,6 +2510,42 @@ async def run_voice(
         else:
             screen_share = shared.screen_share
             tools, mcp_bridge = shared.tools, None
+        # The engine is asked for here, before the persona and tool specs are
+        # assembled, because it needs neither and the chime waits on it. Built after
+        # them, the chime's path was that preamble *plus* the build: 0.14 s warm and
+        # 1.15 s on the first round after a restart (resident log, 2026-12-29), spent
+        # before the engine was even asked for. Here and not at the top of the
+        # function: a `daemon voice` run builds its own tools above, MCP reconnects
+        # included, and a chime that early would tell the owner to talk seconds
+        # before anything could listen.
+        audio = build_voice_audio()
+        if hasattr(audio, "on_timing"):
+            # Duck-typed: only the macOS engine has a build worth timing.
+            audio.on_timing = timeline.mark
+        # As close to the wake word as it can be, and never awaited here. Awaiting it
+        # was also awaiting the engine build inside its `play`, and the opening could
+        # not go out until that returned; now the conversation starts as soon as the
+        # session is up, sends the opening at setupComplete, and holds the *reply*
+        # until this has been scheduled (`VoiceConversation._cue`) - so the chime is
+        # still heard first, by construction rather than by timing. Nothing is feeding
+        # a session yet, so the cue cannot be heard as the owner interrupting.
+        #
+        # Not when the daemon is the one about to talk. The cue means "the microphone
+        # is yours", and `on_spoke` is set by exactly one caller: `_speak_unprompted`,
+        # which opens a session to *say* something unprompted. Playing it there tells
+        # the owner to go ahead and then talks over him 1.3 s later, which is the
+        # opposite of what it means. Under `origin/main` the order was line-then-cue -
+        # `/usr/bin/say` spoke first and this ran afterwards - so routing the line
+        # through the session inverted it; caught in review of PR #126, whose whole
+        # subject is how being spoken to first sounds. The cue comes back on the
+        # owner's next turn, in the same session, because the session stays open to
+        # listen.
+        if on_spoke is None:
+            cue = asyncio.create_task(_scheduled_cue(audio, timeline), name="voice-cue")
+            # One turn of the loop, so the cue hands the build to its worker thread
+            # now rather than at the preamble's first real suspension - which may be
+            # the handshake itself.
+            await asyncio.sleep(0)
         companion = Companion(
             writer,
             data_dir=settings.data_dir,
@@ -2638,42 +2676,16 @@ async def run_voice(
                 )
 
         first_session: PreOpenedSession | None = None
-        audio: AudioIO | None = None
-        cue: asyncio.Task[float] | None = None
         try:
-            # The handshake starts here, before the audio device exists, and runs
-            # while the engine is built inside the cue's `play` below - the two used
-            # to happen one after the other, 0.65-0.75 s of handshake queued behind a
-            # median 1.23 s build (daemon/voice/preopen.py has the measurement and
-            # the three ways this can go wrong). Only the first attempt: a reconnect
-            # in `_voice_attempts` builds and opens its own, as before.
+            # The handshake starts here, the moment the persona and tool specs it
+            # carries exist, and runs while the engine - asked for above - is still
+            # being built inside the cue's `play`. The two used to happen one after
+            # the other, 0.65-0.75 s of handshake queued behind a median 1.23 s build
+            # (daemon/voice/preopen.py has the measurement and the three ways this
+            # can go wrong). Only the first attempt: a reconnect in
+            # `_voice_attempts` builds and opens its own, as before.
             first_session = PreOpenedSession(new_session(), timeline=timeline)
             first_session.start()
-            audio = build_voice_audio()
-            if hasattr(audio, "on_timing"):
-                # Duck-typed: only the macOS engine has a build worth timing.
-                audio.on_timing = timeline.mark
-            # As close to the wake word as it can be, and no longer awaited here.
-            # Awaiting it was also awaiting the engine build inside its `play`, and
-            # the opening could not go out until that returned; now the conversation
-            # starts at once, sends the opening at setupComplete, and holds the
-            # *reply* until this has been scheduled (`VoiceConversation._cue`) - so
-            # the chime is still heard first, by construction rather than by timing.
-            # Nothing is feeding the session yet, so the cue cannot be heard as the
-            # owner interrupting.
-            #
-            # Not when the daemon is the one about to talk. The cue means "the
-            # microphone is yours", and `on_spoke` is set by exactly one caller:
-            # `_speak_unprompted`, which opens a session to *say* something
-            # unprompted. Playing it there tells the owner to go ahead and then talks
-            # over him 1.3 s later, which is the opposite of what it means. Under
-            # `origin/main` the order was line-then-cue - `/usr/bin/say` spoke first
-            # and this ran afterwards - so routing the line through the session
-            # inverted it; caught in review of PR #126, whose whole subject is how
-            # being spoken to first sounds. The cue comes back on the owner's next
-            # turn, in the same session, because the session stays open to listen.
-            if on_spoke is None:
-                cue = asyncio.create_task(_scheduled_cue(audio, timeline), name="voice-cue")
             return await _voice_attempts(
                 new_session,
                 audio,
@@ -2699,22 +2711,11 @@ async def run_voice(
             )
         finally:
             # A no-op when the first attempt's conversation claimed it, which is
-            # every path that got that far. Every other one - the device could not be
-            # built, the round was cancelled first - left a socket billing and the
-            # key-redaction filter installed, and this is what closes them.
+            # every path that got that far. Every other one - the round was
+            # cancelled before the conversation took the socket - left it billing and
+            # the key-redaction filter installed, and this is what closes them.
             if first_session is not None:
                 await first_session.discard()
-            if cue is not None and not cue.done():
-                # Settled before the device closes, so a `play` still building the
-                # engine cannot race the teardown. The worker thread cannot be
-                # stopped from here; the engine's own lock orders it before `close`.
-                cue.cancel()
-                with suppress(Exception):
-                    async with asyncio.timeout(VOICE_CUE_SETTLE_SECONDS):
-                        await asyncio.gather(cue, return_exceptions=True)
-            if audio is not None:
-                with suppress(Exception):
-                    await audio.close()
             # Everything below is owned teardown: a shared runtime's store, tools
             # and MCP connections belong to the resident's lifespan and must
             # outlive this one conversation - closing them here would take the
@@ -2736,6 +2737,20 @@ async def run_voice(
                     with suppress(Exception):
                         await closer()
     finally:
+        # Out here rather than beside the session's teardown, because the engine and
+        # its cue start before the persona is assembled: a preamble that raises must
+        # still settle the cue and close the device it was building.
+        if cue is not None and not cue.done():
+            # Settled before the device closes, so a `play` still building the engine
+            # cannot race the teardown. The worker thread cannot be stopped from here;
+            # the engine's own lock orders it before `close`.
+            cue.cancel()
+            with suppress(Exception):
+                async with asyncio.timeout(VOICE_CUE_SETTLE_SECONDS):
+                    await asyncio.gather(cue, return_exceptions=True)
+        if audio is not None:
+            with suppress(Exception):
+                await audio.close()
         if owns:
             store.close()
 
