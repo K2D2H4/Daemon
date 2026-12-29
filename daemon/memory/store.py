@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import sqlite3
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
@@ -115,6 +116,8 @@ class Store:
 
     def _migrate(self, found: int) -> None:
         """Bring an older file up to SCHEMA_VERSION, additively."""
+        if found < 10:
+            self._backup_before_migration(found)
         existing = {row["name"] for row in self.conn.execute("PRAGMA table_info(messages)")}
         if found < 2:
             for column, ddl in (
@@ -378,8 +381,8 @@ class Store:
         # a dangling `superseded_by`, and one that was already there must not be
         # what stops the daemon from starting.
         self.conn.execute("PRAGMA foreign_keys = OFF")
-        self.conn.execute("BEGIN IMMEDIATE")
         try:
+            self.conn.execute("BEGIN IMMEDIATE")
             before = self._count("memory_entries") if memory_columns else 0
             for statement in statements:
                 self.conn.execute(statement)
@@ -392,9 +395,82 @@ class Store:
                     )
         except BaseException:
             self.conn.rollback()
+            # Not left to `apply_schema`: it never gets there when this raises,
+            # and a caller that catches the error would keep a connection that
+            # silently stopped enforcing references.
+            self.conn.execute("PRAGMA foreign_keys = ON")
             raise
         else:
             self.conn.commit()
+            self.conn.execute("PRAGMA foreign_keys = ON")
+
+    def _backup_before_migration(self, found: int) -> Path | None:
+        """Copy the file aside before v10 rewrites it, or refuse to migrate.
+
+        v10 is the first migration whose damage `daemon reindex` could not undo
+        (see `_migrate_v10`), and a build older than this one refuses a v10 file
+        outright - so without a copy of the v9 file, starting once on this build
+        is a one-way door. The copy is the way back: stop the daemon, put
+        `daemon.sqlite3.bak-v9-<stamp>` back as `daemon.sqlite3`.
+
+        * **sqlite's online backup, not a file copy.** The file is in WAL mode, so
+          its most recent rows live in `-wal`; copying the main file alone loses
+          them, and loses them silently.
+        * **Created 0600 before sqlite writes a byte into it**, and exclusively:
+          it holds everything the main file does, and an existing backup is never
+          overwritten.
+        * **A failed backup aborts the migration.** Nothing has been rewritten at
+          this point, so refusing to start costs a restart; migrating without the
+          copy could cost the facts. The partial file is removed so it cannot be
+          mistaken for a good one.
+
+        An in-memory database has no file to put back and is skipped. Returns the
+        backup's path, or None when there was nothing to back up.
+        """
+        row = self.conn.execute("PRAGMA database_list").fetchone()
+        source = row["file"] if row is not None else ""
+        if not source:
+            return None
+        stamp = datetime.now(UTC).astimezone().strftime("%Y%m%d-%H%M%S")
+        path = Path(source)
+        backup = path.with_name(f"{path.name}.bak-v{found}-{stamp}")
+        created = False
+        try:
+            # A retry inside the same second (a supervisor restarting a failed
+            # migration at once) meets its own earlier backup. That one is kept
+            # and this one takes the next name: refusing to start over a name
+            # would turn one failed migration into a daemon that never comes up.
+            for attempt in range(2, 100):
+                try:
+                    os.close(os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+                    break
+                except FileExistsError:
+                    backup = path.with_name(f"{path.name}.bak-v{found}-{stamp}-{attempt}")
+            else:
+                raise FileExistsError(f"{backup} and 97 siblings already exist")
+            created = True
+            target = sqlite3.connect(backup)
+            try:
+                self.conn.backup(target)
+            finally:
+                target.close()
+            secure_file(backup)
+        except Exception as exc:
+            if created:  # never an earlier backup that happened to hold the name
+                try:
+                    backup.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            raise RuntimeError(
+                f"could not back up {path} to {backup} before migrating schema "
+                f"v{found} to v{SCHEMA_VERSION} ({exc}). Refusing to migrate: nothing "
+                "has been changed, and an older build cannot open a migrated file."
+            ) from exc
+        logger.warning(
+            "schema v%s -> v%s: backed up %s to %s before migrating",
+            found, SCHEMA_VERSION, path, backup,
+        )
+        return backup
 
     def _count(self, table: str) -> int:
         return int(self.conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])

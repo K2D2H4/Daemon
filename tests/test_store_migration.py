@@ -40,6 +40,32 @@ def v9_database(path: Path) -> None:
     conn.execute(
         "INSERT INTO schema_version (version, applied_at) VALUES (9, '2026-09-01T00:00:00Z')"
     )
+    seed(conn)
+    conn.commit()
+    conn.close()
+
+
+def open_seeded(tmp_path: Path, *, migrated: bool) -> Store:
+    """The same rows behind a v10 store that either started life as v9 or did not.
+
+    schema.sql and `_migrate_v10` are two copies of one contract, so a constraint
+    test that runs against only one of them proves half of it.
+    """
+    path = tmp_path / "daemon.sqlite3"
+    if migrated:
+        v9_database(path)
+        return Store.open(path)
+    store = Store.open(path)
+    seed(store.conn)
+    store.conn.commit()
+    return store
+
+
+BOTH = pytest.mark.parametrize("migrated", [False, True], ids=["fresh", "migrated"])
+
+
+def seed(conn: sqlite3.Connection) -> None:
+    """v9 columns only, so the same rows go into a v9 file or a fresh v10 one."""
     conn.executemany(
         "INSERT INTO messages (id, ts, role, content, origin, session_kind, modality, "
         "channel, sender_id, log_file) VALUES (?, ?, ?, ?, ?, ?, ?, 'telegram', '42', ?)",
@@ -77,8 +103,6 @@ def v9_database(path: Path) -> None:
         ],
     )
     conn.execute("INSERT INTO entity_links (src_id, dst_id) VALUES (1, 2)")
-    conn.commit()
-    conn.close()
 
 
 COUNTED = ("messages", "memory_entries", "entities", "entity_links")
@@ -262,10 +286,9 @@ def test_a_migrated_file_has_the_shape_of_a_fresh_one(tmp_path: Path) -> None:
         fresh.close()
 
 
-def test_status_accepts_expired_after_migration(tmp_path: Path) -> None:
-    path = tmp_path / "v9.sqlite3"
-    v9_database(path)
-    store = Store.open(path)
+@BOTH
+def test_status_accepts_expired_after_migration(tmp_path: Path, migrated: bool) -> None:
+    store = open_seeded(tmp_path, migrated=migrated)
     try:
         store.conn.execute(
             "UPDATE memory_entries SET status = 'expired', status_reason = 'valid_until', "
@@ -313,12 +336,11 @@ def test_quality_rejects_unknown_value(tmp_path: Path, migrated: bool) -> None:
         ("UPDATE entities SET merged_into = 999 WHERE id = 1", "merged_into is a foreign key"),
     ],
 )
+@BOTH
 def test_the_new_columns_refuse_values_outside_their_vocabulary(
-    tmp_path: Path, statement: str, why: str
+    tmp_path: Path, statement: str, why: str, migrated: bool
 ) -> None:
-    path = tmp_path / "v9.sqlite3"
-    v9_database(path)
-    store = Store.open(path)
+    store = open_seeded(tmp_path, migrated=migrated)
     try:
         with pytest.raises(sqlite3.IntegrityError):
             store.conn.execute(statement)
@@ -388,6 +410,9 @@ def test_an_interrupted_v10_migration_changes_nothing(
     store = Store.open(path)
     try:
         assert store.schema_version() == SCHEMA_VERSION
+        # Each attempt took its own backup, the second without overwriting the
+        # first even when both fall inside one second.
+        assert len(backups(tmp_path)) == 2
         assert counts(store.conn) == {
             "messages": 3, "memory_entries": 3, "entities": 2, "entity_links": 1,
         }
@@ -429,5 +454,185 @@ def test_a_file_older_than_the_curated_tier_still_reaches_v10(tmp_path: Path) ->
             "status) VALUES ('만료된 사실', 'agent', 'reflection', '2026-08-01T00:00:00Z', "
             "'2026-08-01T00:00:00Z', 'expired')"
         )
+    finally:
+        store.close()
+
+
+# --- the way back --------------------------------------------------------------
+
+
+def backups(directory: Path) -> list[Path]:
+    return sorted(p for p in directory.iterdir() if ".bak-" in p.name)
+
+
+def test_migrating_a_v9_file_leaves_a_v9_backup_beside_it(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A build older than this one refuses a v10 file, so without the v9 copy
+    starting once on v10 cannot be undone. The backup has to be a *usable* v9
+    database - it opens, says v9, and holds every row - not merely a file with
+    the right name."""
+    path = tmp_path / "daemon.sqlite3"
+    v9_database(path)
+    # WAL, like the live file: the newest rows sit in -wal, which is exactly
+    # what a plain file copy would have left behind. A second connection held
+    # open keeps them there (closing the last connection checkpoints).
+    holder = sqlite3.connect(path)
+    holder.execute("PRAGMA journal_mode = WAL")
+    holder.execute(
+        "INSERT INTO messages (ts, role, content, origin, session_kind, modality, channel, "
+        "log_file) VALUES ('2026-08-03T11:00:00Z', 'user', '방금 한 말', 'owner', "
+        "'interactive', 'text', 'telegram', ?)",
+        (LOG,),
+    )
+    holder.commit()
+    assert path.with_name(path.name + "-wal").stat().st_size > 0, "the row is not in the WAL"
+
+    with caplog.at_level("WARNING", logger="daemon.memory.store"):
+        store = Store.open(path)
+    try:
+        expected = counts(store.conn)
+        assert expected["messages"] == 4
+    finally:
+        store.close()
+        holder.close()
+
+    (backup,) = backups(tmp_path)
+    assert backup.name.startswith("daemon.sqlite3.bak-v9-")
+    stamp = backup.name.removeprefix("daemon.sqlite3.bak-v9-")
+    assert len(stamp) == len("20260825-141402") and stamp[8] == "-"
+    assert stamp.replace("-", "").isdigit()
+    assert backup.stat().st_mode & 0o777 == 0o600, "it holds everything the main file does"
+    assert str(backup) in caplog.text, "the owner has to be able to find it"
+
+    conn = sqlite3.connect(backup)
+    conn.row_factory = sqlite3.Row
+    try:
+        assert conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0] == 9
+        assert counts(conn) == expected
+        assert conn.execute(
+            "SELECT 1 FROM messages WHERE content = '방금 한 말'"
+        ).fetchone(), "the row that was only in the WAL did not reach the backup"
+        assert "quality" not in {r["name"] for r in conn.execute("PRAGMA table_info(messages)")}
+        row = conn.execute("SELECT status, superseded_by FROM memory_entries WHERE id = 2")
+        assert tuple(row.fetchone()) == ("retired", 5)
+        assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    finally:
+        conn.close()
+
+    # An ordinary restart migrates nothing, so it backs nothing up.
+    Store.open(path).close()
+    assert backups(tmp_path) == [backup]
+
+
+def test_a_failed_backup_refuses_to_migrate_and_touches_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Refusing to start costs a restart; migrating without the copy could cost
+    the facts. So a backup that fails stops the migration before its first
+    statement, and leaves no half-written file that looks like a backup."""
+    path = tmp_path / "daemon.sqlite3"
+    v9_database(path)
+
+    class NoBackupConnection(sqlite3.Connection):
+        def backup(self, *args, **kwargs):
+            raise sqlite3.OperationalError("disk I/O error")
+
+    real_connect = sqlite3.connect
+
+    def connect(*args, **kwargs):
+        kwargs.setdefault("factory", NoBackupConnection)
+        return real_connect(*args, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.setattr(sqlite3, "connect", connect)
+        with pytest.raises(RuntimeError, match="Refusing to migrate") as raised:
+            Store.open(path)
+    assert "disk I/O error" in str(raised.value)
+
+    assert backups(tmp_path) == [], "a partial file was left where a backup would be"
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    try:
+        assert conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0] == 9
+        assert counts(conn) == {
+            "messages": 3, "memory_entries": 3, "entities": 2, "entity_links": 1,
+        }
+        for table, column in (
+            ("messages", "quality"), ("memory_entries", "kind"), ("entities", "aliases"),
+        ):
+            names = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+            assert column not in names, f"{table}.{column}: migrated without a backup"
+    finally:
+        conn.close()
+
+
+def test_an_in_memory_database_migrates_without_a_backup(tmp_path: Path) -> None:
+    """Nothing to put back, and no file to put it beside."""
+    conn = sqlite3.connect(":memory:")
+    conn.executescript(SCHEMA_V9.read_text(encoding="utf-8"))
+    conn.execute(
+        "INSERT INTO schema_version (version, applied_at) VALUES (9, '2026-09-01T00:00:00Z')"
+    )
+    seed(conn)
+    conn.commit()
+    store = Store(conn)
+    try:
+        store.apply_schema()
+        assert store.schema_version() == SCHEMA_VERSION
+        assert counts(conn)["memory_entries"] == 3
+        assert backups(tmp_path) == []
+    finally:
+        store.close()
+
+
+def test_the_migration_itself_recreates_the_triggers_and_indexes(tmp_path: Path) -> None:
+    """`apply_schema` runs schema.sql right after `_migrate`, and its
+    CREATE ... IF NOT EXISTS would quietly put back anything the rebuild forgot -
+    so every test that goes through `Store.open` passes with the recreation
+    deleted. This one stops before schema.sql: what is in sqlite_master here is
+    what a crash between the two steps would leave on disk."""
+    path = tmp_path / "v9.sqlite3"
+    v9_database(path)
+    conn = sqlite3.connect(path)
+    store = Store(conn)
+    try:
+        store._migrate(9)
+        names = {
+            r["name"]
+            for r in conn.execute(
+                "SELECT name FROM sqlite_master WHERE tbl_name = 'memory_entries'"
+            )
+        }
+        assert {
+            "memory_ai", "memory_ad", "memory_au",
+            "idx_memory_active", "idx_memory_supersession",
+        } <= names
+        assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+    finally:
+        store.close()
+
+
+def test_a_failed_migration_leaves_foreign_keys_enforced(tmp_path: Path) -> None:
+    """The rebuild runs with enforcement off. A caller that catches the failure
+    keeps the connection, and must not keep one that stopped checking references."""
+    path = tmp_path / "v9.sqlite3"
+    v9_database(path)
+
+    class ExplodingConnection(sqlite3.Connection):
+        def execute(self, sql, *args, **kwargs):
+            if isinstance(sql, str) and "RENAME TO memory_entries" in sql:
+                raise RuntimeError("simulated crash between DROP and RENAME")
+            return super().execute(sql, *args, **kwargs)
+
+    conn = sqlite3.connect(path, factory=ExplodingConnection)
+    conn.execute("PRAGMA foreign_keys = ON")
+    store = Store(conn)
+    try:
+        with pytest.raises(RuntimeError, match="simulated crash"):
+            store._migrate(9)
+        assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute("UPDATE memory_entries SET superseded_by = 999 WHERE id = 7")
     finally:
         store.close()

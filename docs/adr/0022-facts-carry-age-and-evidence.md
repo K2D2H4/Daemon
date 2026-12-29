@@ -149,8 +149,16 @@ in a sidecar the rebuild reads; that is the door's design, not this record's.
 
 * A v10 file is refused by a v9 build (`Store.apply_schema` raises rather than
   write into a shape it does not understand). Rolling the daemon back after it has
-  started once on v10 therefore needs the pre-upgrade database. The migration does
-  not take that backup itself.
+  started once on v10 therefore needs the pre-upgrade database, so **the migration
+  takes that backup itself, and will not run without it**: before the first
+  statement, `Store._backup_before_migration` writes
+  `daemon.sqlite3.bak-v9-<YYYYmmdd-HHMMSS>` beside the database, mode 0600, through
+  sqlite's online backup rather than a file copy (the file is in WAL mode, and a
+  copy of the main file alone silently drops whatever is still in `-wal`). If the
+  backup cannot be written the migration raises and nothing is changed — refusing
+  to start costs a restart, migrating without a way back could cost the facts. The
+  way back is to stop the daemon and put that file back as `daemon.sqlite3`. The
+  backup is logged, never pruned, and holds everything the main file does.
 * The v10 DDL for `memory_entries` exists twice, in `daemon/memory/schema.sql` and in
   `_migrate_v10`. `tests/test_store_migration.py` compares a migrated file with a
   fresh one column by column, order included, so the two cannot drift silently.
