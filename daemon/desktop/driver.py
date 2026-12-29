@@ -72,7 +72,8 @@ class DesktopDriver(Protocol):
         """`click` at the control's centre, once it is certain that the control is what
         gets it. False, with nothing sent: its role, name or frame is no longer what
         `controls()` said, or the topmost thing at its centre, of any application, is
-        neither the control nor something in it or around it."""
+        neither the control nor something in it or around it, or is in another control
+        inside it that has its own name, such as a button in the middle of a row."""
         ...
 
     def focus_is_secure(self) -> bool: ...

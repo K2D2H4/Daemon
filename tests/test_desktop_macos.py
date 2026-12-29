@@ -152,7 +152,6 @@ def test_a_name_taken_from_text_is_one_short_line():
 def test_only_electron_and_chromium_are_switched_on():
     assert macos.tree_switch("com.tinyspeck.slackmacgap", True) == "AXManualAccessibility"
     assert macos.tree_switch("com.google.Chrome", False) == "AXEnhancedUserInterface"
-    assert macos.tree_switch("com.naver.Whale", False) == "AXEnhancedUserInterface"
     assert macos.tree_switch("com.apple.finder", False) is None
     assert macos.tree_switch("com.apple.Safari", False) is None
 
@@ -810,6 +809,42 @@ def test_what_is_in_a_control_or_holds_it_counts_as_that_control(driver):
     (outer,) = look(driver, group)
     driver._ax.over = group
     assert named_click(driver, outer) is True
+
+
+async def test_a_button_in_the_middle_of_a_row_is_not_the_row(driver):
+    icon = element("AXImage")
+    group = element("AXGroup", AXChildren=[button("삭제", AXChildren=[icon])])
+    look(driver, element("AXRow", AXTitle="보고서", AXChildren=[group]))
+    report = await run_click(driver, "보고서")
+    assert driver._cg.posted == [] and report.stopped == "target_changed"
+
+
+@pytest.mark.parametrize(
+    ("inner", "clicked"),
+    [
+        (button("삭제", actions=()), False),  # only the pointer works on it, and would
+        (element("AXTextField", AXTitle="메모", settable=True), False),
+        (element("AXImage", AXDescription="삭제", actions=("AXPress",)), False),
+        (button("보고서"), True),
+        (button(""), True),
+        (element("AXImage", AXDescription="문서"), True),
+        (element("AXStaticText", AXValue="어제"), True),
+        (element("AXCell", AXTitle="어제"), True),
+    ],
+)
+def test_what_a_row_has_in_its_middle_decides_whether_it_is_clicked(driver, inner, clicked):
+    row, *_ = look(driver, element("AXRow", AXTitle="보고서", AXChildren=[inner]))
+    assert named_click(driver, row) is clicked
+    assert bool(driver._cg.posted) is clicked
+
+
+@pytest.mark.parametrize("role", ["AXComboBox", "AXTextArea"])
+def test_what_is_typed_is_not_read_to_tell_what_is_in_the_middle(driver, role):
+    typed = element("AXStaticText", AXValue="비밀", actions=("AXPress",))
+    box = element(role, AXTitle="받는 사람", settable=True, AXChildren=[typed])
+    (control,) = look(driver, box)
+    assert named_click(driver, control) is True
+    assert driver._ax.valued == []
 
 
 @pytest.mark.parametrize("change", [{"AXTitle": "삭제"}, {"AXEnabled": False}, {"broken": -25202}])

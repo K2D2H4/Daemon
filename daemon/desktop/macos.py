@@ -79,6 +79,7 @@ _ONLY_IF_PRESSED = frozenset({"text", "image"})
 """Controls only when they offer a press; otherwise content."""
 _NAMED_INSIDE = frozenset({"row", "cell"})
 """Lists name these by the text in them."""
+_TYPED_IN = frozenset({"field", "combobox"})
 _VALUE_CHARS = 80
 _ROW_LOOKS = 12  # elements of a row looked at for its name
 _HOLDS_MORE = frozenset({"menuitem", "menu", "popup", "combobox", "cell", "row", "tab"})
@@ -92,14 +93,10 @@ _FACTS = (
 _CHROMIUM = frozenset(
     {
         "com.google.Chrome",
-        "com.google.Chrome.canary",
         "org.chromium.Chromium",
         "com.microsoft.edgemac",
         "com.brave.Browser",
         "company.thebrowser.Browser",
-        "com.naver.Whale",
-        "com.vivaldi.Vivaldi",
-        "com.operasoftware.Opera",
     }
 )
 _SECURE = "AXSecureTextField"  # AppKit reports it as the subrole of an AXTextField
@@ -693,23 +690,44 @@ class MacDesktopDriver:
             # Whether it can be pressed may change: the pointer does not depend on it.
             if now is None or replace(now, pressable=control.pressable) != control:
                 return False
-            if not self._is_at(element, *control.centre):
+            if not self._gets_a_click(element, control):
                 return False
             self._in_time()
             self.click(*control.centre, count=count, button=button)
         return True
 
-    def _is_at(self, element: Any, x: int, y: int) -> bool:
-        """Whether a click there reaches this element: the topmost thing at the point, of
-        any application, is it, something in it or something it is in."""
+    def _gets_a_click(self, element: Any, control: Control) -> bool:
+        """Whether a click at its centre reaches this control: the topmost thing there, of
+        any application, is it, something in it that is not a control of its own, or
+        something it is in."""
         self._in_time()
         system = self._ax.AXUIElementCreateSystemWide()
-        error, hit = self._ax.AXUIElementCopyElementAtPosition(system, x, y, None)
+        error, hit = self._ax.AXUIElementCopyElementAtPosition(system, *control.centre, None)
         if error == _AX_CANNOT_COMPLETE:
             raise TimeoutError("what is at that point did not answer")
         if error or hit is None or self._pid(hit) != self._pid(element):
             return False
-        return self._holds(element, hit) or self._holds(hit, element)
+        between = self._path(element, hit)
+        if between is None:
+            return self._path(hit, element) is not None
+        return not self._has_another(between, control)
+
+    def _has_another(self, elements: Sequence[Any], control: Control) -> bool:
+        """Whether one of these, each inside the one before and all inside `control`, is
+        a control with another name, such as a button in the middle of a row."""
+        typed = control.role in _TYPED_IN
+        for element in elements:
+            kind = control_kind(*self._read_all(element, "AXRole", "AXSubrole"))
+            typed = typed or kind in _TYPED_IN
+            content = kind in _ONLY_IF_PRESSED | _NAMED_INSIDE
+            if kind is None or (typed and content):  # its text may be what was typed
+                continue
+            found = self._describe(element, control.ref, kind, self._facts(element))
+            if found is None or found.name == control.name:
+                continue
+            if found.pressable or not content:
+                return True
+        return False
 
     def _pid(self, element: Any) -> int:
         error, pid = self._ax.AXUIElementGetPid(element, None)
@@ -717,12 +735,16 @@ class MacDesktopDriver:
             raise OSError(f"accessibility error {error} for the process of an element")
         return pid
 
-    def _holds(self, outer: Any, inner: Any) -> bool:
+    def _path(self, outer: Any, inner: Any) -> list[Any] | None:
+        """What leads from `outer`, itself left out, down to `inner`; None when `inner`
+        is not in it."""
+        path: list[Any] = []
         while inner is not None:
             if self._ax.CFEqual(outer, inner):
-                return True
+                return path[::-1]
+            path.append(inner)
             inner = self._read_all(inner, "AXParent")[0]
-        return False
+        return None
 
     def move(self, x: int, y: int) -> None:
         # An event and not a warp: what is under the pointer has to notice it.
