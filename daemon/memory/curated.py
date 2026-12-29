@@ -88,7 +88,7 @@ HISTORY_HEADING = "## 이력"
 
 _STAMP_SEP = " — "
 
-_STAMP_RE = re.compile(r" — (?:성향|상태|대체|철회|만료)(?![^\s,])[^—]*$")
+_STAMP_RE = re.compile(r" — (?:성향|상태|대체|철회|만료|종료)(?![^\s,])[^—]*$")
 """A trailing stamp: the separator, one of the words `stamp` and `_history_stamp`
 open with, then anything up to the end of the line that is not another dash.
 
@@ -157,7 +157,14 @@ def _history_stamp(row: sqlite3.Row, today: date) -> str:
     by a newer fact ("대체") or simply withdrawn ("철회") - and the pointer is only
     there when the row has one: retired does not imply replaced (docs/adr/0022),
     and the live store held such a row before this was written.
+
+    A row a rebuild restored (`status_reason='rebuilt'`) gets the neutral "종료"
+    and no date. Its `updated_at` is when the reindex ran, not when the fact
+    ended, and how it ended did not survive either - printing "철회 12/29" would
+    state both as known.
     """
+    if row["status_reason"] == "rebuilt":
+        return "종료"
     successor = row["superseded_by"]
     if row["status"] == "expired":
         word = "만료"
@@ -334,6 +341,14 @@ class CuratedMemory:
         rolls the change back, so a fact is never retired in the mirror while
         the source of truth still lists it as true - the direction in which a
         `daemon reindex` would bring it back.
+
+        The other failure, for a retire or an expire: the file is written and the
+        commit then fails. The file says the fact ended and the mirror still has
+        it active. `rebuild` only fills gaps, so it adds a `retired` copy for the
+        history bullet and leaves the active row alone, and the next rewrite
+        renders from the mirror and puts the fact back under `## 지금`. The
+        retirement is silently undone and has to be asked for again; nothing the
+        owner said is lost, which is why this is the direction the order accepts.
         """
         changed = self._store.set_entry_status(
             entry_id, status, when=now, reason=reason, by=by, commit=False
@@ -383,8 +398,12 @@ def _render_from(store: Store, moment: datetime) -> str:
     """The file as the mirror stands on this connection, uncommitted rows
     included. ADR 0011: every active fact and every ended one, not the injected
     subset - `ALL_ACTIVE` bounds both."""
+    # One "today" for the whole rewrite: the caller's. `_write_then_commit` and
+    # `expire_due` expired with this same date, and the default (the clock's)
+    # can be a different day - a pass run for an earlier `now`, or midnight
+    # crossing between the two reads.
     return render(
-        store.active_entries(ALL_ACTIVE),
+        store.active_entries(ALL_ACTIVE, today=local_date(moment)),
         store.history_entries(ALL_ACTIVE),
         today=clock_local(moment).date(),
     )

@@ -715,6 +715,28 @@ def test_confirm_entry_appends_evidence_once_and_moves_the_confirmed_date(
     assert row["updated_at"] == before, "being repeated does not reorder the injection"
 
 
+def test_confirm_entry_can_leave_the_commit_to_the_caller(db: sqlite3.Connection) -> None:
+    store = Store(db)
+    entry_id = _fact(store, "이직 준비 중", kind="state", observed_at=FACT_NOW)
+
+    store.confirm_entry(entry_id, 7, FACT_NOW, commit=False)
+
+    assert store.conn.in_transaction
+    store.conn.rollback()
+    assert _entry(store, entry_id)["evidence"] == "[]"
+
+
+def test_active_entries_can_be_asked_about_a_given_day(
+    db: sqlite3.Connection, seoul: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = Store(db)
+    _fact(store, "제주행 비행기", valid_until="2026-09-10")
+    _pin_today(monkeypatch, datetime(2026, 9, 20, 3, 0, tzinfo=UTC))
+
+    assert store.active_entries() == []
+    assert [row["body"] for row in store.active_entries(today="2026-09-02")] == ["제주행 비행기"]
+
+
 def test_history_is_retired_and_expired_newest_ending_first(db: sqlite3.Connection) -> None:
     store = Store(db)
     first = _fact(store, "먼저 끝난 것")

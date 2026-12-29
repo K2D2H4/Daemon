@@ -435,6 +435,13 @@ async def test_rebuild_keeps_history(
     assert sorted(row["body"] for row in store.active_entries(100)) == sorted(before.active)
     history = store.history_entries()
     assert sorted(row["body"] for row in history) == sorted(before.history)
+    # When and how these ended did not survive, so the file must not claim
+    # either: no reindex date dressed up as the day the fact ended.
+    rendered = curated.render([], history, today=TODAY).split("## 이력\n")[1]
+    assert sorted(line for line in rendered.split("\n") if line) == [
+        "- 고양이를 키운다 — 종료",
+        "- 이직을 준비 중이다 — 종료",
+    ]
     for row in history:
         assert (row["status"], row["status_reason"], row["origin"]) == (
             "retired",
@@ -566,6 +573,26 @@ async def test_a_rewrite_moves_a_fact_whose_date_passed_into_history(
         "valid_until",
         "expiry",
     )
+
+
+async def test_a_rewrite_uses_one_today_for_expiry_and_for_what_is_active(
+    tier: curated.CuratedMemory, data_dir: Path, seoul: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The caller's `now` is 9/2 and the clock says 9/20. A fact valid until 9/10
+    is not due on the caller's day, so it is not expired - and it must not then be
+    filtered out as past by the clock's day, or it is in neither section of the
+    file while the mirror still has it active."""
+    monkeypatch.setattr("daemon.clock.now", lambda: SEPT_20)
+    flight = _insert(tier._store, "제주행 비행기를 탄다", valid_until="2026-09-10")
+
+    await tier.add("강아지 이름은 키위다", now=SEPT_2)
+
+    assert _row(tier._store, flight)["status"] == "active"
+    parsed = curated.read_core(data_dir)
+    assert sorted(parsed.active) == ["강아지 이름은 키위다", "제주행 비행기를 탄다"]
+    assert parsed.history == []
+    # The prompt's read is still the clock's: past its date, so not injected.
+    assert tier.entries() == ["강아지 이름은 키위다"]
 
 
 def test_expire_due_at_boot_writes_the_file_then_the_mirror(

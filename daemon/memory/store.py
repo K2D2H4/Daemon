@@ -1377,7 +1377,7 @@ class Store:
             self.conn.commit()
         return new_id
 
-    def active_entries(self, limit: int = 50) -> list[sqlite3.Row]:
+    def active_entries(self, limit: int = 50, today: str | None = None) -> list[sqlite3.Row]:
         """The curated tier, most important first, then most recent.
 
         Ordered by importance rather than recency because this tier is *always*
@@ -1390,12 +1390,18 @@ class Store:
         the one that reaches the model, so it must not depend on that having
         happened yet: a flight that landed while the daemon was down is not
         offered as upcoming on the first turn after boot.
+
+        `today` (a LOCAL date 'YYYY-MM-DD') defaults to the clock's, which is
+        what every read for a prompt wants. A `core.md` rewrite passes its own:
+        it has just run `expire_due` with the caller's date, and filtering here
+        by a different one would leave a row whose `valid_until` falls between
+        the two in neither section of the file while still active in the mirror.
         """
         return self.conn.execute(
             "SELECT * FROM memory_entries WHERE status = 'active' "
             "AND (valid_until IS NULL OR valid_until >= ?) "
             "ORDER BY importance DESC, updated_at DESC, id DESC LIMIT ?",
-            (local_date(clock.now()), limit),
+            (today or local_date(clock.now()), limit),
         ).fetchall()
 
     def history_entries(self, limit: int = 200) -> list[sqlite3.Row]:
@@ -1496,7 +1502,9 @@ class Store:
             self.conn.commit()
         return cursor.rowcount > 0
 
-    def confirm_entry(self, entry_id: int, message_id: int, when: datetime) -> None:
+    def confirm_entry(
+        self, entry_id: int, message_id: int, when: datetime, *, commit: bool = True
+    ) -> None:
         """Record that a message re-supported a fact: append it to `evidence`
         and move `last_confirmed_at`.
 
@@ -1506,6 +1514,8 @@ class Store:
         better supported, which is what these two columns record. The same id
         is not appended twice, so re-running a pass over one day does not
         inflate the evidence. An unknown id is a no-op rather than an error.
+        `commit=False` leaves the transaction to the caller, like the other
+        writers here.
         """
         row = self.conn.execute(
             "SELECT evidence FROM memory_entries WHERE id = ?", (entry_id,)
@@ -1519,7 +1529,8 @@ class Store:
             "UPDATE memory_entries SET evidence = ?, last_confirmed_at = ? WHERE id = ?",
             (json.dumps(evidence), utc_iso(when), entry_id),
         )
-        self.conn.commit()
+        if commit:
+            self.conn.commit()
 
     def expire_due(self, today: str, *, commit: bool = True) -> list[int]:
         """Expire every active fact whose hard end has passed, returning their
