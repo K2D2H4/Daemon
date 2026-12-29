@@ -591,6 +591,30 @@ async def test_the_curated_tier_does_not_spend_the_search_limit(store: Store) ->
     assert [item.reason for item in items][-3:] == ["curated"] * 3
 
 
+async def test_an_injected_fact_carries_its_id_kind_and_confirmation_date(
+    store: Store,
+) -> None:
+    """The id is what a correction names and the date is what the age is rendered
+    from. `message_id` stays empty: `memory_entries` ids are a different id space."""
+    entry_id = store.insert_entry(
+        body="이직을 준비 중이다",
+        importance=5,
+        trigger_phrases=(),
+        origin="agent",
+        session_kind="reflection",
+        modality="text",
+        now=NOW,
+        kind="state",
+        observed_at=NOW - timedelta(days=90),
+    )
+
+    [item] = await MemoryRecall(store, None, now=NOW).search("아무거나", limit=3)
+
+    assert (item.entry_id, item.kind) == (entry_id, "state")
+    assert item.last_confirmed_at == NOW - timedelta(days=90)
+    assert item.message_id is None
+
+
 async def test_the_injection_budget_drops_the_least_important_fact(store: Store) -> None:
     """`Store.active_entries` orders by importance for exactly this moment: when the
     budget truncates, the fact that goes must be the least important, not the

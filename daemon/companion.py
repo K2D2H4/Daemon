@@ -132,6 +132,13 @@ RECALL_ITEM_LIMIT = 400
 """Characters per recalled item. One item is one line so the block's structure
 survives, and a single long message must not crowd out the rest of it."""
 
+STATE_AGE_RENDER_DAYS = 14
+"""Past this many local days since a message last supported it, a state is
+injected with that date. The tier is read as present-tense knowledge, and an audit
+of the real store found 7 of 18 active facts were time-bound and served undated -
+a job search from months ago offered as today's
+(docs/design/2026-12-29-memory-foundation-design.md §2)."""
+
 _IDENTITY_NONCE = "same-memories"
 """The nonce `Companion.recall_key` renders under. **Never sent** - it is a fixed
 string, so anything planted in a recorded message could close a block wearing it."""
@@ -667,15 +674,7 @@ def render_recall(
         for item in items
         if item.role != CURATED_ROLE and item.content not in already
     ]
-    curated = [
-        f"- {_one_line(item.content)}"
-        if item.origin in {"owner", "agent"}
-        # An untrusted-origin fact keeps saying so. This is the one place the
-        # provenance column earns its keep at read time.
-        else f"- ({item.origin} source) {_one_line(item.content)}"
-        for item in items
-        if item.role == CURATED_ROLE
-    ]
+    curated = [fact_line(item, moment) for item in items if item.role == CURATED_ROLE]
 
     blocks = []
     if curated:
@@ -683,6 +682,32 @@ def render_recall(
     if searched:
         blocks.append("\n".join([recall_header(nonce), "", *searched, "", recall_footer(nonce)]))
     return "\n\n".join(blocks)
+
+
+def fact_line(item: RecalledItem, now: datetime) -> str:
+    """One curated fact as its line in the known-about-user block.
+
+    `[#id]` is what a correction refers to the fact by. A state - and a row with
+    no kind, which the design treats as one - that has gone unconfirmed for more
+    than `STATE_AGE_RENDER_DAYS` says as of when. A trait is stable and gets no
+    date, and neither does a row with no recorded confirmation: there is no date
+    to print, and inventing one from `updated_at` (the reindex, for a rebuilt row)
+    would state it as known.
+
+    An untrusted-origin fact keeps saying so. This is the one place the provenance
+    column earns its keep at read time.
+    """
+    parts = ["-"]
+    if item.entry_id is not None:
+        parts.append(f"[#{item.entry_id}]")
+    if item.origin not in {"owner", "agent"}:
+        parts.append(f"({item.origin} source)")
+    parts.append(_one_line(item.content))
+    if item.kind != "trait" and item.last_confirmed_at is not None:
+        day = clock.local(item.last_confirmed_at).date()
+        if (clock.local(now).date() - day).days > STATE_AGE_RENDER_DAYS:
+            parts.append(f"({day.month}월 {day.day}일 기준, 이후 확인 안 됨)")
+    return " ".join(parts)
 
 
 def render_continuity(items: list[LoggedMessage], nonce: str) -> str:

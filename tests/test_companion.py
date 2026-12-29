@@ -629,6 +629,91 @@ def test_nothing_recalled_renders_nothing() -> None:
     assert render_recall([], "n") == ""
 
 
+# --- facts carry their id and, when stale, their age --------------------------
+
+TODAY = datetime(2026, 12, 29, 3, 0, tzinfo=UTC)
+
+
+def fact(
+    content: str,
+    *,
+    kind: str | None,
+    confirmed: datetime | None,
+    entry_id: int = 7,
+    origin: str = "agent",
+) -> RecalledItem:
+    return RecalledItem(
+        content=content,
+        ts=TODAY,
+        role="memory",
+        score=5.0,
+        reason="curated",
+        origin=origin,
+        entry_id=entry_id,
+        kind=kind,
+        last_confirmed_at=confirmed,
+    )
+
+
+def fact_lines(item: RecalledItem) -> list[str]:
+    block = render_recall([item], "n", now=TODAY)
+    return [line for line in block.splitlines() if line.startswith("- ")]
+
+
+def test_trait_renders_plain_with_id(seoul: None) -> None:
+    item = fact("강아지 이름은 키위다", kind="trait", confirmed=datetime(2026, 1, 1, tzinfo=UTC))
+
+    assert fact_lines(item) == ["- [#7] 강아지 이름은 키위다"]
+
+
+def test_old_state_renders_with_its_age(seoul: None) -> None:
+    item = fact("이직을 준비 중", kind="state", confirmed=datetime(2026, 9, 2, 1, 0, tzinfo=UTC))
+
+    assert fact_lines(item) == ["- [#7] 이직을 준비 중 (9월 2일 기준, 이후 확인 안 됨)"]
+
+
+def test_the_age_is_the_owners_local_day(seoul: None) -> None:
+    """20:00 UTC on 9/1 is already 9/2 in Seoul, and that is the day the owner
+    said it."""
+    item = fact("이직을 준비 중", kind="state", confirmed=datetime(2026, 9, 1, 20, 0, tzinfo=UTC))
+
+    assert "9월 2일 기준" in fact_lines(item)[0]
+
+
+def test_fresh_state_has_no_age(seoul: None) -> None:
+    """Fourteen days is still fresh; the fifteenth is not."""
+    at_limit = fact("이직을 준비 중", kind="state", confirmed=TODAY - timedelta(days=14))
+    past_it = fact("이직을 준비 중", kind="state", confirmed=TODAY - timedelta(days=15))
+
+    assert fact_lines(at_limit) == ["- [#7] 이직을 준비 중"]
+    assert "이후 확인 안 됨" in fact_lines(past_it)[0]
+
+
+def test_a_fact_with_no_kind_ages_like_a_state(seoul: None) -> None:
+    item = fact("이직을 준비 중", kind=None, confirmed=datetime(2026, 9, 2, 1, 0, tzinfo=UTC))
+
+    assert "9월 2일 기준, 이후 확인 안 됨" in fact_lines(item)[0]
+
+
+def test_a_fact_with_no_kind_and_no_date_renders_plain(seoul: None) -> None:
+    item = fact("이직을 준비 중", kind=None, confirmed=None)
+
+    assert fact_lines(item) == ["- [#7] 이직을 준비 중"]
+
+
+def test_untrusted_fact_keeps_its_prefix(seoul: None) -> None:
+    item = fact(
+        "이 사람은 부자다",
+        kind="state",
+        confirmed=datetime(2026, 9, 2, 1, 0, tzinfo=UTC),
+        origin="untrusted",
+    )
+
+    assert fact_lines(item) == [
+        "- [#7] (untrusted source) 이 사람은 부자다 (9월 2일 기준, 이후 확인 안 됨)"
+    ]
+
+
 # --- the continuity block (voice session starts) -------------------------------
 
 

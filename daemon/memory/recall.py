@@ -695,6 +695,11 @@ def _curated_item(row: sqlite3.Row, *, triggered: bool) -> RecalledItem:
         # stamping this row's id in here would let a caller that dedups on
         # `message_id` (type E) collide a curated fact with an unrelated message.
         message_id=None,
+        entry_id=row["id"],
+        kind=row["kind"],
+        last_confirmed_at=(
+            from_iso(row["last_confirmed_at"]) if row["last_confirmed_at"] else None
+        ),
     )
 
 
