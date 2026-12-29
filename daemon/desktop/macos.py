@@ -57,10 +57,12 @@ _FOLDERS = {
     name: name.capitalize() for name in ("desktop", "downloads", "documents", "pictures", "movies")
 }
 
-_WALK_SECONDS = 0.9 # `controls()` as a whole, whatever the budgets allow
+_WALK_SECONDS = 1.0  # no accessibility call of `controls()` starts later, whatever the budgets
+_TREE_SECONDS = 5.0  # Notion took 2 to 2.5 s to list its controls once asked
+_MOST_DISPLAYS = 16
 _POINTER_LANDS, _CLICK_LANDS = 0.015, 0.030
 _BETWEEN_CHUNKS = 0.005
-_OPEN_SECONDS = 10.0
+_OPEN_SECONDS = 9.0  # inside the runner's own deadline for `open`
 
 # AXError.h
 _AX_INVALID_ELEMENT, _AX_CANNOT_COMPLETE = -25202, -25204
@@ -163,8 +165,8 @@ class MacDesktopDriver:
     def __init__(
         self,
         *,
-        node_budget: int = 256,
-        control_budget: int = 64,
+        node_budget: int = 4000,
+        control_budget: int = 512,
         read_timeout: float = 0.24,
         press_timeout: float = 0.25,
     ) -> None:
@@ -181,6 +183,8 @@ class MacDesktopDriver:
         self._control_budget = control_budget
         self._press_timeout = press_timeout
         self._held: list[tuple[Any, Control]] = []  # what the last `controls()` returned
+        self.controls_truncated = False
+        self._asked_for_tree: dict[int, float] = {}  # pid -> until when it may be building
 
         # Set on the system-wide element, it is the timeout of every element here.
         system = self._ax.AXUIElementCreateSystemWide()
@@ -258,34 +262,68 @@ class MacDesktopDriver:
 
     def controls(self, front: Front) -> list[Control]:
         deadline = time.monotonic() + _WALK_SECONDS
-        self._held = []
         with self._pool():
             app = self._ax.AXUIElementCreateApplication(front.pid)
-            window = self._read(app, "AXFocusedWindow")
-            queue = deque([] if window is None else [window])
-            for _ in range(self._node_budget):
-                if (
-                    not queue
-                    or len(self._held) >= self._control_budget
-                    or time.monotonic() > deadline
-                ):
-                    break
-                self._visit(queue.popleft(), queue)
+            if self._walk(app, deadline) and not self._held and not self.controls_truncated:
+                # An Electron application says what can be pressed only once an assistive
+                # tool has asked, and takes seconds over it: a later call finds them, and
+                # until then an empty list is not the whole of the window.
+                if front.pid not in self._asked_for_tree:
+                    error = self._ax.AXUIElementSetAttributeValue(
+                        app, "AXManualAccessibility", True
+                    )
+                    building = 0.0 if error else time.monotonic() + _TREE_SECONDS
+                    self._asked_for_tree[front.pid] = building
+                self.controls_truncated = time.monotonic() < self._asked_for_tree[front.pid]
         return [control for _, control in self._held]
 
-    def _visit(self, element: Any, queue: deque[Any]) -> None:
+    def _walk(self, app: Any, deadline: float) -> bool:
+        """Fills `_held` and `controls_truncated`. False when there is no window."""
+        self._held, self.controls_truncated = [], False
+        window = self._read(app, "AXFocusedWindow")
+        if window is None:
+            return False
+        queue = deque([window])
+        unread = False  # an element that was never looked at properly
+        silent = False
+        for _ in range(self._node_budget):
+            if (
+                not queue
+                or len(self._held) >= self._control_budget
+                or time.monotonic() > deadline
+            ):
+                break
+            try:
+                unread |= not self._visit(queue.popleft(), queue, deadline)
+            except TimeoutError:
+                unread = silent = True
+        if silent and not self._held:
+            raise TimeoutError("the application did not answer for its controls")
+        self.controls_truncated = unread or bool(queue)
+        return True
+
+    def _visit(self, element: Any, queue: deque[Any], deadline: float) -> bool:
+        """False when the time ran out part-way through this element."""
         # Role first and alone: nothing else is asked of a password field.
         role, subrole = self._read_all(element, "AXRole", "AXSubrole")
         if role is None or _SECURE in (role, subrole):
-            return
+            return True
         if control_kind(role, subrole) is not None:
+            if time.monotonic() > deadline:
+                return False
             control = self._describe(element, len(self._held))
-            if control is not None and self._can_press(element):
-                self._held.append((element, control))
+            if control is not None:
+                if time.monotonic() > deadline:
+                    return False
+                if self._can_press(element):
+                    self._held.append((element, control))
             if role != "AXMenuItem":  # an open submenu hangs from its item
-                return
+                return True
+        if time.monotonic() > deadline:
+            return False
         (children,) = self._read_all(element, "AXChildren")
         queue.extend(children or ())
+        return True
 
     def _describe(self, element: Any, ref: int) -> Control | None:
         """The element as a `Control`, or None when it has no name or no frame."""
@@ -303,6 +341,8 @@ class MacDesktopDriver:
 
     def _can_press(self, element: Any) -> bool:
         error, actions = self._ax.AXUIElementCopyActionNames(element, None)
+        if error == _AX_CANNOT_COMPLETE:
+            raise TimeoutError("the application did not answer for its actions")
         return not error and "AXPress" in (actions or ())
 
     def focus_is_secure(self) -> bool:
@@ -316,6 +356,13 @@ class MacDesktopDriver:
     def screen(self) -> tuple[int, int]:
         size = self._cg.CGDisplayBounds(self._cg.CGMainDisplayID()).size
         return round(size.width), round(size.height)
+
+    def on_a_display(self, x: int, y: int) -> bool:
+        cg = self._cg
+        error, displays, _ = cg.CGGetActiveDisplayList(_MOST_DISPLAYS, None, None)
+        if error:
+            raise OSError(f"the displays could not be listed ({error})")
+        return any(cg.CGRectContainsPoint(cg.CGDisplayBounds(each), (x, y)) for each in displays)
 
     def owner_input(self) -> OwnerInput:
         hardware = self._cg.kCGEventSourceStateHIDSystemState
@@ -337,10 +384,13 @@ class MacDesktopDriver:
         return value if not error else None
 
     def _read_all(self, element: Any, *attributes: str) -> list[Any]:
-        """Several attributes in one round trip, None for each that did not come."""
+        """Several attributes in one round trip, None for each that is not there;
+        `TimeoutError` when the application does not answer."""
         error, values = self._ax.AXUIElementCopyMultipleAttributeValues(
             element, attributes, 0, None
         )
+        if error == _AX_CANNOT_COMPLETE:
+            raise TimeoutError("the application did not answer")
         if error or values is None:
             return [None] * len(attributes)
         return [None if self._is_error(value) else value for value in values]
@@ -435,10 +485,13 @@ class MacDesktopDriver:
     def type_text(self, text: str) -> None:
         for chunk in typing_chunks(text):
             units = len(chunk.encode("utf-16-le")) // 2
-            events = [self._key(0, down) for down in (True, False)]
-            for event in events:
+            pressed, released = (self._key(0, down) for down in (True, False))
+            for event in (pressed, released):
                 self._cg.CGEventKeyboardSetUnicodeString(event, units, chunk)
-                self._post(event)
+            try:
+                self._post(pressed)
+            finally:
+                self._post(released)
             time.sleep(_BETWEEN_CHUNKS)
 
     def _key(self, code: int, down: bool, flags: int = 0) -> Any:
@@ -463,6 +516,8 @@ class MacDesktopDriver:
         self._cg.CGEventPost(self._cg.kCGSessionEventTap, event)
 
     def open(self, name: str) -> None:
+        if "/" in name or name.strip().startswith((".", "~")):
+            raise UnknownApp(name)  # an application by its name, never a path
         folder = _FOLDERS.get(name.strip().casefold())
         target = [str(Path.home() / folder)] if folder else ["-a", name]
         try:

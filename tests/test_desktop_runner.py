@@ -33,6 +33,7 @@ class FakeDriver:
         self.window = Front(pid=1, app="Finder", window=7)
         self.fronts: list[Front] = []  # consumed first, one per reading
         self.press_result = True
+        self.displays = [(0, 0, 1512, 982)]  # x, y, w, h; the main one first
         self.secure = False
         self.keys = 0
         self.button_down = False
@@ -71,6 +72,12 @@ class FakeDriver:
     def screen(self) -> tuple[int, int]:
         self._record("screen")
         return (1512, 982)
+
+    def on_a_display(self, x: int, y: int) -> bool:
+        self._record("on_a_display", x, y)
+        return any(
+            left <= x < left + w and top <= y < top + h for left, top, w, h in self.displays
+        )
 
     def move(self, x: int, y: int) -> None:
         self._record("move", x, y)
@@ -185,11 +192,49 @@ async def test_a_named_double_or_right_click_uses_the_pointer_on_the_control(act
     assert "'report.pdf'" in report.outcomes[0].note
 
 
-async def test_the_centre_of_a_control_off_the_screen_is_clamped():
+@pytest.mark.parametrize(("x", "y"), [(-2000, 300), (1600, 40), (700, -500)])
+async def test_a_control_on_another_display_is_clicked_where_it_is(x, y):
     driver = FakeDriver()
-    driver.found = [Control(0, "button", "edge", 1600, -40, 20, 20)]
-    await run(driver, step("right_click", name="edge"))
-    assert driver.clicks == [(1511, 0, 1, "right")]
+    driver.displays += [(-2056, 0, 2056, 1329), (1512, 0, 2560, 1440), (0, -900, 1512, 900)]
+    driver.found = [Control(0, "button", "저장", x, y, 20, 20)]
+    report = await run(driver, step("right_click", name="저장"))
+    assert driver.clicks == [(x + 10, y + 10, 1, "right")]
+    assert report.stopped == ""
+
+
+async def test_a_control_on_no_display_is_not_clicked_even_with_a_point():
+    driver = FakeDriver()
+    driver.found = [Control(0, "button", "저장", -300, 40, 20, 20)]
+    later = step("press", text="enter")
+    report = await run(driver, step("double_click", name="저장", x=5, y=5), later)
+    assert driver.acts() == []
+    assert report.outcomes[0].note == "that control is not on any display"
+    assert report.stopped == "not_sent" and report.unsent == 1
+
+
+@pytest.mark.parametrize("names", [("저장",), ("취소",)])
+async def test_a_name_looked_up_in_a_partial_list_needs_a_point_as_well(names):
+    driver = FakeDriver(*names)
+    driver.controls_truncated = True
+    report = await run(driver, step("click", name="저장"))
+    assert driver.acts() == [] and report.stopped == "not_sent"
+    assert report.outcomes[0].note == (
+        "the app has more controls than could be read; give a point as well"
+    )
+
+
+async def test_one_match_in_a_partial_list_is_pressed_when_a_point_was_given():
+    driver = FakeDriver("저장")
+    driver.controls_truncated = True
+    report = await run(driver, step("click", name="저장", x=5, y=5))
+    assert driver.pressed == ["저장"] and driver.clicks == [] and report.stopped == ""
+
+
+async def test_a_complete_list_needs_no_point():
+    driver = FakeDriver("저장")
+    driver.controls_truncated = False
+    await run(driver, step("click", name="저장"))
+    assert driver.pressed == ["저장"]
 
 
 async def test_the_found_names_are_at_most_twelve_and_one_line_each():
@@ -792,6 +837,14 @@ def test_the_typing_budget_grows_with_the_text():
     runner = BatchRunner(FakeDriver(), call_timeout=2.0)
     assert runner._budget(step("type", text="a" * 1000)) == 12.0
     assert runner._budget(step("press", text="a")) == 2.0
+
+
+async def test_an_app_that_is_slow_to_open_is_still_opened():
+    assert BatchRunner(FakeDriver(), call_timeout=2.0)._budget(step("open", text="Mail")) == 10.0
+    driver = FakeDriver()
+    driver.on["open"] = lambda: time.sleep(0.15)
+    report = await run(driver, step("open", text="Mail"), call_timeout=0.05)
+    assert report.outcomes[0].sent and report.stopped == ""
 
 
 async def test_typing_slower_than_the_plain_timeout_is_still_sent():

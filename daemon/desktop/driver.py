@@ -21,7 +21,7 @@ class Control:
     ref: int  # opaque to the runner; valid for this driver's last `controls()` only
     role: str  # button | link | checkbox | tab | radio | menuitem | switch
     name: str
-    x: int  # points, main display, as are y, w and h
+    x: int  # points from the main display's top left, as are y, w and h
     y: int
     w: int
     h: int
@@ -42,7 +42,11 @@ class DesktopDriver(Protocol):
 
     def front(self) -> Front: ...
     def controls(self, front: Front) -> list[Control]:
-        """Their `ref`s are valid only until the next `controls()`."""
+        """Their `ref`s are valid only until the next `controls()`.
+
+        A driver that gives up part-way through a large window may also have a
+        `controls_truncated: bool` attribute, true when the last list is not all of them;
+        one without it is taken to list everything."""
         ...
 
     def press(self, control: Control) -> bool:
@@ -52,6 +56,11 @@ class DesktopDriver(Protocol):
     def focus_is_secure(self) -> bool: ...
     def screen(self) -> tuple[int, int]:
         """The main display, in points."""
+        ...
+
+    def on_a_display(self, x: int, y: int) -> bool:
+        """Whether any active display shows this point. A display left of or above the
+        main one has negative coordinates."""
         ...
 
     def move(self, x: int, y: int) -> None: ...

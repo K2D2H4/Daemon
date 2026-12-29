@@ -41,6 +41,7 @@ _REASONS = {
 }
 _NAMES_LISTED, _NAME_CHARS = 12, 80
 _SEGMENT_CHARS = 200
+_OPEN_SECONDS = 10.0  # an application may take this long to launch
 _MAYBE = "; this may or may not have happened, so do not repeat it"
 
 
@@ -265,7 +266,8 @@ class BatchRunner:
             return "wait", partial(asyncio.sleep, self._wait_seconds), "waited"
         if step.action == "open":
             name = step.text or ""
-            return "open", send(driver.open, name), f"opened '{_shown(name)}'"
+            act_on = send(driver.open, name, budget=self._budget(step))
+            return "open", act_on, f"opened '{_shown(name)}'"
         if step.action == "press":
             chord = parse_chord(step.text or "")
             return "keyboard", send(driver.chord, chord), f"pressed the keys {step.text}"
@@ -285,15 +287,24 @@ class BatchRunner:
                 return "", None, "no window in front"
             controls = await self._call(driver.controls, front)
             matches = _matching(controls, step.name)
+            if (
+                len(matches) < 2
+                and step.x is None
+                and getattr(driver, "controls_truncated", False)
+            ):
+                # Another by that name, or the only one, may be among the unread.
+                more = "the app has more controls than could be read; give a point as well"
+                return "", None, more
             if len(matches) == 1:
                 control = matches[0]
                 if step.action == "click":
                     note = f"pressed '{_shown(control.name)}'"
                     return "accessibility", send(driver.press, control), note
-                # A press is a plain click only; these need the pointer.
-                width, height = await self._call(driver.screen)
-                x = min(max(control.x + control.w // 2, 0), width - 1)
-                y = min(max(control.y + control.h // 2, 0), height - 1)
+                # A press is a plain click only; these need the pointer, on whichever
+                # display the control is.
+                x, y = control.x + control.w // 2, control.y + control.h // 2
+                if not await self._call(driver.on_a_display, x, y):
+                    return "", None, "that control is not on any display"
                 act_on = send(driver.click, x, y, count=count, button=button)
                 return "pointer", act_on, f"{done} '{_shown(control.name)}'"
             if matches:
@@ -377,7 +388,9 @@ class BatchRunner:
 
     def _budget(self, step: Step) -> float:
         """The deadline for the call that sends `step`: typing takes as long as the
-        text is long."""
+        text is long, and opening as long as a launch."""
+        if step.action == "open":
+            return _OPEN_SECONDS
         if step.action == "type":
             return self._call_timeout + len(step.text or "") / 100
         return self._call_timeout

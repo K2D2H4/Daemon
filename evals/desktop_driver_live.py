@@ -10,8 +10,12 @@ Real: the driver, `BatchRunner`, macOS accessibility, the synthetic events, and 
 window in another process (`evals/fixtures/desktop_window.py`) that logs what reached
 it - every PASS on an input is that log and not the driver's own word. Not real: the
 application. One small native window says nothing about a browser, an Electron app or a
-long accessibility tree. `open`, `scroll`, `move`, double and right clicks are not
-driven here.
+long accessibility tree. `scroll`, `move`, right clicks and an `open` that succeeds are
+not driven here.
+
+Checks 1-9 run on the main display. Then, on every active display in turn, a window of
+its own gets a named press and a named double click - which is how the pointer reaches a
+display the 0-1000 grid cannot - with the pointer parked beforehand on another display.
 
 It touches only its own window. Before every batch the window must be in front (one
 attempt to bring it back), and before every click by coordinates it must be the topmost
@@ -28,10 +32,14 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
+from daemon.desktop import macos
 from daemon.desktop.access import accessibility_trusted
+from daemon.desktop.driver import UnknownApp
 from daemon.desktop.plan import Chord, parse_batch
 from daemon.desktop.runner import BatchRunner, Report
 from evals.fixtures.desktop_window import BUTTONS, SECRET
@@ -45,10 +53,12 @@ class NotSafe(Exception):
 
 
 class Fixture:
-    def __init__(self, log: Path) -> None:
+    def __init__(self, log: Path, at: tuple[int, int]) -> None:
         self.log = log
         script = Path(__file__).parent / "fixtures" / "desktop_window.py"
-        self.process = subprocess.Popen([sys.executable, str(script), "--log", str(log)])
+        self.process = subprocess.Popen(
+            [sys.executable, str(script), "--log", str(log), "--at", *map(str, at)]
+        )
         self.pid = self.process.pid
 
     def events(self, kind: str) -> list[dict[str, Any]]:
@@ -81,7 +91,7 @@ class Live:
         self.runner = BatchRunner(driver)
         self.failed = 0
 
-    def report(self, number: int, name: str, ok: bool, detail: str) -> None:
+    def report(self, number: int | str, name: str, ok: bool, detail: str) -> None:
         self.failed += not ok
         print(f"{'PASS' if ok else 'FAIL'} {number}. {name} - {detail}", flush=True)
 
@@ -274,8 +284,46 @@ async def list_of_controls(live: Live) -> tuple[bool, str]:
     return ok, f"{names}, inside the window {inside}, {took * 1000:.0f} ms, {front}"
 
 
+async def open_refuses(live: Live) -> tuple[bool, str]:
+    """The one name goes to the real `open`, which finds nothing; the path must not get
+    that far."""
+    answers = []
+    with mock.patch.object(macos.subprocess, "run", wraps=subprocess.run) as ran:
+        for name in ("definitely-not-an-app-zzz", "/definitely/not/a/path"):
+            try:
+                live.driver.open(name)
+                answers.append("opened")
+            except UnknownApp:
+                answers.append("UnknownApp")
+            answers.append(ran.call_count)
+    return answers == ["UnknownApp", 1, "UnknownApp", 1], f"(answer, runs of open) {answers}"
+
+
+async def named_on_this_display(live: Live, parked: tuple[int, int]) -> tuple[bool, str]:
+    """Checks 1 and 2 without the grid: a named press, then a named double click."""
+    live.cg.CGWarpMouseCursorPosition(parked)
+    await asyncio.sleep(0.1)
+    before = live.pointer()
+    pressed = await live.run({"action": "click", "name": "내보내기"})
+    first = await until(lambda: live.fixture.presses() == ["내보내기"])
+    at = live.pointer()
+    live.centre(live.button("저장"))  # nothing may cover it
+    clicked = await live.run({"action": "double_click", "name": "저장"})
+    second = await until(lambda: live.fixture.presses()[1:] == ["저장", "저장"])
+    after = live.pointer()
+    home = all(abs(a - b) <= 2 for a, b in zip((*before, *before), (*at, *after), strict=True))
+    started = all(abs(a - b) <= 2 for a, b in zip(before, parked, strict=True))
+    how = [outcome.how for report in (pressed, clicked) for outcome in report.outcomes]
+    ok = first and second and home and started and how == ["accessibility", "pointer"]
+    left, top, _, _ = live.window_frame()
+    return ok, (
+        f"window at ({left:.0f}, {top:.0f}), log {live.fixture.presses()}, "
+        f"pointer {before} -> {at} -> {after}, {_said(pressed)}, {_said(clicked)}"
+    )
+
+
 CHECKS = (
-    # 7 and 8 before 6, which ends the fixture.
+    # 6 last: it ends the fixture.
     (1, "a named click presses the button and leaves the pointer", named_click),
     (2, "a coordinate click lands and the pointer returns", coordinate_click),
     (3, "Korean, an emoji and Latin arrive as typed", typing),
@@ -283,39 +331,79 @@ CHECKS = (
     (5, "cmd+a then a letter replaces the text", select_all),
     (7, "the driver's own input is not the owner's", own_input_is_not_the_owners),
     (8, "controls() is the four buttons, quickly", list_of_controls),
+    (9, "open refuses a path and a name that is nothing", open_refuses),
     (6, "a stopped application is 'not answering' within 3 s", not_answering),
 )
+
+
+def displays(cg: Any) -> list[tuple[int, Frame]]:
+    """(id, bounds) of each active display, in global points."""
+    _, ids, _ = cg.CGGetActiveDisplayList(16, None, None)
+    bounds = [(each, cg.CGDisplayBounds(each)) for each in ids]
+    return [(i, (b.origin.x, b.origin.y, b.size.width, b.size.height)) for i, b in bounds]
+
+
+def inside(frame: Frame, across: float, down: float) -> tuple[int, int]:
+    x, y, width, height = frame
+    return round(x + width * across), round(y + height * down)
+
+
+async def on_a_window(driver: Any, log: Path, at: tuple[int, int], checks: Any) -> int:
+    """Runs the checks against a window of their own; how many failed."""
+    fixture = Fixture(log, at)
+    live = None
+    try:
+        live = Live(driver, fixture)
+        if not await until(lambda: bool(fixture.events("ready")), 10):
+            live.report("-", "the fixture window opens", False, "it did not; nothing was sent")
+            return live.failed
+        await asyncio.sleep(0.5)
+        for number, name, check in checks:
+            try:
+                ok, detail = await check(live)
+            except Exception as error:  # one broken check must not hide the others
+                ok, detail = False, f"{type(error).__name__}: {error}"
+            live.report(number, name, ok, detail)
+        return live.failed
+    finally:
+        fixture.end()
+        if live is not None:
+            live.runner.close()
 
 
 async def main() -> int:
     if not accessibility_trusted():
         print("FAIL: this terminal has no Accessibility permission; nothing was run")
         return 1
-    from daemon.desktop.macos import MacDesktopDriver
+    import Quartz as cg
 
-    with tempfile.TemporaryDirectory() as folder:
-        fixture = Fixture(Path(folder) / "log.jsonl")
-        live = None
-        try:
-            live = Live(MacDesktopDriver(), fixture)
-            home = live.pointer()
-            if not await until(lambda: bool(fixture.events("ready")), 10):
-                print("FAIL: the fixture window did not open; nothing was run")
-                return 1
-            await asyncio.sleep(0.5)
-            for number, name, check in CHECKS:
-                try:
-                    ok, detail = await check(live)
-                except Exception as error:  # one broken check must not hide the others
-                    ok, detail = False, f"{type(error).__name__}: {error}"
-                live.report(number, name, ok, detail)
-            live.cg.CGWarpMouseCursorPosition(home)
-        finally:
-            fixture.end()
-            if live is not None:
-                live.runner.close()
-    print(f"{len(CHECKS) - live.failed} of {len(CHECKS)} PASS")
-    return 1 if live.failed else 0
+    driver = macos.MacDesktopDriver()
+    screens = displays(cg)
+    main_display = cg.CGMainDisplayID()
+    print(f"displays {screens}, main {main_display}")
+    home = cg.CGEventGetLocation(cg.CGEventCreate(None))
+    failed = 0
+    try:
+        with tempfile.TemporaryDirectory() as folder:
+            (main_frame,) = [frame for each, frame in screens if each == main_display]
+            at = inside(main_frame, 0.4, 0.4)
+            failed += await on_a_window(driver, Path(folder) / "main.jsonl", at, CHECKS)
+            for index, (each, frame) in enumerate(screens):
+                other, other_frame = screens[(index + 1) % len(screens)]
+                parked = inside(other_frame, 0.5, 0.9)
+                check = partial(named_on_this_display, parked=parked)
+                name = f"named press and double click, pointer parked on display {other}"
+                failed += await on_a_window(
+                    driver,
+                    Path(folder) / f"{each}.jsonl",
+                    inside(frame, 0.4, 0.4),
+                    ((f"display {each}", name, check),),
+                )
+    finally:
+        cg.CGWarpMouseCursorPosition(home)
+    total = len(CHECKS) + len(screens)
+    print(f"{total - failed} of {total} PASS")
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

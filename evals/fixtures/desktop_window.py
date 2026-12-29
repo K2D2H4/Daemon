@@ -6,6 +6,9 @@ password field, and a log of what really reached them.
 One JSON line per event: {"event": "ready"}, {"event": "press", "name": ...},
 {"event": "text", "value": ...}. For the password field only that it changed and its
 length, never its content.
+
+`--at X Y` puts the window's top left at that point of the global space CGEvent uses
+(the main display's top left is 0 0), so on any display.
 """
 
 from __future__ import annotations
@@ -53,7 +56,7 @@ class Fixture(NSObject):
             log.write(json.dumps(event, ensure_ascii=False) + "\n")
 
     @objc.python_method
-    def build(self):
+    def build(self, at):
         self.window = NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(
             NSMakeRect(0, 0, 520, 200), NSWindowStyleMaskTitled, NSBackingStoreBuffered, False
         )
@@ -73,10 +76,9 @@ class Fixture(NSObject):
         for field in (self.text, self.secure):
             field.setDelegate_(self)
             content.addSubview_(field)
-        # The main display, which is all the driver's coordinates cover; `center` would
-        # follow the pointer to another one.
-        screen = NSScreen.screens()[0].frame()
-        self.window.setFrameOrigin_(((screen.size.width - 520) / 2, screen.size.height / 2))
+        # AppKit counts up from the bottom of the main display, which is the first one.
+        main_height = NSScreen.screens()[0].frame().size.height
+        self.window.setFrameTopLeftPoint_((at[0], main_height - at[1]))
 
     def pressed_(self, sender):
         self.write(event="press", name=str(sender.title()))
@@ -107,12 +109,13 @@ def _menu() -> NSMenu:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--log", required=True)
+    parser.add_argument("--at", nargs=2, type=int, default=(400, 400), metavar=("X", "Y"))
     args = parser.parse_args()
     app = NSApplication.sharedApplication()
     app.setActivationPolicy_(NSApplicationActivationPolicyRegular)
     app.setMainMenu_(_menu())
     fixture = Fixture.alloc().initWithLog_(args.log)
-    fixture.build()
+    fixture.build(args.at)
     app.setDelegate_(fixture)
     app.run()
 
