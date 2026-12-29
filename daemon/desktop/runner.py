@@ -63,12 +63,14 @@ class Report:
     - "target_changed": another window came in front, or the named control was no
       longer that control.
     - "not_sent": a step could not be sent (no one control by that name, no window
-      in front, a password field, nothing by that name to open).
+      in front, a password field, nothing by that name to open), or, part-way through
+      long typing, the rest was withheld from a password field.
     - "not_answering": a driver call missed its deadline, or an earlier one that did
       has still not returned.
     - "failed": the driver or `should_stop` raised something it should not have.
 
-    Long typing can stop part-way: its outcome is then sent, and says how far it got.
+    Long typing can stop part-way, for any of the reasons above: its outcome is then
+    sent, and says how far it got.
     """
 
     outcomes: tuple[StepOutcome, ...]
@@ -88,7 +90,8 @@ class Report:
             sent = sum(outcome.sent for outcome in self.outcomes)
             total = len(self.outcomes) + self.unsent
             if self.stopped == "not_sent":  # it is the last outcome
-                reason = f"step {len(self.outcomes)} was not sent"
+                how_much = "only partly" if self.outcomes[-1].sent else "not"
+                reason = f"step {len(self.outcomes)} was {how_much} sent"
             else:
                 reason = _REASONS[self.stopped]
             lines.append(
@@ -172,7 +175,7 @@ class BatchRunner:
                         break
                 if step.action == "type":
                     how, note = "keyboard", ""
-                    act = partial(self._type, step, keys, should_stop)
+                    act = partial(self._type, step, target, keys, should_stop)
                     if await self._call(self._driver.focus_is_secure):
                         act = None
                         note = "a password field has the keyboard, and it is not typed into"
@@ -291,20 +294,33 @@ class BatchRunner:
         return "pointer", act_on, f"{done} at ({step.x}, {step.y})"
 
     async def _type(
-        self, step: Step, keys: int, should_stop: Callable[[], bool]
+        self,
+        step: Step,
+        target: tuple[int, int],
+        keys: int,
+        should_stop: Callable[[], bool],
     ) -> tuple[StepOutcome, str]:
-        """Types in segments, so that long text can be stopped part-way. Returns the
-        outcome and why it stopped ("" when all of it went). The caller has just
-        looked, so the first segment goes without another look."""
+        """Types in segments, looking before each one as before a step: a newline or
+        another program can move the keyboard mid-text. Returns the outcome and why it
+        stopped ("" when all of it went). The caller has just looked, so the first
+        segment goes without another look."""
         text = step.text or ""
         typed = 0
         sending = False
         try:
             for segment in _segments(text):
                 if typed:
-                    stopped = await self._interrupted(keys, should_stop)
+                    secure = await self._call(self._driver.focus_is_secure)
+                    front = await self._call(self._driver.front)
+                    note = f"typed {typed} of {len(text)} characters"
+                    if target != (front.pid, front.window):
+                        stopped = "target_changed"
+                    elif secure:
+                        stopped = "not_sent"
+                        note += "; the rest was withheld because a password field took the keyboard"
+                    else:
+                        stopped = await self._interrupted(keys, should_stop)
                     if stopped:
-                        note = f"typed {typed} of {len(text)} characters"
                         return StepOutcome(step, True, "keyboard", note), stopped
                 sending = True
                 await self._call(

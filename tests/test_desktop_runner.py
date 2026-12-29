@@ -518,6 +518,54 @@ async def test_long_typing_stops_between_segments(change):
     assert report.outcomes[0].note == "typed 200 of 500 characters"
 
 
+async def test_a_front_that_changes_mid_text_gets_no_more_of_it():
+    driver = FakeDriver()
+
+    def another_window() -> None:
+        driver.window = Front(2, "Mail", 9)
+
+    driver.on["type_text"] = another_window
+    report = await run(driver, step("type", text="word " * 100), step("press", text="enter"))
+    assert report.stopped == "target_changed" and report.unsent == 1
+    assert driver.acts() == ["type_text"]
+    assert report.outcomes[0].sent
+    assert report.outcomes[0].note == "typed 200 of 500 characters"
+
+
+async def test_a_password_field_reached_mid_text_is_not_typed_into():
+    driver = FakeDriver()
+
+    def focus_moves() -> None:
+        driver.secure = True
+
+    driver.on["type_text"] = focus_moves
+    report = await run(driver, step("type", text="word " * 100), step("press", text="enter"))
+    assert report.stopped == "not_sent" and report.unsent == 1
+    assert driver.acts() == ["type_text"]
+    assert report.outcomes[0].sent
+    assert report.text().splitlines() == [
+        "Sent: typed 200 of 500 characters; the rest was withheld because a password "
+        "field took the keyboard.",
+        "Stopped: step 1 was only partly sent. 1 of 2 steps were sent; 1 was not tried.",
+    ]
+
+
+async def test_each_later_segment_is_asked_about_last():
+    driver = FakeDriver()
+    asked_after: list[str] = []
+
+    def asked() -> bool:
+        if driver.calls:
+            asked_after.append(driver.calls[-1][0])
+        return False
+
+    await run(driver, step("type", text="word " * 100), should_stop=asked)
+    assert asked_after == ["owner_input"] * 3  # before each of the three segments
+    names = [name for name, _ in driver.calls]
+    second = [i for i, name in enumerate(names) if name == "type_text"][1]
+    assert names[second - 3 : second] == ["focus_is_secure", "front", "owner_input"]
+
+
 async def test_a_later_segment_that_hangs_says_how_far_it_got(stuck):
     driver = FakeDriver()
 
