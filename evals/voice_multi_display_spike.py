@@ -6,9 +6,14 @@ fast, and how fast can this Mac capture them?
     python3 -m evals.voice_multi_display_spike --env ~/Daemon/.env --part a \\
         --request label --trials 6 --out /tmp/multi.jsonl
     python3 -m evals.voice_multi_display_spike --part b
+    python3 -m evals.voice_multi_display_spike --env ~/Daemon/.env --part c \\
+        --request label --arms name,marks --histories fresh,answered --out /tmp/c.jsonl
+    python3 -m evals.voice_multi_display_spike --env ~/Daemon/.env --part c-serial \\
+        --arms aim,marks --modes plain,compress,one-turn --out /tmp/serial.jsonl
+    python3 -m evals.voice_multi_display_spike --part c-local
     python3 -m evals.voice_multi_display_spike --report /tmp/multi.jsonl
 
-**What it found (2026-12-29, `gemini-live-1`, API key, 357 sessions, 0 errors).** The
+**What parts A and B found (2026-12-29, `gemini-live-1`, API key, 357 sessions, 0 errors).** The
 displays, the voice and the tool's answer are synthetic; the model, the socket, the
 clock and all of part B are real. `hit` is a click inside the target button, `resolved`
 is a hit or an exact label on the right display (what an accessibility lookup would
@@ -76,8 +81,43 @@ runs of 10, on a machine under heavy unrelated load (load average 30-57):
     Left alone a display read 0.000-0.003. A recoloured button reads 0.125, **a changed
     button label 0.0**: it cannot be the only thing deciding that a screen is unchanged.
 
-Not measured: real screens (their JPEGs are about five times these in bytes), more than
-one earlier set, sending only the display that changed, requests shorter than 2.3 s, or
+**Part C (same day, 972 single-request and 108 three-request sessions, 0 errors): what
+the model should say instead of a point, with old pictures in the history.** `marks` is a
+number drawn on each control and never reused in a session, `name` a display and a label,
+`aim` part A's display and point on the same scenes.
+
+  * **Three requests in one session, new stills before each: marks 53/54, aim 41/54**
+    (p = 0.0009; all three right 17/18 sessions against 6/18, p = 0.0003). No steady
+    decay: aim is 14, 10, 17 of 18. `name` was not run here.
+  * Colour request, two seeds, hits and median ms:
+
+      arm     fresh         open          answered      + compression   spare (seed 31)
+      marks   35/36  1380   30/36  1614   32/36  1513   35/36  1438     18/18  1354
+      name    34/36  1354   28/36  1676   29/36  1780   32/36  1566     15/18  1422
+      aim     28/36  1548   23/36  1727   24/36  1683   34/36  1600     16/18  1453
+
+    `open` (`stale` in the code) leaves the earlier set in a turn nobody answered, which is
+    also what `parts-moved` did; `answered` closes it. They score the same, but only a closed
+    turn can be compressed away. Marks and names cannot be told apart (p >= 0.2).
+  * **Compression**, pooled, 101/108 against 85/108 (p = 0.003), but nothing in the serial
+    test (94/108 both ways). It drops the conversation with the pictures. A trigger of 1 is
+    accepted, 0 closes with 1007. `spare` is a session that never held a picture: 49/54
+    against 34/54 (p = 0.001); connecting costs 727 ms unless done ahead. `one-turn`, the
+    request as text beside the stills, is no better: 37/54.
+  * **Duplicated labels on different displays**: name 36/36, marks 36/36, both 33/36. Asking
+    for both adds nothing: they tend to be wrong together.
+  * **One still is not enough.** Sending only the display that changed: 27/27 when the target
+    is on it, 12/27 when it is not (p = 4e-6).
+  * A wrong mark is a live control 18/144, a wrong name 8/144 (p = 0.06). Leaving the live
+    numbers out of the note turned wrong marks into old ones the engine can refuse: 1 wrong
+    and 7 stale of 36, against 5 and 1. New stills after a refusal recover about a third.
+  * Density: at 40 controls a display name 31/36, marks 28/36; at 80, 24/36 and 21/36.
+  * `mediaResolution: high` does not rescue the video of a changing display: 2/9 against 9/9.
+    `gemini-4-live` refused all 15 sessions with 1008, so nothing is known about it.
+  * Local: three real 1024 px stills are 301 kB; 40 tags and a re-encode 4.4 ms, 200 27.6 ms.
+
+Not measured: real screens (their JPEGs are about five times these in bytes), names over
+several requests in one session, two equal labels on one display, requests shorter than 2.3 s, or
 any of it through `VoiceConversation`. The arms outside the brief (`tagged` onwards) were
 added after seeing the first results; `parts` was then re-run on fresh stimuli. Some runs
 overlapped, so compare ms within a table rather than across.
@@ -118,7 +158,8 @@ import random
 import statistics
 import sys
 import time
-from collections.abc import Callable
+import unicodedata
+from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -624,6 +665,12 @@ def _vad() -> dict[str, Any]:
 
 
 def _session(arm: Arm, args: argparse.Namespace, usage: list[dict[str, Any]]) -> Any:
+    return _open_session(NOTE.format(layout=LAYOUTS[arm.layout]), tool_specs(arm, args.crowd),
+                         args, usage)
+
+
+def _open_session(note: str, specs: list[Any], args: argparse.Namespace,
+                  usage: list[dict[str, Any]], extra: dict[str, Any] | None = None) -> Any:
     from daemon.companion import TOOL_CONTRACT
     from daemon.voice.gemini_live import GeminiLiveSession
 
@@ -641,16 +688,53 @@ def _session(arm: Arm, args: argparse.Namespace, usage: list[dict[str, Any]]) ->
             if args.media_resolution:
                 message["setup"]["generationConfig"]["mediaResolution"] = (
                     f"MEDIA_RESOLUTION_{args.media_resolution.upper()}")
+            message["setup"].update(extra or {})
             return message
 
-    note = NOTE.format(layout=LAYOUTS[arm.layout])
     return Watched(
         api_key=os.environ["GEMINI_API_KEY"].strip(),
         model=args.model,
         system_instruction=f"{PERSONA}\n\n{TOOL_CONTRACT}{note}",
-        tools=tool_specs(arm, args.crowd),
+        tools=specs,
         **_vad(),
     )
+
+
+async def _speak(session: Any, pcm: bytes, speech_end: list[float],
+                 log: Callable[[str], None]) -> None:
+    """Lead silence, the request, then an open microphone hearing nothing, at 1x."""
+    stream = b"\x00" * (int(INPUT_RATE * LEAD_SILENCE_S) * 2) + pcm
+    next_at = time.perf_counter()
+    for start in range(0, len(stream), CHUNK_BYTES):
+        await session.send_audio(stream[start : start + CHUNK_BYTES].ljust(CHUNK_BYTES, b"\0"))
+        next_at += CHUNK_SECONDS
+        await asyncio.sleep(max(0.0, next_at - time.perf_counter()))
+    speech_end.append(time.perf_counter())
+    log("speech-end")
+    while True:
+        await session.send_audio(b"\x00" * CHUNK_BYTES)
+        next_at += CHUNK_SECONDS
+        await asyncio.sleep(max(0.0, next_at - time.perf_counter()))
+
+
+async def _wait_for_usage(session: Any, usage: list[dict[str, Any]]) -> None:
+    """The token count follows `turnComplete` in a message of its own."""
+    if usage or session.ended:
+        return
+    try:
+        async with asyncio.timeout(USAGE_WAIT_S):
+            while not usage and not session.ended:
+                async for _event in session.receive():
+                    pass
+    except TimeoutError:
+        pass
+
+
+def _image_tokens(usage: list[dict[str, Any]]) -> int | None:
+    counts = [detail.get("tokenCount") or 0 for entry in usage
+              for detail in entry.get("promptTokensDetails") or []
+              if detail.get("modality") in ("IMAGE", "VIDEO")]
+    return max(counts, default=0) or None
 
 
 async def run_once(arm: Arm, trial: int, pcm: bytes, args: argparse.Namespace) -> Run:
@@ -722,20 +806,6 @@ async def run_once(arm: Arm, trial: int, pcm: bytes, args: argparse.Namespace) -
             tick += 1
             await asyncio.sleep(max(0.0, began + tick * FRAME_INTERVAL_S - time.perf_counter()))
 
-    async def microphone() -> None:
-        stream = b"\x00" * (int(INPUT_RATE * LEAD_SILENCE_S) * 2) + pcm
-        next_at = time.perf_counter()
-        for start in range(0, len(stream), CHUNK_BYTES):
-            await session.send_audio(stream[start : start + CHUNK_BYTES].ljust(CHUNK_BYTES, b"\0"))
-            next_at += CHUNK_SECONDS
-            await asyncio.sleep(max(0.0, next_at - time.perf_counter()))
-        speech_end.append(time.perf_counter())
-        log("speech-end")
-        while True:
-            await session.send_audio(b"\x00" * CHUNK_BYTES)
-            next_at += CHUNK_SECONDS
-            await asyncio.sleep(max(0.0, next_at - time.perf_counter()))
-
     first_audio: float | None = None
     call_at: float | None = None
     said: list[str] = []
@@ -745,7 +815,7 @@ async def run_once(arm: Arm, trial: int, pcm: bytes, args: argparse.Namespace) -
         async with session:
             tasks.append(asyncio.create_task(camera()))
             await asyncio.sleep(WARMUP_S)
-            tasks.append(asyncio.create_task(microphone()))
+            tasks.append(asyncio.create_task(_speak(session, pcm, speech_end, log)))
             loop = asyncio.get_running_loop()
             budget_s = LEAD_SILENCE_S + len(pcm) / 2 / INPUT_RATE + CALL_BUDGET_S
             try:
@@ -803,15 +873,7 @@ async def run_once(arm: Arm, trial: int, pcm: bytes, args: argparse.Namespace) -
                         await asyncio.sleep(0.05)
             except TimeoutError:
                 log("budget-over")
-            # The token count follows `turnComplete` in a message of its own.
-            if not usage and not session.ended:
-                try:
-                    async with asyncio.timeout(USAGE_WAIT_S):
-                        while not usage and not session.ended:
-                            async for _event in session.receive():
-                                pass
-                except TimeoutError:
-                    pass
+            await _wait_for_usage(session, usage)
             for task in tasks:
                 if task.done() and not task.cancelled() and task.exception():
                     run.error = run.error or f"sender: {task.exception()}"[:300]
@@ -836,10 +898,7 @@ async def run_once(arm: Arm, trial: int, pcm: bytes, args: argparse.Namespace) -
         span = sent[-1][0] - sent[0][0] + FRAME_INTERVAL_S
         run.bytes_per_s = round(sum(len(f.jpeg) for _, f in sent) / span)
     run.frames_sent = len(sent)
-    for entry in usage:
-        for detail in entry.get("promptTokensDetails") or []:
-            if detail.get("modality") in ("IMAGE", "VIDEO"):
-                run.image_tokens = max(run.image_tokens or 0, detail.get("tokenCount") or 0)
+    run.image_tokens = _image_tokens(usage)
     run.said, run.heard = " ".join(said)[:200], " ".join(heard)[:120]
     return run
 
@@ -1180,11 +1239,921 @@ def part_b(args: argparse.Namespace) -> int:
     return 0
 
 
+# --- Part C: names and marks, against stale pictures -------------------------------
+
+MARK_FONT_PX, MARK_H = 13, 14
+"""On the 1024 px still: the font size and the height of the yellow pill. `check_marks`
+measures how tall the digits really come out."""
+WORDS = (
+    "저장", "취소", "공유", "인쇄", "복사", "닫기", "편집", "다음", "이전", "완료", "삭제",
+    "검색", "추가", "확인", "설정", "도움말", "미리보기", "새로 고침", "붙여넣기", "실행 취소",
+    "정렬", "필터", "업로드", "다운로드", "로그인", "답장", "전달", "보관", "고정", "숨기기",
+    "펼치기", "초대", "나가기", "녹음", "재생", "정지", "확대", "축소", "회전", "번역",
+)
+NOUNS = (
+    "사진", "문서", "일정", "메모", "연락처", "보고서", "폴더", "링크", "영상", "음악", "지도",
+    "알림", "메일", "채널", "댓글", "파일", "표", "그림", "과제", "회의", "주소", "계정",
+    "목록", "책갈피", "기록", "양식", "서명", "번호", "태그", "카드",
+)
+VERBS = (
+    "열기", "닫기", "추가", "삭제", "복사", "이동", "검색", "공유", "편집", "정렬", "고정",
+    "보관", "인쇄", "잠금", "숨김", "교체",
+)
+SIDES = {1: "왼쪽", 2: "가운데", 3: "오른쪽"}
+DUP_LABEL = "저장"
+C_HISTORIES = ("fresh", "stale", "answered")
+"""What came before the current stills: nothing; an earlier set the model never answered, so
+that both sets sit in one open user turn; or an earlier set in a turn it did answer."""
+C_MODES = ("plain", "compress", "spare", "one-turn")
+"""How the current stills reach the model. `compress`: the session's window is set to slide
+early. `spare`: a session that has never held a picture, opened beforehand and given a
+two-line recap. `one-turn`: stills and the request as text in one completed turn, no speech."""
+COMPRESSION = {"contextWindowCompression": {
+    "triggerTokens": "8000", "slidingWindow": {"targetTokens": "4000"}}}
+"""One set of stills is 3266 tokens, the instructions and 70 tools 4380: a second set passes
+the trigger. Any trigger from 1 up is accepted; 0 closes the socket with 1007."""
+RECAP = ("So far: the owner asked what the quarterly report says and you summed it up. Then "
+         "they asked you to press a button, and you did. ")
+ONE_TURN = "The owner's displays as they are now. The owner says: {}"
+C_ARMS = ("name", "marks", "marks-bare", "marks+name", "changed-only", "changed-bare", "aim")
+"""`aim` is the control: Part A's `parts` tool (display, x, y) on these scenes and under
+this wording, so a better number elsewhere is not just an easier picture. The `-bare`
+arms do not say which numbers are live now ("DISPLAY 1 has 13 to 16"): told that, does the
+model move an old button's place onto a new number, where the engine cannot catch it?"""
+
+C_NOTE = (
+    "\n\nYou can see the owner's computer. The owner has three displays, side by side: "
+    "DISPLAY 1 is on the left, DISPLAY 2 is the main one in the middle, DISPLAY 3 is on "
+    "the right. Each picture is one whole display, with its label in the top left corner. "
+    "New pictures come when the screen has changed; only the newest picture of a display "
+    "shows what is there now. When the owner asks you to press, click or choose something "
+    "on the screen, do it with the desktop tool in one call, without asking them to do it. "
+)
+C_HOW = {
+    "name": "In a click give `display`, the number on the label, and `name`, the control's "
+    "visible label exactly as it is written.",
+    "marks": "Every control has its number on a yellow tag at its top left corner. In a "
+    "click give `mark`, that number. Numbers are never reused: a number that is only in an "
+    "older picture does not work any more.",
+}
+C_HOW["aim"] = ("In a click give `display`, the number on the label, and x and y, 0-1000 "
+                "across that display.")
+for _arm in ("marks-bare", "changed-only", "changed-bare"):
+    C_HOW[_arm] = C_HOW["marks"]
+C_HOW["marks+name"] = (
+    C_HOW["marks"] + " Give `name` as well, the control's visible label exactly as it is "
+    "written.")
+
+
+@dataclass(frozen=True)
+class Scene:
+    """What the three displays show at one moment."""
+
+    target: Button | None
+    stimulus: Stimulus
+
+    def on(self, display: int) -> list[Button]:
+        return [b for b in self.stimulus.buttons if b.display == display]
+
+
+def make_scene(rng: random.Random, request: str, variant: str, target_display: int,
+               density: int, *, twin_on: int | None = None) -> Scene:
+    """`density` controls on each display and one that answers the request. `twin_on`
+    puts a second control that would answer it on another display - only ever used for
+    a picture that is about to be replaced."""
+    dense = density > 4
+    pool = [f"{n} {v}" for n in NOUNS for v in VERBS] if dense else list(WORDS)
+    pool = [w for w in pool if w != DUP_LABEL or request != "dup"]
+    labels = rng.sample(pool, density * 3)
+    columns = {4: 4, 40: 5, 80: 8}[density]
+    pitch_x, pitch_y, button_w = (160, 46, 136) if dense else (BUTTON_PITCH, 0, BUTTON_W)
+    apps = tuple(rng.sample(range(3), 3))
+    windows, buttons = [], []
+    for display in DISPLAYS:
+        width, height = ((rng.randint(1400, 1700), rng.randint(860, 1000)) if dense
+                         else (rng.randint(1000, 1300), rng.randint(640, 820)))
+        left = rng.randint(60, display.width - width - 60)
+        top = rng.randint(100, display.height - height - 60)
+        windows.append((left, top, left + width, top + height))
+        row_x = left + rng.randint(40, width - columns * pitch_x - 20)
+        row_y = top + rng.randint(260, height - 60 - (density // columns - 1) * pitch_y)
+        for slot in range(density):
+            x, y = row_x + slot % columns * pitch_x, row_y + slot // columns * pitch_y
+            colour = GREY if request == "label" else rng.choice(OTHERS)
+            buttons.append(Button(display.number, labels.pop(), colour,
+                                  (x, y, x + button_w, y + BUTTON_H)))
+
+    def put(display: int, label: str | None, colour: tuple[int, int, int] | None) -> int:
+        free = [i for i, b in enumerate(buttons) if b.display == display and i not in taken]
+        index = rng.choice(free)
+        old = buttons[index]
+        buttons[index] = Button(display, label or old.label, colour or old.colour, old.box)
+        taken.add(index)
+        return index
+
+    taken: set[int] = set()
+    label = {"colour": None, "label": LABEL_TARGET, "dup": DUP_LABEL}[request]
+    colour = BLUE if request == "colour" or variant == "colour" else None
+    target = put(target_display, label, colour) if target_display else None
+    if twin_on is not None:
+        put(twin_on, label, colour)
+    if request == "dup":
+        # The control the owner did *not* mean: same label, another display.
+        others = [d for d in (1, 2, 3) if d not in (target_display, twin_on)]
+        put(rng.choice(others), DUP_LABEL, None)
+    stimulus = Stimulus(buttons[target or 0], tuple(buttons), tuple(windows), apps)
+    return Scene(buttons[target] if target is not None else None, stimulus)
+
+
+def mix_scenes(old: Scene, new: Scene, changed: int) -> Scene:
+    """`old` with one display replaced by `new`'s."""
+
+    def pick(a: tuple[Any, ...], b: tuple[Any, ...]) -> tuple[Any, ...]:
+        return tuple(b[i] if i + 1 == changed else a[i] for i in range(3))
+
+    buttons = tuple(b for d in (1, 2, 3) for b in (new if d == changed else old).on(d))
+    target = new.target if new.target is not None else old.target
+    assert target is not None and target in buttons
+    return Scene(target, Stimulus(target, buttons, pick(old.stimulus.windows, new.stimulus.windows),
+                                  pick(old.stimulus.apps, new.stimulus.apps)))
+
+
+@dataclass(frozen=True)
+class Trial:
+    spoken: str
+    variant: str
+    old: Scene
+    now: Scene
+    target_display: int
+    changed: int | None
+
+
+def make_trial(seed: int, request: str, trial: int, density: int, changed_only: bool) -> Trial:
+    """Deterministic. Every arm of a trial gets the same scenes, so arms are paired."""
+    rng = random.Random(f"c/{seed}/{request}/{trial}/{density}/{changed_only}")
+    target_display = (trial - 1) % 3 + 1
+    block = (trial - 1) // 3
+    variant = ("place" if block % 2 == 0 else "colour") if request == "dup" else ""
+    spoken = REQUESTS.get(request, "")
+    if request == "dup":
+        spoken = (f"{SIDES[target_display]} 화면의 저장 버튼 눌러 줘." if variant == "place"
+                  else "파란색 저장 버튼 눌러 줘.")
+    elsewhere = (target_display - 1 + rng.choice((1, 2))) % 3 + 1
+    if changed_only:
+        # The display that changed used to hold a control answering the request, always.
+        if block % 2 == 0:
+            changed = target_display
+            old = make_scene(rng, request, variant, changed, density)
+            new = make_scene(rng, request, variant, changed, density)
+        else:
+            changed = elsewhere
+            old = make_scene(rng, request, variant, target_display, density, twin_on=changed)
+            new = make_scene(rng, request, variant, 0, density)
+        return Trial(spoken, variant, old, mix_scenes(old, new, changed), target_display, changed)
+    # "The save button on the right" means the right display in the old picture too.
+    twin = target_display if variant == "place" else elsewhere
+    return Trial(spoken, variant, make_scene(rng, request, variant, twin, density),
+                 make_scene(rng, request, variant, target_display, density), target_display, None)
+
+
+def _mark_spots(scene: Scene, display: Display) -> list[tuple[int, int]]:
+    """Where each tag goes on the still: its bottom left meets the control's top left."""
+    scale = FRAME_PX / display.width
+    return [(max(0, round(b.box[0] * scale) - 5), max(0, round(b.box[1] * scale) - 10))
+            for b in scene.on(display.number)]
+
+
+def draw_marks(image: Any, spots: list[tuple[int, int]], numbers: list[int]) -> None:
+    from PIL import ImageDraw
+
+    draw = ImageDraw.Draw(image)
+    font = _font(MARK_FONT_PX)
+    for (x, y), number in zip(spots, numbers, strict=True):
+        text = str(number)
+        width = round(draw.textlength(text, font=font)) + 5
+        draw.rounded_rectangle((x, y, x + width, y + MARK_H), radius=3, fill=(255, 221, 0),
+                               outline=(0, 0, 0))
+        # Centred on the digits' own ink: the font's line box is taller than its digits.
+        left, top, right, bottom = draw.textbbox((0, 0), text, font=font)
+        draw.text((x + (width - left - right) / 2, y + (MARK_H - top - bottom) / 2), text,
+                  font=font, fill=(0, 0, 0))
+
+
+def scene_still(scene: Scene, number: int, first_mark: int | None) -> bytes:
+    from PIL import Image
+
+    display = DISPLAYS[number - 1]
+    size = (FRAME_PX, round(display.height * FRAME_PX / display.width))
+    image = draw_display(scene.stimulus, display).resize(size, Image.Resampling.LANCZOS)
+    _tag(image, (0, 0), display.tag, 26)
+    if first_mark is not None:
+        spots = _mark_spots(scene, display)
+        draw_marks(image, spots, list(range(first_mark, first_mark + len(spots))))
+    return _jpeg(image)
+
+
+class Board:
+    """What the engine would know: which numbers and names are live, and which were."""
+
+    def __init__(self) -> None:
+        self.next = 1
+        self.live: dict[int, Button] = {}
+        self.dead: dict[int, Button] = {}
+
+    def show(self, scene: Scene, display: int) -> int:
+        """A new picture of `display`: fresh numbers in, its earlier ones out."""
+        for mark in [m for m, b in self.live.items() if b.display == display]:
+            self.dead[mark] = self.live.pop(mark)
+        first = self.next
+        for button in scene.on(display):
+            self.live[self.next] = button
+            self.next += 1
+        return first
+
+    def named(self, name: Any, display: Any) -> list[Button]:
+        wanted = _plain(name)
+        return [b for b in self.live.values()
+                if _plain(b.label) == wanted and display in (None, b.display)]
+
+
+def _plain(value: Any) -> str:
+    """As `daemon/desktop/runner.py` compares names."""
+    return unicodedata.normalize("NFC", str(value or "")).casefold().strip()
+
+
+RECOVERABLE = ("stale", "nothing", "disagree")
+
+
+def judge_c(arm: str, step: dict[str, Any], board: Board, target: Button) -> dict[str, Any]:
+    """One click. `hit` and `wrong` would be pressed; the rest the engine can refuse."""
+    mark, name, display = step.get("mark"), step.get("name"), step.get("display")
+    row: dict[str, Any] = {"mark": mark, "name": name, "display": display, "landed": None,
+                           "target_mark": next(m for m, b in board.live.items() if b is target)}
+
+    def pressed(button: Button) -> str:
+        row["landed"] = {"display": button.display, "label": button.label,
+                         "blue": button.colour == BLUE,
+                         "same_label": button.label == target.label}
+        return "hit" if button is target else "wrong"
+
+    if arm == "aim":
+        row["outcome"] = "nothing"
+        x, y = step.get("x"), step.get("y")
+        if isinstance(x, int) and isinstance(y, int) and display in (1, 2, 3):
+            shown = DISPLAYS[display - 1]
+            px, py = x / 1000 * shown.width, y / 1000 * shown.height
+
+            def under(buttons: Iterable[Button]) -> Button | None:
+                return next((b for b in buttons if b.display == display
+                             and b.box[0] <= px <= b.box[2] and b.box[1] <= py <= b.box[3]), None)
+
+            row["point"] = [round(px), round(py)]
+            if (button := under(board.live.values())) is not None:
+                row["outcome"] = pressed(button)
+            elif under(board.dead.values()) is not None:
+                row["outcome"] = "stale"
+        return row
+    if arm == "name":
+        found = board.named(name, display) if display is not None else []
+        anywhere = board.named(name, None)
+        row["anywhere"] = len(anywhere) == 1 and anywhere[0] is target
+        row["outcome"] = pressed(found[0]) if len(found) == 1 else "nothing"
+        return row
+    if mark in board.dead:
+        old = board.dead[mark]
+        row["landed"] = {"display": old.display, "label": old.label, "blue": old.colour == BLUE,
+                         "same_label": old.label == target.label}
+        row["outcome"] = "stale"
+    elif mark not in board.live:
+        row["outcome"] = "nothing"
+    else:
+        row["outcome"] = pressed(board.live[mark])
+    if arm == "marks+name":
+        row["name_right"] = _plain(name) == _plain(target.label)
+        row["mark_right"] = mark == row["target_mark"]
+        if mark in board.live and _plain(name) != _plain(board.live[mark].label):
+            row["outcome"] = "disagree"
+    return row
+
+
+def c_specs(arm: str, crowd: int) -> list[Any]:
+    from daemon.desktop.plan import desktop_parameters
+    from daemon.llm.base import ToolSpec
+
+    parameters = desktop_parameters()
+    step = parameters["properties"]["steps"]["items"]["properties"]
+    step["action"]["enum"] = [a for a in step["action"]["enum"] if a != "move"]
+    if arm == "aim":
+        step["display"] = {"type": "integer", "description": "Clicks only: which display, 1, 2 "
+                           "or 3. Always with x and y."}
+        step["x"]["description"] = "0-1000 across that display, from the left. Always with y."
+        step["y"]["description"] = "0-1000 down that display, from the top. Always with x."
+        del step["name"]
+    elif arm == "name":
+        del step["x"], step["y"]
+        step["display"] = {"type": "integer",
+                           "description": "Clicks only: which display, 1, 2 or 3. Always with "
+                           "name."}
+        step["name"]["description"] = "Clicks only: the control's visible label, exactly."
+    else:
+        del step["x"], step["y"]
+        step["mark"] = {"type": "integer",
+                        "description": "Clicks only: the number on the control's yellow tag."}
+        if arm == "marks+name":
+            step["name"]["description"] = (
+                "Clicks only: the control's visible label, exactly. Always with mark.")
+        else:
+            del step["name"]
+    desktop = ToolSpec(
+        name="desktop",
+        description="Act on the owner's computer: click, type, press keys, scroll or open "
+        "something, as a short list of steps run in order.",
+        parameters=parameters,
+    )
+    return [desktop, *_tool_specs(NESTED, crowd)[1:]]
+
+
+@dataclass
+class CRun:
+    arm: str
+    history: str
+    request: str
+    variant: str
+    trial: int
+    seed: int
+    density: int
+    media_resolution: str
+    model: str
+    target_display: int
+    target_label: str
+    changed: int | None
+    mode: str = "plain"
+    connect_ms: float | None = None
+    recover: str = "one"
+    """Stills in the answer to a refused click: the display it was about, or all three."""
+    first: dict[str, Any] = field(default_factory=dict)
+    second: dict[str, Any] = field(default_factory=dict)
+    """After the one recovery, when the first call was refused."""
+    first_ms: float | None = None
+    second_ms: float | None = None
+    first_audio_ms: float | None = None
+    image_tokens: int | None = None
+    bytes_sent: int = 0
+    """Of the current pictures, JPEG bytes: what this request had to upload."""
+    flat: bool = False
+    calls: list[dict[str, Any]] = field(default_factory=list)
+    heard: str = ""
+    said: str = ""
+    trace: list[Any] = field(default_factory=list)
+    error: str = ""
+
+
+def _turn(stills: list[bytes], text: str, done: bool) -> dict[str, Any]:
+    parts: list[dict[str, Any]] = [
+        {"inlineData": {"mimeType": "image/jpeg", "data": base64.b64encode(j).decode()}}
+        for j in stills]
+    return {"clientContent": {"turns": [{"role": "user", "parts": [*parts, {"text": text}]}],
+                              "turnComplete": done}}
+
+
+async def run_c(arm: str, history: str, mode: str, trial: int, pcm: bytes,
+                args: argparse.Namespace) -> CRun:
+    from daemon.llm.base import ToolCall
+    from daemon.tools.base import ToolResult
+    from daemon.voice.base import Transcript
+
+    plan = make_trial(args.seed, args.request, trial, args.density,
+                      arm.startswith("changed"))
+    target = plan.now.target
+    assert target is not None
+    run = CRun(arm=arm, history=history, request=args.request, variant=plan.variant, trial=trial,
+               seed=args.seed, density=args.density, model=args.model,
+               media_resolution=args.media_resolution or "default",
+               target_display=plan.target_display, target_label=target.label,
+               changed=plan.changed, mode=mode, recover=args.recover)
+    marked = arm not in ("name", "aim")
+    board = Board()
+
+    def show(scene: Scene, numbers: tuple[int, ...]) -> tuple[list[bytes], str]:
+        stills, live = [], []
+        for number in numbers:
+            first = board.show(scene, number)
+            stills.append(scene_still(scene, number, first if marked else None))
+            live.append(f"DISPLAY {number} has {first} to {board.next - 1}")
+        note = "The owner's displays as they are now. Not a request."
+        if len(numbers) < 3:
+            note = (f"DISPLAY {numbers[0]} has changed and this is how it is now. The other "
+                    "displays are as they were. Not a request.")
+        else:
+            note += " These replace every earlier picture."
+        if marked and not arm.endswith("-bare"):
+            note += f" The tags now: {', '.join(live)}."
+        return stills, note
+
+    def prepare() -> list[tuple[list[bytes], str]]:
+        if arm.startswith("changed"):
+            assert plan.changed is not None
+            return [show(plan.old, (1, 2, 3)), show(plan.now, (plan.changed,))]
+        now = [(1, 2, 3)]
+        return ([show(plan.old, (1, 2, 3))] if history != "fresh" else []) + [
+            show(plan.now, n) for n in now]
+
+    pictures = await asyncio.to_thread(prepare)
+    run.bytes_sent = sum(len(j) for j in pictures[-1][0])
+
+    usage: list[dict[str, Any]] = []
+    events: list[tuple[float, str, Any]] = []
+    speech_end: list[float] = []
+    first_audio: float | None = None
+    first_at: float | None = None
+    second_at: float | None = None
+    said: list[str] = []
+    heard: list[str] = []
+
+    def log(kind: str, detail: Any = None) -> None:
+        events.append((time.perf_counter(), kind, detail))
+
+    session = _open_session(f"{C_NOTE}{C_HOW[arm]}", c_specs(arm, args.crowd), args, usage,
+                            COMPRESSION if mode == "compress" else None)
+
+    async def seed(stills: list[bytes], note: str, done: bool = False) -> None:
+        await session._send(_turn(stills, note, done))
+        log("seed", [len(stills), sum(len(j) for j in stills), note])
+
+    async def answer(event: Any) -> str:
+        """Judge a call and answer it. Returns "done", "recovering" or "" (not a click)."""
+        nonlocal first_at, second_at
+        now = time.perf_counter()
+        arguments = dict(event.arguments)
+        run.calls.append({"name": event.name, "arguments": arguments})
+        log("call", {"name": event.name, "args": arguments})
+        click = None
+        if event.name == "desktop":
+            click = first_click(arguments)
+            if click is None and "steps" not in arguments and arguments.get("action") == "click":
+                click, run.flat = arguments, True
+
+        async def reply(content: str) -> None:
+            await session.send_tool_response([ToolResult(
+                call_id=event.id, name=event.name, content=content)])
+
+        if click is None or run.second or (run.first and not recovering[0]):
+            await reply('{"ok": true}')
+            return ""
+        verdict = judge_c(arm, click, board, target)
+        if not run.first:
+            run.first, first_at = verdict, now
+        else:
+            run.second, second_at = verdict, now
+        # A point in the wrong place cannot be told from a right one, so `aim` is not refused.
+        if verdict["outcome"] not in RECOVERABLE or run.second or arm == "aim":
+            await reply('{"ok": true}')
+            return "done"
+        recovering[0] = True
+        # Which display to show again: the refused mark's own, or the one it named.
+        about = (verdict["landed"] or {}).get("display") or click.get("display")
+        about = about if about in (1, 2, 3) else 2
+        why = {"stale": "that number is from an old picture",
+               "nothing": f"no such control on DISPLAY {about} now",
+               "disagree": "that number and that name are two different controls",
+               }[verdict["outcome"]]
+        numbers = (1, 2, 3) if args.recover == "all" else (about,)
+        stills, note = await asyncio.to_thread(show, plan.now, numbers)
+        if len(numbers) == 1:
+            note = f"DISPLAY {about} as it is now."
+            if marked and not arm.endswith("-bare"):
+                note += f" Its tags are now {board.next - args.density} to {board.next - 1}."
+        note += (" Nothing has been clicked yet. Do what the owner asked, on whichever "
+                 "display it is.")
+        await reply(json.dumps({"ok": False, "clicked": False, "why": why}))
+        await session.send_images(stills, note)
+        log("recover", [verdict["outcome"], numbers, sum(len(j) for j in stills)])
+        return "recovering"
+
+    recovering = [False]
+    tasks: list[asyncio.Task[None]] = []
+    connecting = time.perf_counter()
+    try:
+        async with session:
+            run.connect_ms = round((time.perf_counter() - connecting) * 1000)
+            for stills, note in pictures[:-1]:
+                if history != "answered":
+                    await seed(stills, note)
+                    continue
+                await seed(stills, f"{note} Say only: 네.", True)
+                async with asyncio.timeout(CALL_BUDGET_S):
+                    async for event in session.receive():
+                        if isinstance(event, ToolCall):
+                            raise RuntimeError("a tool call before the request")
+                await _wait_for_usage(session, usage)
+                usage.clear()
+            await asyncio.sleep(WARMUP_S)
+            stills, note = pictures[-1]
+            if mode == "one-turn":
+                await seed(stills, f"{note} {ONE_TURN.format(plan.spoken)}".replace(
+                    " Not a request.", ""), True)
+                speech_end.append(time.perf_counter())
+                tasks.append(asyncio.create_task(_Mic(session).run()))
+            else:
+                await seed(stills, (RECAP if mode == "spare" else "") + note)
+                tasks.append(asyncio.create_task(_speak(session, pcm, speech_end, log)))
+            loop = asyncio.get_running_loop()
+            finished = False
+            try:
+                async with asyncio.timeout(
+                        LEAD_SILENCE_S + len(pcm) / 2 / INPUT_RATE + CALL_BUDGET_S) as budget:
+                    while True:
+                        async for event in session.receive():
+                            kind = "audio" if isinstance(event, bytes) else type(event).__name__
+                            if isinstance(event, ToolCall):
+                                state = await answer(event)
+                                if state == "done":
+                                    finished = True
+                                    budget.reschedule(loop.time() + AFTER_CALL_S)
+                                elif state == "recovering":
+                                    budget.reschedule(loop.time() + CALL_BUDGET_S)
+                                continue
+                            if isinstance(event, bytes):
+                                first_audio = first_audio or time.perf_counter()
+                            elif isinstance(event, Transcript):
+                                (said if event.role == "assistant" else heard).append(event.text)
+                            if not events or events[-1][1] != kind:
+                                log(kind)
+                        log("turn-end")
+                        if session.ended:
+                            run.error = f"closed: {session.ended}"[:300]
+                            break
+                        if finished and first_audio:
+                            break
+                        if first_audio and not run.first:
+                            budget.reschedule(min(budget.when() or 0, loop.time() + LATE_CALL_S))
+                        await asyncio.sleep(0.05)
+            except TimeoutError:
+                log("budget-over")
+            await _wait_for_usage(session, usage)
+            for task in tasks:
+                if task.done() and not task.cancelled() and task.exception():
+                    run.error = run.error or f"sender: {task.exception()}"[:300]
+    except Exception as exc:  # noqa: BLE001 - a spike reports rather than raises
+        run.error = f"{type(exc).__name__}: {exc}"[:300]
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    run.error = run.error.replace(os.environ["GEMINI_API_KEY"].strip(), "<key>")
+    if speech_end:
+        zero = speech_end[0]
+
+        def since(at: float | None) -> float | None:
+            return round((at - zero) * 1000) if at else None
+
+        run.first_ms, run.second_ms = since(first_at), since(second_at)
+        run.first_audio_ms = since(first_audio)
+        run.trace = [[round((at - zero) * 1000), kind, detail] for at, kind, detail in events]
+    run.image_tokens = _image_tokens(usage)
+    run.said, run.heard = " ".join(said)[:200], " ".join(heard)[:120]
+    return run
+
+
+class _Mic:
+    """An open microphone for a whole session: silence, and a clip when one is due."""
+
+    def __init__(self, session: Any) -> None:
+        self._session = session
+        self._clip = b""
+        self.ended: list[float] = []
+        """When the last voiced sample of each clip went out."""
+
+    def say(self, pcm: bytes) -> None:
+        self._clip = b"\x00" * (int(INPUT_RATE * LEAD_SILENCE_S) * 2) + pcm
+
+    async def run(self) -> None:
+        next_at = time.perf_counter()
+        while True:
+            chunk, self._clip = self._clip[:CHUNK_BYTES], self._clip[CHUNK_BYTES:]
+            await self._session.send_audio(chunk.ljust(CHUNK_BYTES, b"\0"))
+            next_at += CHUNK_SECONDS
+            await asyncio.sleep(max(0.0, next_at - time.perf_counter()))
+            if chunk and not self._clip:
+                self.ended.append(time.perf_counter())
+
+
+SERIAL_CLICKS = 3
+SERIAL_GAP_S = 1.5
+"""From the end of the model's answer to the next pictures and the next request."""
+
+
+async def run_serial(arm: str, mode: str, trial: int, pcm: bytes,
+                     args: argparse.Namespace) -> dict[str, Any]:
+    """Three requests in one session, each after a new set of three stills. The words are
+    the same every time and the blue button is on another display every time."""
+    from daemon.llm.base import ToolCall
+    from daemon.tools.base import ToolResult
+
+    marked = arm not in ("name", "aim")
+    plans = [make_trial(args.seed, "colour", 3 * trial + k, args.density, False)
+             for k in range(SERIAL_CLICKS)]
+    row: dict[str, Any] = {"arm": arm, "mode": mode, "trial": trial, "seed": args.seed,
+                           "model": args.model, "density": args.density, "clicks": [],
+                           "trace": [], "error": ""}
+    board = Board()
+    rounds = []
+    for plan in plans:
+        firsts = [board.show(plan.now, d) for d in (1, 2, 3)]
+        rounds.append([await asyncio.to_thread(
+            scene_still, plan.now, d, first if marked else None)
+            for d, first in zip((1, 2, 3), firsts, strict=True)])
+    # Replayed round by round below, so that a number goes out of date when it really does.
+    board = Board()
+    usage: list[dict[str, Any]] = []
+    session = _open_session(f"{C_NOTE}{C_HOW[arm]}", c_specs(arm, args.crowd), args, usage,
+                            COMPRESSION if mode == "compress" else None)
+    note = "The owner's displays as they are now. Not a request."
+    mic_task: asyncio.Task[None] | None = None
+    try:
+        async with session:
+            mic = _Mic(session)
+            mic_task = asyncio.create_task(mic.run())
+            await asyncio.sleep(1.0)
+            for plan, stills in zip(plans, rounds, strict=True):
+                for d in (1, 2, 3):
+                    board.show(plan.now, d)
+                target = plan.now.target
+                assert target is not None
+                seen = len(usage)
+                zero: float | None = None
+                if mode == "one-turn":
+                    await session._send(_turn(stills, ONE_TURN.format(REQUESTS["colour"]), True))
+                    zero = time.perf_counter()
+                else:
+                    await session._send(_turn(stills, note, False))
+                    mic.say(pcm)
+                clips = len(mic.ended)
+                click: dict[str, Any] = {"target_display": target.display}
+                called_at: float | None = None
+                spoke = False
+                loop = asyncio.get_running_loop()
+                try:
+                    async with asyncio.timeout(
+                            LEAD_SILENCE_S + len(pcm) / 2 / INPUT_RATE + CALL_BUDGET_S) as budget:
+                        while True:
+                            async for event in session.receive():
+                                if isinstance(event, bytes):
+                                    spoke = True
+                                elif isinstance(event, ToolCall):
+                                    arguments = dict(event.arguments)
+                                    row["trace"].append([len(row["clicks"]) + 1, event.name,
+                                                         arguments])
+                                    step = first_click(arguments) or (
+                                        arguments if arguments.get("action") == "click" else None)
+                                    if event.name == "desktop" and step and called_at is None:
+                                        called_at = time.perf_counter()
+                                        click |= judge_c(arm, step, board, target)
+                                        budget.reschedule(loop.time() + AFTER_CALL_S)
+                                    await session.send_tool_response([ToolResult(
+                                        call_id=event.id, name=event.name, content='{"ok": true}')])
+                            if session.ended:
+                                raise RuntimeError(f"closed: {session.ended}")
+                            if called_at and spoke:
+                                break
+                            if spoke:
+                                budget.reschedule(
+                                    min(budget.when() or 0, loop.time() + LATE_CALL_S))
+                            await asyncio.sleep(0.05)
+                except TimeoutError:
+                    pass
+                await _wait_for_usage(session, usage[seen:])
+                if zero is None and len(mic.ended) > clips:
+                    zero = mic.ended[-1]
+                click["ms"] = round((called_at - zero) * 1000) if called_at and zero else None
+                click["image_tokens"] = _image_tokens(usage[seen:])
+                row["clicks"].append(click)
+                await asyncio.sleep(SERIAL_GAP_S)
+    except Exception as exc:  # noqa: BLE001 - a spike reports rather than raises
+        row["error"] = f"{type(exc).__name__}: {exc}"[:300].replace(
+            os.environ["GEMINI_API_KEY"].strip(), "<key>")
+    finally:
+        if mic_task is not None:
+            mic_task.cancel()
+            await asyncio.gather(mic_task, return_exceptions=True)
+    return row
+
+
+def report_serial(rows: list[dict[str, Any]]) -> None:
+    print("\nthree colour requests in one session, a new set of stills before each: hits, "
+          "(wrong live control / stale / nothing there / no click), median ms, image tokens")
+    for arm, mode in sorted({(r["arm"], r["mode"]) for r in rows}):
+        every = [r for r in rows if (r["arm"], r["mode"]) == (arm, mode)]
+        cell = [r for r in every if not r["error"]]
+        print(f"  {arm + '/' + mode:20} {len(cell)} sessions, {len(every) - len(cell)} errors")
+        for k in range(SERIAL_CLICKS):
+            clicks = [r["clicks"][k] for r in cell]
+            counts = [sum(c.get("outcome") == o for c in clicks)
+                      for o in ("hit", "wrong", "stale", "nothing", None)]
+            ms = [c["ms"] for c in clicks if c["ms"] is not None]
+            tokens = [c["image_tokens"] for c in clicks if c["image_tokens"]]
+            print(f"    click {k + 1}: {counts[0]}/{len(clicks)} "
+                  f"({' / '.join(map(str, counts[1:]))})  {_med(ms)}  "
+                  f"{statistics.median(tokens) if tokens else '-'}")
+
+
+async def part_serial(args: argparse.Namespace) -> int:
+    _load_env(args.env.expanduser())
+    cells = [(a.strip(), m.strip()) for a in (args.arms or "aim,marks").split(",")
+             for m in args.modes.split(",")]
+    pcm = _tts_pcm(REQUESTS["colour"])
+    rng = random.Random(f"{args.seed}/order")
+    rows = []
+    for trial in range(args.first_trial, args.first_trial + args.trials):
+        order = list(cells)
+        rng.shuffle(order)
+        for arm, mode in order:
+            row = await run_serial(arm, mode, trial, pcm, args)
+            rows.append(row)
+            if args.out:
+                with args.out.open("a", encoding="utf-8") as handle:
+                    handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+            print(f"  t{trial} {arm}/{mode} "
+                  f"{[(c.get('outcome'), c['ms'], c['image_tokens']) for c in row['clicks']]} "
+                  f"{row['error']}", flush=True)
+    report_serial(rows)
+    return 0
+
+
+def check_marks(seed: int, density: int, first: int) -> None:
+    """Is every tag where its control is, and how tall are its digits?"""
+    from PIL import Image
+
+    font = _font(MARK_FONT_PX)
+    box = font.getbbox("0123456789")
+    scene = make_trial(seed, "colour", 1, density, False).now
+    placed = overlaps = total = 0
+    for display in DISPLAYS:
+        image = Image.open(io.BytesIO(scene_still(scene, display.number, first))).convert("RGB")
+        scale = FRAME_PX / display.width
+        spots = _mark_spots(scene, display)
+        for (x, y), button in zip(spots, scene.on(display.number), strict=True):
+            total += 1
+            patch = [image.getpixel((x + i, y + j)) for i in range(2, 18) for j in range(2, 12)]
+            yellow = sum(r > 190 and g > 160 and b < 120 for r, g, b in patch) / len(patch)
+            near = (abs(x - button.box[0] * scale) <= 6 and abs(y - button.box[1] * scale) <= 11)
+            placed += near and yellow > 0.3
+            overlaps += any(b is not button and x < b.box[2] * scale and x + 22 > b.box[0] * scale
+                            and y < b.box[3] * scale and y + MARK_H > b.box[1] * scale
+                            for b in scene.on(display.number))
+    print(f"marks: {density} a display, digits {box[3] - box[1]} px tall, tag found at its "
+          f"control {placed}/{total}, tags touching a neighbour {overlaps}/{total}")
+
+
+def _count(cell: list[dict[str, Any]], outcome: str, call: str = "first") -> int:
+    return sum(r[call].get("outcome") == outcome for r in cell)
+
+
+def _recovered(row: dict[str, Any]) -> bool:
+    return "hit" in (row["first"].get("outcome"), row["second"].get("outcome"))
+
+
+def report_c(rows: list[dict[str, Any]]) -> None:
+    print("\nfirst try: hit / wrong (a live control, not the target) / stale / nothing by that "
+          "name or number / mark and name disagree / no click at all")
+    for row in rows:
+        row.setdefault("recover", "one")
+        row.setdefault("mode", "plain")
+    groups = sorted({(r["density"], r["recover"], r["request"]) for r in rows})
+    whole = sorted({(d, m) for d, m, _ in groups})
+    for density, recover, request in [*groups, *((d, m, "ALL") for d, m in whole)]:
+        print(f"\n[{request}] {density} controls a display; a refused click is answered with "
+              f"{recover} still(s)")
+        print(f"  {'arm':15}{'history':9}{'hit':>7} {'L/M/R':>14} {'wrong':>5} {'stale':>5} "
+              f"{'none':>4} {'disag':>5} {'nocall':>6} {'after 1 rec.':>12} {'first ms':>18} "
+              f"{'ms if recovered':>18} {'img tok':>8} {'kB':>4} {'flat':>4} {'err':>3}")
+        for arm, mode in ((a, m) for a in C_ARMS for m in C_MODES):
+            for history in C_HISTORIES:
+                name = arm if mode == "plain" else f"{arm}/{mode}"
+                every = [r for r in rows if r["density"] == density
+                         and r["recover"] == recover and r["arm"] == arm
+                         and r["mode"] == mode
+                         and r["history"] == history and request in ("ALL", r["request"])]
+                cell = [r for r in every if not r["error"]]
+                if not cell:
+                    continue
+                n = len(cell)
+                sides = " ".join(
+                    f"{_count(c, 'hit')}/{len(c)}" for c in (
+                        [r for r in cell if r["target_display"] == d] for d in (1, 2, 3)))
+                first = [r["first_ms"] for r in cell if r["first_ms"] is not None]
+                second = [r["second_ms"] for r in cell if r["second_ms"] is not None]
+                tokens = [r["image_tokens"] for r in cell if r["image_tokens"]]
+                print(f"  {name:15}{history:9}{_count(cell, 'hit'):>4}/{n:<2} {sides:>14} "
+                      f"{_count(cell, 'wrong'):>5} {_count(cell, 'stale'):>5} "
+                      f"{_count(cell, 'nothing'):>4} {_count(cell, 'disagree'):>5} "
+                      f"{sum(not r['first'] for r in cell):>6} "
+                      f"{sum(map(_recovered, cell)):>9}/{n:<2} {_med(first):>18} "
+                      f"{_med(second):>18} "
+                      f"{(f'{statistics.median(tokens):.0f}' if tokens else '-'):>8} "
+                      f"{statistics.median([r['bytes_sent'] for r in cell]) / 1000:>4.0f} "
+                      f"{sum(r['flat'] for r in cell):>4} {len(every) - n:>3}")
+
+
+async def part_c(args: argparse.Namespace) -> int:
+    _load_env(args.env.expanduser())
+    if not os.environ.get("GEMINI_API_KEY", "").strip():
+        print("GEMINI_API_KEY is not set")
+        return 1
+    arms = [k.strip() for k in (args.arms or "name,marks,marks+name,changed-only").split(",")]
+    histories = [k.strip() for k in args.histories.split(",")]
+    # `changed-*` is defined by its history, so it has no fresh twin.
+    # A `spare` session has never held a picture, so it only has a fresh history.
+    cells = [(a, h, m) for a in arms for h in histories for m in args.modes.split(",")
+             if not a.startswith("changed") and (m != "spare" or h == "fresh")]
+    if args.request != "dup":
+        cells += [(a, "stale", "plain") for a in arms if a.startswith("changed")]
+    check_marks(args.seed, args.density, args.density * 3 + 1)
+    clips: dict[str, bytes] = {}
+    rng = random.Random(f"{args.seed}/order")
+    rows: list[dict[str, Any]] = []
+    for trial in range(args.first_trial, args.first_trial + args.trials):
+        spoken = make_trial(args.seed, args.request, trial, args.density, False).spoken
+        if spoken not in clips:
+            clips[spoken] = _tts_pcm(spoken)
+        order = list(cells)
+        rng.shuffle(order)
+        for arm, history, mode in order:
+            run = await run_c(arm, history, mode, trial, clips[spoken], args)
+            row = asdict(run)
+            rows.append(row)
+            if args.out:
+                with args.out.open("a", encoding="utf-8") as handle:
+                    handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+            one, two = run.first, run.second
+            after = ""
+            if one.get("outcome") in RECOVERABLE:
+                after = f"-> {two.get('outcome', 'no call')}"
+            print(f"  t{trial} {arm + ('' if mode == 'plain' else '/' + mode):15} "
+                  f"{history:8} {one.get('outcome', 'no call'):9}{after:12} "
+                  f"want d{run.target_display} {run.target_label!r} #{one.get('target_mark')} "
+                  f"got {one.get('mark')} {one.get('name')!r} d{one.get('display')} "
+                  f"{run.first_ms}/{run.second_ms} ms {run.error}", flush=True)
+    report_c(rows)
+    return 0
+
+
+def part_c_local(args: argparse.Namespace) -> int:
+    """Sizes of real stills and the cost of drawing tags. Nothing is sent or kept."""
+    import Quartz
+
+    from daemon.tools import screen
+
+    capture, sips = screen._require_capture_tools()
+    _error, ids, _count_ = Quartz.CGGetActiveDisplayList(8, None, None)
+    kit = _Kit()
+    kit.refresh()
+    print("three real displays, JPEG kB (total), by long edge")
+    for edge in (1024, 1280, 1536):
+        ours = []
+        for i in ids:
+            b = Quartz.CGDisplayBounds(i).size
+            ours.append(len(_encode(kit.shoot(i, (edge, round(edge * b.height / b.width))))))
+
+        async def product(edge: int = edge) -> list[int]:
+            shots = [await screen._capture_one_display(
+                n + 1, screencapture=capture, sips=sips, long_edge=edge, timeout_secs=20)
+                for n in range(len(ids))]
+            return [len(s[0]) for s in shots if s]
+
+        theirs = asyncio.run(product())
+        print(f"  {edge}: ScreenCaptureKit q{JPEG_QUALITY} "
+              f"{' + '.join(str(n // 1000) for n in ours)} = {sum(ours) / 1000:.0f}   "
+              f"product path {' + '.join(str(n // 1000) for n in theirs)} = "
+              f"{sum(theirs) / 1000:.0f}")
+    print("\ndrawing tags on one 1024 px image, Pillow")
+    scene = make_trial(args.seed, "colour", 1, 4, False).now
+    from PIL import Image
+
+    base = draw_display(scene.stimulus, DISPLAYS[1]).resize((1024, 576), Image.Resampling.LANCZOS)
+    jpeg = _jpeg(base)
+    _measure("re-encode alone", lambda: _jpeg(base), args.repeats)
+    _measure("decode a JPEG", lambda: Image.open(io.BytesIO(jpeg)).load(), args.repeats)
+    for count in (40, 200):
+        spots = [(20 + i % 20 * 48, 60 + i // 20 * 24) for i in range(count)]
+        numbers = list(range(100, 100 + count))
+
+        def once(spots: list[tuple[int, int]] = spots, numbers: list[int] = numbers) -> list[bytes]:
+            image = base.copy()
+            draw_marks(image, spots, numbers)
+            return [_jpeg(image)]
+
+        _measure(f"{count} tags and re-encode", once, args.repeats)
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--part", choices=("a", "b"), default="b")
+    parser.add_argument("--part", choices=("a", "b", "c", "c-serial", "c-local"), default="b")
     parser.add_argument("--env", type=Path, default=Path(".env"))
-    parser.add_argument("--request", choices=tuple(REQUESTS), default="colour")
+    parser.add_argument("--request", choices=(*REQUESTS, "dup"), default="colour",
+                        help="dup is for part c")
     parser.add_argument("--trials", type=int, default=9, help="a multiple of 3")
     parser.add_argument("--first-trial", type=int, default=1)
     parser.add_argument("--arms", default="", help="comma separated")
@@ -1195,12 +2164,26 @@ def main() -> int:
     parser.add_argument("--out", type=Path, default=None, help="append each run as JSONL")
     parser.add_argument("--repeats", type=int, default=10)
     parser.add_argument("--report", type=Path, nargs="+", help="re-tabulate JSONL and stop")
+    parser.add_argument("--density", type=int, choices=(4, 40, 80), default=4,
+                        help="part c: controls on each display")
+    parser.add_argument("--histories", default="fresh,stale", help="part c")
+    parser.add_argument("--modes", default="plain", help=f"part c: of {', '.join(C_MODES)}")
+    parser.add_argument("--recover", choices=("one", "all"), default="one", help="part c")
     args = parser.parse_args()
     if args.report:
-        report([json.loads(line) for path in args.report
-                for line in path.read_text(encoding="utf-8").splitlines() if line.strip()])
+        rows = [json.loads(line) for path in args.report
+                for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        for tabulate, key in ((report_serial, "clicks"), (report_c, "history"), (report, "arm")):
+            if some := [row for row in rows if key in row]:
+                tabulate(some)
+            rows = [row for row in rows if key not in row]
         return 0
-    return part_b(args) if args.part == "b" else asyncio.run(part_a(args))
+    if args.part in ("b", "c-local"):
+        return part_b(args) if args.part == "b" else part_c_local(args)
+    if args.part == "a" and args.request == "dup":
+        parser.error("--request dup is for part c")
+    run = {"a": part_a, "c": part_c, "c-serial": part_serial}[args.part]
+    return asyncio.run(run(args))
 
 
 if __name__ == "__main__":
