@@ -36,8 +36,8 @@ SCHEMA_VERSION = 10
 _INSERT_MESSAGE = """
 INSERT INTO messages
     (ts, role, content, origin, session_kind, modality, channel, sender_id, log_file,
-     external_id, reindexed)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     external_id, reindexed, quality, quality_reason, quality_by)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 """
 
 
@@ -969,9 +969,17 @@ class Store:
         log_file: str,
         external_id: str | None = None,
         reindexed: bool = False,
+        quality: str = "ok",
+        quality_reason: str | None = None,
+        quality_by: str = "classifier",
     ) -> int:
         """Mirror one already-written markdown record. `log_file` points back at
-        the original so a row can always be traced to the file it came from."""
+        the original so a row can always be traced to the file it came from.
+
+        The three `quality*` arguments are the door's label
+        (`daemon/memory/quality.py`). They default to what the schema defaults to;
+        a caller passes them only when it already knows better than "ok" at the
+        moment of the insert."""
         cursor = self.conn.execute(
             _INSERT_MESSAGE,
             (
@@ -986,10 +994,84 @@ class Store:
                 log_file,
                 external_id,
                 1 if reindexed else 0,
+                quality,
+                quality_reason,
+                quality_by,
             ),
         )
         self.conn.commit()
         return int(cursor.lastrowid or 0)
+
+    # --- the door: quality labels (daemon/memory/quality.py) ----------------
+
+    def set_message_quality(
+        self, message_id: int, quality: str, reason: str | None, *, by: str
+    ) -> bool:
+        """Label one row. False, and nothing changed, when the classifier asks to
+        relabel a row the owner has already ruled on, or the row does not exist.
+
+        The stickiness is in the WHERE clause rather than in a read-then-write,
+        so there is no window in which an owner's flip and a session-end pass can
+        interleave and the classifier win: `quality_by = 'owner'` is only ever
+        overwritten by another owner write.
+
+        **This writes the mirror only.** A label that must survive a rebuild has
+        to reach `memory/quality.jsonl` first - `quality.label_message` is the
+        write-through, and the one caller that may skip it is `reindex`, which is
+        copying the sidecar back.
+        """
+        guard = "" if by == "owner" else " AND quality_by != 'owner'"
+        cursor = self.conn.execute(
+            "UPDATE messages SET quality = ?, quality_reason = ?, quality_by = ? "
+            f"WHERE id = ?{guard}",
+            (quality, reason, by, int(message_id)),
+        )
+        self.conn.commit()
+        return cursor.rowcount > 0
+
+    def voice_session_rows(self, since: datetime) -> list[sqlite3.Row]:
+        """What a voice session has written since `since`, in reading order.
+
+        `session_kind = 'voice'` and not `modality`: the proactive line a session
+        was opened to say is `session_kind = 'proactive'` with a voice modality,
+        and it is the daemon's own sentence, not part of what was overheard.
+        Rendered with `utc_iso` for the reason given above `last_conversation_at`.
+        """
+        return self.conn.execute(
+            "SELECT * FROM messages WHERE session_kind = 'voice' AND ts >= ? "
+            "ORDER BY ts ASC, id ASC",
+            (utc_iso(since),),
+        ).fetchall()
+
+    def messages_in_log_file(self, log_file: str) -> list[sqlite3.Row]:
+        """Every mirrored row of one markdown file. `reindex` reads this to put
+        the sidecar's labels back on rows that are identified by
+        `(log_file, ts, sha1(content))`, never by an id a rebuild reassigns."""
+        return self.conn.execute(
+            "SELECT * FROM messages WHERE log_file = ? ORDER BY ts ASC, id ASC",
+            (log_file,),
+        ).fetchall()
+
+    def labelled_messages(self, limit: int = 200) -> list[sqlite3.Row]:
+        """Rows the door set aside, and rows the owner ruled on, newest first.
+
+        What the admin shows: every label has to be visible to be reversible, and
+        an owner's own "keep this" stays listed so it can be undone too.
+        """
+        return self.conn.execute(
+            "SELECT * FROM messages WHERE quality != 'ok' OR quality_by = 'owner' "
+            "ORDER BY ts DESC, id DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+
+    def count_messages_by_quality(self) -> dict[str, int]:
+        """`{quality: rows}` over the whole mirror, absent labels as 0."""
+        counts = {"ok": 0, "ambient": 0, "noise": 0}
+        for row in self.conn.execute(
+            "SELECT quality, COUNT(*) AS n FROM messages GROUP BY quality"
+        ):
+            counts[row["quality"]] = int(row["n"])
+        return counts
 
     def count_embeddings(self, model: str) -> int:
         """How many vectors this model has. A COUNT, not a load: the point of the
@@ -1069,7 +1151,11 @@ class Store:
             rows = self.conn.execute(
                 "SELECT m.*, bm25(messages_fts) AS rank FROM messages_fts "
                 "JOIN messages m ON m.id = messages_fts.rowid "
-                "WHERE messages_fts MATCH ? ORDER BY rank LIMIT ?",
+                # The door (daemon/memory/quality.py): overheard speech and
+                # transcription noise stay in the mirror and never come back as a
+                # memory. Filtered here rather than after the LIMIT, so a pool
+                # cannot be spent on rows that will be thrown away.
+                "WHERE messages_fts MATCH ? AND m.quality = 'ok' ORDER BY rank LIMIT ?",
                 (match_query, limit),
             ).fetchall()
         except sqlite3.OperationalError:
@@ -1999,10 +2085,20 @@ class Store:
         So the cost was the whole of M4's input and the benefit was nothing. The
         column and `mark_recalled` are left alone: the flag still records what
         recall has surfaced, and nothing now reads it (see its docstring).
+
+        **`quality = 'ok'` is the door** (schema v10, `daemon/memory/quality.py`):
+        a meeting the microphone overheard and a transcript in a language nobody
+        spoke are not the owner telling the daemon something, and this query is
+        where reflection - facts, entity notes, observations - gets its input. It
+        is not rule 2 coming back: that filter removed what the owner said because
+        of what *recall* did; this one removes what the owner never said to the
+        daemon at all, the label is shown in the admin with its reason, and the
+        owner can flip it.
         """
         return self.conn.execute(
             "SELECT * FROM messages WHERE log_file = ? "
             "AND session_kind IN ('interactive', 'voice') "
+            "AND quality = 'ok' "
             "ORDER BY ts ASC, id ASC",
             (f"memory/log/{date}.md",),
         ).fetchall()

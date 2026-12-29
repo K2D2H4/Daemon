@@ -1007,3 +1007,46 @@ async def test_associate_degrades_to_the_keyword_lane_like_search_does(
     hits = await recall.associate("바다", min_age_days=30)
 
     assert [item.reason for item in hits] == ["keyword"]
+
+
+
+# --- the door (daemon/memory/quality.py) -------------------------------------
+
+
+@pytest.mark.parametrize("label", ["noise", "ambient"])
+@pytest.mark.parametrize("embedder", [None, "gram"])
+async def test_recall_never_returns_noise_rows(
+    store: Store, label: str, embedder: str | None
+) -> None:
+    """A row the door set aside is in the mirror, embedded like any other, and is
+    not a memory. Both lanes, separately: the keyword lane filters in SQL and the
+    vector lane cannot - its index is a matrix of ids - so each has its own way to
+    leak, and `embedder=None` is the run where only the first is in play."""
+    kept = add(store, "어제 저녁에 김치찌개 먹었어")
+    aside = add(store, "김치찌개 납품 단가는 다음 주 회의에서 정하겠습니다")
+    recall = MemoryRecall(store, GramEmbedder() if embedder else None, now=NOW)
+    await recall.backfill()
+    assert len(await recall.search("김치찌개", limit=5)) == 2
+
+    assert store.set_message_quality(aside, label, "meeting_session", by="classifier")
+
+    assert contents(await recall.search("김치찌개", limit=5)) == ["어제 저녁에 김치찌개 먹었어"]
+    # And it comes back the moment the owner says it was theirs after all - read
+    # from the row at query time, not baked into a cached index.
+    assert store.set_message_quality(aside, "ok", "owner", by="owner")
+    assert len(await recall.search("김치찌개", limit=5)) == 2
+    assert kept in {item.message_id for item in await recall.search("김치찌개", limit=5)}
+
+
+async def test_associate_never_returns_a_row_the_door_set_aside(store: Store) -> None:
+    """Type E quotes what it finds into a prompt as "유저가 이런 얘기를 했다". An
+    overheard meeting is the one thing that sentence must never be true of."""
+    aside = add(store, "제주도 바다 현장 실사는 다음 달로 미루겠습니다", days_ago=90)
+    add(store, "제주도 바다 보러 가고 싶다", days_ago=90)
+    store.set_message_quality(aside, "ambient", "meeting_session", by="classifier")
+    recall = MemoryRecall(store, GramEmbedder(), now=NOW)
+    await recall.backfill()
+
+    hits = await recall.associate("바다", min_age_days=30)
+
+    assert contents(hits) == ["제주도 바다 보러 가고 싶다"]

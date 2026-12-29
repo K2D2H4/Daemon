@@ -239,11 +239,22 @@ class MemoryRecall:
         reindexed or not), but `associate` treats `origin == 'owner'` as licence
         to quote the content verbatim into a model prompt, and that is exactly
         the check a fabricated `'owner'` slips past.
+
+        **A row the door set aside is never an item**, for `search` and `associate`
+        alike (`daemon/memory/quality.py`): `ambient` is a conversation the daemon
+        overheard and `noise` is a transcript of nothing, and replaying either as
+        "something you said" is how a meeting became the owner's memory. The
+        keyword lane already skips them in SQL (`Store.search_fts`); this is the
+        vector lane's half, done here because the vector index is a cached matrix
+        that knows ids and nothing else - and read from the row at query time, so
+        an owner's flip in the admin takes effect on the next search.
         """
         rows = self._store.messages_by_ids(list(keyword.keys() | vector.keys()))
         now = self._now or clock_now()
         scored: list[tuple[float, int, RecalledItem]] = []
         for message_id, row in rows.items():
+            if row["quality"] != "ok":
+                continue
             if exclude_reindexed and row["reindexed"]:
                 continue
             kw = keyword.get(message_id, 0.0)

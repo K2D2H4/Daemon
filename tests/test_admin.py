@@ -1231,3 +1231,165 @@ def test_the_calendar_field_is_a_click_open_select_not_a_datalist(tmp_path: Path
     # `modelOptsFor` has to know this field or the list comes back empty.
     opts = html.index("function modelOptsFor(")
     assert "calendar_accounts" in html[opts : html.index("\nfunction ", opts + 1)]
+
+
+# --- the door: labelled messages, and the owner overruling a label ------------
+# docs/design/2026-12-29-memory-foundation-design.md section 1. Every label has to
+# be visible to be reversible, and a flip has to outlive the database it was made
+# in - so each of these checks the sidecar as well as the row.
+
+
+def _labelled_install(tmp_path: Path) -> tuple[int, int]:
+    """One overheard voice row and one ordinary one, written the way the daemon
+    writes them. Returns `(overheard_id, ordinary_id)`."""
+    import asyncio
+    from datetime import UTC, datetime
+
+    from daemon.app import DB_FILENAME
+    from daemon.memory.base import LoggedMessage
+    from daemon.memory.quality import QualityDoor, QualitySidecar
+    from daemon.memory.store import Store
+    from daemon.memory.writer import FileMemoryWriter
+
+    def said(text: str, second: int) -> LoggedMessage:
+        return LoggedMessage(
+            ts=datetime(2026, 8, 3, 3, 0, second, tzinfo=UTC),
+            role="user",
+            content=text,
+            origin="owner",
+            session_kind="voice",
+            modality="voice",
+            channel="voice",
+        )
+
+    store = Store.open(tmp_path / DB_FILENAME)
+    try:
+        writer = FileMemoryWriter(tmp_path, store)
+        asyncio.run(writer.record(said("일정은 12월 둘째 주 착수로 정리하겠습니다.", 0)))
+        overheard = writer.last_inserted_id
+        asyncio.run(writer.record(said("내일 병원 가야 해.", 1)))
+        ordinary = writer.last_inserted_id
+        door = QualityDoor(store, QualitySidecar(tmp_path))
+        assert door.label(overheard, "ambient", "meeting_session")
+    finally:
+        store.close()
+    return overheard, ordinary
+
+
+def _quality_row(tmp_path: Path, message_id: int) -> tuple[str, str | None, str]:
+    from daemon.app import DB_FILENAME
+    from daemon.memory.store import Store
+
+    store = Store.open(tmp_path / DB_FILENAME)
+    try:
+        row = store.messages_by_ids([message_id])[message_id]
+        return row["quality"], row["quality_reason"], row["quality_by"]
+    finally:
+        store.close()
+
+
+def test_memory_payload_lists_what_was_set_aside_with_the_reason(tmp_path: Path) -> None:
+    overheard, _ = _labelled_install(tmp_path)
+    client = TestClient(create_app(_settings(tmp_path)), base_url=LOOPBACK)
+
+    payload = client.get("/admin/api/memory").json()
+
+    assert payload["labelled"] == [
+        {
+            "id": overheard,
+            "ts": "2026-08-03T03:00:00Z",
+            "role": "user",
+            "content": "일정은 12월 둘째 주 착수로 정리하겠습니다.",
+            "quality": "ambient",
+            "reason": "meeting_session",
+            "by": "classifier",
+        }
+    ]
+    assert (payload["labelled_ambient"], payload["labelled_noise"]) == (1, 0)
+    assert payload["labelled_list_truncated"] is False
+
+
+def test_admin_flip_writes_sidecar_and_row(tmp_path: Path) -> None:
+    from daemon.memory.quality import QualitySidecar
+
+    overheard, _ = _labelled_install(tmp_path)
+    client = TestClient(create_app(_settings(tmp_path)), base_url=LOOPBACK)
+
+    response = client.patch(f"/admin/api/messages/{overheard}/quality", json={"quality": "ok"})
+
+    assert response.status_code == 200
+    assert response.json() == {"id": overheard, "quality": "ok", "by": "owner", "changed": True}
+    assert _quality_row(tmp_path, overheard) == ("ok", "owner", "owner")
+    # The sidecar has the ruling too, as the owner's - which is what makes it
+    # survive a rebuild and what stops the classifier taking it back.
+    assert list(QualitySidecar(tmp_path).load().values()) == [("ok", "owner", "owner")]
+    # Still listed, so the ruling itself can be undone from the same place.
+    listed = client.get("/admin/api/memory").json()["labelled"]
+    assert [(m["id"], m["quality"], m["by"]) for m in listed] == [(overheard, "ok", "owner")]
+    # The same flip again changes nothing and writes nothing.
+    again = client.patch(f"/admin/api/messages/{overheard}/quality", json={"quality": "ok"})
+    assert again.json()["changed"] is False
+    lines = (tmp_path / "memory" / "quality.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 2
+
+
+def test_admin_can_set_aside_a_row_the_door_missed(tmp_path: Path) -> None:
+    _, ordinary = _labelled_install(tmp_path)
+    client = TestClient(create_app(_settings(tmp_path)), base_url=LOOPBACK)
+
+    response = client.patch(
+        f"/admin/api/messages/{ordinary}/quality", json={"quality": "ambient"}
+    )
+
+    assert response.status_code == 200
+    assert _quality_row(tmp_path, ordinary) == ("ambient", "owner", "owner")
+
+
+@pytest.mark.parametrize("body", [{"quality": "deleted"}, {"quality": None}, {}, ["ok"]])
+def test_admin_flip_refuses_a_label_outside_the_vocabulary(
+    tmp_path: Path, body: object
+) -> None:
+    overheard, _ = _labelled_install(tmp_path)
+    client = TestClient(create_app(_settings(tmp_path)), base_url=LOOPBACK)
+
+    response = client.patch(f"/admin/api/messages/{overheard}/quality", json=body)
+
+    assert response.status_code == 400
+    assert _quality_row(tmp_path, overheard) == ("ambient", "meeting_session", "classifier")
+    lines = (tmp_path / "memory" / "quality.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 1
+
+
+def test_admin_flip_of_a_missing_message_is_404_and_writes_nothing(tmp_path: Path) -> None:
+    _labelled_install(tmp_path)
+    client = TestClient(create_app(_settings(tmp_path)), base_url=LOOPBACK)
+
+    response = client.patch("/admin/api/messages/999/quality", json={"quality": "ok"})
+
+    assert response.status_code == 404
+    lines = (tmp_path / "memory" / "quality.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 1
+
+
+def test_admin_flip_is_refused_cross_site(tmp_path: Path) -> None:
+    """A label decides what becomes memory. It is a write, so it sits behind the
+    same guard as every other one on this router."""
+    overheard, _ = _labelled_install(tmp_path)
+    client = TestClient(create_app(_settings(tmp_path)), base_url=LOOPBACK)
+
+    response = client.patch(
+        f"/admin/api/messages/{overheard}/quality",
+        json={"quality": "ok"},
+        headers={"sec-fetch-site": "cross-site"},
+    )
+
+    assert response.status_code == 403
+    assert _quality_row(tmp_path, overheard) == ("ambient", "meeting_session", "classifier")
+
+
+def test_the_memory_tab_renders_set_aside_rows_with_a_flip_control(tmp_path: Path) -> None:
+    html = _served_index(tmp_path)
+
+    assert "SET ASIDE" in html
+    assert "/admin/api/messages/${id}/quality" in html
+    assert "data-quality" in html

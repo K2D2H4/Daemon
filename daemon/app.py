@@ -2395,6 +2395,7 @@ async def run_voice(
     Returns a shell exit code, because the caller is a CLI command.
     """
     from daemon.fs import harden_existing
+    from daemon.memory.quality import QualityDoor, QualitySidecar
     from daemon.memory.reindex import reindex
     from daemon.memory.store import Store
     from daemon.memory.writer import FileMemoryWriter
@@ -2557,6 +2558,13 @@ async def run_voice(
             # the words the owner was most likely to ask about later.
             resolve_id=_id_resolver(writer),
             tools=tools,
+            # The door (daemon/memory/quality.py): voice is the one surface where
+            # what was recorded may not be the owner talking to the daemon - a
+            # transcript of room sound, a meeting the microphone sat through. Wired
+            # here and not for the text loop because typed text is what was typed.
+            labels=QualityDoor(
+                store, QualitySidecar(settings.data_dir), wake_aliases=settings.wake_aliases
+            ),
         )
         # Seed and learned rules both, same as the text path, and through the same
         # `Companion.persona` -> `load_persona`: a conversation surface is a

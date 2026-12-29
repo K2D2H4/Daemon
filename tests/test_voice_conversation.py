@@ -4127,3 +4127,57 @@ async def test_a_tool_the_model_asked_for_is_not_cancelled_by_the_silence_timer(
 
     assert budget.whens, "the tool ran on a budget that was still counting down"
     assert budget.whens[0] >= loop.time() + conv._idle_timeout - 1.0
+
+
+# --- the door: a session is judged when it ends (daemon/memory/quality.py) -----
+
+
+class _RecordingLabels:
+    """`Companion`'s `MessageLabels`, recording the order things happen in."""
+
+    def __init__(self, memory: FakeMemory) -> None:
+        self._memory = memory
+        self.sessions: list[tuple[datetime, list[str]]] = []
+
+    def label(self, message_id: int, quality: str, reason: str | None) -> bool:
+        return True
+
+    def label_session(self, since: datetime) -> int:
+        self.sessions.append((since, [record.content for record in self._memory.records]))
+        return 0
+
+
+async def test_a_voice_session_is_judged_once_after_its_last_row_is_written() -> None:
+    """`ambient` is a verdict on a whole session, so the hook has to run exactly
+    once, at the end, and after everything said has been recorded - a judgement
+    that ran ahead of the last turn would be judging a shorter conversation than
+    the one that happened. `since` is the wall clock the rows are stamped with,
+    taken before the session opened, or the first row falls outside its own
+    session."""
+    session = FakeSession(
+        Says("user", "일정은 12월 둘째 주 착수로 정리하겠습니다."),
+        Says("assistant", "네, 알겠습니다."),
+        Turn(),
+        Says("user", "그럼 오늘은 여기까지 하겠습니다."),
+        Turn(),
+    )
+    memory = FakeMemory()
+    labels = _RecordingLabels(memory)
+    before = datetime.now(UTC)
+    conv = VoiceConversation(
+        session,
+        FakeAudio(),
+        Companion(memory, data_dir=NO_DATA_DIR, labels=labels),
+        idle_timeout=0.05,
+    )
+
+    await run(conv)
+
+    assert len(labels.sessions) == 1
+    since, seen = labels.sessions[0]
+    assert seen == [
+        "일정은 12월 둘째 주 착수로 정리하겠습니다.",
+        "네, 알겠습니다.",
+        "그럼 오늘은 여기까지 하겠습니다.",
+    ]
+    assert before <= since <= min(record.ts for record in memory.records)

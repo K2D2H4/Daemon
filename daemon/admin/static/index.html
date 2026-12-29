@@ -289,6 +289,8 @@ section.on{animation:rise .3s ease both}
 .trow .d{font-size:11.5px;text-align:right;max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media(max-width:900px){.trow{grid-template-columns:70px 96px minmax(0,1fr);row-gap:4px}
  .trow .o,.trow .m,.trow .d{grid-column:1/-1;text-align:left}}
+/* A message the door set aside: still there, greyed, with why. */
+.trow.aside .x,.trow.aside .t{color:var(--tm)}
 .trow.col{display:flex;flex-direction:column;align-items:flex-start;gap:6px}
 /* A row whose whole line is the disclosure. `.trow`'s own grid has six tracks and
    pins `.x` to a fixed 110px one with `text-overflow:ellipsis` - right for the
@@ -540,6 +542,11 @@ textarea[disabled]{opacity:.5}
       <div class="card-head"><span class="card-title">ENTITIES</span>
         <span class="right cap" id="entity-count"></span></div>
       <div id="entity-list"><p class="empty">Loading…</p></div>
+    </div>
+    <div class="card">
+      <div class="card-head"><span class="card-title">SET ASIDE</span>
+        <span class="right cap" id="label-count"></span></div>
+      <div id="label-list"><p class="empty">Loading…</p></div>
     </div>
     <div class="card">
       <div class="card-head"><span class="card-title">REFLECTION</span>
@@ -1126,6 +1133,34 @@ function reflectRow(r){
     :`${r.status} · ${r.messages_read} msg → ${r.facts} fact(s), ${r.entities} entity(ies), ${r.observations} obs`;
   return `<div class="trow col">${disclose(`${r.date}  ${counts}`,r.body,r.file)}</div>`;
 }
+// A message the door labelled, or one the owner ruled on. Nothing here is
+// deleted and nothing is hidden: a set-aside row is still in the log, it is just
+// not read as something the owner told her. `Keep` and `Set aside` are the same
+// PATCH in two directions, and a ruling made here is never overridden by the
+// classifier (daemon/memory/quality.py).
+const LABEL_WHY={no_hangul:"not Korean, not an English sentence",too_short:"a hesitation, no words",
+  meeting_session:"a conversation she overheard",wake_mismatch:"the wake word fired mid-sentence",
+  owner:"set by you"};
+function labelRow(m){
+  const aside=m.quality!=="ok";
+  const why=(LABEL_WHY[m.reason]||m.reason||"")+(m.by==="owner"&&m.reason!=="owner"?" · by you":"");
+  return `<div class="trow${aside?" aside":""}"><span class="t">${stamp(m.ts)}</span>
+    <span class="chip ${aside?"k-refused":"k-tool"}">${esc(m.quality)}</span>
+    <span class="x" title="${esc(m.content)}">${esc(m.content)}</span>
+    <span class="o">${esc(m.role)}</span>
+    <span class="m" title="${esc(why)}">${esc(why)}</span>
+    <button class="btn" data-quality="${m.id}" data-to="${aside?"ok":"ambient"}">${aside?"Keep":"Set aside"}</button></div>`;
+}
+async function flipQuality(id,quality){
+  $("#memory-note").textContent="Saving…";
+  try{await api(`/admin/api/messages/${id}/quality`,{method:"PATCH",
+        headers:{"content-type":"application/json"},body:JSON.stringify({quality})});
+    $("#memory-note").textContent=quality==="ok"
+      ?`Message ${id} kept: she may read it as something you told her.`
+      :`Message ${id} set aside: still in the log, no longer read as yours.`;
+    await loadMemory();
+  }catch(e){$("#memory-note").textContent=e.message;}
+}
 async function loadMemory(){
   try{const m=await api('/admin/api/memory');
     $('#memory-summary').textContent=
@@ -1147,12 +1182,19 @@ async function loadMemory(){
       +(m.entities_bodies_truncated?' · some notes not loaded':'');
     $('#entity-list').innerHTML=m.entities.length?m.entities.map(entityRow).join('')
       :'<p class="empty">No entity notes yet.</p>';
+    $('#label-count').textContent=`${m.labelled_ambient} overheard · ${m.labelled_noise} noise`
+      +(m.labelled_list_truncated?' · not all shown':'');
+    $('#label-list').innerHTML=m.labelled.length?m.labelled.map(labelRow).join('')
+      :'<p class="empty">Nothing set aside. Speech that is not you talking to her lands here.</p>';
+    $$('[data-quality]').forEach(b=>b.addEventListener('click',
+      ()=>flipQuality(+b.dataset.quality,b.dataset.to)));
     $('#reflect-list').innerHTML=m.reflections.length?m.reflections.map(reflectRow).join('')
       :'<p class="empty">No reflection has run yet.</p>';
     $('#c-memory').textContent=m.facts_active||'';
   }catch(e){
     const msg=`<p class="empty">${esc(e.message)}</p>`;
     $('#fact-list').innerHTML=msg;$('#entity-list').innerHTML=msg;$('#reflect-list').innerHTML=msg;
+    $('#label-list').innerHTML=msg;
   }
 }
 function ruleRow(r){

@@ -41,6 +41,7 @@ from daemon.config import Settings
 from daemon.memory.store import Store
 
 MAX_FACTS = 200
+MAX_LABELLED = 200
 MAX_ENTITIES = 500
 MAX_OBSERVATIONS = 300
 MAX_RULES = 100
@@ -212,7 +213,31 @@ def memory_payload(store: Store, data_dir: Path) -> dict[str, Any]:
             }
         )
 
+    # The door (daemon/memory/quality.py): what was set aside as not the owner
+    # talking to the daemon, with the reason, so every label can be seen and
+    # flipped. Counts are COUNT(*)-backed for the same reason the fact counts are.
+    labelled_rows = store.labelled_messages(MAX_LABELLED + 1)
+    labelled_cut = len(labelled_rows) > MAX_LABELLED
+    labelled_rows = labelled_rows[:MAX_LABELLED]
+    labelled = [
+        {
+            "id": int(row["id"]),
+            "ts": row["ts"],
+            "role": row["role"],
+            "content": row["content"],
+            "quality": row["quality"],
+            "reason": row["quality_reason"],
+            "by": row["quality_by"],
+        }
+        for row in labelled_rows
+    ]
+    quality_counts = store.count_messages_by_quality()
+
     return {
+        "labelled": labelled,
+        "labelled_ambient": quality_counts["ambient"],
+        "labelled_noise": quality_counts["noise"],
+        "labelled_list_truncated": labelled_cut,
         "facts": facts,
         "facts_active": facts_active,
         "facts_retired": facts_retired,

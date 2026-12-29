@@ -88,6 +88,7 @@ from daemon.app import (
 from daemon.config import GEMINI_LIVE_VOICES, OPENAI_REALTIME_VOICES, VOICE_PROVIDERS
 from daemon.llm.base import Message, ProviderError
 from daemon.mcp_catalog import CATALOG, lookup
+from daemon.memory.quality import OWNER_REASON, QUALITIES, QualityDoor, QualitySidecar
 from daemon.persona.rules import LearnedFileDiverged, LearnedRules
 from daemon.proactivity import agenda
 from daemon.setup import check_anthropic, check_gemini, check_openai
@@ -453,6 +454,43 @@ async def memory(request: Request) -> JSONResponse:
     with open_store(settings) as store:
         payload = memory_payload(store, settings.data_dir)
     return JSONResponse(payload)
+
+
+@router.patch("/api/messages/{message_id}/quality")
+async def message_quality(request: Request, message_id: int) -> JSONResponse:
+    """The owner overrules the door on one message, either way.
+
+    `ok` puts a row the classifier set aside back among the things reflection and
+    recall may read; `ambient` or `noise` sets aside one it missed. Written as
+    `quality_by = owner`, which the classifier never overrides, and through
+    `QualityDoor` - so `memory/quality.jsonl` has it before the mirror does and
+    the ruling survives a rebuild (daemon/memory/quality.py).
+
+    Nothing is deleted on either side of this: the row and its markdown record
+    stay exactly as they were, and the flip can be flipped back.
+    """
+    try:
+        body = await request.json()
+    except (json.JSONDecodeError, ValueError):
+        return JSONResponse({"detail": "body must be valid JSON"}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"detail": "body must be an object"}, status_code=400)
+    quality = body.get("quality")
+    if quality not in QUALITIES:
+        raise HTTPException(
+            status_code=400, detail="quality must be one of " + ", ".join(QUALITIES)
+        )
+
+    settings = request.app.state.settings
+    with open_store(settings) as store:
+        if message_id not in store.messages_by_ids([message_id]):
+            raise HTTPException(status_code=404, detail=f"no message with id {message_id}")
+        door = QualityDoor(store, QualitySidecar(settings.data_dir))
+        # False here only means the row already carried exactly this ruling.
+        changed = door.label(message_id, quality, OWNER_REASON, by="owner")
+    return JSONResponse(
+        {"id": message_id, "quality": quality, "by": "owner", "changed": changed}
+    )
 
 
 @router.get("/api/persona")

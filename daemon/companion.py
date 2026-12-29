@@ -34,10 +34,12 @@ import secrets
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Protocol
 
 from daemon import clock, timesense
 from daemon.llm.base import ToolCall, ToolSpec
 from daemon.memory.base import LoggedMessage, MemoryWriter, Recall, RecalledItem
+from daemon.memory.quality import Quality, classify_utterance
 from daemon.persona import loader as persona
 from daemon.persona import tics
 from daemon.tools.base import ToolResult
@@ -146,6 +148,17 @@ ResolveId = Callable[[str], int | None]
 """Returns the id of the message just recorded, or None if the newest recorded
 message is not the one whose text was passed. See `Companion.record`."""
 
+
+class MessageLabels(Protocol):
+    """Where a quality label is written (`daemon/memory/quality.py`'s
+    `QualityDoor`). A protocol for the reason every dependency here is one: this
+    module decides *that* a spoken row is labelled and when, and must not know
+    that a label is a sidecar line and then a column."""
+
+    def label(self, message_id: int, quality: Quality, reason: str | None) -> bool: ...
+
+    def label_session(self, since: datetime) -> int: ...
+
 TOOL_CONTRACT = """You are running on the owner's own computer and you have tools \
 that reach it. Rules, in order of importance:
 
@@ -216,8 +229,10 @@ class Companion:
         recall_limit: int = 6,
         resolve_id: ResolveId | None = None,
         tools: ToolRunner | None = None,
+        labels: MessageLabels | None = None,
     ) -> None:
         self._memory = memory
+        self._labels = labels
         self._data_dir = Path(data_dir)
         self._recall = recall
         self._recall_limit = recall_limit
@@ -401,9 +416,16 @@ class Companion:
 
         Pair every call with `index_recorded`. They are two calls rather than one for
         a measured reason; that reason is in `index_recorded`.
+
+        A spoken user row is also put through the door here
+        (`daemon/memory/quality.py`): a transcript that is not words anyone said is
+        labelled `noise` as it lands, so there is no window in which reflection or
+        recall can read it as the owner's. It is still queued for embedding - the
+        label is what keeps it out of recall, and a row the owner later flips back
+        to `ok` should not have to wait for a backfill to be findable.
         """
         await self._memory.record(message)
-        if self._recall is None or self._resolve_id is None:
+        if self._resolve_id is None or (self._recall is None and self._labels is None):
             return
         try:
             message_id = self._resolve_id(message.content)
@@ -413,7 +435,41 @@ class Companion:
         if message_id is None:
             logger.warning("no id for the message just recorded; it will not be embedded")
             return
-        self._pending.append((message_id, message.content))
+        self._label_at_the_door(message, message_id)
+        if self._recall is not None:
+            self._pending.append((message_id, message.content))
+
+    def _label_at_the_door(self, message: LoggedMessage, message_id: int) -> None:
+        """Voice `user` rows only: typed text is what the owner typed, in whatever
+        language. Never raises - the words are already written down, and a label
+        that could not be is a smaller loss than the turn."""
+        if self._labels is None or message.modality != "voice" or message.role != "user":
+            return
+        quality, reason = classify_utterance(message.content)
+        if reason is None:
+            return
+        try:
+            self._labels.label(message_id, quality, reason)
+        except Exception:
+            logger.exception("could not label message_id=%d as %s", message_id, quality)
+
+    async def label_voice_session(self, since: datetime) -> int:
+        """Judge the voice session that began at `since`, once it has ended, and
+        set it aside as `ambient` if the daemon was overhearing rather than being
+        spoken to. Returns how many rows were relabelled.
+
+        At the end and not per turn because "nobody ever addressed the daemon" is
+        only true of a whole session: the owner's fifth turn can be the one that
+        says its name. Until this runs the rows are `ok`, which is the direction
+        the door is supposed to err in. Never raises, for `record`'s reason.
+        """
+        if self._labels is None:
+            return 0
+        try:
+            return self._labels.label_session(since)
+        except Exception:
+            logger.exception("could not label the voice session that began at %s", since)
+            return 0
 
     async def index_recorded(self) -> None:
         """Embed everything `record` has queued, and forget it either way.
