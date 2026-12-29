@@ -182,7 +182,7 @@ session costs coordinates their aim, and a second feed only adds more of them.
     no setting. What was read is known by structure and never by its
     words: a tool declares `brings_outside_content`, a row has an origin, a delegated task
     is one. A command's own output does not count, and a `list_dir` listing counts only when
-    a name in it holds a character a shell might act on (ADR 0022).
+    a name in it could act inside quotes or end them (ADR 0022).
     **A new tool must declare which it is**; one that does not is taken to bring
     nothing, and `tests/test_command_gate.py` fails for a built-in that is silent.
 

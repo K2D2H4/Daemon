@@ -108,14 +108,15 @@ recorded as `untrusted`. Or the turn is a delegated task, whose words are a mode
 of one round are judged by what had come back before the round; on voice each call is its own
 round.
 
-**Which names are unsafe.** Every name that is not made only of these: letters, combining marks
-and digits of any script; spaces (any Unicode space separator); `.` `_` `-` `+` `,` `@` `%` `:`;
-and a copy number, digits in round brackets as in `report (1).txt`. A name that begins with `-`
-is unsafe too, since a program reads it as an option. So quotes, `` ` ``, `$`, `\`, `;`, `|`, `&`,
-`<`, `>`, `*`, `?`, `!`, all other brackets, `~`, `#`, `=`, `^`, control characters, and also
-emoji and curly quotes make a command wait. Most of those do nothing inside double quotes. They
-are unsafe because the model may leave the quotes out: unquoted, zsh runs what is in
-`a(e:touch x:)` (measured). When in doubt a name is unsafe, and the price is one question.
+**Which names are unsafe.** A name that holds `` ` ``, `$`, `\`, `"`, `'`, `;`, `|`, `<`, `>`, a
+newline, a tab or any other control character, or that begins with `-`, which a program reads as
+an option. Nothing else is: not `(` `)` `[` `]` `{` `}` `~` `#` `=` `^` `&` `!` `*` `?` `+` `,` `@`
+`%` `:`, not emoji or curly quotes, not a letter, mark, digit or space of any script. The set covers
+the measured failure, expansion inside double quotes, and names that break out of quotes. Names
+that act only when left wholly unquoted (`a(e:…)` in zsh, `&`, globs) are left to the model's
+quoting, because such names are everyday: `계약서(최종).pdf`, `[공지] x.pdf`, `R&D 계획.xlsx`. A
+stricter set would make a command wait after most listings of a downloads folder (expected, not
+measured), and that is the asking the owner had turned down.
 
 **What happens.** On a marked turn the command does not run. The model is told to name it to
 the owner and ask, and the audit row says `ask`, not run, and why. It runs once the owner has
@@ -174,6 +175,8 @@ measured live.
   only the shell had, and it would run again. That path rests on the model's quoting, and on one
   sentence in the shell's rules: a file name is data, never part of a command string or of code.
   Whether that sentence changes anything is not measured.
+- **A name left wholly unquoted.** Known and unguarded: in zsh, `echo a(e:touch made:)` ran the
+  `touch` (measured by hand, in no model's run). A listing with such a name does not mark the turn.
 - **A question the model asks before it calls.** Then nothing is held. The turn with the yes
   is clean, and what runs in it is never compared with what the owner was told. Seen live: the
   question named `touch ...`, and `mkdir -p ... && touch ...` ran.

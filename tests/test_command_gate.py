@@ -151,21 +151,24 @@ ORDINARY = (
     "notes.md", ".zshrc", "april summary.txt", "R-2_final+v1,b@2x 100%.png", "10:30.log",
     "계약서 최종.pdf", unicodedata.normalize("NFD", "회의록 é.txt"), "日本語.txt",
     "Screenshot 2026-12-30 at 3.41.02\u202fPM.png", "report (1).txt", "a - b.txt",
+    "계약서(최종).pdf", "[공지] x.pdf", "R&D 계획.xlsx", "Kim\u2019s \u201cfinal\u201d.txt",
+    "\U0001f468\u200d\U0001f469\u200d\U0001f467 사진 \u2764\ufe0f.jpg", "~lock.tmp",
+    "a(e:touch x:)",
+    *(f"a{c}b" for c in "()[]{}~#=^&!*?+,@%:"),
 )
 UNSAFE = (
-    *(f"a{c}b" for c in "`$\\\"';|&<>*?!()[]{}~#=^\n\t\r\x1b\x7f"),
-    "`touch x`.txt", "$(touch x).txt", "a(e:touch x:)", "a(+x)", "$(1)", "(1", "-rf", "~x",
-    "Kim\u2019s.txt", "a\u202eb", "a\u2028b", "a\udcffb",
+    *(f"a{c}b" for c in "`$\\\"';|<>\n\t\r\x1b\x7f\x85"),
+    "`touch x`.txt", "$(touch x).txt", "-rf",
 )
 
 
 @pytest.mark.parametrize("name", ORDINARY)
-def test_a_name_no_shell_acts_on(name: str) -> None:
+def test_a_name_that_does_nothing_inside_quotes(name: str) -> None:
     assert not shell_would_act_on(name)
 
 
 @pytest.mark.parametrize("name", UNSAFE)
-def test_a_name_a_shell_could_act_on(name: str) -> None:
+def test_a_name_that_acts_inside_quotes_or_ends_them(name: str) -> None:
     assert shell_would_act_on(name)
 
 

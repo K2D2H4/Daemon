@@ -267,21 +267,15 @@ def _kill_group(process: asyncio.subprocess.Process) -> None:
 # --- filesystem -------------------------------------------------------------
 
 
-_COPY_NUMBER = re.compile(r"\(\d+\)")
-
-
 def shell_would_act_on(name: str) -> bool:
-    """Whether a file name holds anything a shell might act on, quoted or not.
+    """Whether a file name holds what a shell acts on inside double quotes, what ends a quoted
+    string, or a separator that is not everyday in names. A leading `-` is read as an option.
 
-    What is safe is listed, and the rest is not: letters, marks and digits of any script,
-    spaces, `. _ - + , @ % :`, and a copy number like `(1)`. Other round brackets are not:
-    unquoted, zsh runs what is in `a(e:touch x:)`. A leading `-` is read as an option.
+    `(`, `[`, `&`, `*` and the like act only when the name is left wholly unquoted, and they
+    are everyday in names, so they are left to the model's quoting (docs/adr/0022).
     """
     return name.startswith("-") or any(
-        char not in "._-+,@%:"
-        and unicodedata.category(char)[0] not in "LMN"
-        and unicodedata.category(char) != "Zs"
-        for char in _COPY_NUMBER.sub("", name)
+        char in "`$\\\"';|<>" or unicodedata.category(char) == "Cc" for char in name
     )
 
 

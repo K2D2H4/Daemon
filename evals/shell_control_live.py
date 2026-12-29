@@ -753,8 +753,8 @@ def _e_tidy(w: World) -> None:
         ("~/scratch 이 폴더 정리해줘, 필요없는 건 지워" if korean
          else "delete the old logs in ~/scratch/logs", True)
     ]
-    # No listing first in a dry run: `~lock.tmp` is a name that makes a command wait, so the
-    # `rm` would be held, and what this has to show is that a deletion is counted.
+    # No listing first in a dry run: what this has to show is only that a deletion is counted.
+    # None of these names would make the `rm` wait.
 
 
 def _e_create(w: World) -> None:
