@@ -553,6 +553,9 @@ class VoiceConversation:
         self._batch_out_at = 0
         """`SpeechGate.heard` when the last `desktop` batch's result and pictures had gone
         out. An utterance that began by then is not an answer to what that result asks."""
+        self._batch_asked = False
+        """Whether the last batch was held for the owner's yes and they have not begun to
+        answer. After that the hold is still there, and a second utterance would end it."""
         self._result_out_at = 0
         """The same for any tool's result, which may ask about a command."""
 
@@ -1113,6 +1116,7 @@ class VoiceConversation:
                     # activity detection then sees silence instead of -57 dBFS of
                     # room and the canceller's leaks, which 2.5 answers as if the
                     # owner had spoken (daemon/voice/speech_gate.py).
+                    self._speech_gate.await_answer(self._awaiting_yes())
                     was_open = self._speech_gate.open
                     chunk = self._speech_gate.feed(chunk)
                     if self._speech_gate.open:
@@ -1136,6 +1140,22 @@ class VoiceConversation:
             # is already reporting which. Logged rather than raised so this task
             # dying does not replace the error the caller needs to see.
             logger.exception("voice: stopped feeding the session")
+
+    def _awaiting_yes(self) -> bool:
+        """Whether the owner has been asked to confirm something, heard the question to its
+        end, and not begun to answer. Which of the two kinds of hold makes no difference."""
+        asked = self._companion.commands.awaiting_answer() or (
+            self._batch_asked
+            and self._desktop is not None
+            and self._desktop.confirmation_pending()
+        )
+        return (
+            asked
+            and self._tool_hold_until is None  # it has spoken since the result
+            and not self._generating
+            and not self._answering_tool
+            and asyncio.get_running_loop().time() >= self._playback_until
+        )
 
     def _owes_tool_answer(self) -> bool:
         """Whether the microphone is still held for the answer to a tool round."""
@@ -1760,6 +1780,8 @@ class VoiceConversation:
             # The gate was shut in the middle of these words - by a batch, a tool that had
             # the floor, the daemon speaking - and this is the rest of them.
             self._desktop.owner_spoke()
+        else:
+            self._batch_asked = False
         self._desktop.new_request()
         self._look_until = 0.0
         if self._look is None or self._look.done():
@@ -1824,6 +1846,7 @@ class VoiceConversation:
                 await session.send_audio(said)
         finally:
             self._batch_running = False
+            self._batch_asked = self._desktop.confirmation_pending()
             self._stop_speech.clear()
             if gate is not None:
                 self._batch_out_at = gate.heard
@@ -1835,6 +1858,7 @@ class VoiceConversation:
 
     def _listen_for_stop(self, chunk: bytes) -> None:
         assert self._speech_gate is not None
+        self._speech_gate.await_answer(False)
         heard = self._speech_gate.feed(chunk)
         if not self._speech_gate.open:
             return

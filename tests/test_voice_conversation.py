@@ -4856,35 +4856,13 @@ async def test_the_daemon_reads_no_transcript_for_a_yes_or_a_no(db: Any, said: s
         assert it.session.texts == []
 
 
-async def test_the_microphone_is_the_same_whether_or_not_a_batch_is_held(db: Any) -> None:
-    """No shorter opening for a bare "응", no quiet to wait for, nothing forgotten."""
-    early = b"\x10\x07" * (_VAD_FRAME_BYTES // 2)
-    answer = [
-        *[_SPEECH_FRAME] * 4,  # too short to open the gate, held batch or not
-        *[_ROOM] * 12,
-        *[early] * 3,
-        *[_ROOM] * 3,
-        *_TALK,
-        *_HANGOVER,
-        _ROOM,
-    ]
-    heard = []
-    for asks in (True, False):
-        it = _room(db)
-        gate = it.conv._speech_gate
-        async with _talking(it.conv):
-            await _ask_the_owner(it, asks=asks)
-            assert it.desktop.confirmation_pending() is asks
-            it.session.sent.clear()
-            for frame in answer:
-                await _hear(it.audio, frame)
-                assert gate._open_after == 12
-            await _hear(it.audio, *[_SPEECH_FRAME] * 4)
-            assert not gate.open
-            heard.append(_frames(it.session.sent))
-    assert heard[0] == heard[1]
-    assert early in heard[0], "what was kept from before the opening is sent as ever"
-    assert heard[0][-4:] == [_SILENCE] * 4
+async def test_without_a_question_a_short_word_does_not_open_the_microphone(db: Any) -> None:
+    it = _room(db)
+    async with _talking(it.conv):
+        await _ask_the_owner(it, asks=False)
+        it.session.sent.clear()
+        await _hear(it.audio, *_SHORT, *_HANGOVER)
+        assert set(_frames(it.session.sent)) == {_SILENCE}
 
 
 def _mac_room(db: Any, *names: str, **kwargs: Any) -> tuple[_Room, Any]:
@@ -4950,6 +4928,134 @@ async def test_a_confirmed_call_runs_only_once_the_owner_has_spoken_again(
         assert not any("desktop" in text for text in it.session.contexts)
     rows = it.store.recent_tool_calls(limit=10)
     assert [(row["tool"], row["ran"]) for row in rows] == [("desktop", 1)] * 3
+
+
+_SHORT = [_SPEECH_FRAME] * 8
+"""A bare "응", at the fewest frames it usually comes to, and also the longest leak of the
+daemon's own voice."""
+
+
+@pytest.mark.parametrize("barge_in", [True, False])
+async def test_a_bare_yes_reaches_the_model_and_confirms(db: Any, barge_in: bool) -> None:
+    it, mac = _mac_room(db, "삭제", barge_in=barge_in)
+    async with _talking(it.conv):
+        await _hear(it.audio, *_TALK, *_HANGOVER)
+        await it.session.say(_delete("d1", {"name": "삭제"}))
+        await _question(it)
+        it.session.sent.clear()
+        await _hear(it.audio, *[_ROOM] * 3, *_SHORT, *_HANGOVER)
+        heard = _frames(it.session.sent)
+        assert [frame for frame in heard if frame == _SPEECH_FRAME] == _SHORT
+        await it.session.say(_delete("d2", {"name": "삭제"}, confirmed=True))
+        assert mac.driver.pressed == ["삭제"]
+
+
+async def test_a_noise_after_the_answer_does_not_take_it_back(db: Any) -> None:
+    """The shorter rule is for one utterance: a second would end the hold."""
+    it, mac = _mac_room(db, "삭제")
+    async with _talking(it.conv):
+        await _hear(it.audio, *_TALK, *_HANGOVER)
+        await it.session.say(_delete("d1", {"name": "삭제"}))
+        await _question(it)
+        await _hear(it.audio, _ROOM, *_SHORT, *_HANGOVER)
+        await _hear(it.audio, *_SHORT, *_HANGOVER)
+        await it.session.say(_delete("d2", {"name": "삭제"}, confirmed=True))
+        assert mac.driver.pressed == ["삭제"]
+
+
+async def test_a_noise_before_the_answer_is_the_one_utterance_and_the_next_ends_the_hold(
+    db: Any,
+) -> None:
+    """The price of the shorter rule. Nothing runs without the owner being asked again."""
+    it, mac = _mac_room(db, "삭제")
+    async with _talking(it.conv):
+        await _hear(it.audio, *_TALK, *_HANGOVER)
+        await it.session.say(_delete("d1", {"name": "삭제"}))
+        await _question(it)
+        await _hear(it.audio, _ROOM, *_SHORT, *_HANGOVER)
+        assert it.desktop.confirmation_pending()
+        await _hear(it.audio, *_TALK, *_HANGOVER)
+        assert not it.desktop.confirmation_pending()
+        await it.session.say(_delete("d2", {"name": "삭제"}, confirmed=True))
+        assert _result(it).startswith("Not sent. This would") and mac.driver.pressed == []
+
+
+@pytest.mark.parametrize("barge_in", [True, False])
+@pytest.mark.parametrize("when", ["before it is asked", "generating", "playing"])
+async def test_the_daemons_own_question_does_not_open_the_microphone(
+    db: Any, barge_in: bool, when: str
+) -> None:
+    it, mac = _mac_room(db, "삭제", barge_in=barge_in)
+    async with _talking(it.conv):
+        await _hear(it.audio, *_TALK, *_HANGOVER)
+        await it.session.say(_delete("d1", {"name": "삭제"}))
+        if when == "generating":  # between two chunks of it, the first already heard
+            await it.session.say(b"\0" * 48)
+            await asyncio.sleep(0.01)
+        elif when == "playing":
+            await it.session.say(b"\0" * 9600, it.session.END)  # 200 ms
+        it.session.sent.clear()
+        await _hear(it.audio, _ROOM, *_SHORT, *[_ROOM] * 3)
+        assert set(_frames(it.session.sent)) <= {_SILENCE}
+        if when != "playing":
+            await _question(it)
+        await asyncio.sleep(0.2)
+        await _hear(it.audio, *[_ROOM] * 3, *_SHORT, *_HANGOVER)  # now it is the owner
+        await it.session.say(_delete("d2", {"name": "삭제"}, confirmed=True))
+        assert mac.driver.pressed == ["삭제"]
+
+
+async def test_a_turn_that_ends_before_the_question_is_spoken_does_not_shorten_the_rule(
+    db: Any, short_hold: None
+) -> None:
+    """The answer to a tool round can come in a later turn."""
+    it, mac = _mac_room(db, "삭제")
+    async with _talking(it.conv):
+        await _hear(it.audio, *_TALK, *_HANGOVER)
+        await it.session.say(_delete("d1", {"name": "삭제"}), it.session.END)
+        await asyncio.sleep(0.06)
+        it.session.sent.clear()
+        await _hear(it.audio, _ROOM, *_SHORT, *_HANGOVER)
+        assert set(_frames(it.session.sent)) == {_SILENCE}
+        await _question(it)
+        await _hear(it.audio, _ROOM, *_SHORT, *_HANGOVER)
+        await it.session.say(_delete("d2", {"name": "삭제"}, confirmed=True))
+        assert mac.driver.pressed == ["삭제"]
+
+
+async def test_the_shorter_rule_ends_with_the_hold(db: Any) -> None:
+    it, mac = _mac_room(db, "삭제")
+    now = [0.0]
+    mac.tool._confirmations._now = lambda: now[0]
+    async with _talking(it.conv):
+        await _hear(it.audio, *_TALK, *_HANGOVER)
+        await it.session.say(_delete("d1", {"name": "삭제"}))
+        await _question(it)
+        await _hear(it.audio, _ROOM)
+        assert it.conv._speech_gate._open_after == 6
+        now[0] = 61
+        it.session.sent.clear()
+        await _hear(it.audio, *_SHORT, *_HANGOVER)
+        assert set(_frames(it.session.sent)) == {_SILENCE}
+
+
+async def test_a_batch_is_not_stopped_by_a_sound_too_short_for_the_ordinary_rule(
+    db: Any,
+) -> None:
+    """The next batch can begin while the question of the last is still open."""
+    it = _room(db)
+    async with _talking(it.conv):
+        await _ask_the_owner(it)
+        await _hear(it.audio, _ROOM)
+        assert it.conv._speech_gate._open_after == 6
+        it.desktop.release.clear()
+        it.desktop.started.clear()
+        it.session.wire.put_nowait(_batch("d2"))
+        await it.desktop.started.wait()
+        await _hear(it.audio, *_SHORT, _ROOM)
+        assert "owner_spoke" not in it.desktop.calls
+        it.desktop.release.set()
+        await it.session.say()
 
 
 @pytest.mark.parametrize("began", ["before the call", "during the call"])
@@ -5280,6 +5386,22 @@ async def test_a_spoken_yes_runs_the_command_and_the_model_cannot_say_it(db: Any
         await it.ask()
         await it.call("run_command", command="a", confirmed=True)
         assert it.commands() == ["ask", "ask", "allow"]
+
+
+async def test_a_bare_yes_answers_a_held_command_and_only_a_held_one(db: Any) -> None:
+    it = _terminal(db)
+    short = [_ROOM, *[_SPEECH_FRAME] * 8, *_HANGOVER]
+    async with _talking(it.conv):
+        await it.ask()
+        await it.call("mail")
+        it.session.sent.clear()
+        await _hear(it.audio, *short)
+        assert set(_frames(it.session.sent)) == {_SILENCE}
+        await it.call("run_command", command="a")
+        await _hear(it.audio, *short)
+        await _hear(it.audio, *short)  # a noise afterwards, which is no second utterance
+        await it.call("run_command", command="a", confirmed=True)
+        assert it.commands() == ["ask", "allow"]
 
 
 async def test_a_second_utterance_ends_a_held_command(db: Any) -> None:

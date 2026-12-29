@@ -356,6 +356,16 @@ exactly what will be deleted or paid. Then:
 - The first utterance after the question is the answer. A second one with no
   `confirmed` call in between ends the hold, and the pictures flow again: the owner
   has moved on.
+- **A bare "응" is shorter than what the speech gate takes for a person** (12 frames of
+  32 ms in a row; it comes to 7-12). So while a hold, this one or a command's, waits for its
+  answer, 6 in a row open the gate. That begins when the question has been heard to its end
+  and nobody is in the middle of a word, and it is over with the first utterance or with the
+  hold's minute. It never applies while the daemon speaks, generates or runs a tool: its own
+  voice leaks into the microphone in runs of up to 8. The price: a noise of a fifth of a
+  second that the VAD takes for speech is then the owner's one utterance. It satisfies (c),
+  and the owner's real answer after it is the second, which ends the hold, so they are asked
+  again. What (c) proves is therefore that somebody or something was heard after the question,
+  not that it was a yes: that is for the model to judge from what it hears.
 
 How often the model calls `confirmed` after a refusal is a number, not an assumption:
 *Done when* 4 is run with refusals as well as yeses, and one confirmed delete after a

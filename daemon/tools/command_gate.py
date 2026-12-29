@@ -76,5 +76,12 @@ class CommandGate:
         self._held[what] = _Held(self._now())
         return why
 
+    def awaiting_answer(self) -> bool:
+        """Whether the owner has been asked about something and has not begun to answer."""
+        return any(held.turns == 0 and self._in_time(held) for held in self._held.values())
+
     def _answerable(self, held: _Held) -> bool:
-        return held.turns == 1 and (self._ttl is None or self._now() - held.at <= self._ttl)
+        return held.turns == 1 and self._in_time(held)
+
+    def _in_time(self, held: _Held) -> bool:
+        return self._ttl is None or self._now() - held.at <= self._ttl

@@ -1539,6 +1539,8 @@ def rig() -> int:
                 gate, count, open_ = SpeechGate(SileroVad()), 0, False
                 size = gate._frame_bytes
                 for start in range(0, len(pcm) - size, size):
+                    # As the loop does once its question is over, here 2 s before the answer.
+                    gate.await_answer(before is not None and start >= (at - INPUT_RATE * 2) * 2)
                     gate.feed(pcm[start : start + size])
                     if start >= at * 2 - size:
                         count += gate._silence_run == 0 if gate.open else gate._speech_run > 0

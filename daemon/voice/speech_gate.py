@@ -46,6 +46,11 @@ Fitted, not guessed. Counted by frame index over the owner's own room and speake
 run of **8** frames, while a voice in the room read 68 in a row. Four frames - the
 first value here - is inside the leak, which is exactly the mistake this constant
 exists to avoid."""
+ANSWER_OPEN_FRAMES = 6
+"""The same while the owner is being waited for with a yes-or-no question: 192 ms. A bare
+"응" or "네" never reaches 12. After `await_answer` has cleared the VAD they came to 7-14 in
+a row (recorded, 0.3-30 s after the question). Inside the leak above, so only while the
+daemon's own voice is not in the room."""
 DENSITY_WINDOW_FRAMES = 25
 DENSITY_OPEN_FRAMES = 18
 """...or 18 speech frames out of the last 25. The same measurement: the leak's
@@ -86,7 +91,8 @@ class SpeechGate:
         self.vad = vad
         self._frame_bytes = vad.frame_samples * 2
         self._threshold = threshold
-        self._open_after = max(1, open_after_frames)
+        self._open_after = self._usual_open_after = max(1, open_after_frames)
+        self._for_answer = False
         self._hangover = max(1, hangover_frames)
         # The ring holds the opening run too, so it is at least that long.
         self._pre_roll: deque[bytes] = deque(maxlen=max(pre_roll_frames, self._open_after))
@@ -115,6 +121,19 @@ class SpeechGate:
         """Open, and the last frame was speech: false through the hangover, which is
         `open` for 800 ms after the last word."""
         return self.open and self._silence_run == 0
+
+    def await_answer(self, waiting: bool) -> None:
+        """Before each `feed`: whether what comes next may be the answer to a question, which
+        opens the gate on `ANSWER_OPEN_FRAMES`. It begins between words, never in the middle
+        of some, and clears the VAD: after other speech it scores a bare "응" as low as no
+        speech at all."""
+        if not waiting:
+            self._for_answer = False
+            self._open_after = self._usual_open_after
+        elif not self._for_answer and self.onset is None and not self._heard_run:
+            self._for_answer = True
+            self._open_after = min(ANSWER_OPEN_FRAMES, self._usual_open_after)
+            self.vad.reset()
 
     def feed(self, block: bytes) -> bytes:
         """Audio to send for the frames this block completed. Empty when none did."""
@@ -178,6 +197,7 @@ class SpeechGate:
         """Audio the caller does not send. Forgotten as by `reset`, so that none of it is
         the head of what is sent next, but heard: `onset` goes on being true while the
         microphone is held, where a reset alone would leave it as it was."""
+        self.await_answer(False)
         self._pending.extend(block)
         size = self._frame_bytes
         while len(self._pending) >= size:

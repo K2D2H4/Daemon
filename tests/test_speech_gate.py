@@ -11,7 +11,7 @@ the input shape 2.5 was measured to answer fastest and most reliably on.
 
 from __future__ import annotations
 
-from daemon.voice.speech_gate import SpeechGate
+from daemon.voice.speech_gate import ANSWER_OPEN_FRAMES, SpeechGate
 from daemon.voice.vad import FRAME_BYTES
 
 ROOM = b"\x01\x00" * (FRAME_BYTES // 2)
@@ -257,3 +257,55 @@ def test_dropped_audio_is_reframed_like_any_other() -> None:
     for _ in range(4):
         g.drop(SPEECH[:half])
     assert g.heard == 2 and g.onset == 1
+
+
+# --- the answer to a question ------------------------------------------------------
+
+
+def test_an_answer_opens_on_fewer_frames_with_its_head() -> None:
+    g = gate(open_after_frames=12, pre_roll_frames=31)
+    g.await_answer(True)
+    feed_all(g, [ROOM] * 3 + [SPEECH] * (ANSWER_OPEN_FRAMES - 1))
+    assert not g.open
+    assert split(feed_all(g, [SPEECH])) == [ROOM] * 3 + [SPEECH] * ANSWER_OPEN_FRAMES
+    assert g.open and g.onset == 4, "it is an utterance, from its first frame"
+    # And back to the ordinary rule.
+    feed_all(g, [ROOM] * 10)
+    g.await_answer(False)
+    feed_all(g, [SPEECH] * 11)
+    assert not g.open
+    feed_all(g, [SPEECH])
+    assert g.open
+
+
+def test_the_vad_starts_afresh_once_for_an_answer() -> None:
+    """What it heard before makes it score a short word lower, sometimes to nothing."""
+    g = gate()
+    for _ in range(3):
+        g.await_answer(True)
+        g.feed(ROOM)
+    assert g.vad.resets == 1
+
+
+def test_words_already_being_said_get_no_shorter_rule() -> None:
+    """They are not an answer, and neither is the tail of the daemon's own voice."""
+    g = gate(open_after_frames=12)
+    g.drop(SPEECH)
+    for _ in range(ANSWER_OPEN_FRAMES + 2):
+        g.await_answer(True)
+        g.feed(SPEECH)
+    assert not g.open and g.vad.resets == 0
+    g.feed(ROOM)
+    g.await_answer(True)
+    feed_all(g, [SPEECH] * ANSWER_OPEN_FRAMES)
+    assert g.open
+
+
+def test_a_held_microphone_ends_the_shorter_rule() -> None:
+    """The daemon's own voice, as long as the longest leak measured."""
+    g = gate(open_after_frames=12)
+    g.await_answer(True)
+    g.feed(ROOM)
+    for _ in range(8):
+        g.drop(SPEECH)
+    assert g.onset is None, "a leak is nobody talking"

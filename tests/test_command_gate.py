@@ -549,6 +549,22 @@ async def test_every_tool_the_app_registers_declares_whether_it_brings_outside_c
     }
 
 
+def test_a_held_command_waits_for_an_answer_until_the_owner_speaks_or_it_lapses() -> None:
+    now = [0.0]
+    gate = CommandGate(ttl=60, now=lambda: now[0])
+    assert not gate.awaiting_answer()
+    gate.read_outside()
+    gate.must_wait("a", confirmed=False)
+    assert gate.awaiting_answer()
+    gate.new_request()
+    assert not gate.awaiting_answer(), "one utterance is the answer"
+    gate.read_outside()
+    gate.must_wait("a", confirmed=False)
+    assert gate.awaiting_answer()
+    now[0] = 61
+    assert not gate.awaiting_answer()
+
+
 @pytest.mark.parametrize("shell", [True, False])
 def test_only_voice_is_told_that_deleting_is_asked_about_even_when_requested(
     data_dir: Path, tools: ToolRunner, shell: bool
