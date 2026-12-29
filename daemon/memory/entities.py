@@ -34,6 +34,7 @@ import logging
 import os
 import re
 import unicodedata
+from collections.abc import Iterable
 from datetime import datetime
 from pathlib import Path
 
@@ -116,6 +117,16 @@ def safe_name(name: str) -> str:
     return cleaned
 
 
+def _same_note(one: Path, other: Path) -> bool:
+    """Do two names' notes land in one file? `Ujet` and `UJET` do on macOS, whose
+    filesystem ignores case. With neither file there yet the filesystem cannot
+    be asked, so case-folded paths stand in: writing one would create the other.
+    """
+    if one.exists() or other.exists():
+        return one.exists() and other.exists() and os.path.samefile(one, other)
+    return str(one.resolve()).casefold() == str(other.resolve()).casefold()
+
+
 def entities_dir(data_dir: Path) -> Path:
     return data_dir / ENTITIES_SUBDIR
 
@@ -150,10 +161,32 @@ def normalize_kind(raw: str | None) -> str | None:
     return word if word in ENTITY_KINDS else "topic"
 
 
-def proactive_eligible(kind: str | None) -> bool:
-    """May an entity of this kind be raised unprompted. The owner, the assistant
-    and places are not things to ask after. An unclassified one still may be."""
-    return kind not in _NOT_PROACTIVE
+def proactive_eligible(
+    kind: str | None,
+    name: str,
+    *,
+    owner_names: Iterable[str],
+    assistant_names: Iterable[str],
+) -> bool:
+    """May this entity be raised unprompted. The owner, the assistant and places
+    are not things to ask after. An unclassified one still may be.
+
+    The owner and the assistant are recognised by **name** as well as by kind,
+    because `kind` lives only in sqlite and a rebuild from the notes comes back
+    without it. The names are settings (`owner_name`, `owner_address_form`, the
+    assistant's name and wake aliases), so nothing written in a note decides
+    this. `place` has no such backstop and is lost with the database.
+    """
+    if kind in _NOT_PROACTIVE:
+        return False
+    reserved = {_bare_name(other) for other in (*owner_names, *assistant_names)} - {""}
+    return _bare_name(name) not in reserved
+
+
+def _bare_name(name: str) -> str:
+    """For comparing names: "Minsu 님" and "minsu" are one person."""
+    folded = unicodedata.normalize("NFC", name).strip().casefold()
+    return folded.removesuffix("님").strip()
 
 
 # --- rendering / parsing ----------------------------------------------------
@@ -291,7 +324,12 @@ class EntityNotes:
         {loser}` and the loser's file is kept, with a pointer line. Safe to run
         again after a failure part-way, and a no-op once done. Raises ValueError
         for a merge that cannot be right: an unknown name, a name into itself, a
-        loop, or a loser already merged somewhere else.
+        loop, or a loser already merged somewhere else - in the mirror, or by
+        the pointer in its file.
+
+        Two names that share one file (`_same_note`) are merged in the mirror
+        only: there is nothing to copy, and a pointer would hide the winner too.
+        Locking that file twice would also never return.
         """
         loser_row = self._store.entity_by_name(safe_name(loser))
         winner_row = self._store.entity_winner(safe_name(winner))
@@ -309,15 +347,23 @@ class EntityNotes:
             raise ValueError(f"{name!r} cannot be written as a merge pointer")
 
         path = note_path(self._data_dir, name)
-        await asyncio.to_thread(
-            _merge_blocking,
-            note_path(self._data_dir, loser_row["name"]),
-            path,
-            render_header(loser_row["name"], loser_row["kind"]),
-            render_header(name, winner_row["kind"]),
-            loser_row["name"],
-            name,
-        )
+        loser_path = note_path(self._data_dir, loser_row["name"])
+        if loser_path.exists():
+            text = loser_path.read_bytes().decode("utf-8", errors="replace")
+            if (pointed := merged_into(text)) is not None:
+                there = self._store.entity_winner(pointed)
+                if there is None or int(there["id"]) != int(winner_row["id"]):
+                    raise ValueError(f"{loser!r}'s note already says merged into {pointed!r}")
+        if not _same_note(loser_path, path):
+            await asyncio.to_thread(
+                _merge_blocking,
+                loser_path,
+                path,
+                render_header(loser_row["name"], loser_row["kind"]),
+                render_header(name, winner_row["kind"]),
+                loser_row["name"],
+                name,
+            )
         self._store.merge_entities(int(loser_row["id"]), int(winner_row["id"]), now=now)
         if path.exists():  # two note-less stubs leave the winner without one
             text = path.read_bytes().decode("utf-8", errors="replace")
@@ -404,6 +450,9 @@ def rebuild(data_dir: Path, store: Store) -> int:
     entity, and its own links are not redrawn: its text was copied into the
     winner's note, which draws them. Pointers are applied after every file has
     been read, since either end of one may sort first.
+
+    A file two spellings share is restored under its stem - the spelling that
+    created it - unless the database still knows which of them won.
     """
     directory = entities_dir(data_dir)
     if not directory.exists():
@@ -412,6 +461,7 @@ def rebuild(data_dir: Path, store: Store) -> int:
     seen = 0
     links: list[tuple[int, str]] = []
     pointers: list[tuple[int, str]] = []
+    restored: list[tuple[Path, int]] = []
     for path in sorted(directory.glob("*.md")):
         text = path.read_bytes().decode("utf-8", errors="replace")
         try:
@@ -422,7 +472,11 @@ def rebuild(data_dir: Path, store: Store) -> int:
         mentions = max(1, len(sections_in(text)))
         relative = path.relative_to(data_dir).as_posix()
         entity_id = store.upsert_entity(name=name, kind=None, file=relative, now=clock_now())
+        winner = store.entity_winner(name)
+        if merged_into(text) is None and _same_note(path, note_path(data_dir, winner["name"])):
+            entity_id = int(winner["id"])
         store.set_mention_count(entity_id, mentions)
+        restored.append((path, entity_id))
         seen += 1
 
         if (target := merged_into(text)) is not None:
@@ -431,14 +485,18 @@ def rebuild(data_dir: Path, store: Store) -> int:
             links.extend((entity_id, other) for other in links_in(text))
 
     def row_for(name: str) -> int | None:
-        """The id of `name`, creating the stub a note without a file has."""
+        """The id `name` stands for, creating the stub a note without a file has."""
         try:
             safe = safe_name(name)
         except UnsafeName:
             return None
-        row = store.entity_by_name(safe)
-        if row is not None:
+        if (row := store.entity_winner(safe)) is not None:
             return int(row["id"])
+        # Another spelling of a file already read is that file's entity.
+        path = note_path(data_dir, safe)
+        for other_path, other_id in restored:
+            if path.exists() and os.path.samefile(path, other_path):
+                return other_id
         return store.upsert_entity(
             name=safe,
             kind=None,
@@ -456,6 +514,6 @@ def rebuild(data_dir: Path, store: Store) -> int:
             logger.warning("entities: skipping merge pointer (%s)", exc)
 
     for entity_id, other in links:
-        if row_for(other) is not None:
-            store.link_entities(entity_id, int(store.entity_winner(safe_name(other))["id"]))
+        if (other_id := row_for(other)) is not None:
+            store.link_entities(entity_id, other_id)
     return seen

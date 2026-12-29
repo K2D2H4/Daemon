@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import fcntl
 import json
 import unicodedata
 from datetime import UTC, datetime
@@ -281,10 +283,13 @@ def test_the_vocabulary_is_the_eight_kinds() -> None:
 
 
 def test_self_and_assistant_not_proactive_eligible() -> None:
+    def eligible(kind: str | None) -> bool:
+        return entities.proactive_eligible(kind, "Mong", owner_names=(), assistant_names=())
+
     for kind in ("self", "assistant", "place"):
-        assert not entities.proactive_eligible(kind)
+        assert not eligible(kind)
     for kind in ("person", "pet", "organization", "project", "topic", None):
-        assert entities.proactive_eligible(kind)
+        assert eligible(kind)
 
 
 async def test_an_entity_can_be_re_kinded(notes: entities.EntityNotes, db: Any) -> None:
@@ -508,3 +513,137 @@ async def test_two_entities_without_notes_can_be_merged(
     assert loser.startswith("# ACME.io\n")
     assert loser.endswith("merged into [[ACME]]\n")
     assert Store(db).entity_winner("ACME.io")["name"] == "ACME"
+
+
+# --- names that share one file ----------------------------------------------
+
+
+@pytest.fixture
+def shared_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`Ujet` and `UJET` are one file on macOS and two on Linux, so the shared
+    path is forced. `flock` is made non-blocking so that taking the same file's
+    lock twice fails here instead of hanging the suite."""
+    real_path, real_flock = entities.note_path, fcntl.flock
+
+    def one_path(data_dir: Path, name: str) -> Path:
+        return real_path(data_dir, "Ujet" if name == "UJET" else name)
+
+    def bounded(descriptor: int, operation: int) -> None:
+        real_flock(descriptor, operation | fcntl.LOCK_NB)
+
+    monkeypatch.setattr(entities, "note_path", one_path)
+    monkeypatch.setattr(fcntl, "flock", bounded)
+
+
+@pytest.mark.usefixtures("shared_file")
+async def test_merging_two_spellings_of_one_file_touches_only_the_mirror(
+    notes: entities.EntityNotes, data_dir: Path, db: Any
+) -> None:
+    await notes.note("Ujet", "첫 이야기", links=("지현",), now=NOW)
+    await notes.note("UJET", "둘째 이야기", now=NOW)
+    path = entities.note_path(data_dir, "Ujet")
+    before = path.read_bytes()
+
+    await asyncio.wait_for(notes.merge("Ujet", "UJET", now=NOW), timeout=5)
+
+    assert path.read_bytes() == before  # no copy, and above all no pointer
+    store = Store(db)
+    assert store.entity_winner("Ujet")["name"] == "UJET"
+    assert store.entity_by_name("UJET")["mention_count"] == 2
+
+    entities.rebuild(data_dir, store)  # over the database: the winner keeps its name
+
+    assert {row["name"] for row in store.entities()} == {"UJET", "지현"}
+    assert store.entity_by_name("UJET")["mention_count"] == 2
+
+
+@pytest.mark.usefixtures("shared_file")
+async def test_a_shared_file_rebuilds_as_one_entity_under_its_stem(
+    notes: entities.EntityNotes, data_dir: Path, db: Any
+) -> None:
+    await notes.note("Ujet", "첫 이야기", now=NOW)
+    await notes.note("UJET", "둘째 이야기", now=NOW)
+    await notes.note("지현", "거기 다닌다", links=("UJET",), now=NOW)
+    await asyncio.wait_for(notes.merge("Ujet", "UJET", now=NOW), timeout=5)
+
+    store = Store(db)
+    store.conn.executescript("DELETE FROM entity_links; DELETE FROM entities;")
+    entities.rebuild(data_dir, store)
+
+    assert {row["name"] for row in store.entities()} == {"Ujet", "지현"}
+    linked = store.links_for(store.entity_by_name("지현")["id"])
+    assert [other["name"] for other in linked] == ["Ujet"]
+
+
+@pytest.mark.usefixtures("shared_file")
+async def test_two_note_less_spellings_get_no_pointer(
+    notes: entities.EntityNotes, data_dir: Path, db: Any
+) -> None:
+    await notes.note("지현", "거기 다닌다", links=("Ujet", "UJET"), now=NOW)
+
+    await asyncio.wait_for(notes.merge("Ujet", "UJET", now=NOW), timeout=5)
+
+    assert not entities.note_path(data_dir, "Ujet").exists()
+    assert Store(db).entity_winner("Ujet")["name"] == "UJET"
+
+
+# --- the owner and the assistant, by name -----------------------------------
+
+
+@pytest.mark.parametrize(
+    "name", ["민수", "민수 님", "민수님", "MINSU", "minsu", "벨라", "bella"]
+)
+def test_the_owner_and_assistant_are_ineligible_whatever_their_kind(name: str) -> None:
+    for kind in (None, "person", "topic"):
+        assert not entities.proactive_eligible(
+            kind,
+            name,
+            owner_names=("Minsu", "민수 님"),
+            assistant_names=("벨라", "Bella"),
+        )
+
+
+def test_unset_names_match_nobody() -> None:
+    assert entities.proactive_eligible(
+        "person", "지현", owner_names=("", " 님"), assistant_names=()
+    )
+
+
+async def test_self_stays_ineligible_after_a_rebuild(
+    notes: entities.EntityNotes, data_dir: Path, db: Any
+) -> None:
+    await notes.note("민수", "본인", kind="self", now=NOW)
+    store = Store(db)
+    store.conn.executescript("DELETE FROM entity_links; DELETE FROM entities;")
+    entities.rebuild(data_dir, store)
+
+    row = store.entity_by_name("민수")
+    assert row["kind"] is None
+    assert not entities.proactive_eligible(
+        row["kind"], row["name"], owner_names=("민수",), assistant_names=()
+    )
+
+
+async def test_a_retry_naming_another_winner_is_refused(
+    notes: entities.EntityNotes, data_dir: Path, db: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pointer was written and the mirror was not. The file already says
+    where the note went."""
+    await two_companies(notes)
+    await notes.note("다른 곳", "이야기", now=NOW)
+    store = Store(db)
+
+    def boom(*_: object, **__: object) -> None:
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Store, "merge_entities", boom)
+        with pytest.raises(OSError):
+            await notes.merge("ACME.io", "ACME", now=NOW)
+
+    with pytest.raises(ValueError):
+        await notes.merge("ACME.io", "다른 곳", now=NOW)
+    assert store.entity_by_name("ACME.io")["merged_into"] is None
+
+    await notes.merge("ACME.io", "ACME", now=NOW)
+    assert store.entity_winner("ACME.io")["name"] == "ACME"

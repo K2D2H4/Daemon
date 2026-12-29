@@ -159,6 +159,15 @@ History bullets come back as `retired` rows, so `## 이력` survives. Quality la
 are a different case — an owner's flip is something the owner did — and are kept
 in a sidecar the rebuild reads; that is the door's design, not this record's.
 
+Entity kinds are the same: `entities.kind` lives only in sqlite, so a rebuild from
+the notes loses `place` and every other re-kind. That is why proactive eligibility
+for the owner and the assistant is also derived in code from their configured names,
+not from the stored kind alone. **One explicit exception to "never read back":** an
+entity merge is recorded as a `merged into [[winner]]` line in the loser's note, and
+`rebuild` reads it. It is acceptable because it promotes and weights nothing — it
+only folds two notes together, both of which stay on disk — and only the merge code
+can write it, since the same words in model text are quoted.
+
 ## Consequences
 
 * A v10 file is refused by a v9 build (`Store.apply_schema` raises rather than
