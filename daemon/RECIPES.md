@@ -20,7 +20,9 @@ the unreachable-implementation defect again. Two of those four members are what 
 on: `risk` is `'safe'` only if the call is read-only, local, and has no effect the owner would want
 to be asked about (**unsure means `'guarded'`**), and `preview` returns one line carrying *this
 call's* specifics — the command, the path — because it is what the approval message shows and what
-the `tool_calls` row records. **Do not decide anything about permission inside the tool**:
+the `tool_calls` row records. Declare `brings_outside_content` as well: True if what comes back can hold words that are not the
+owner's, and a command after it then waits for their yes (`tools/command_gate.py`).
+**Do not decide anything about permission inside the tool**:
 `tools/policy.py` owns that, makes no model calls, and its origin gate refuses every call on a turn
 that is not the owner's in every mode, `full` included. And per CONTRACTS 13, never build code from
 data — the script is a constant, the values travel as `argv`. Two wrinkles screen introduced: a tool

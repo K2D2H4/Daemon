@@ -73,6 +73,7 @@ class DesktopTool:
     """Implements `Tool` and `DesktopControl`."""
 
     risk: Risk = "guarded"
+    brings_outside_content = True
 
     def __init__(
         self,

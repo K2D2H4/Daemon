@@ -14,6 +14,11 @@ Two properties every tool must have, because the runner relies on them:
     what the approval message shows and what the audit row records, so it must
     contain the specifics (the command, the path) and not a description of the
     tool in general.
+
+And one every tool should declare: `brings_outside_content`, a class attribute. True when
+what comes back may hold words that are not the owner's - a file, a page, a mail, a screen,
+a command's output. After such a tool a command waits for the owner's yes
+(`command_gate.py`). A tool that does not say is taken not to.
 """
 
 from __future__ import annotations

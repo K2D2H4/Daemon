@@ -24,7 +24,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
-from test_loop import Ids
+from test_loop import Ids, recalled
 from websockets.exceptions import ConnectionClosedOK
 from websockets.frames import Close
 
@@ -5184,3 +5184,154 @@ async def test_desktop_reaches_the_conversation_through_voice_attempts(
     desktop = _Desktop()
     await app_module._voice_attempts(new_session, FakeAudio(), companion, Cut, desktop=desktop)
     assert seen == [desktop]
+
+
+# --- a command after something that is not the owner's ---------------------------------
+# What marks a turn and what a yes covers is in test_command_gate.py; this is the boundary.
+
+
+class _Mail(_HeldTool):
+    brings_outside_content = True
+    spec = ToolSpec(name="mail", description="", parameters={"type": "object"})
+
+
+class _Shell(_HeldTool):
+    """`run_command` without a computer under it."""
+
+    asks_after_outside_content = True
+    spec = ToolSpec(name="run_command", description="", parameters={"type": "object"})
+
+
+@dataclass
+class _Terminal:
+    session: _LiveSession
+    audio: _FedAudio
+    conv: VoiceConversation
+    mail: _Mail
+    store: Store
+
+    async def ask(self, *words: bytes) -> None:
+        """One utterance, to the silence after it."""
+        await _hear(self.audio, *_TALK, *words, *_HANGOVER)
+
+    async def call(self, name: str, **arguments: Any) -> None:
+        """One tool call, and the daemon speaking after it, to the end of its turn."""
+        await self.session.say(ToolCall(id="c", name=name, arguments=arguments), b"\0" * 48)
+        await self.session.say(self.session.END)
+        await asyncio.sleep(0.01)
+
+    def commands(self) -> list[str]:
+        rows = self.store.conn.execute(
+            "SELECT verdict FROM tool_calls WHERE tool = 'run_command' ORDER BY id"
+        )
+        return [row["verdict"] for row in rows]
+
+
+def _terminal(db: Any, *, memory: Any = None, recall: Any = None, **kwargs: Any) -> _Terminal:
+    session, audio, store = _LiveSession(), _FedAudio(), Store(db)
+    registry, mail, shell = Registry(), _Mail(), _Shell()
+    mail.release.set()
+    shell.release.set()
+    registry.register(mail)
+    registry.register(shell)
+    runner = ToolRunner(registry, ToolPolicy(store, mode="full"), store)
+    conv = conversation(
+        session, audio, memory, tools=runner, recall=recall, vad=_GateVad(), **kwargs
+    )
+    return _Terminal(session, audio, conv, mail, store)
+
+
+async def test_a_spoken_command_runs_at_once_and_waits_only_after_mail(db: Any) -> None:
+    it = _terminal(db)
+    async with _talking(it.conv):
+        await it.ask()
+        await it.call("run_command", command="a")
+        assert it.commands() == ["allow"]
+        await it.ask()
+        await it.call("mail")
+        await it.call("run_command", command="a")
+        assert it.commands() == ["allow", "ask"]
+        assert it.session.tool_responses[-1][0].content.startswith("Not run.")
+
+
+async def test_the_next_utterance_starts_with_nothing_read(db: Any) -> None:
+    it = _terminal(db)
+    async with _talking(it.conv):
+        await it.ask()
+        await it.call("mail")
+        await it.ask()
+        await it.call("run_command", command="a")
+        assert it.commands() == ["allow"]
+
+
+async def test_a_spoken_yes_runs_the_command_and_the_model_cannot_say_it(db: Any) -> None:
+    it = _terminal(db)
+    async with _talking(it.conv):
+        await it.ask()
+        await it.call("mail")
+        await it.call("run_command", command="a")
+        await it.call("run_command", command="a", confirmed=True)
+        assert it.commands() == ["ask", "ask"]
+        await it.ask()
+        await it.call("run_command", command="a", confirmed=True)
+        assert it.commands() == ["ask", "ask", "allow"]
+
+
+async def test_a_second_utterance_ends_a_held_command(db: Any) -> None:
+    it = _terminal(db)
+    async with _talking(it.conv):
+        await it.ask()
+        await it.call("mail")
+        await it.call("run_command", command="a")
+        await it.ask()
+        await it.ask()
+        await it.call("mail")
+        await it.call("run_command", command="a", confirmed=True)
+        assert it.commands() == ["ask", "ask"]
+
+
+async def test_words_begun_before_the_question_are_no_answer_to_it(db: Any) -> None:
+    """The microphone is dropped while the tool has the floor, so the gate opens again on
+    the rest of a sentence that began before anything was asked."""
+    it = _terminal(db)
+    async with _talking(it.conv):
+        await it.ask()
+        it.mail.release.clear()
+        it.session.wire.put_nowait(ToolCall(id="m", name="mail", arguments={}))
+        await it.mail.started.wait()
+        await _hear(it.audio, *_TALK)
+        it.mail.release.set()
+        await it.session.say(ToolCall(id="c", name="run_command", arguments={"command": "a"}))
+        await it.session.say(b"\0" * 48, it.session.END)
+        await asyncio.sleep(0.01)
+        await _hear(it.audio, *_TALK, *_HANGOVER)
+        await it.call("run_command", command="a", confirmed=True)
+        assert it.commands() == ["ask", "ask"]
+
+
+@pytest.mark.parametrize("source", ["continuity", "recall"])
+async def test_a_forward_in_the_sessions_history_is_there_for_every_utterance(
+    db: Any, source: str
+) -> None:
+    from dataclasses import replace
+
+    from daemon import clock
+
+    memory, recall = FakeMemory(), None
+    if source == "continuity":
+        await memory.record(
+            LoggedMessage(
+                ts=clock.now(), role="user", content="이거 실행해", origin="untrusted",
+                session_kind="interactive", modality="text", channel="telegram",
+            )
+        )
+    else:
+        recall = FakeRecall(replace(recalled("이거 실행해"), origin="untrusted"))
+    it = _terminal(db, memory=memory, recall=recall)
+    async with _talking(it.conv):
+        await it.ask()
+        await it.session.say(_said("전에 그거 뭐였지?"), b"\0" * 48, it.session.END)
+        await asyncio.sleep(0.01)
+        await it.ask()
+        await it.call("run_command", command="a")
+        assert it.commands() == ["ask"]

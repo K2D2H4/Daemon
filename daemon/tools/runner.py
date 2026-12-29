@@ -18,7 +18,16 @@ from typing import Any, Protocol
 
 from daemon.face import FaceBus
 from daemon.llm.base import ImageBlock, ToolCall, ToolSpec
-from daemon.tools.base import Registry, Tool, ToolError, ToolOutput, ToolResult, canonical_arguments
+from daemon.tools.base import (
+    Executable,
+    Registry,
+    Tool,
+    ToolError,
+    ToolOutput,
+    ToolResult,
+    canonical_arguments,
+)
+from daemon.tools.command_gate import ASK_FIRST, CommandGate
 from daemon.tools.policy import Approval, Claimed, Command, ToolPolicy
 
 logger = logging.getLogger(__name__)
@@ -74,6 +83,9 @@ class TurnContext:
     origin: str
     channel: str
     sender_id: str | None
+    commands: CommandGate | None = None
+    """What this conversation has read, and the command waiting for a yes. `Companion`
+    always gives one."""
 
 
 @dataclass(slots=True)
@@ -87,6 +99,8 @@ class Outcome:
     record of every executed call is the `tool_calls` audit row (`daemon tools log`),
     not a line folded into the model's prose. `_run` writes that row for every call.
     """
+    brought_outside: bool = False
+    """A tool ran whose result may not be the owner's words."""
 
 
 class ToolRunner:
@@ -161,6 +175,9 @@ class ToolRunner:
                 )
                 continue
             outcome.results.append(await self._one(tool, call, context, outcome))
+        # After the round: the model wrote these calls before it saw any of the results.
+        if outcome.brought_outside and context.commands is not None:
+            context.commands.read_outside()
         return outcome
 
     async def _one(
@@ -239,9 +256,37 @@ class ToolRunner:
                 ok=False,
             )
 
-        return await self._run(
+        if (
+            context.commands is not None
+            and getattr(tool, "asks_after_outside_content", False)
+            and _would_start(tool, call.arguments)
+            and context.commands.must_wait(call.arguments)
+        ):
+            self._audit.record_tool_call(
+                tool=call.name,
+                arguments=canonical_arguments(call.arguments),
+                preview=preview,
+                verdict="ask",
+                mode=self._policy.mode,
+                reason="held for a yes: this turn read content that is not the owner's",
+                origin=context.origin,
+                channel=context.channel,
+                sender_id=context.sender_id,
+            )
+            return ToolResult(
+                call_id=call.id,
+                name=call.name,
+                content=ASK_FIRST.format(what=preview),
+                ok=False,
+            )
+
+        result = await self._run(
             tool, call.id, call.name, call.arguments, decision.reason, context
         )
+        # A failure too: its message can be the other side's. Not a command that never began.
+        if getattr(tool, "brings_outside_content", False) and _would_start(tool, call.arguments):
+            outcome.brought_outside = True
+        return result
 
     async def resume(self, claimed: Claimed, context: TurnContext) -> ToolResult:
         """Run a call the owner has just approved.
@@ -344,6 +389,14 @@ class ToolRunner:
         return ToolResult(
             call_id=call_id, name=name, content=content, ok=ok, elapsed_ms=elapsed_ms, images=images
         )
+
+
+def _would_start(tool: Tool, arguments: Mapping[str, Any]) -> bool:
+    """False for a command its own tool refuses, which is told so rather than asked about."""
+    try:
+        return not isinstance(tool, Executable) or bool(tool.argv(arguments))
+    except ToolError:
+        return False
 
 
 def _preview(tool: Tool, arguments: Mapping[str, Any]) -> str:

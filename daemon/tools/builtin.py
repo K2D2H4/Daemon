@@ -19,6 +19,8 @@ handed to a login shell, and the injection class is back for turns that count as
 owner's: a filename or a line of a web page the model pastes into a command is read by
 the shell. The origin gate (tools/policy.py) keeps a forwarded message's own turn away
 from it. It does not judge what the model has read, or whose voice the microphone heard.
+After something that is not the owner's has been read, `run_command` waits for their yes,
+with the shell or without (tools/command_gate.py).
 
 **No data ever becomes code.** The one place that was tempting is `notify`, where
 the obvious `osascript -e 'display notification "TEXT"'` lets a title containing a
@@ -265,6 +267,7 @@ def _kill_group(process: asyncio.subprocess.Process) -> None:
 
 class ListDir:
     risk: Risk = "safe"
+    brings_outside_content = True
     spec = ToolSpec(
         name="list_dir",
         description=(
@@ -309,6 +312,7 @@ class ListDir:
 
 class ReadFile:
     risk: Risk = "safe"
+    brings_outside_content = True
     spec = ToolSpec(
         name="read_file",
         description=(
@@ -382,6 +386,7 @@ class ReadFile:
 
 class WriteFile:
     risk: Risk = "guarded"
+    brings_outside_content = False
     spec = ToolSpec(
         name="write_file",
         description=(
@@ -429,6 +434,8 @@ class WriteFile:
 
 class RunCommand:
     risk: Risk = "guarded"
+    brings_outside_content = True
+    asks_after_outside_content = True
     spec = ToolSpec(
         name="run_command",
         description=(
@@ -453,6 +460,13 @@ class RunCommand:
                     "description": (
                         "Seconds to let it run, 1 to 120. Leave it out unless the command "
                         "is slow."
+                    ),
+                },
+                "confirmed": {
+                    "type": "boolean",
+                    "description": (
+                        "Only true when a result said this command needs the owner's yes "
+                        "and they have since said yes. Leave it out otherwise."
                     ),
                 },
             },
@@ -612,6 +626,7 @@ class RunCommand:
 
 class OpenPath:
     risk: Risk = "guarded"
+    brings_outside_content = False
     spec = ToolSpec(
         name="open_path",
         description=(
@@ -719,6 +734,7 @@ everything after it is AppleScript. `on run argv` keeps data out of the program.
 
 class Notify:
     risk: Risk = "safe"
+    brings_outside_content = False
     spec = ToolSpec(
         name="notify",
         description=(
@@ -793,6 +809,7 @@ class SystemState:
     """
 
     risk: Risk = "safe"
+    brings_outside_content = False
     spec = ToolSpec(
         name="system_state",
         description=(

@@ -2472,6 +2472,7 @@ async def run_voice(
 
     Returns a shell exit code, because the caller is a CLI command.
     """
+    from daemon.desktop.confirm import CONFIRM_TTL_SECONDS
     from daemon.fs import harden_existing
     from daemon.memory.reindex import reindex
     from daemon.memory.store import Store
@@ -2596,6 +2597,7 @@ async def run_voice(
             resolve_id=_id_resolver(writer),
             tools=tools,
             shell=settings.tools_shell,
+            command_ttl=CONFIRM_TTL_SECONDS,
         )
         # Seed and learned rules both, same as the text path, and through the same
         # `Companion.persona` -> `load_persona`: a conversation surface is a
@@ -2666,6 +2668,7 @@ async def run_voice(
             """A fresh session per attempt. Reconnecting means starting clean: the
             old one carries a half-flushed transcript, a partial-transcript queue
             nobody will read again, and a log filter holding the API key."""
+            companion.commands.new_session()
             if shared is not None and shared.desktop is not None:
                 shared.desktop.new_session()
             if route.provider == "openai":

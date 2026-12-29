@@ -324,6 +324,7 @@ class SeeScreen:
     """
 
     risk: Risk = "safe"
+    brings_outside_content = True
     spec = ToolSpec(
         name="see_screen",
         description=(
@@ -424,6 +425,7 @@ class StartScreenShare:
     """
 
     risk: Risk = "safe"
+    brings_outside_content = True
     spec = ToolSpec(
         name="start_screen_share",
         description=(
@@ -448,6 +450,7 @@ class StopScreenShare:
     """Stop the live screen share started with `start_screen_share`."""
 
     risk: Risk = "safe"
+    brings_outside_content = False
     spec = ToolSpec(
         name="stop_screen_share",
         description="Stop the live screen share started with start_screen_share.",

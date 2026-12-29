@@ -23,6 +23,7 @@ from daemon import app as app_module
 from daemon.app import create_app
 from daemon.companion import DESKTOP_CONTRACT
 from daemon.config import Settings
+from daemon.desktop.confirm import CONFIRM_TTL_SECONDS
 from daemon.desktop.driver import Control, Display
 from daemon.face import FaceBus
 from daemon.memory.store import Store
@@ -303,7 +304,12 @@ async def test_each_voice_session_is_told_the_rules_and_starts_from_number_1(
 
         async def spy(*args: Any, **kwargs: Any) -> int:
             handed.append(kwargs["desktop"])
-            return await attempts(*args, **kwargs)
+            gate = args[2].commands
+            assert gate._ttl == CONFIRM_TTL_SECONDS
+            gate.read_outside(lasting=True)
+            outcome = await attempts(*args, **kwargs)
+            assert not gate.must_wait({"command": "a"}), "read in a session that is over"
+            return outcome
 
         handed: list[Any] = []
         monkeypatch.setattr(app_module, "_voice_attempts", spy)

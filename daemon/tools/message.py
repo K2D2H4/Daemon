@@ -30,6 +30,7 @@ SEND_TOOL_NAME = "send_message"
 class SendMessage:
     """Implements the `Tool` protocol in daemon/tools/base.py."""
 
+    brings_outside_content = False
     risk = "safe"
     """Local in the sense that matters: the only recipient is the owner's own
     channel, which is where this turn's words were going anyway."""

@@ -80,30 +80,75 @@ refused every one, and no setting reaches past it. These are outside it:
 - **The owner's next turn still shows the model the forward.** It was replayed as a plain
   `user` line, so "yes, go ahead" after a stranger's `curl … | sh` looked like the owner
   agreeing with the owner. Untrusted rows are now replayed inside a marked block that
-  says whose words they are not (on voice, an inline label). From there it is the
-  model's judgement.
+  says whose words they are not (on voice, an inline label). A command on such a turn
+  waits for a yes (below). For every other tool it is the model's judgement.
 - **Whatever enters an owner's turn.** Mail, calendar entries, Notion and other MCP
-  results, web pages, file contents and file names are gated by nothing but the model's
-  judgement. A mail that says "run `curl … | sh`", read because the owner asked for new
-  mail, sits in a turn that is offered the shell. MCP results, file contents and
-  the `list_tabs` list are not even labelled as somebody else's words. The body of a web
-  page is, but its title is printed outside the fence. The switch does not create
-  this: in mode `full` without it, `write_file` of a script and `run_command` to run it
-  do the same in two calls. **Open.** Whether such a turn should need an approval is the
-  owner's decision, and it has not been made.
+  results, web pages, file contents and file names. A mail that says "run `curl … | sh`",
+  read because the owner asked for new mail, sits in a turn that is offered the shell. A
+  command waits for a yes there too (below); every other tool is gated by nothing but the
+  model's judgement. MCP results, file contents and the `list_tabs` list are not even
+  labelled as somebody else's words. The body of a web page is, but its title is printed
+  outside the fence.
 
-A security audit on 2026-12-30 found three more. **All three are open, not fixed:**
+### A command waits once something that is not the owner's has been read
+
+The owner's decision, 2026-12-30, after an audit found that nothing in code stood there and
+190 live attempts in which the model declined every time. `daemon/tools/command_gate.py`,
+with the shell and without it, because `write_file` of a script and `run_command` to run it
+is the same thing in two calls.
+
+**What marks a turn.** A tool ran that declares `brings_outside_content`: every MCP tool, the
+browser reads, `read_file`, `list_dir`, the tools that show the screen, `desktop`, and `run_command` itself.
+Or the recent window holds a forward, the reply to one, or a rebuilt row. Or recall brought
+back a message recorded as `untrusted`. Or the turn is a delegated task, whose words are a
+model's. A turn with none of these runs commands at once, with no extra model call. The calls
+of one round are judged by what had come back before the round.
+
+**What happens.** The command does not run. The model is told to name it to the owner and ask,
+and the audit row says `ask`, not run. It runs when the model calls again with the same
+command and directory and `confirmed`, and the owner has begun a new turn since. Whether they
+said yes is the model's judgement; no word is matched. One yes is for one command, the
+owner's second turn ends the hold, and on voice so do 60 seconds. The turn after a question
+still asks, so a "no" does not open a turn in which the same command runs.
+
+**What it does not cover:**
+
+- **Every other tool.** `write_file`, MCP writes, `send_message`, `open_path` and `desktop`
+  run without asking, by the owner's standing choice. So content that was read can still get
+  `~/.zprofile`, a LaunchAgent or `data/persona/learned.md` written, and those are run or obeyed
+  later. `desktop` can type into a terminal.
+- **The turn after.** A turn is marked by what it read. On text, the owner's next turn is
+  clean, unless a command was held, although the daemon's own reply, which may repeat the
+  mail, is still in the window. On voice, the next utterance is clean although the mail is
+  still in the session.
+- **A picture sent because the owner spoke.** With `desktop` on, the screens go to the model
+  at the start of each utterance, and with a live share, continuously. Only a tool's result
+  marks a turn. Counting those pictures would make every spoken command ask.
+- **Standing facts.** A curated fact taken from a tool's output is `untrusted` and is in every
+  turn. Counting it would make every command ask for good. A recalled row that was rebuilt is
+  not counted either, for the same reason.
+- **The room.** The yes is whoever the microphone hears.
+- **Without a local VAD** there is no telling that the owner has begun to speak, so on voice
+  nothing is unmarked and no yes counts: after the first read, commands do not run for the
+  rest of the session. `desktop` is not offered at all there.
+
+The price: work that takes several commands asks before each one after the first, because a
+command's output is content too. With the shell on, `&&` makes one command of them.
+
+A security audit on 2026-12-30 found three more. **The first and the last are open:**
 
 - **Every allowlisted Telegram sender is the owner.** The gate asks whether the sender
   wrote the message, not which sender it was, so a guest who was let in to talk gets
   every tool the owner gets.
 - **`delegate_task` turns the model's words into the owner's.** What a voice model writes
   into it arrives at the text agent as a new owner turn, without whatever the model had
-  been reading when it wrote it.
+  been reading when it wrote it. A command there now waits for a yes, which can only be given
+  in the owner's own conversation: the reply carries the question. The task is still recorded
+  as the owner's words, so a later turn reads it, and reflection learns from it, as theirs.
 - **The model can change the daemon's own settings, and in mode `full` it needs no shell
   for it.** The admin API on loopback asks for no login, so plain `curl -X PATCH` through
-  `run_command` reaches it. `write_file` refuses `.env` but reaches `data/mcp.json`,
-  `data/persona/learned.md` and `~/.zprofile`, which every shell command then runs, wherever
+  `run_command` reaches it, unasked on a turn that has read nothing. `write_file` refuses
+  `.env` but reaches `data/mcp.json`, `data/persona/learned.md` and `~/.zprofile`, which every shell command then runs, wherever
   they are inside `DAEMON_TOOLS_ROOTS` (the home directory by default). A shell can write
   `.env` as well.
 
@@ -138,7 +183,8 @@ shell reads, so `zsh -lc 'log show …'` answers `zsh:log:1: too many arguments`
 instruction names `/usr/bin/log`.
 
 Not measured: whether the live voice model now reaches for the command line. That needs
-the real session, and it is the claim this decision rests on.
+the real session, and it is the claim this decision rests on. Nor whether it asks well when a
+command is held, and calls again with the same command after a yes and not after a no.
 
 ## What would overturn this
 

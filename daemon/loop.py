@@ -163,6 +163,7 @@ class ConversationLoop:
         context_turns: int = 20,
         max_tool_rounds: int = MAX_TOOL_ROUNDS,
         face: FaceBus | None = None,
+        delegated: bool = False,
     ) -> None:
         self._channel = channel
         self._gateway = gateway
@@ -172,6 +173,8 @@ class ConversationLoop:
         # None is a complete no-op (daemon/face.py) - a text-only install pays
         # nothing for this module existing.
         self._face = face
+        # The requests are a model's words, not the owner's (daemon/delegation.py).
+        self._delegated = delegated
 
     async def run(self) -> None:
         """Consume the channel forever. One bad turn must not end the loop."""
@@ -222,6 +225,11 @@ class ConversationLoop:
                     # is harmless because spending a code is single-use (memory/store.py).
                     await self._approve(inbound, command, origin=origin)
                     return
+
+            if origin == "owner":
+                self._companion.commands.new_request()
+            if self._delegated:
+                self._companion.commands.read_outside()
 
             session_kind = "voice" if inbound.modality == "voice" else "interactive"
 

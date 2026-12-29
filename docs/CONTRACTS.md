@@ -34,6 +34,7 @@ daemon/
                       implementation of the machine probes, not two.
     mcp.py            MCP client; the only file that imports the `mcp` package
     desktop.py        the `desktop` tool: voice only, nested by name (below)
+    command_gate.py   CommandGate: a command waits for a yes after a read (rule 10)
     runner.py         ToolRunner: decide -> open the audit row -> execute -> complete it
   desktop/            the engine under tools/desktop.py: takes a checked batch, returns
                       what happened. Knows nothing of the model, the voice session or
@@ -159,8 +160,9 @@ session costs coordinates their aim, and a second feed only adds more of them.
     - **Voice trusts the room.** A spoken turn is recorded as `owner` without asking who
       spoke. The speech gate tells a voice from noise, not one person from another, so a
       guest, a television or a video call heard during an open session gets what the
-      owner gets. That includes `desktop`, and the spoken yes it waits for before it
-      deletes or pays ([ADR 0023](adr/0023-the-daemon-touches-the-screen.md)).
+      owner gets. That includes `desktop`, the spoken yes it waits for before it
+      deletes or pays ([ADR 0023](adr/0023-the-daemon-touches-the-screen.md)), and the
+      one a held command waits for (below).
     - **A forward is still in the window on the owner's next turn**, and that turn is
       offered tools. An `untrusted` row is therefore replayed inside a nonce-marked
       `relayed-message` block that says it is not the owner's own words
@@ -168,8 +170,16 @@ session costs coordinates their aim, and a second feed only adds more of them.
       far uses an inline label instead of the block (`render_continuity`). A label is
       something the model reads, not a gate.
     - **What the model reads during an owner's turn** - mail, calendar, MCP results, web
-      pages, files and their names - is not gated at all. ADR 0022 lists this and three
-      other open holes.
+      pages, files and their names - does not change whose turn it is. For every tool but
+      `run_command` it is not gated at all. ADR 0022 lists this and the other open holes.
+
+    **Extended 2026-12-30, for `run_command` only** (ADR 0022): once something that is not
+    the owner's words has been read, a command is held until the owner says yes on a later
+    turn (`daemon/tools/command_gate.py`, asked by `ToolRunner` after `decide`). It holds in
+    every mode and has no setting. What was read is known by structure and never by its
+    words: a tool declares `brings_outside_content`, a row has an origin, a delegated task
+    is one. **A new tool must declare which it is**; one that does not is taken to bring
+    nothing, and `tests/test_command_gate.py` fails for a built-in that is silent.
 
     **Extended 2026-09-01** ([ADR 0021](adr/0021-the-calendar-read-happens-before-the-gate.md)):
     a second kind, `calendar`, reads the owner's Google Calendar the same way -
@@ -228,7 +238,8 @@ session costs coordinates their aim, and a second feed only adds more of them.
     The row is written before the tool runs, as `ran = 1` with `ok` NULL, and completed
     when it returns (2026-12-30). One still NULL is a tool still running, one that took
     the daemon down with it, or one whose completing write failed. A tool whose first
-    write fails does not run.
+        first write fails does not run. A command held for a yes has a row too: verdict
+    `ask`, `ran = 0`.
     **Split 2026-08-26** ([ADR 0018](adr/0018-a-declared-expression-is-not-a-tool-call.md)):
     that sentence is unchanged, and what is carved out is what counts as a tool call.
     **A value the model declares which touches nothing outside this process is not
@@ -251,7 +262,8 @@ session costs coordinates their aim, and a second feed only adds more of them.
     by default, and the mode is **`full`** - a guarded
     tool runs without asking. What no mode can turn off is rule 10, the origin gate, and
     it covers only what rule 10 says it covers: in `full`, nothing in code stands between
-    what the model reads on an owner's turn and a tool. `full` is the default
+    what the model reads on an owner's turn and a tool, except that a command then waits
+    for a yes. `full` is the default
     because a companion that stops to ask before every action on the owner's own
     machine is the "chat with extra steps" this product exists not to be; `ask` and
     `allowlist` remain for anyone who wants a prompt before the machine changes. So
@@ -274,8 +286,8 @@ session costs coordinates their aim, and a second feed only adds more of them.
     the owner has chosen one, and the command is a string a login shell reads. The
     injection class this rule removed is then back for every turn that counts as the
     owner's - text the model copies into a command can become a command. Rule 10 keeps a
-    forwarded message's own turn away from it, and does not cover what rule 10 says it
-    does not cover. The switch is off by default and refused with any mode but `full`,
+    forwarded message's own turn away from it, makes a command wait for a yes once such text
+    has been read, and does not cover what rule 10 says it does not cover. The switch is off by default and refused with any mode but `full`,
     because the other modes judge an argv and a shell string cannot be judged that way.
     `notify` and `read_page` still run constant scripts.
 
@@ -378,7 +390,7 @@ And **M1c — PC control**, pulled forward from post-M4 (docs/PLAN.md 8.2, §10)
 > anything else - and a forwarded message can do none of it.
 
 That was the milestone's gate, and it describes mode `ask`. The default has since become
-`full`, which asks about nothing (rule 12), and a forwarded message can do none of it only
+`full`, which asks only about a command after a read (rules 10 and 12), and a forwarded message can do none of it only
 on the turn it arrives on (rule 10).
 
 One piece: `daemon/tools/`, plus tool calling in the provider contract and four

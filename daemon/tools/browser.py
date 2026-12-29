@@ -269,6 +269,7 @@ def _explain(stderr: str, app: str) -> str:
 
 class ListTabs:
     risk: Risk = "safe"
+    brings_outside_content = True
     spec = ToolSpec(
         name="list_tabs",
         description=(
@@ -310,6 +311,7 @@ class ReadPage:
     """
 
     risk: Risk = "safe"
+    brings_outside_content = True
     spec = ToolSpec(
         name="read_page",
         description=(
@@ -495,6 +497,7 @@ class FetchPage:
     """
 
     risk: Risk = "safe"
+    brings_outside_content = True
     spec = ToolSpec(
         name="fetch_page",
         description=(

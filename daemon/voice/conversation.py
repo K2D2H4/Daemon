@@ -553,6 +553,8 @@ class VoiceConversation:
         self._batch_out_at = 0
         """`SpeechGate.heard` when the last `desktop` batch's result and pictures had gone
         out. An utterance that began by then is not an answer to what that result asks."""
+        self._result_out_at = 0
+        """The same for any tool's result, which may ask about a command."""
 
         self._playback_until = 0.0
         """Loop-clock instant the speaker runs dry, so the idle budget can start
@@ -1509,6 +1511,7 @@ class VoiceConversation:
             return
         self._deferred = None
         self._offered = identity
+        self._companion.note_recalled(items, lasting=True)
         try:
             await session.send_context(self._companion.recall_block(items))
         except Exception:
@@ -1715,6 +1718,8 @@ class VoiceConversation:
             # entered the prompt at all. So the call is unblocked first and the image
             # follows as its own turn, which is also the turn that carries its framing.
             await session.send_tool_response(_caption_only(outcome.results))
+            if self._speech_gate is not None:
+                self._result_out_at = self._speech_gate.heard
         finally:
             self._tool_running = False
         # What ran is not narrated back - not spoken, and no longer logged here
@@ -1745,10 +1750,12 @@ class VoiceConversation:
         """A new utterance, outside a tool: a new request, or the answer to a question.
 
         Not at its final transcript, which arrives after the tool calls it caused."""
-        if self._desktop is None:
-            return
         assert self._speech_gate is not None
         onset = self._speech_gate.onset
+        if onset is None or onset > self._result_out_at:
+            self._companion.commands.new_request()
+        if self._desktop is None:
+            return
         if onset is not None and onset <= self._batch_out_at:
             # The gate was shut in the middle of these words - by a batch, a tool that had
             # the floor, the daemon speaking - and this is the rest of them.
