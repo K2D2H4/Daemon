@@ -87,6 +87,8 @@ class WakeResult:
     next_wake_at: datetime
     events: tuple[agenda.Event, ...]
     """Every event she was shown or read, for the schedule's calendar trigger."""
+    journalled: bool = True
+    """False when `entry` could not be written, so the caller can say so."""
 
 
 class Wake:
@@ -134,13 +136,17 @@ class Wake:
             raise
         finally:
             entry = _entry(session, trigger, usage, failed)
+            journalled = True
             try:
                 self._journal.append(entry)
             except OSError:
                 # Still returned, so the schedule gets its next time either way.
+                journalled = False
                 logger.exception("proactive wake: the journal block could not be written")
         assert entry.next_wake_at is not None
-        return WakeResult(entry, entry.next_wake_at, tuple(session.events.values()))
+        return WakeResult(
+            entry, entry.next_wake_at, tuple(session.events.values()), journalled
+        )
 
     async def _turn(self, session: WakeSession, trigger: str, usage: _Usage) -> None:
         session.reading = await self._presence.read()

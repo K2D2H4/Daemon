@@ -86,29 +86,6 @@ PENDING_CLASSES: dict[str, str] = {
     # `ClipQueue` was here until the multi-clip plan's task 4, and this test failing
     # on it is what said so: `daemon/app.py:_lipsync_loop` builds one per render loop
     # now. Deleting the entry is the file working.
-
-    # The wake journal and the quiet hold: built ahead of the wake that reads them.
-    "Journal":"M3 - proactivity Part 2 Task 8 wires the wake",
-    "Quiet": "M3 - proactivity Part 2 Task 8 wires the wake",
-    # The wake itself: one bounded turn. It builds a `WakeSession` per wake (which
-    # is why that name moved to WIRED_CLASSES) and routes `Task.PROACTIVE_WAKE`,
-    # and nothing builds *it* until `app.build_wake`.
-    "Wake": "M3 - proactivity Part 2 Task 8 wires the wake",
-    # What a wake may read. The four tools are built by `wake_registry` inside
-    # their own module, which `_constructed` skips - so these four cannot flip on
-    # their own, and what has to be tracked is `wake_registry` in PENDING_WIRING.
-    # Remove them when Task 8 wires it.
-    "RecallTool": "M3 - proactivity Part 2 Task 8 wires the wake",
-    "CalendarRead": "M3 - proactivity Part 2 Task 8 wires the wake",
-    "NotesRead": "M3 - proactivity Part 2 Task 8 wires the wake",
-    "SearchNews": "M3 - proactivity Part 2 Task 8 wires the wake",
-    # What a wake may do. Same blind spot: `wake_registry` builds all five in the
-    # module that defines them. Remove them when Task 8 wires it.
-    "Say": "M3 - proactivity Part 2 Task 8 wires the wake",
-    "Offer": "M3 - proactivity Part 2 Task 8 wires the wake",
-    "Hold": "M3 - proactivity Part 2 Task 8 wires the wake",
-    "StayQuiet": "M3 - proactivity Part 2 Task 8 wires the wake",
-    "NextWakeIn": "M3 - proactivity Part 2 Task 8 wires the wake",
 }
 
 PENDING_WIRING = {
@@ -143,14 +120,6 @@ PENDING_WIRING = {
         # acts, not one that silently drops the other.
         "M1c+ / PR-2b - the read `daemon doctor` needs so a grant is visible (rule 12). M1c",
         ("store.py",),
-    ),
-    # The one thing that builds a wake's nine tools, and so the name whose first
-    # caller outside its own module means the wake is wired. Every `say` and
-    # `offer` goes through what it assembles - grounds, the quiet hold, the fuse,
-    # the voice rail, `ProactiveDelivery.send` - and none of it runs until then.
-    "wake_registry": (
-        "M3 - proactivity Part 2 Task 8 wires the wake",
-        ("wake_tools.py",),
     ),
 }
 """Built, tested, and called by nothing - declared the way PENDING_CLASSES declares
@@ -235,9 +204,17 @@ WIRED_CLASSES = (
     "Judge",
     "LocalSpeaker",
     "ProactiveDelivery",
-    # What one wake's tools share. `daemon/proactivity/wake.py` builds one per wake;
-    # the wake that does is still in PENDING_CLASSES.
+    # What one wake's tools share. `daemon/proactivity/wake.py` builds one per wake.
     "WakeSession",
+    # Wake mode (ADR 0024). `app._lifespan` builds the journal, the quiet hold and
+    # the schedule; `app.build_wake` builds the wake, and its registry through
+    # `wake_registry`. The nine tools are built inside their own module, which
+    # `_constructed` skips, so they are on neither list - `test_e2e.py`'s wake-mode
+    # journey is what runs them from the assembled app.
+    "Wake",
+    "WakeSchedule",
+    "Journal",
+    "Quiet",
     # M4: the weekly pass, and its one write path for persona/learned.md.
     # `app.build_persona_evolution` constructs the pass for both the Monday job
     # and `daemon persona evolve` - a scheduled pass nobody can run by hand is a

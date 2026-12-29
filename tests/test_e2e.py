@@ -38,6 +38,7 @@ from daemon.channels.telegram import TelegramChannel as PRISTINE_CHANNEL
 from daemon.config import Settings
 from daemon.llm.base import Completion, Message, ToolCall
 from daemon.memory.store import Store
+from daemon.proactivity.base import Reading
 
 OWNER = 5502877373
 TOKEN = "123456:AAHfake-token-value"
@@ -1304,3 +1305,54 @@ async def test_a_missing_channel_still_brings_up_memory_tools_and_mcp(
         assert app.state.tools is not None, "the tool layer must come up without a channel"
         assert app.state.mcp is not None, "the MCP bridge must come up without a channel"
         assert app.state.loop_task is None, "no channel means no conversation loop"
+
+
+class _AtTheDesk:
+    """Presence is a fourth edge here: the real probes spawn processes and read the
+    audio devices."""
+
+    async def read(self) -> Reading:
+        return Reading(at=clock.now(), idle_seconds=1.0, foreground_app="Warp")
+
+
+async def test_wake_mode_sends_a_grounded_message_to_telegram(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The registered job, run once: assembly, context, policy, the rails, delivery
+    and the journal, all as shipped."""
+    fact = await _seed_fact(tmp_path, "금요일에 치과 예약이 있다")
+    api = FakeTelegram()
+    say = ToolCall(
+        id="w1",
+        name="say",
+        arguments={
+            "text": "금요일 치과 예약, 잊지 마세요.",
+            "channel": "telegram",
+            "why": "예약이 가깝다",
+            "grounds": [f"f:{fact}"],
+        },
+    )
+    later = ToolCall(id="w2", name="next_wake_in", arguments={"minutes": 120, "why": "저녁"})
+    model = ScriptedModel({"## 지금": [say, later]})
+    monkeypatch.setattr("daemon.proactivity.presence.MachinePresence", _AtTheDesk)
+    app = boot(
+        monkeypatch,
+        settings_for(tmp_path, DAEMON_PROACTIVE_ENABLED=True, DAEMON_PROACTIVE_MODE="wake"),
+        model,
+        api,
+    )
+
+    async with app.router.lifespan_context(app):
+        job = app.state.scheduler.get_job("proactivity")
+        await asyncio.wait_for(job.func(*job.args), 10)
+        await api.wait_for_reply(1)
+        body = await health(app)
+
+    assert body["proactive_last_wake"] == "ok"
+    [sent] = api.sent
+    assert sent["text"] == "금요일 치과 예약, 잊지 마세요."
+    buttons = [b["text"] for row in sent["reply_markup"]["inline_keyboard"] for b in row]
+    assert buttons == ["👍", "👎"]
+    [journal] = (tmp_path / "memory" / "proactive").glob("*.md")
+    block = journal.read_text(encoding="utf-8")
+    assert "· boot" in block and "- sent " in block and f"f:{fact}" in block
