@@ -47,10 +47,14 @@ def voice_route(
 ) -> tuple[Delivery, str | None]:
     """Where a message actually goes, and why if that is not where she asked.
 
-    Voice goes out only when every probe *said* the way is clear. A probe that
-    could not answer is `None`, and `None` is not `False`: an ignored text costs
-    nothing, a voice into a meeting - or "spoken" at zero volume to nobody - is the
-    accident (docs/PLAN.md 6.4).
+    Voice goes out only when every probe *said* the way is clear and the owner is
+    there to hear it: the mic and the speaker free, the output not muted, no call or
+    meeting app in front, the owner at the keyboard, the screen not locked. A probe
+    that could not answer is `None`, and `None` is not `False` - that goes for the
+    foreground app too, which is `None` only when its probe failed. An ignored text
+    costs nothing; a voice into a meeting is the accident (docs/PLAN.md 6.4), and a
+    line spoken at zero volume or to an empty room counts as delivered and never
+    reaches the owner.
     """
     if channel == "telegram":
         return "telegram", None
@@ -72,7 +76,16 @@ def _in_the_way(reading: Reading, *, voice_enabled: bool) -> str | None:
             return f"the {name} state could not be read"
         if value:
             return busy
+    if reading.foreground_app is None:
+        return "the foreground app could not be read"
     marker = focus_app(reading.foreground_app)
     if marker is not None:
         return f"a call or meeting app is in front ({marker})"
+    at_keyboard = reading.at_keyboard
+    if at_keyboard is None:
+        return "whether the owner is at the machine could not be read"
+    if not at_keyboard:
+        return "the owner is away from the machine"
+    if reading.screen_locked:
+        return "the screen is locked"
     return None

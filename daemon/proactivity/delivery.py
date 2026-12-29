@@ -179,8 +179,26 @@ class ProactiveDelivery:
             grounds=grounds,
         )
 
-        spoke = await self._say(text) if route in {"local_speaker", "both"} else False
-        sent = await self._send(text, utterance_id) if route in {"telegram", "both"} else False
+        spoke = sent = False
+        try:
+            if route in {"local_speaker", "both"}:
+                try:
+                    spoke = await self._say(text)
+                except Exception:
+                    # `_send` catches its channel; the speaker and the mic floor are
+                    # only *asked* to return False. One that raises instead is that
+                    # half not having happened - converted, not re-raised, so the
+                    # Telegram half of `both` still goes out and the row is settled
+                    # below like any other failed delivery.
+                    logger.exception("proactive: speaking a wake's %s raised", kind)
+            if route in {"telegram", "both"}:
+                sent = await self._send(text, utterance_id)
+        except BaseException:
+            # Cancelled mid-delivery (a shutdown). A row for a message that reached
+            # nobody would spend the fuse and show an unlabelable line, so it goes.
+            if not (spoke or sent):
+                self._store.delete_utterance(utterance_id)
+            raise
 
         achieved = _route_of(spoke=spoke, sent=sent)
         if achieved is None:

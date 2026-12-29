@@ -517,3 +517,63 @@ async def test_send_refuses_an_empty_message(store: Store, data_dir: Path) -> No
         await delivery.send("", kind="say", route="telegram", snapshot={}, grounds=[], now=NOW)
 
     assert store.utterances_since(since=NOW) == []
+
+
+class RaisingSpeaker(FakeSpeaker):
+    """`base.Speaker` asks for False on failure. This one raises instead."""
+
+    def __init__(self, error: BaseException) -> None:
+        super().__init__()
+        self.error = error
+
+    async def say(self, text: str) -> bool:
+        raise self.error
+
+
+async def test_send_whose_speaker_raises_leaves_no_orphan_row(
+    store: Store, data_dir: Path
+) -> None:
+    """The row is written before the send. A speaker that raises instead of
+    returning False must not leave it behind to spend the day's fuse."""
+    delivery, memory = delivery_for(
+        store, data_dir, channel=FakeChannel(), speaker=RaisingSpeaker(OSError("coreaudio"))
+    )
+
+    result = await send(delivery, route="local_speaker")
+
+    assert not result and result.route is None
+    assert store.utterances_since(since=NOW) == []
+    assert await memory.recent() == []
+
+
+async def test_send_whose_speaker_raises_still_sends_the_telegram_half(
+    store: Store, data_dir: Path
+) -> None:
+    channel = FakeChannel()
+    delivery, _ = delivery_for(
+        store, data_dir, channel=channel, speaker=RaisingSpeaker(OSError("coreaudio"))
+    )
+
+    result = await send(delivery, route="both")
+
+    assert result.route == "telegram" and not result.spoke_locally
+    assert [m.text for m in channel.sent] == ["립싱크는 어떻게 됐어요?"]
+    assert store.utterances_since(since=NOW)[0]["route"] == "telegram"
+
+
+async def test_send_cancelled_before_anything_went_out_leaves_no_row(
+    store: Store, data_dir: Path
+) -> None:
+    import asyncio
+
+    channel = FakeChannel()
+    delivery, memory = delivery_for(
+        store, data_dir, channel=channel, speaker=RaisingSpeaker(asyncio.CancelledError())
+    )
+
+    with pytest.raises(asyncio.CancelledError):
+        await send(delivery, route="both")
+
+    assert channel.sent == []
+    assert store.utterances_since(since=NOW) == []
+    assert await memory.recent() == []

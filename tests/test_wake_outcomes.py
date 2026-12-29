@@ -273,6 +273,32 @@ async def test_say_citing_an_ambient_row_is_refused(world: World) -> None:
     assert nothing_sent(world)
 
 
+async def test_say_citing_her_own_proactive_line_is_refused(world: World) -> None:
+    """Having spoken is not a reason to speak again. A forwarded line the door
+    labelled `ok` is still something real to talk about."""
+
+    def row(session_kind: str, origin: str, role: str) -> str:
+        message_id = world.store.insert_message(
+            LoggedMessage(
+                ts=NOW - timedelta(hours=5), role=role, content="립싱크는 어떻게 됐어요?",  # type: ignore[arg-type]
+                origin=origin, session_kind=session_kind, modality="text", channel="telegram",  # type: ignore[arg-type]
+            ),
+            log_file="2026-08-03.md",
+        )
+        return f"m:{message_id}"
+
+    own = row("proactive", "agent", "assistant")
+    forwarded = row("interactive", "untrusted", "user")
+
+    with pytest.raises(ToolError) as refused:
+        await world.say().run(args("아까 물어본 거요.", own))
+    assert UNGROUNDED in str(refused.value) and own in str(refused.value)
+    assert not world.channel.sent and not world.rows() and not world.session.sent
+
+    await world.say().run(args("전달해 주신 글 봤어요.", forwarded))
+    assert len(world.channel.sent) == 1
+
+
 async def test_say_citing_an_ok_message_is_sent(world: World) -> None:
     ground = world.message()
 
@@ -584,6 +610,12 @@ async def test_voice_is_downgraded_when_zoom_is_in_front(world: World) -> None:
         {"output_muted": None},
         {"output_muted": True},
         {"output_busy": True},
+        # None only ever means the probe failed (`presence.py`), never "no app".
+        {"foreground_app": None},
+        # Nobody there to hear it: unknown presence, away, a locked screen.
+        {"idle_seconds": None},
+        {"idle_seconds": 600.0},
+        {"screen_locked": True},
     ],
 )
 async def test_voice_is_downgraded_when_presence_is_unreadable_or_muted(

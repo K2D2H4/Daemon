@@ -9,7 +9,7 @@ on her later list.
 | id | resolves when | kind |
 |---|---|---|
 | `f:<n>` | `memory_entries` row, active and not past its `valid_until` | `fact` |
-| `m:<n>` | `messages` row with `quality='ok'` | `thread` |
+| `m:<n>` | `messages` row with `quality='ok'`, not her own proactive line | `thread` |
 | `e:<n>` | an event listed to her in this wake | `event` |
 | `s:<date>:<n>` | a search hit from this wake, or journalled in the last 48 hours | `news` |
 | `h:<date>:<n>` | an open item on the later list, or one held in this wake | its first ground's |
@@ -75,7 +75,14 @@ def _active_fact(store: Store, entry_id: int, session: WakeSession) -> bool:
 
 def _ok_message(store: Store, message_id: int, session: WakeSession) -> bool:
     row = store.messages_by_ids([message_id]).get(message_id)
-    return row is not None and row["quality"] == "ok" and row["ts"] <= utc_iso(session.now)
+    return (
+        row is not None
+        and row["quality"] == "ok"
+        # Her own earlier line is not a thread with the owner: citing it would make
+        # having spoken a reason to speak again.
+        and row["session_kind"] != "proactive"
+        and row["ts"] <= utc_iso(session.now)
+    )
 
 
 def _open_held(session: WakeSession) -> dict[str, Held]:
