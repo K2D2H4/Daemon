@@ -136,6 +136,12 @@ others:
   A run that has gone wrong cannot empty the sheet; it can cost five facts, each
   announced and each one click from back.
 
+Two limits of that, stated rather than left to be found. A fact with no kind
+cannot be expired for staleness, but that protection is a one-week delay and no
+more: a re-kind to `state` needs no evidence, and the week after it the fact is
+a stale state like any other. And a re-kind - of a fact or of an entity - has no
+admin undo; it is announced in the run's artifact and nowhere else.
+
 So a retired row may now have `superseded_by` NULL. That was already true once in
 the live store (3 retired rows, 2 with a successor), which is to say the schema
 never enforced 0010 — the reflection code did, and still does for its own call.

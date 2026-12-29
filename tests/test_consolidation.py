@@ -271,6 +271,54 @@ async def test_evidence_since_set_aside_is_neither_shown_nor_citable(
     assert status(store, other) == "active"
 
 
+async def test_a_fact_cannot_be_ended_by_the_message_it_was_learned_from(
+    data_dir: Path, store: Store, curated: CuratedMemory, notes: EntityNotes
+) -> None:
+    # Both founding messages are inside the week, so they are shown twice over -
+    # in the window and as the fact's evidence. Neither is the owner taking it back.
+    named = said(store, "내 이름은 대현이야", days_ago=3)
+    name = await fact(curated, "이름은 대현이다", kind="trait", days_ago=3, evidence=(named,))
+    studying = said(store, "요즘 토익 공부해", days_ago=2)
+    study = await fact(curated, "토익 공부 중이다", days_ago=2, evidence=(studying,))
+    run, _ = pass_for(
+        data_dir, store, curated, notes,
+        reply(
+            {"id": name, "action": "expire", "evidence": [named]},
+            {"id": study, "action": "retire", "evidence": [studying]},
+        ),
+    )
+    result = await run.run(NOW)
+
+    assert result.applied == []
+    assert sorted(p.fact_id for p, _ in result.rejected) == sorted([name, study])
+    assert status(store, name) == status(store, study) == "active"
+
+
+async def test_another_facts_old_evidence_does_not_end_a_fact_either(
+    data_dir: Path, store: Store, curated: CuratedMemory, notes: EntityNotes
+) -> None:
+    old = said(store, "망원동으로 이사했어", days_ago=60)
+    new = await fact(curated, "망원동에 산다", kind="trait", days_ago=60, evidence=(old,))
+    home = await fact(curated, "연희동에 산다", kind="trait", days_ago=300)
+    stale = await fact(curated, "이직을 준비 중이다", days_ago=200, evidence=(old,))
+    run, _ = pass_for(
+        data_dir, store, curated, notes,
+        reply(
+            {"id": new, "action": "keep"},
+            {"id": home, "action": "retire", "evidence": [old], "target": new},
+            # Its own evidence gives it nothing, but it is a stale state anyway -
+            # and is recorded as stale, not as something the owner ended.
+            {"id": stale, "action": "expire", "evidence": [old]},
+        ),
+    )
+    result = await run.run(NOW)
+
+    assert [(p.fact_id, p.evidence) for p in result.applied] == [(stale, ())]
+    assert [p.fact_id for p, _ in result.rejected] == [home]
+    assert store.entry_by_id(stale)["status_reason"] == "stale"
+    assert status(store, home) == "active"
+
+
 async def test_retire_on_the_owners_words_is_applied_and_keeps_them(
     data_dir: Path, store: Store, curated: CuratedMemory, notes: EntityNotes
 ) -> None:
@@ -529,6 +577,48 @@ async def test_a_provider_that_cannot_be_reached_leaves_the_week_for_the_next_ru
     assert again.status == "skipped" and len(provider.calls) == 1
 
 
+async def test_a_crash_part_way_leaves_a_plan_and_no_marker(
+    data_dir: Path, store: Store, curated: CuratedMemory, notes: EntityNotes,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first = await fact(curated, "오래된 일 하나", days_ago=300)
+    second = await fact(curated, "오래된 일 둘", days_ago=200)
+    text = reply({"id": first, "action": "expire"}, {"id": second, "action": "expire"})
+    run, _ = pass_for(data_dir, store, curated, notes, text)
+
+    real = curated.set_status
+    calls = 0
+
+    async def dies_on_the_second(*args: Any, **kwargs: Any) -> bool:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("power cut")
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(curated, "set_status", dies_on_the_second)
+    with pytest.raises(RuntimeError, match="power cut"):
+        await run.run(NOW)
+
+    marker = cons.artifact_path(data_dir, WEEK)
+    plan = marker.with_suffix(".plan")
+    assert not marker.exists()
+    # What was decided is on disk all the same: the first change was announced.
+    assert "오래된 일 하나" in plan.read_text(encoding="utf-8")
+    assert (status(store, first), status(store, second)) == ("expired", "active")
+    assert not store.conn.in_transaction
+
+    # No marker, so the next run is not skipped; it rules on the sheet as it is.
+    monkeypatch.setattr(curated, "set_status", real)
+    again, _ = pass_for(
+        data_dir, store, curated, notes, reply({"id": second, "action": "expire"})
+    )
+    result = await again.run(NOW + timedelta(hours=1))
+    assert result.status == "written" and status(store, second) == "expired"
+    assert marker.exists() and not plan.exists()
+    assert cons.latest_artifact(data_dir) == marker
+
+
 async def test_an_empty_sheet_makes_no_call(
     data_dir: Path, store: Store, curated: CuratedMemory, notes: EntityNotes
 ) -> None:
@@ -640,7 +730,13 @@ async def test_entities_merge_two_spellings_and_rekind_on_the_owners_words(
 ) -> None:
     await fact(curated, "이름은 대현이다", kind="trait")
     await notes.note("UJET", "지원한 회사", kind="organization", now=NOW)
-    await notes.note("UJET.cx", "면접 일정이 잡혔다", now=NOW)
+    await notes.note("UJET.cx", "면접 일정이 잡혔다", kind="organization", now=NOW)
+    # Contained in one another, and nothing says what either is: a person
+    # folded into a company is the merge with no undo.
+    await notes.note("현우", "고등학교 친구", now=NOW)
+    await notes.note("현우네 회사", "스타트업", now=NOW)
+    await notes.note("서연", "동생", kind="person", now=NOW)
+    await notes.note("서연 님", "동생", now=NOW)
     await notes.note("Kiwi", "산책을 좋아한다", kind="person", now=NOW)
     await notes.note("민수", "대학 동기", kind="person", now=NOW)
     await notes.note("민지", "회사 동료", kind="person", now=NOW)
@@ -655,6 +751,8 @@ async def test_entities_merge_two_spellings_and_rekind_on_the_owners_words(
                 {"action": "merge", "name": "UJET.cx", "into": "UJET"},
                 # Two people. Nothing about the names says they are one.
                 {"action": "merge", "name": "민지", "into": "민수"},
+                {"action": "merge", "name": "현우네 회사", "into": "현우"},
+                {"action": "merge", "name": "서연 님", "into": "서연"},
                 {"action": "rekind", "name": "Kiwi", "kind": "pet", "evidence": [walk]},
                 # No words behind it, and words that never mention her.
                 {"action": "rekind", "name": "지현", "kind": "pet"},
@@ -670,7 +768,9 @@ async def test_entities_merge_two_spellings_and_rekind_on_the_owners_words(
     assert [(p.action, p.name) for p in result.entities_applied] == [
         ("merge", "UJET.cx"), ("rekind", "Kiwi"),
     ]
-    assert len(result.entities_rejected) == 4
+    assert len(result.entities_rejected) == 6
+    assert store.entity_by_name("현우네 회사")["merged_into"] is None
+    assert store.entity_by_name("서연 님")["merged_into"] is None
     assert any("not an object" in problem for problem in result.problems)
     assert store.entity_winner("UJET.cx")["name"] == "UJET"
     assert store.entity_by_name("Kiwi")["kind"] == "pet"
@@ -688,8 +788,8 @@ async def test_entity_merges_have_their_own_small_cap(
     count = MAX_ENTITY_MERGES_PER_RUN + 1
     pairs = [(f"회사{index}", f"회사{index} 본사") for index in range(count)]
     for short, long in pairs:
-        await notes.note(short, "메모", now=NOW)
-        await notes.note(long, "메모", now=NOW)
+        await notes.note(short, "메모", kind="organization", now=NOW)
+        await notes.note(long, "메모", kind="organization", now=NOW)
     run, _ = pass_for(
         data_dir, store, curated, notes,
         reply(
@@ -809,12 +909,19 @@ async def test_the_admin_shows_the_profile_and_the_last_run(
     await run.run(NOW)
     # The owner puts one back: the line is what is in effect, not what was done.
     await curated.set_status(gone, "active", reason="owner_restore", by="owner", now=NOW)
+    # Replaced by a different fact is not merged with it, though both point at one.
+    newer = await fact(curated, "개발자로 일한다", kind="trait", days_ago=1)
+    older = await fact(curated, "학생이다", kind="trait", days_ago=1)
+    store.set_entry_successor(older, newer, commit=False)
+    await curated.set_status(
+        older, "retired", reason="superseded: 취직함", by="consolidation", now=NOW
+    )
 
     payload = memory_payload(store, data_dir)
     assert "이름은 대현이다" in payload["profile"]["text"]
     assert payload["profile"]["file"] == "memory/USER.md"
     last = payload["consolidation"]
-    assert (last["date"], last["expired"], last["merged"], last["retired"]) == (WEEK, 1, 1, 0)
+    assert (last["date"], last["expired"], last["merged"], last["retired"]) == (WEEK, 1, 1, 1)
     assert "이번 주 정리: 2개 만료, 1개 병합" in last["body"]
     assert last["file"] == f"memory/consolidation/{WEEK}.md"
 

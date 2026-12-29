@@ -23,7 +23,9 @@ Its output ends facts the owner stated. So:
   * **A change rides on the owner's words.** `confirm`, `retire` and `merge`
     need a cited message that passes reflection's own rule
     (`reflection._usable`: `role='user'`, `origin='owner'`, `quality='ok'`) *and*
-    was among the rows this call was shown. `expire` needs the same, or - for a
+    was among the rows this call was shown. For `confirm`, `retire` and `expire`
+    it must also be new: from this week, and not something the fact already
+    rests on. `expire` needs the same, or - for a
     fact whose kind *is* `state`, not one still unclassified - nobody having
     confirmed it for `STATE_STALE_DAYS`.
   * **A bad week cannot empty the sheet.** At most `MAX_REMOVALS_PER_RUN` facts
@@ -42,9 +44,11 @@ the cap above.
 
 ## Order
 
-The artifact goes down first, saying what is about to be done; each change then
+What is about to be done goes down first, as `<week>.plan`; each change then
 writes `core.md` before its mirror row (`CuratedMemory`, non-negotiable 1); the
-artifact is rewritten with what actually happened; `USER.md` is generated last.
+artifact `<week>.md` - which is also the marker that the week is done - is
+written with what actually happened, and the plan removed; `USER.md` is
+generated last. A crash part-way therefore leaves a plan and no marker.
 
 ## `USER.md` is a view
 
@@ -143,9 +147,9 @@ facts 의 모든 사실에 대해, 빠짐없이, 하나씩만 판정한다.
 
 - "keep": 그대로 둔다. 확실하지 않으면 이것이다.
 - "confirm": recent 의 말이 그 사실을 다시 말하고 있다. evidence 에 그 말의 id.
-- "retire": 틀렸거나 다른 사실로 바뀌었다. evidence 에 그렇게 말한 말의 id.
+- "retire": 틀렸거나 다른 사실로 바뀌었다. evidence 에 그렇게 말한 recent 의 말 id.
   대신하는 사실이 facts 에 있으면 target 에 그 id.
-- "expire": 한때 참이었지만 이제 끝났다. evidence 에 끝났다고 말한 말의 id.
+- "expire": 한때 참이었지만 이제 끝났다. evidence 에 끝났다고 말한 recent 의 말 id.
   근거가 없어도, kind 가 "state" 인 사실이 오랫동안 확인되지 않았고 이미 지나간 일로
   보이면 쓸 수 있다. kind 가 null 이면 먼저 rekind 한다.
 - "merge": 다른 사실과 같은 내용이다. target 에 남길 사실의 id, evidence 에 둘 중
@@ -698,11 +702,16 @@ class Consolidation:
 
         entity_plan = self._entity_plan(_entity_proposals(raw, problems), shown, result)
 
-        # Announced before it is done: the artifact as a plan, then the work,
-        # then the artifact again as what happened.
+        # Announced before it is done - but as `<week>.plan`, not as the
+        # artifact, because the artifact is also the week's marker: a crash
+        # part-way would otherwise mark the week done with the rest unapplied
+        # and the view unwritten. With the plan beside it, such a week has a
+        # record of what was decided and no marker, so the next run does it
+        # again over whatever the sheet now is.
+        plan = path.with_suffix(".plan")
         result.applied = list(to_apply)
         result.entities_applied = list(entity_plan)
-        _write(path, render_artifact(week, result, bodies, planned=True, **counts))
+        _write(plan, render_artifact(week, result, bodies, planned=True, **counts))
 
         result.applied = []
         for proposal in to_apply:
@@ -720,6 +729,7 @@ class Consolidation:
                 result.entities_applied.append(entity)
 
         _write(path, render_artifact(week, result, bodies, **counts))
+        plan.unlink(missing_ok=True)
         self._write_profile({p.fact_id: p.section for p in proposals if p.section}, now)
         return result
 
@@ -795,13 +805,21 @@ class Consolidation:
         checked = replace(proposal, evidence=surviving)
         no_words = "cited no message that the owner said and that was shown"
 
+        # What the owner said *this week* that the fact does not already rest
+        # on. A fact's own evidence, cited back, is the model agreeing or
+        # disagreeing with the sheet - not the owner saying anything. Review of
+        # the first version, which let `retire` and `expire` cite anything
+        # shown: "이름은 대현이다" was expired citing "내 이름은 대현이야", the very
+        # message it was learned from. So confirming a fact and ending one both
+        # need a new message; only `merge` and a re-kind, which say nothing
+        # happened in the world, may point at old evidence.
+        already = {int(item) for item in json.loads(row["evidence"])}
+        fresh = tuple(c for c in surviving if c in window_ids and c not in already)
+        no_new = "cited no new message from this week that the owner said"
+
         if proposal.action == "confirm":
-            # Its own old evidence, cited back, is the model agreeing with the
-            # sheet - not the owner saying it again.
-            already = {int(item) for item in json.loads(row["evidence"])}
-            fresh = tuple(c for c in surviving if c in window_ids and c not in already)
             if not fresh:
-                return checked, "cited no new message from this week that the owner said"
+                return checked, no_new
             return replace(checked, evidence=fresh), ""
 
         if proposal.action == "rekind":
@@ -817,7 +835,11 @@ class Consolidation:
             return checked, ""
 
         if proposal.action in {"retire", "merge"}:
-            if not surviving:
+            if proposal.action == "retire":
+                if not fresh:
+                    return checked, no_new
+                checked = replace(checked, evidence=fresh)
+            elif not surviving:
                 return checked, no_words
             target = proposal.target_id
             if target is None:
@@ -831,9 +853,12 @@ class Consolidation:
                 return checked, f"#{target} is itself proposed to leave"
             return checked, ""
 
-        # expire
-        if surviving:
+        # expire. From here the proposal carries only the new words, so one
+        # that goes through on staleness alone is recorded as exactly that.
+        checked = replace(checked, evidence=fresh)
+        if fresh:
             return checked, ""
+        no_words = no_new
         if row["kind"] == "trait":
             return checked, "a trait does not go stale: " + no_words
         if row["kind"] is None:
@@ -912,7 +937,7 @@ class Consolidation:
         """Which entity changes go ahead; the rest land in `result`.
 
         A **merge** is checked by code alone - the two names must be spellings
-        of one name (`_one_name`) and must not be two different kinds of thing -
+        of one name (`_one_name`) and both must already be the same known kind -
         and at most `MAX_ENTITY_MERGES_PER_RUN` go through. A **re-kind** needs
         what the design asks of it, evidence: a shown message of the owner's
         that actually mentions the name. `self` and `assistant` are neither
@@ -952,7 +977,14 @@ class Consolidation:
                         "the two names are not spellings of one name; merge them by "
                         "hand if they are the same"
                     )
-                if row["kind"] and other["kind"] and row["kind"] != other["kind"]:
+                # Both kinds known, and the same. Names alone are not enough:
+                # "민수" is contained in "민수네 회사", and with neither classified
+                # the name check would fold a person into a company - the one
+                # change in this file with no undo. An unclassified entity is
+                # re-kinded first (with evidence), and merged a week later.
+                if not row["kind"] or not other["kind"]:
+                    return proposal, "both must have a kind before they can be merged"
+                if row["kind"] != other["kind"]:
                     return proposal, f"one is a {row['kind']} and the other a {other['kind']}"
                 return replace(proposal, target=other["name"]), ""
         except UnsafeName as exc:

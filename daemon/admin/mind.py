@@ -282,7 +282,9 @@ def _last_consolidation(
     file is for a person, and a number scraped from it would be a second place
     the same fact could be wrong. So a fact the owner has since restored is not
     counted - the line says what is in effect, and the artifact below it says
-    what was done. A merge is a retirement that points at its winner.
+    what was done. A merge is told from a replacement by the word the pass
+    wrote in `status_reason` (`duplicate`), not by `superseded_by`: a fact
+    retired because a different one took its place points at a successor too.
     """
     from daemon.clock import parse_iso
     from daemon.memory import consolidation as consolidation_mod
@@ -303,15 +305,15 @@ def _last_consolidation(
     return {
         "date": week,
         "expired": sum(1 for row in ended if row["status"] == "expired"),
-        "merged": sum(
-            1 for row in ended if row["status"] == "retired" and row["superseded_by"] is not None
-        ),
-        "retired": sum(
-            1 for row in ended if row["status"] == "retired" and row["superseded_by"] is None
-        ),
+        "merged": sum(1 for row in ended if row["status"] == "retired" and _merged(row)),
+        "retired": sum(1 for row in ended if row["status"] == "retired" and not _merged(row)),
         "body": None if text is None else budget.take(text),
         "file": _rel(data_dir, path),
     }
+
+
+def _merged(row: Any) -> bool:
+    return str(row["status_reason"] or "").startswith("duplicate")
 
 
 # --- Persona ----------------------------------------------------------------
