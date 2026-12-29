@@ -21,9 +21,11 @@ import sqlite3
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 
+from daemon import clock
 from daemon.fs import secure_dir, secure_file
 from daemon.memory.base import LoggedMessage
 from daemon.memory.log import from_iso, local_date, utc_iso
@@ -1257,10 +1259,25 @@ class Store:
         supersedes: int | None = None,
         source_file: str | None = None,
         source_anchor: str | None = None,
+        kind: str | None = None,
+        observed_at: datetime | None = None,
+        evidence: Sequence[int] = (),
+        source: str = "conversation",
+        valid_until: str | None = None,
         commit: bool = True,
     ) -> int:
         """Add one curated fact and retire whatever it supersedes, in ONE
         transaction.
+
+        `kind`, `observed_at`, `evidence`, `source` and `valid_until` are the v10
+        columns (docs/adr/0022) and, like `importance`, only ever arrive as
+        arguments from code - never parsed out of prose (non-negotiable 3).
+        `last_confirmed_at` starts equal to `observed_at`: the message that
+        produced a fact is also the first one to confirm it, and `confirm_entry`
+        moves it from there. Both stay NULL when the caller knows no
+        `observed_at`, which is what a rebuilt row looks like and what
+        `curated.stamp` renders as "확인 안 됨". `valid_until` is a LOCAL date
+        'YYYY-MM-DD', compared as text.
 
         Atomic because the unique index on `supersession_key` only permits one
         active row per key: as two commits there is a window with no active row for
@@ -1288,6 +1305,7 @@ class Store:
         pointer cannot be moved.
         """
         stamp = utc_iso(now)
+        observed = utc_iso(observed_at) if observed_at is not None else None
         try:
             # The retire set is *read* below and acted on immediately after, so the
             # read has to be under the write lock. sqlite's legacy transaction
@@ -1308,16 +1326,22 @@ class Store:
                 ).fetchall()
             ]
             for entry_id in previous:
+                # `status_reason` is what `## 이력` and the admin read to tell a
+                # fact that was replaced from one that was withdrawn or aged out.
+                # `status_by` is left alone: this method does not know whether
+                # reflection, consolidation or a correction asked.
                 self.conn.execute(
-                    "UPDATE memory_entries SET status = 'retired', updated_at = ? WHERE id = ?",
+                    "UPDATE memory_entries SET status = 'retired', "
+                    "status_reason = 'superseded', updated_at = ? WHERE id = ?",
                     (stamp, entry_id),
                 )
 
             cursor = self.conn.execute(
                 "INSERT INTO memory_entries "
                 "(body, importance, trigger_phrases, origin, session_kind, modality,"
-                " created_at, updated_at, supersession_key, source_file, source_anchor) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " created_at, updated_at, supersession_key, source_file, source_anchor,"
+                " kind, observed_at, last_confirmed_at, evidence, source, valid_until) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     body,
                     importance,
@@ -1330,6 +1354,12 @@ class Store:
                     supersession_key,
                     source_file,
                     source_anchor,
+                    kind,
+                    observed,
+                    observed,
+                    json.dumps([int(message_id) for message_id in evidence]),
+                    source,
+                    valid_until,
                 ),
             )
             new_id = int(cursor.lastrowid or 0)
@@ -1353,12 +1383,187 @@ class Store:
         Ordered by importance rather than recency because this tier is *always*
         injected under a budget (docs/PLAN.md 4.1): when the budget truncates, it
         must drop the least important fact, not the oldest one.
+
+        A fact whose `valid_until` is before the local today is left out even
+        while its row still says 'active'. `expire_due` is what moves the row,
+        and it runs at boot and inside every `core.md` rewrite - but this read is
+        the one that reaches the model, so it must not depend on that having
+        happened yet: a flight that landed while the daemon was down is not
+        offered as upcoming on the first turn after boot.
         """
         return self.conn.execute(
             "SELECT * FROM memory_entries WHERE status = 'active' "
+            "AND (valid_until IS NULL OR valid_until >= ?) "
             "ORDER BY importance DESC, updated_at DESC, id DESC LIMIT ?",
+            (local_date(clock.now()), limit),
+        ).fetchall()
+
+    def history_entries(self, limit: int = 200) -> list[sqlite3.Row]:
+        """Facts that ended - retired and expired - newest ending first.
+
+        The read behind `## 이력` in `core.md`. Ordered by `updated_at` because
+        every path out of 'active' (`insert_entry`'s supersession,
+        `set_entry_status`, `expire_due`) stamps it with the moment the fact
+        ended, so this is "what stopped being true most recently" rather than
+        "what was learned most recently".
+        """
+        return self.conn.execute(
+            "SELECT * FROM memory_entries WHERE status IN ('retired', 'expired') "
+            "ORDER BY updated_at DESC, id DESC LIMIT ?",
             (limit,),
         ).fetchall()
+
+    def insert_history_entry(self, *, body: str, now: datetime, commit: bool = True) -> int:
+        """Restore one `## 이력` bullet as a retired row. For `curated.rebuild` only.
+
+        Inserted already retired rather than inserted active and then retired,
+        so there is no instant at which a fact that ended is active again. What
+        the markdown cannot give back is not invented: no kind, no dates, no
+        `superseded_by` (row ids do not survive a rebuild), `origin='system'`,
+        and `status_reason='rebuilt'` so the admin can tell this row from one
+        whose ending was recorded when it happened. An expired fact also comes
+        back as 'retired' - the file's status word is prose, and prose does not
+        set a status (non-negotiable 3).
+        """
+        stamp = utc_iso(now)
+        cursor = self.conn.execute(
+            "INSERT INTO memory_entries "
+            "(body, importance, trigger_phrases, origin, session_kind, modality,"
+            " created_at, updated_at, status, status_reason) "
+            "VALUES (?, 5, '[]', 'system', 'reflection', 'text', ?, ?, 'retired', 'rebuilt')",
+            (body, stamp, stamp),
+        )
+        if commit:
+            self.conn.commit()
+        return int(cursor.lastrowid or 0)
+
+    def set_entry_status(
+        self,
+        entry_id: int,
+        status: Literal["active", "retired", "expired"],
+        *,
+        when: datetime,
+        reason: str,
+        by: Literal["owner", "consolidation", "correction", "expiry", "review"],
+        commit: bool = True,
+    ) -> bool:
+        """Move one fact between active / retired / expired. False when there is
+        no such row or it is already in that status, so a caller can tell "done"
+        from "nothing to do" without a second read.
+
+        Never a delete: a fact that ended stays as a row, with why and by what
+        (docs/adr/0022). `active` is the restore, and it undoes the two things
+        that would otherwise contradict it:
+
+          * `superseded_by` is cleared - an active row pointing at its
+            replacement reads as both current and replaced;
+          * a `valid_until` already in the past is cleared - the owner saying
+            "this is still true" overrules the hard end, and leaving it would
+            have `expire_due` take the fact straight back out. A date still in
+            the future is kept.
+
+        A restore that collides with the unique index on `supersession_key`
+        (another active fact holds the key) raises `sqlite3.IntegrityError` and
+        rolls back, the same as `insert_entry`: two active facts for one key is
+        the contradiction the index exists to refuse, and which of the two is
+        true is not something this method can decide.
+
+        One conditional UPDATE rather than read-then-write, so there is no
+        check-then-act window to lock around. `commit=False` is for
+        `memory.curated.CuratedMemory.set_status`, which writes the markdown
+        before the mirror becomes durable (non-negotiable 1).
+        """
+        stamp = utc_iso(when)
+        try:
+            if status == "active":
+                cursor = self.conn.execute(
+                    "UPDATE memory_entries SET status = 'active', superseded_by = NULL, "
+                    "valid_until = CASE WHEN valid_until < ? THEN NULL ELSE valid_until END, "
+                    "status_reason = ?, status_by = ?, updated_at = ? "
+                    "WHERE id = ? AND status != 'active'",
+                    (local_date(when), reason, by, stamp, entry_id),
+                )
+            else:
+                cursor = self.conn.execute(
+                    "UPDATE memory_entries SET status = ?, status_reason = ?, status_by = ?, "
+                    "updated_at = ? WHERE id = ? AND status != ?",
+                    (status, reason, by, stamp, entry_id, status),
+                )
+        except Exception:
+            self.conn.rollback()
+            raise
+        if commit:
+            self.conn.commit()
+        return cursor.rowcount > 0
+
+    def confirm_entry(self, entry_id: int, message_id: int, when: datetime) -> None:
+        """Record that a message re-supported a fact: append it to `evidence`
+        and move `last_confirmed_at`.
+
+        `updated_at` is deliberately not touched. It is the tiebreak
+        `active_entries` truncates the injection budget by, and being said twice
+        does not make a fact newer than one of equal importance - it makes it
+        better supported, which is what these two columns record. The same id
+        is not appended twice, so re-running a pass over one day does not
+        inflate the evidence. An unknown id is a no-op rather than an error.
+        """
+        row = self.conn.execute(
+            "SELECT evidence FROM memory_entries WHERE id = ?", (entry_id,)
+        ).fetchone()
+        if row is None:
+            return
+        evidence = [int(item) for item in json.loads(row["evidence"])]
+        if int(message_id) not in evidence:
+            evidence.append(int(message_id))
+        self.conn.execute(
+            "UPDATE memory_entries SET evidence = ?, last_confirmed_at = ? WHERE id = ?",
+            (json.dumps(evidence), utc_iso(when), entry_id),
+        )
+        self.conn.commit()
+
+    def expire_due(self, today: str, *, commit: bool = True) -> list[int]:
+        """Expire every active fact whose hard end has passed, returning their
+        ids. `today` is a LOCAL date 'YYYY-MM-DD', the same form `valid_until`
+        is stored in, so the comparison is text against text.
+
+        Strictly less than: a flight on the 3rd is still true on the 3rd.
+
+        Deterministic on purpose (design 2): no model decides that a deadline
+        has passed. This is the durable half; `active_entries` applies the same
+        comparison on every read, so a fact whose date passed while the daemon
+        was down is already out of the injection before this has run.
+
+        Callers outside tests want `memory.curated.expire_due`, not this: the
+        fact also has to move from `## 지금` to `## 이력` in `core.md`, and
+        before this commit rather than after it (non-negotiable 1).
+        """
+        stamp = utc_iso(clock.now())
+        try:
+            # Read-then-act, so under the write lock - same reasoning as
+            # `insert_entry`.
+            if not self.conn.in_transaction:
+                self.conn.execute("BEGIN IMMEDIATE")
+            due = [
+                int(row["id"])
+                for row in self.conn.execute(
+                    "SELECT id FROM memory_entries WHERE status = 'active' "
+                    "AND valid_until IS NOT NULL AND valid_until < ? ORDER BY id",
+                    (today,),
+                ).fetchall()
+            ]
+            for entry_id in due:
+                self.conn.execute(
+                    "UPDATE memory_entries SET status = 'expired', "
+                    "status_reason = 'valid_until', status_by = 'expiry', updated_at = ? "
+                    "WHERE id = ?",
+                    (stamp, entry_id),
+                )
+        except Exception:
+            self.conn.rollback()
+            raise
+        if commit:
+            self.conn.commit()
+        return due
 
     def recent_entries(self, limit: int = 100) -> list[sqlite3.Row]:
         """Every curated fact, retired ones included, most important first.

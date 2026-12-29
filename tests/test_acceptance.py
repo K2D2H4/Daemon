@@ -154,6 +154,50 @@ def test_a_first_run_with_no_allowlist_can_actually_start(tmp_path: Path) -> Non
         io.close()
 
 
+def test_a_fact_whose_date_passed_while_the_daemon_was_down_is_history_after_boot(
+    tmp_path: Path,
+) -> None:
+    """Review Focus 3, through the real assembly: the flight landed while the
+    process was not running, and no nightly pass has happened since. Boot itself
+    has to move the fact - out of what is injected, and from `## 지금` to `## 이력`
+    in the file - before a first turn can be built on it."""
+    from daemon.app import DB_FILENAME, _build_io
+    from daemon.memory import curated
+
+    settings = _settings(tmp_path)
+    seeded = Store.open(settings.data_dir / DB_FILENAME)
+    common: dict[str, Any] = dict(
+        importance=5,
+        trigger_phrases=(),
+        origin="agent",
+        session_kind="reflection",
+        modality="text",
+        now=datetime(2026, 8, 1, 3, 0, tzinfo=UTC),
+    )
+    flight = seeded.insert_entry(
+        body="8월 3일에 제주행 비행기를 탄다", valid_until="2026-08-03", **common
+    )
+    seeded.insert_entry(body="강아지 이름은 키위다", **common)
+    seeded.close()
+
+    io = _build_io(settings)
+    try:
+        store = Store.open(settings.data_dir / DB_FILENAME)
+        try:
+            assert [row["body"] for row in store.active_entries()] == ["강아지 이름은 키위다"]
+            row = store.conn.execute(
+                "SELECT status, status_by FROM memory_entries WHERE id = ?", (flight,)
+            ).fetchone()
+            assert (row["status"], row["status_by"]) == ("expired", "expiry")
+        finally:
+            store.close()
+        assert curated.read_core(settings.data_dir) == curated.ParsedCore(
+            active=["강아지 이름은 키위다"], history=["8월 3일에 제주행 비행기를 탄다"]
+        )
+    finally:
+        io.close()
+
+
 def test_the_lifespan_actually_starts_the_conversation_loop(tmp_path: Path) -> None:
     """/health reporting `conversation_loop: running` is the only external sign
     that the daemon is not a healthy-looking process with no inbound path.

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -246,8 +246,374 @@ def test_a_hand_mangled_file_degrades_to_fewer_entries(data_dir: Path) -> None:
     """The source of truth must never raise on read: an exception here would fail
     every future reflection, permanently."""
     text = "# core\n\n산문이 섞여 있고\n- 진짜 항목\n## 사람이 넣은 제목\n- 또 하나\n"
-    assert curated.parse(text) == ["진짜 항목", "또 하나"]
+    assert curated.parse(text).active == ["진짜 항목", "또 하나"]
 
 
 def test_the_header_is_not_mistaken_for_an_entry(data_dir: Path) -> None:
-    assert curated.parse(curated.render([])) == []
+    parsed = curated.parse(curated.render([], [], today=date(2026, 8, 3)))
+    assert parsed == curated.ParsedCore(active=[], history=[])
+
+
+# --- facts that know their age (design 2, docs/adr/0022) --------------------
+
+SEPT_2 = datetime(2026, 9, 2, 3, 0, tzinfo=UTC)  # 9/2 12:00 in Seoul
+SEPT_20 = datetime(2026, 9, 20, 3, 0, tzinfo=UTC)
+TODAY = date(2026, 9, 20)
+
+
+def _insert(store: Store, body: str, **extra: Any) -> int:
+    defaults: dict[str, Any] = dict(
+        importance=5,
+        trigger_phrases=(),
+        origin="agent",
+        session_kind="reflection",
+        modality="text",
+        now=SEPT_2,
+    )
+    return store.insert_entry(body=body, **{**defaults, **extra})
+
+
+def _row(store: Store, entry_id: int) -> sqlite3.Row:
+    return store.conn.execute("SELECT * FROM memory_entries WHERE id = ?", (entry_id,)).fetchone()
+
+
+def _wipe(store: Store) -> None:
+    store.conn.execute("DELETE FROM memory_entries")
+    store.conn.commit()
+
+
+def test_stamp_for_state_shows_last_confirmed_date(db: Any, seoul: None) -> None:
+    store = Store(db)
+    state = _insert(store, "이직을 준비 중이다", kind="state", observed_at=SEPT_2)
+
+    assert curated.stamp(_row(store, state), TODAY) == "상태, 9/2 확인"
+
+    store.confirm_entry(state, 11, SEPT_20)
+    assert curated.stamp(_row(store, state), TODAY) == "상태, 9/20 확인"
+
+
+def test_stamp_for_a_trait_and_for_a_fact_nobody_dated(db: Any, seoul: None) -> None:
+    store = Store(db)
+    trait = _insert(store, "강아지 이름은 키위다", kind="trait", observed_at=SEPT_2)
+    rebuilt = _insert(store, "연희동에 산다")
+    undated_state = _insert(store, "프로젝트를 진행 중이다", kind="state")
+
+    assert curated.stamp(_row(store, trait), TODAY) == "성향"
+    # A rebuilt row has no kind: rendered and treated as a state nobody confirmed.
+    assert curated.stamp(_row(store, rebuilt), TODAY) == "상태, 확인 안 됨"
+    assert curated.stamp(_row(store, undated_state), TODAY) == "상태, 확인 안 됨"
+
+
+def test_stamp_names_the_year_once_it_is_not_this_one(db: Any, seoul: None) -> None:
+    """ "9/2 확인" read in February means last September, and says so."""
+    store = Store(db)
+    state = _insert(store, "이직을 준비 중이다", kind="state", observed_at=SEPT_2)
+    assert curated.stamp(_row(store, state), date(2027, 2, 1)) == "상태, 2026/9/2 확인"
+
+
+def test_stamp_date_is_the_owners_day_not_the_utc_one(db: Any, seoul: None) -> None:
+    store = Store(db)
+    late = datetime(2026, 9, 2, 15, 30, tzinfo=UTC)  # 9/3 00:30 in Seoul
+    state = _insert(store, "이직을 준비 중이다", kind="state", observed_at=late)
+    assert curated.stamp(_row(store, state), TODAY) == "상태, 9/3 확인"
+
+
+def test_render_puts_retired_and_expired_under_history(db: Any, seoul: None) -> None:
+    store = Store(db)
+    old = _insert(store, "이직을 준비 중이다", kind="state", observed_at=SEPT_2)
+    new = _insert(
+        store, "퇴사하고 쉬는 중이다", kind="state", observed_at=SEPT_20, supersedes=old,
+        now=SEPT_20,
+    )
+    flight = _insert(store, "제주행 비행기를 탄다", kind="state", valid_until="2026-09-10")
+    withdrawn = _insert(store, "고양이를 키운다", kind="trait")
+    _insert(store, "강아지 이름은 키위다", kind="trait", importance=9)
+    store.set_entry_status(flight, "expired", when=SEPT_20, reason="valid_until", by="expiry")
+    # Retired with no successor: the live store holds one of these.
+    store.set_entry_status(
+        withdrawn, "retired", when=datetime(2026, 9, 5, 3, 0, tzinfo=UTC), reason="틀림",
+        by="owner",
+    )
+
+    text = curated.render(store.active_entries(), store.history_entries(), today=TODAY)
+
+    now_section, history_section = text.split("## 이력\n")
+    assert "## 지금\n" in now_section
+    assert "- 강아지 이름은 키위다 — 성향\n" in now_section
+    assert "- 퇴사하고 쉬는 중이다 — 상태, 9/20 확인\n" in now_section
+    assert "이직을 준비 중이다" not in now_section
+    assert "제주행" not in now_section
+    assert f"- 이직을 준비 중이다 — 대체 9/20, → #{new}\n" in history_section
+    assert "- 제주행 비행기를 탄다 — 만료 9/20\n" in history_section
+    assert "- 고양이를 키운다 — 철회 9/5\n" in history_section
+    assert "→" not in history_section.split("고양이를 키운다")[1].split("\n")[0]
+
+
+def test_render_then_parse_gives_the_bodies_back(db: Any, seoul: None) -> None:
+    store = Store(db)
+    old = _insert(store, "이직을 준비 중이다", kind="state", observed_at=SEPT_2)
+    _insert(store, "퇴사하고 쉬는 중이다", kind="state", observed_at=SEPT_20, supersedes=old)
+    _insert(store, "강아지 이름은 키위다", kind="trait", importance=9)
+    _insert(store, "커피 — 특히 라떼 — 를 좋아한다", kind="trait", importance=1)
+
+    parsed = curated.parse(
+        curated.render(store.active_entries(), store.history_entries(), today=TODAY)
+    )
+
+    assert parsed.active == [
+        "강아지 이름은 키위다",
+        "퇴사하고 쉬는 중이다",
+        "커피 — 특히 라떼 — 를 좋아한다",  # a dash in the body is not a stamp
+    ]
+    assert parsed.history == ["이직을 준비 중이다"]
+
+
+def test_old_v9_core_md_parses_as_active(data_dir: Path, db: Any) -> None:
+    """A v9 file has no sections and no stamps. Every bullet is an active fact,
+    and a body that happens to contain a dash keeps all of it."""
+    bodies = ["연희동에 산다", "커피 — 특히 라떼 — 를 좋아한다", "강아지 이름은 키위다"]
+    text = curated.HEADER + "".join(f"\n- {body}" for body in bodies) + "\n"
+    curated.core_path(data_dir).parent.mkdir(parents=True, exist_ok=True)
+    curated.core_path(data_dir).write_text(text, encoding="utf-8")
+
+    parsed = curated.parse(text)
+    assert parsed.active == bodies
+    assert parsed.history == []
+
+    store = Store(db)
+    assert curated.rebuild(data_dir, store) == 3
+    assert len(store.active_entries()) == 3
+    assert store.history_entries() == []
+
+
+async def test_parse_strips_stamp_and_never_reads_dates(
+    tier: curated.CuratedMemory, data_dir: Path, db: Any, seoul: None
+) -> None:
+    """Non-negotiable 3: prose never sets a control field. The owner (or a model
+    with a file tool) rewrites a stamp to claim a different kind and an old date;
+    the rebuild must take the body and nothing else."""
+    store = Store(db)
+    _insert(store, "이직을 준비 중이다", kind="state", observed_at=SEPT_2)
+    await tier.add("강아지 이름은 키위다", importance=9, now=SEPT_20)
+    path = curated.core_path(data_dir)
+    text = path.read_text(encoding="utf-8")
+    assert "- 이직을 준비 중이다 — 상태, 9/2 확인\n" in text
+    path.write_text(
+        text.replace("— 상태, 9/2 확인", "— 성향, 1/1 확인, 2020-01-01 만료"), encoding="utf-8"
+    )
+    _wipe(store)
+
+    assert curated.rebuild(data_dir, store) == 2
+
+    rows = {row["body"]: row for row in store.active_entries()}
+    assert set(rows) == {"이직을 준비 중이다", "강아지 이름은 키위다"}, "stamps are stripped"
+    for row in rows.values():
+        assert row["kind"] is None
+        assert row["valid_until"] is None
+        assert row["observed_at"] is None
+        assert row["last_confirmed_at"] is None
+    assert store.history_entries() == [], "a hand-edited date cannot expire a fact"
+
+
+async def test_rebuild_keeps_history(
+    tier: curated.CuratedMemory, data_dir: Path, db: Any, seoul: None
+) -> None:
+    """Review Focus 2: `daemon reindex` after facts were retired restores `## 이력`
+    exactly - a retired fact neither vanishes nor comes back as true."""
+    store = Store(db)
+    await tier.add("이직을 준비 중이다", supersession_key="job", now=SEPT_2)
+    await tier.add("퇴사하고 쉬는 중이다", supersession_key="job", now=SEPT_20)
+    withdrawn = await tier.add("고양이를 키운다", now=SEPT_2)
+    await tier.add("강아지 이름은 키위다", now=SEPT_2)
+    assert await tier.set_status(withdrawn, "retired", reason="틀림", by="owner", now=SEPT_20)
+    before = curated.parse(curated.core_path(data_dir).read_text(encoding="utf-8"))
+    assert sorted(before.history) == ["고양이를 키운다", "이직을 준비 중이다"]
+    _wipe(store)
+
+    assert curated.rebuild(data_dir, store) == 4
+
+    assert sorted(row["body"] for row in store.active_entries(100)) == sorted(before.active)
+    history = store.history_entries()
+    assert sorted(row["body"] for row in history) == sorted(before.history)
+    for row in history:
+        assert (row["status"], row["status_reason"], row["origin"]) == (
+            "retired",
+            "rebuilt",
+            "system",
+        )
+        assert row["superseded_by"] is None, "ids do not survive, so no pointer is invented"
+    assert curated.rebuild(data_dir, store) == 0, "and a second rebuild adds nothing"
+
+    # The next write renders the file from the rebuilt mirror: the history is
+    # still there afterwards, which is what "survives a rebuild" has to mean.
+    await tier.add("연희동에 산다", now=SEPT_20)
+    after = curated.parse(curated.core_path(data_dir).read_text(encoding="utf-8"))
+    assert sorted(after.history) == sorted(before.history)
+    assert sorted(after.active) == sorted([*before.active, "연희동에 산다"])
+
+
+async def test_set_status_moves_a_fact_to_history_in_the_file_and_the_mirror(
+    tier: curated.CuratedMemory, data_dir: Path, seoul: None
+) -> None:
+    entry_id = await tier.add("이직을 준비 중이다", now=SEPT_2)
+    await tier.add("강아지 이름은 키위다", now=SEPT_2)
+
+    assert await tier.set_status(entry_id, "expired", reason="끝났다고 함", by="owner", now=SEPT_20)
+
+    assert tier.entries() == ["강아지 이름은 키위다"]
+    assert curated.read(data_dir) == ["강아지 이름은 키위다"]
+    text = curated.core_path(data_dir).read_text(encoding="utf-8")
+    assert "- 이직을 준비 중이다 — 만료 9/20\n" in text.split("## 이력\n")[1]
+
+
+async def test_set_status_restore_returns_fact_to_active(
+    tier: curated.CuratedMemory, data_dir: Path, seoul: None
+) -> None:
+    entry_id = await tier.add("이직을 준비 중이다", now=SEPT_2)
+    await tier.set_status(entry_id, "retired", reason="끝났다고 함", by="correction", now=SEPT_2)
+    assert curated.read(data_dir) == []
+
+    assert await tier.set_status(entry_id, "active", reason="아직 맞음", by="owner", now=SEPT_20)
+
+    assert tier.entries() == ["이직을 준비 중이다"]
+    parsed = curated.parse(curated.core_path(data_dir).read_text(encoding="utf-8"))
+    assert parsed == curated.ParsedCore(active=["이직을 준비 중이다"], history=[])
+    row = _row(tier._store, entry_id)
+    assert (row["status"], row["status_reason"], row["status_by"]) == (
+        "active",
+        "아직 맞음",
+        "owner",
+    )
+
+
+async def test_set_status_is_false_and_writes_nothing_when_nothing_changes(
+    tier: curated.CuratedMemory, data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry_id = await tier.add("이직을 준비 중이다", now=SEPT_2)
+
+    def boom(*_: object, **__: object) -> None:
+        raise AssertionError("nothing changed, so the file must not be rewritten")
+
+    monkeypatch.setattr(curated, "write_private_replace", boom)
+
+    assert await tier.set_status(999, "retired", reason="r", by="owner", now=SEPT_20) is False
+    assert await tier.set_status(entry_id, "active", reason="r", by="owner", now=SEPT_20) is False
+    assert not tier._store.conn.in_transaction
+
+
+async def test_set_status_writes_markdown_before_commit(
+    tier: curated.CuratedMemory, data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Same three steps as `add`, asserted both ways: while the file is being
+    written no other connection sees the change, and if the write fails the
+    mirror has not moved."""
+    entry_id = await tier.add("이직을 준비 중이다", now=SEPT_2)
+    seen_by_other_connection: list[str] = []
+    real = curated.write_private_replace
+
+    def status_elsewhere() -> str:
+        other = sqlite3.connect(data_dir / "daemon.sqlite3")
+        try:
+            return str(
+                other.execute(
+                    "SELECT status FROM memory_entries WHERE id = ?", (entry_id,)
+                ).fetchone()[0]
+            )
+        finally:
+            other.close()
+
+    def observe(path: Path, text: str) -> None:
+        seen_by_other_connection.append(status_elsewhere())
+        real(path, text)
+
+    monkeypatch.setattr(curated, "write_private_replace", observe)
+    assert await tier.set_status(entry_id, "retired", reason="r", by="owner", now=SEPT_20)
+    assert seen_by_other_connection == ["active"]
+    assert status_elsewhere() == "retired"
+
+    def boom(*_: object, **__: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(curated, "write_private_replace", boom)
+    with pytest.raises(OSError):
+        await tier.set_status(entry_id, "active", reason="r", by="owner", now=SEPT_20)
+
+    assert not tier._store.conn.in_transaction
+    assert status_elsewhere() == "retired", "the mirror must not have moved"
+    assert tier.entries() == []
+    assert curated.read(data_dir) == []
+
+
+async def test_a_rewrite_moves_a_fact_whose_date_passed_into_history(
+    tier: curated.CuratedMemory, data_dir: Path, seoul: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A resident runs for weeks, so boot is not when most dates pass. The file is
+    a whole rewrite from `active_entries` + `history_entries`, and a row that is
+    past its date but still 'active' is in neither - without expiring inside the
+    rewrite it would drop out of the source of truth altogether."""
+    monkeypatch.setattr("daemon.clock.now", lambda: SEPT_20)
+    flight = _insert(tier._store, "제주행 비행기를 탄다", valid_until="2026-09-10")
+
+    await tier.add("강아지 이름은 키위다", now=SEPT_20)
+
+    parsed = curated.parse(curated.core_path(data_dir).read_text(encoding="utf-8"))
+    assert parsed == curated.ParsedCore(
+        active=["강아지 이름은 키위다"], history=["제주행 비행기를 탄다"]
+    )
+    row = _row(tier._store, flight)
+    assert (row["status"], row["status_reason"], row["status_by"]) == (
+        "expired",
+        "valid_until",
+        "expiry",
+    )
+
+
+def test_expire_due_at_boot_writes_the_file_then_the_mirror(
+    data_dir: Path, db: Any, seoul: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What `app._build_io` calls. An expiry that only touched the mirror would
+    leave `core.md` listing the fact under `## 지금`, and the next `daemon reindex`
+    would bring it back as true with no date to expire it by."""
+    store = Store(db)
+    flight = _insert(store, "제주행 비행기를 탄다", valid_until="2026-09-10")
+    _insert(store, "강아지 이름은 키위다")
+    monkeypatch.setattr("daemon.clock.now", lambda: SEPT_20)
+
+    assert curated.expire_due(data_dir, store, SEPT_20) == [flight]
+
+    parsed = curated.parse(curated.core_path(data_dir).read_text(encoding="utf-8"))
+    assert parsed == curated.ParsedCore(
+        active=["강아지 이름은 키위다"], history=["제주행 비행기를 탄다"]
+    )
+    assert _row(store, flight)["status"] == "expired"
+    assert not store.conn.in_transaction
+
+
+def test_expire_due_at_boot_touches_nothing_when_nothing_is_due(
+    data_dir: Path, db: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = Store(db)
+    _insert(store, "강아지 이름은 키위다")
+    assert curated.expire_due(data_dir, store, SEPT_20) == []
+    assert not curated.core_path(data_dir).exists(), "no file is written for no change"
+    assert not store.conn.in_transaction
+
+
+def test_expire_due_at_boot_leaves_the_mirror_alone_if_the_file_cannot_be_written(
+    data_dir: Path, db: Any, seoul: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = Store(db)
+    flight = _insert(store, "제주행 비행기를 탄다", valid_until="2026-09-10")
+    monkeypatch.setattr("daemon.clock.now", lambda: SEPT_20)
+
+    def boom(*_: object, **__: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(curated, "write_private_replace", boom)
+    with pytest.raises(OSError):
+        curated.expire_due(data_dir, store, SEPT_20)
+
+    assert not store.conn.in_transaction
+    assert _row(store, flight)["status"] == "active"
+    # ...and it is still not injected, which is the half that cannot wait.
+    assert store.active_entries() == []

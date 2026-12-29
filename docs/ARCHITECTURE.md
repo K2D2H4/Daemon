@@ -361,6 +361,14 @@ the next `daemon reindex`. The reverse order fails the other way: a committed ro
 whose sentence never reached the file is a fact that exists only in the
 rebuildable index, and no rebuild can invent it.
 
+Since schema v10 ([ADR 0022](adr/0022-facts-carry-age-and-evidence.md)) the file
+has two sections — `## 지금` for active facts and `## 이력` for the ones that ended —
+and every change of status takes the same three steps: `CuratedMemory.set_status`
+(retire, expire, restore) and `curated.expire_due` (a `valid_until` that passed,
+run once at boot and inside every rewrite). Each bullet ends in a stamp such as
+`— 상태, 9/2 확인`; it is rendered from columns and stripped on the way back in, so
+a rebuild restores bodies and history but never a kind or a date.
+
 That is also why `daemon reindex` now restores all three tiers rather than just
 messages. A rebuild that only replayed the log would drop every curated fact and
 every entity note — the exact loss non-negotiable 1 exists to make impossible.

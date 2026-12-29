@@ -783,7 +783,9 @@ def _build_io(settings: Settings) -> _IO:
     TelegramChannel raises on an empty token or an empty allowlist, so those
     checks are deliberately not repeated here.
     """
+    from daemon.clock import now as clock_now
     from daemon.fs import harden_existing
+    from daemon.memory.curated import expire_due
     from daemon.memory.reindex import reindex
     from daemon.memory.store import Store
     from daemon.memory.writer import FileMemoryWriter
@@ -804,6 +806,18 @@ def _build_io(settings: Settings) -> _IO:
         # crash between the two writes, or a deleted database. Without this the
         # markdown being the source of truth is a claim nothing acts on.
         reindex(settings.data_dir, store)
+        # A fact whose hard end passed while the process was down - a flight, a
+        # deadline - moves to history before the first turn, in core.md and then
+        # the mirror. Not fatal: `Store.active_entries` applies the same date
+        # comparison on every read, so a failure here (a full disk, a locked
+        # mirror) costs the bookkeeping, never a stale fact in a prompt.
+        try:
+            expired = expire_due(settings.data_dir, store, clock_now())
+        except Exception:
+            logger.exception("could not expire curated facts past their valid_until")
+        else:
+            if expired:
+                logger.info("expired %d curated fact(s) past their valid_until", len(expired))
         # Pairing by default: on a first run the env allowlist is empty, and in
         # `allowlist` mode that refuses to start - correct as a policy, useless as an
         # onboarding step. The owner's id is captured from their first message

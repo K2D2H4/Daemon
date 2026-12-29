@@ -206,7 +206,6 @@ def test_audit_samples_only_active_facts_and_the_same_ones_for_a_seed(store: Sto
     assert "이직 준비 중" not in [fact["body"] for fact, _ in audit_facts(store, 50, seed=1)]
 
 
-@pytest.mark.xfail(strict=True, reason="memory_entries.evidence arrives with Task 1")
 def test_audit_returns_evidence_rows(store: Store) -> None:
     message_id = _message(store, "나 퇴사했어")
     _fact(store, "퇴사 후 휴식 중", evidence=[message_id])
