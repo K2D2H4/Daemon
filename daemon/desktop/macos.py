@@ -8,6 +8,12 @@ Two things about this process shape the calls below. It runs no AppKit run loop,
 `NSWorkspace.frontmostApplication` keeps answering with whatever was in front when it
 was first asked; and the accessibility system-wide element answers "cannot complete"
 for some applications (Slack), so the focus is asked of the application in front.
+
+What is in a field is never read. `AXValue` is asked only of an `AXStaticText` whose value
+cannot be set - a label, already visible on the screen the model is shown - and only to
+name that text or the row or cell it is in. Never of a text field, text area, search
+field, combo box, password field or anything else that can be edited. A file in a Finder
+list has its name in such a field, so there `AXFilename` is read, which only a file has.
 """
 
 from __future__ import annotations
@@ -67,8 +73,12 @@ _ROLES = {
     "AXStaticText": "text",
     "AXImage": "image",
 }
-_ONLY_IF_PRESSED = frozenset({"cell", "row", "text", "image"})
-"""Controls only when they offer a press; otherwise layout and content."""
+_ONLY_IF_PRESSED = frozenset({"text", "image"})
+"""Controls only when they offer a press; otherwise content."""
+_NAMED_INSIDE = frozenset({"row", "cell"})
+"""Lists name these by the text in them."""
+_VALUE_CHARS = 80
+_ROW_LOOKS = 12  # elements of a row looked at for its name
 _HOLDS_MORE = frozenset({"menuitem", "menu", "popup", "combobox", "cell", "row"})
 """Controls with others inside, such as an open menu. The rest are not looked into."""
 _FACTS = (
@@ -185,6 +195,16 @@ def control_name(*texts: Any) -> str:
         if isinstance(text, str) and text.strip():
             return str(text)
     return ""
+
+
+def may_read_value(role: Any, subrole: Any, settable: bool) -> bool:
+    """Whether `AXValue` may be asked for: a label, and nothing that can be edited."""
+    return role == "AXStaticText" and subrole != _SECURE and not settable
+
+
+def name_from_text(text: Any) -> str:
+    """One line of at most 80 characters."""
+    return " ".join(text.split())[:_VALUE_CHARS].strip() if isinstance(text, str) else ""
 
 
 def control_from(
@@ -419,14 +439,21 @@ class MacDesktopDriver:
             return
         if role == "AXMenu" and not sized:  # a closed menu
             return
-        # Other elements without a size are looked into: a third of what Slack shows is
-        # inside wrappers of no height.
+        # Any other element without a size is not listed but is looked into: web pages
+        # wrap visible things in boxes of no height. In Slack 54 of 158 buttons, links and
+        # the like were visible inside one (2026-12-29).
         kind = control_kind(role, subrole)
         if kind is not None:
             if sized and can_be_clicked(frame, screens, clip):
                 control = self._describe(element, len(self._held), kind, facts)
-                # A row and the text in it are one thing to the owner.
-                if control is not None and control.name != inside:
+                # A row and the text in it are one thing to the owner, and so are a row
+                # and its other columns.
+                column = kind == "cell" and bool(inside)
+                if (
+                    control is not None
+                    and control.name != inside
+                    and (control.pressable or not column)
+                ):
                     self._held.append((element, control))
                     inside = control.name
             if kind not in _HOLDS_MORE:
@@ -464,12 +491,46 @@ class MacDesktopDriver:
             label = facts["AXTitleUIElement"]
             called = self._read_all(label, "AXTitle") if label is not None else ()
             name = control_name(*called, facts["AXHelp"], facts["AXPlaceholderValue"])
-        if not name:
+        if not name and kind in _NAMED_INSIDE:
+            name = self._name_inside(facts["AXChildren"] or ())
+        if not name and kind != "text":
             return None
         pressable = self._can_focus(element) if kind == "field" else self._can_press(element)
         if not pressable and kind in _ONLY_IF_PRESSED:
             return None
+        name = name or self._label_text(element)
+        if not name:
+            return None
         return control_from(ref, kind, name, frame[:2], frame[2:], pressable)
+
+    def _name_inside(self, children: Sequence[Any]) -> str:
+        """The first label or file name among what a row or cell holds."""
+        queue = deque(children)
+        for _ in range(_ROW_LOOKS):
+            if not queue:
+                break
+            element = queue.popleft()
+            role, subrole = self._read_all(element, "AXRole", "AXSubrole")
+            if role is None or _SECURE in (role, subrole):
+                continue
+            if role == "AXStaticText":
+                name = self._label_text(element)
+            elif role == "AXTextField":
+                name = name_from_text(*self._read_all(element, "AXFilename"))
+            else:
+                name = ""
+                queue.extend(self._read_all(element, "AXChildren")[0] or ())
+            if name:
+                return name
+        return ""
+
+    def _label_text(self, element: Any) -> str:
+        role, subrole = self._read_all(element, "AXRole", "AXSubrole")
+        if role != "AXStaticText":
+            return ""
+        if not may_read_value(role, subrole, self._can_set(element, "AXValue")):
+            return ""
+        return name_from_text(*self._read_all(element, "AXValue"))
 
     def _can_press(self, element: Any) -> bool:
         self._in_time()
@@ -479,10 +540,13 @@ class MacDesktopDriver:
         return not error and "AXPress" in (actions or ())
 
     def _can_focus(self, element: Any) -> bool:
+        return self._can_set(element, "AXFocused")
+
+    def _can_set(self, element: Any, attribute: str) -> bool:
         self._in_time()
-        error, settable = self._ax.AXUIElementIsAttributeSettable(element, "AXFocused", None)
+        error, settable = self._ax.AXUIElementIsAttributeSettable(element, attribute, None)
         if error == _AX_CANNOT_COMPLETE:
-            raise TimeoutError("the application did not answer for its focus")
+            raise TimeoutError(f"the application did not answer for {attribute}")
         return not error and bool(settable)
 
     def focus_is_secure(self) -> bool:

@@ -130,6 +130,23 @@ def test_a_control_is_named_by_its_title_else_its_description():
     assert control_name(object(), "닫기") == "닫기"  # an attribute that failed to read
 
 
+@pytest.mark.parametrize(
+    "role",
+    ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "AXSecureTextField", "AXRow"],
+)
+def test_only_a_label_that_cannot_be_edited_has_its_value_read(role):
+    assert macos.may_read_value("AXStaticText", None, False)
+    assert not macos.may_read_value("AXStaticText", None, True)
+    assert not macos.may_read_value("AXStaticText", "AXSecureTextField", False)
+    assert not macos.may_read_value(role, None, False)
+
+
+def test_a_name_taken_from_text_is_one_short_line():
+    assert macos.name_from_text(" 분기\n보고서\u2028초안 ") == "분기 보고서 초안"
+    assert macos.name_from_text("가" * 200) == "가" * 80
+    assert macos.name_from_text(None) == "" and macos.name_from_text(3) == ""
+
+
 def test_only_electron_and_chromium_are_switched_on():
     assert macos.tree_switch("com.tinyspeck.slackmacgap", True) == "AXManualAccessibility"
     assert macos.tree_switch("com.google.Chrome", False) == "AXEnhancedUserInterface"
@@ -338,6 +355,7 @@ class FakeAX:
         self.performed: list[str] = []
         self.asked: list[str] = []  # every attribute read, of any element
         self.reads = 0
+        self.valued: list[Any] = []  # the role of everything asked for its AXValue
 
     def AXUIElementCreateApplication(self, pid):
         return self.app
@@ -355,13 +373,15 @@ class FakeAX:
             element["silent"] -= 1
             return -25204, None
         self.asked += names
+        if "AXValue" in names:
+            self.valued.append(element["AXRole"])
         return 0, [element.get(name) for name in names]
 
     def AXUIElementCopyActionNames(self, element, _):
         return 0, element.get("actions", ())
 
     def AXUIElementIsAttributeSettable(self, element, name, _):
-        return 0, element.get("settable", False)
+        return 0, element.get("editable" if name == "AXValue" else "settable", False)
 
     def AXUIElementPerformAction(self, element, action):
         self.performed.append(action)
@@ -450,7 +470,7 @@ def test_a_named_control_that_offers_no_press_is_listed_for_the_pointer(driver):
     assert found.name == "저장" and found.pressable is False
 
 
-@pytest.mark.parametrize("role", ["AXRow", "AXCell", "AXStaticText", "AXImage"])
+@pytest.mark.parametrize("role", ["AXStaticText", "AXImage"])
 def test_content_is_a_control_only_when_it_offers_a_press(driver, role):
     plain = element(role, AXTitle="보고서")
     assert walk(driver, plain) == []
@@ -461,6 +481,43 @@ def test_a_row_and_the_text_in_it_are_one_control(driver):
     text = element("AXStaticText", AXTitle="보고서", actions=("AXPress",))
     row = element("AXRow", AXTitle="보고서", actions=("AXPress",), AXChildren=[text])
     assert [control.role for control in look(driver, row)] == ["row"]
+
+
+def finder_row(filename: str) -> dict[str, Any]:
+    field = element("AXTextField", AXFilename=filename, AXValue="편집 중", editable=True)
+    date = element("AXStaticText", AXValue="어제")
+    icon = element("AXImage", AXDescription="문서")
+    cells = [element("AXCell", AXChildren=[icon, field]), element("AXCell", AXChildren=[date])]
+    return element("AXRow", AXSubrole="AXOutlineRow", AXChildren=cells)
+
+
+def test_a_file_in_a_list_is_one_control_named_by_its_file_name(driver):
+    (found,) = look(driver, finder_row("보고서.pdf"))
+    assert (found.role, found.name, found.pressable) == ("row", "보고서.pdf", False)
+    assert "AXTextField" not in driver._ax.valued
+
+
+def test_a_row_is_named_by_the_first_label_in_it(driver):
+    labels = [element("AXStaticText", AXValue=text) for text in ("민지", "내일 봐")]
+    row = element("AXRow", AXChildren=[element("AXCell", AXChildren=labels)])
+    assert walk(driver, row) == ["민지"]
+    assert set(driver._ax.valued) == {"AXStaticText"}
+
+
+@pytest.mark.parametrize("role", ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"])
+def test_what_is_typed_in_a_row_never_names_it(driver, role):
+    typed = element(role, AXValue="비밀", editable=True)
+    secret = element("AXTextField", AXSubrole="AXSecureTextField", AXFilename="비밀")
+    label = element("AXStaticText", AXValue="비밀", editable=True)
+    assert walk(driver, element("AXRow", AXChildren=[typed, secret, label])) == []
+    assert driver._ax.valued == []
+
+
+def test_a_label_that_can_be_pressed_is_named_by_its_text(driver):
+    label = element("AXStaticText", AXValue="더 보기")
+    assert walk(driver, label) == []
+    assert driver._ax.valued == []  # nothing to press, so nothing was read
+    assert walk(driver, label | {"actions": ("AXPress",)}) == ["더 보기"]
 
 
 @pytest.mark.parametrize(

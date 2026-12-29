@@ -47,6 +47,10 @@ class DesktopDriver(Protocol):
     def controls(self, front: Front) -> list[Control]:
         """Their `ref`s are valid only until the next `controls()`.
 
+        What is in a field is never read, only what the field is called. A name may come
+        from a label's text, one line of at most 80 characters, when that text cannot be
+        edited; never from the value of anything that can.
+
         A driver that gives up part-way through a large window may also have a
         `controls_truncated: bool` attribute, true when the last list is not all of them;
         one without it is taken to list everything."""

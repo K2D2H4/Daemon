@@ -266,22 +266,25 @@ async def list_of_controls(live: Live) -> tuple[bool, str]:
     live.require_front()
     front = live.driver.front()
     started = time.monotonic()
-    controls = live.driver.controls(front)
+    controls = live.driver.controls(front)  # the menu bar's too
     took = time.monotonic() - started
     left, top, width, height = live.window_frame()
+    labels = [label for label, _ in BUTTONS]
+    buttons = [control for control in controls if control.name in labels]
     inside = all(
         left <= c.x and top <= c.y and c.x + c.w <= left + width and c.y + c.h <= top + height
-        for c in controls
+        for c in buttons
     )
-    names = [control.name for control in controls]
+    names = [control.name for control in buttons]
     ok = (
-        names == [label for label, _ in BUTTONS]
+        names == labels
         and inside
         and SECRET not in repr(controls)
         and front.window > 0
         and took < 1.5
     )
-    return ok, f"{names}, inside the window {inside}, {took * 1000:.0f} ms, {front}"
+    among = f"{names} among {len(controls)}"
+    return ok, f"{among}, inside the window {inside}, {took * 1000:.0f} ms, {front}"
 
 
 async def open_refuses(live: Live) -> tuple[bool, str]:
@@ -330,7 +333,7 @@ CHECKS = (
     (4, "nothing is typed into a password field", password_field),
     (5, "cmd+a then a letter replaces the text", select_all),
     (7, "the driver's own input is not the owner's", own_input_is_not_the_owners),
-    (8, "controls() is the four buttons, quickly", list_of_controls),
+    (8, "controls() has the four buttons and no password, quickly", list_of_controls),
     (9, "open refuses a path and a name that is nothing", open_refuses),
     (6, "a stopped application is 'not answering' within 3 s", not_answering),
 )
