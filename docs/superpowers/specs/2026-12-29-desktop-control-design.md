@@ -332,8 +332,8 @@ the batch itself** and the result tells the model to ask the owner, in one sente
 naming exactly what will be deleted or paid. Then:
 
 - **The owner's next spoken turn decides, and the daemon judges it locally** from that
-  turn's final transcript against a short affirmative list (응, 어, 그래, 해, 지워, 네,
-  yes, …). A yes sends the held batch; anything else, or a minute of silence, drops
+  turn's final transcript: it has to start with an interjection (응, 어, 그래, 네, yes, …),
+  because a bare 해 or 지워 may be an "안 해" that lost its first syllable. A yes sends the held batch; anything else, or a minute of silence, drops
   it. Nothing on the screen can produce a spoken turn, which is the point.
 - **The daemon sends the held batch, not the model** (author's call). The model is not
   asked to call again with the same arguments. A final user transcript is released at

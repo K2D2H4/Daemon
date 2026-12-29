@@ -625,9 +625,9 @@ class DesktopTool:                         # implements Tool and DesktopControl
 - [ ] **Step 1: Failing tests — confirmations**
 
 ```python
-@pytest.mark.parametrize("said", ["응", "어", "그래", "해", "지워", "네", "응, 지워", "yes", "Yeah do it"])
+@pytest.mark.parametrize("said", ["응", "어", "그래", "네", "응, 지워", "yes", "Yeah do it"])
 def test_yes(said): assert is_yes(said)
-@pytest.mark.parametrize("said", ["아니", "잠깐", "응 아니", "하지 마", "no", "", "그거 말고 다른 거"])
+@pytest.mark.parametrize("said", ["아니", "잠깐", "응 아니", "하지 마", "no", "", "그거 말고 다른 거", "해", "지워", "좋아", "돼", "해 줘", "do it", "ok"])
 def test_not_yes(said): assert not is_yes(said)
 def test_a_hold_expires_after_a_minute(): ...           # now advances 61 s -> pending() is None, answer("응") is None
 def test_any_answer_clears_the_hold(): ...              # answer("아니") -> None, then answer("응") -> None

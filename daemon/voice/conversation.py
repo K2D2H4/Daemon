@@ -71,6 +71,7 @@ from daemon import clock
 # position to start from: the wire has no role that means "reference material", so
 # the block arrives as a *user* turn.
 from daemon.companion import Companion
+from daemon.desktop.confirm import is_no
 from daemon.face import MOOD_TOOL, FaceBus, Mood, SpeechClock
 from daemon.llm.base import ToolCall
 from daemon.memory.base import LoggedMessage, RecalledItem
@@ -335,10 +336,12 @@ that began under the question reaches the server without its first word, and "�
 "해". Longer than the pause inside such an answer; chosen, not measured."""
 
 NOT_CONFIRMED = "The owner did not confirm; nothing was done."
-NOT_COUNTED = (
-    "What the owner said was not taken as a yes, because they were speaking before the "
-    "question had ended or spoke again after answering; nothing was sent."
+UNCLEAR = (
+    "It was not clear whether the owner said yes, so nothing was done: if they still want it, "
+    'call desktop again with the same steps, and ask them to answer with "응" or "아니".'
 )
+"""For an answer that was neither, and for one that did not count. The batch is no longer
+held, so asking again without the call would leave their "응" with nothing to run."""
 TOO_LATE = (
     "The held desktop batch had waited more than a minute for a yes and was dropped before "
     "the owner's last words; nothing was sent."
@@ -966,6 +969,8 @@ class VoiceConversation:
         loop = asyncio.get_running_loop()
         produced = answered = False
         stream = session.receive()
+        if self._answer is not None:
+            stream = self._settle_while_waiting(session, stream)
         try:
             async for item in stream:
                 produced = True
@@ -1895,10 +1900,12 @@ class VoiceConversation:
             self._tighten_gate()
         elif not self._question_heard():
             self._tighten_gate()
-        elif self._relaxed is None and not gate.open and gate.quiet_frames >= ANSWER_QUIET_FRAMES:
-            gate.forget_before_quiet()  # or a cough would send the end of an earlier "안 해"
-            self._relaxed = gate.relaxed(ANSWER_OPEN_FRAMES)
-            self._relaxed.__enter__()
+        elif not gate.open and gate.quiet_frames >= ANSWER_QUIET_FRAMES:
+            # Every time, or a cough would send what is still kept of an earlier "안 해".
+            gate.forget_before_quiet()
+            if self._relaxed is None:
+                self._relaxed = gate.relaxed(ANSWER_OPEN_FRAMES)
+                self._relaxed.__enter__()
 
     def _tighten_gate(self) -> None:
         relaxed, self._relaxed = self._relaxed, None
@@ -1908,6 +1915,32 @@ class VoiceConversation:
     def _forget_question(self) -> None:
         self._question = self._answer_counts = None
         self._tighten_gate()
+
+    async def _settle_while_waiting(
+        self, session: VoiceSession, stream: AsyncIterator[Any]
+    ) -> AsyncIterator[Any]:
+        """A turn that begins with an answer postponed for a tool round. If nothing arrives
+        by the end of the hold, no answer to that round is coming and no boundary after it
+        either, so the owner's answer is acted on now.
+
+        Here, in the loop that also runs the tool calls, and not in a task of its own: a
+        call that arrives meanwhile waits in the stream, as it does at a turn boundary, so
+        two batches cannot overlap."""
+        first = asyncio.ensure_future(anext(stream, None))
+        try:
+            left = (self._tool_hold_until or 0.0) - asyncio.get_running_loop().time()
+            await asyncio.wait({first}, timeout=max(0.0, left))
+            if not first.done():
+                await self._settle_answer(session)
+            item = await first
+            if item is not None:
+                yield item
+                async for item in stream:
+                    yield item
+        finally:
+            first.cancel()
+            await asyncio.gather(first, return_exceptions=True)
+            await _aclose(stream)
 
     async def _settle_answer(self, session: VoiceSession) -> None:
         """Act on the owner's answer to a held batch, at the turn boundary: what this sends
@@ -1936,7 +1969,7 @@ class VoiceConversation:
             try:
                 if result is None:
                     await self._tell(
-                        session, NOT_CONFIRMED if answer else NOT_COUNTED, talking=talking
+                        session, NOT_CONFIRMED if is_no(answer) else UNCLEAR, talking=talking
                     )
                 else:
                     await self._tell_outcome(session, result)
