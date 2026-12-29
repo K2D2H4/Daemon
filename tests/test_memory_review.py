@@ -143,7 +143,7 @@ async def a_sheet_worth_cleaning(
 def the_cleanup(ids: dict[str, int]) -> str:
     return reply(
         {"id": ids["dog"], "kind": "trait", "action": "keep", "evidence": [ids["dog_said"]]},
-        {"id": ids["kickoff"], "kind": "event", "action": "keep",
+        {"id": ids["kickoff"], "kind": "event", "action": "retire",
          "evidence": [ids["kickoff_said"]], "reason": "한 번 있었던 일"},
         {"id": ids["flight"], "kind": "state", "action": "expire", "ended": "2026-11-22"},
         entities=[
@@ -179,6 +179,10 @@ async def test_dry_run_changes_nothing(
     assert ("UJET.cx", "UJET") in plan.entities
     for word in ("도쿄행 비행기", "킥오프", "Kiwi", "UJET.cx", "--apply"):
         assert word in text
+    # The ending that rests on the model alone is under its own heading and
+    # says so; the flight, which rests on a date, is not under it.
+    events = text.split("한 번 있었던 일이라 빼는 사실")[1].split("###")[0]
+    assert "모델의 분류에만" in events and "킥오프" in events and "도쿄행" not in events
 
 
 async def test_the_model_is_shown_candidates_found_by_search_and_no_set_aside_row(
@@ -275,6 +279,80 @@ async def test_the_review_is_not_capped_at_five(
     assert [status(store, fact_id) for fact_id in facts] == ["expired"] * many
 
 
+async def test_a_failed_rekind_refuses_the_merge_that_depended_on_it(
+    data_dir: Path, store: Store, curated: CuratedMemory, notes: EntityNotes,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The merge was planned against the kinds the plan's own re-kinds would
+    leave. If one of them does not land, the two rows are still a project and
+    an organization - and a merge has no undo."""
+    import sqlite3
+
+    ids = await a_sheet_worth_cleaning(store, curated, notes)
+    gateway, _ = gateway_for(the_cleanup(ids))
+    plan = await plan_review(data_dir, store, gateway, now=NOW)
+    assert ("UJET.cx", "UJET") in plan.entities
+
+    real = store.set_entity_kind
+
+    def locked(entity_id: int, kind: str) -> None:
+        if entity_id == store.entity_by_name("UJET")["id"]:
+            raise sqlite3.OperationalError("database is locked")
+        real(entity_id, kind)
+
+    monkeypatch.setattr(store, "set_entity_kind", locked)
+    outcome = await apply_review(plan, data_dir, store, curated, notes, now=NOW)
+
+    assert any("종류 변경 UJET:" in line and "locked" in line for line in outcome.failed)
+    assert any("병합 UJET.cx → UJET" in line and "not merged" in line for line in outcome.failed)
+    assert store.entity_by_name("UJET.cx")["merged_into"] is None
+    assert store.entity_by_name("UJET")["kind"] == "project"
+    assert "merged into" not in (data_dir / "memory/entities/UJET.cx.md").read_text(
+        encoding="utf-8"
+    )
+    # The rest of the plan still went through, and the record names what did not.
+    assert status(store, ids["flight"]) == "expired"
+    assert "병합 UJET.cx → UJET" in artifact_path(data_dir, NOW).read_text(
+        encoding="utf-8"
+    ).split("적용하지 못한 것")[1]
+
+
+async def test_an_entity_that_changed_since_the_plan_refuses_the_whole_plan(
+    data_dir: Path, store: Store, curated: CuratedMemory, notes: EntityNotes
+) -> None:
+    ids = await a_sheet_worth_cleaning(store, curated, notes)
+    gateway, _ = gateway_for(the_cleanup(ids))
+    plan = await plan_review(data_dir, store, gateway, now=NOW)
+    save_plan(data_dir, plan)
+    loaded = load_plan(data_dir)
+    assert loaded is not None and loaded.entity_state["UJET"] == ("project", None)
+
+    # Something else re-kinds one side between the read and the apply.
+    store.set_entity_kind(store.entity_by_name("UJET")["id"], "person")
+    outcome = await apply_review(loaded, data_dir, store, curated, notes, now=NOW)
+
+    assert outcome.applied == 0 and outcome.artifact is None
+    assert any("엔티티 UJET" in line for line in outcome.failed)
+    assert store.entity_by_name("UJET.cx")["merged_into"] is None
+    assert status(store, ids["flight"]) == "active"
+
+
+async def test_calling_a_fact_an_event_does_not_remove_it_unless_asked(
+    data_dir: Path, store: Store, curated: CuratedMemory, notes: EntityNotes
+) -> None:
+    went = said(store, "오늘은 호반건설 킥오프 미팅을 다녀왔어")
+    fact_id = await legacy(curated, "호반건설 킥오프 미팅에 참석했다.")
+    gateway, _ = gateway_for(
+        reply({"id": fact_id, "kind": "event", "action": "keep", "evidence": [went]})
+    )
+    plan = await plan_review(data_dir, store, gateway, now=NOW)
+
+    assert [(p.action, p.fact_id) for p in plan.facts] == [("confirm", fact_id)]
+    await apply_review(plan, data_dir, store, curated, notes, now=NOW)
+    row = store.entry_by_id(fact_id)
+    assert (row["status"], row["kind"]) == ("active", None)
+
+
 # --- what the plan refuses ---------------------------------------------------
 
 
@@ -299,6 +377,21 @@ async def test_unsupported_fact_is_flagged_not_retired(
     await apply_review(plan, data_dir, store, curated, notes, now=NOW)
     row = store.entry_by_id(orphan)
     assert (row["status"], row["kind"], row["evidence"]) == ("active", None, "[]")
+
+
+async def test_an_unsupported_fact_is_not_made_a_state_either(
+    data_dir: Path, store: Store, curated: CuratedMemory, notes: EntityNotes
+) -> None:
+    """`state` costs nothing to give - except that it starts the weekly pass's
+    45-day clock, which a fact with no kind is exempt from."""
+    orphan = await legacy(curated, "사무실은 강남역 5번 출구 근처이다.")
+    gateway, _ = gateway_for(reply({"id": orphan, "kind": "state", "action": "keep"}))
+    plan = await plan_review(data_dir, store, gateway, now=NOW)
+
+    assert plan.unsupported == [orphan] and plan.facts == []
+    assert [(p.action, p.kind) for p, _ in plan.rejected] == [("rekind", "state")]
+    await apply_review(plan, data_dir, store, curated, notes, now=NOW)
+    assert store.entry_by_id(orphan)["kind"] is None
 
 
 @pytest.mark.parametrize(
@@ -558,6 +651,38 @@ async def test_the_command_prints_first_and_applies_only_what_it_printed(
     assert status(store, ids["flight"]) == "expired"
     assert not plan_path(data_dir).exists()
     assert "memory/review/" in capsys.readouterr().out
+
+
+async def test_a_partial_apply_says_the_rest_needs_a_new_plan(
+    data_dir: Path, store: Store, curated: CuratedMemory, notes: EntityNotes,
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    import sqlite3
+
+    from daemon import app, cli
+
+    ids = await a_sheet_worth_cleaning(store, curated, notes)
+    gateway, _ = gateway_for(the_cleanup(ids))
+
+    async def build(settings: Any) -> Any:
+        async def close() -> None:
+            return None
+
+        return (store, gateway, curated, notes), close
+
+    def locked(entity_id: int, kind: str) -> None:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(app, "build_memory_review", build)
+    settings = _settings(data_dir)
+    assert await cli._memory_review(settings, apply=False) == cli.OK
+    capsys.readouterr()
+    monkeypatch.setattr(store, "set_entity_kind", locked)
+
+    assert await cli._memory_review(settings, apply=True) == cli.PROBLEM
+    out = capsys.readouterr().out
+    assert "did not apply" in out and "daemon memory review" in out.split("did not apply")[1]
+    assert not plan_path(data_dir).exists()
 
 
 def test_the_parser_knows_the_command_and_defaults_to_showing() -> None:

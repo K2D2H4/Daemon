@@ -1456,6 +1456,12 @@ async def _memory_review(settings: Settings, *, apply: bool) -> int:
                 return PROBLEM
             plan_path(settings.data_dir).unlink(missing_ok=True)
             print(f"applied {outcome.applied} change(s); the record is {outcome.artifact}")
+            if outcome.failed:
+                print(
+                    f"{len(outcome.failed)} change(s) above did not apply and the saved plan "
+                    "is spent - run `daemon memory review` again for a new plan that "
+                    "covers them."
+                )
             return PROBLEM if outcome.failed else OK
 
         plan = await plan_review(

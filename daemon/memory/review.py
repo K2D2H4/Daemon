@@ -48,11 +48,14 @@ both:
     be before today. `_stated_dates` drops any date already past when the
     sentence was written, so "2025년 3월에 입사했다" cannot be expired this way:
     only something that was still ahead when it was learned can have run out.
-  * **An event** (`kind: "event"`). §2 takes events out of the curated tier and
-    names this command as what retires the existing ones, reason `event`. This
-    one rests on the model's reading alone, exactly as reflection's does when it
-    drops an `event` (`reflection._check_evidence`) - which is the reason it is
-    listed under its own heading in the plan.
+  * **An event** (`kind: "event"` together with `action: "retire"`). §2 takes
+    events out of the curated tier and names this command as what retires the
+    existing ones, reason `event`. This one rests on the model's reading alone,
+    exactly as reflection's does when it drops an `event`
+    (`reflection._check_evidence`) - which is the reason it is listed under its
+    own heading in the plan, with a line saying so. The classification alone
+    removes nothing: `event` beside `keep` is a fact that stays, so the model
+    has to ask for the removal by name and the prompt tells it what that does.
 
 A fact for which no words of the owner's can be found is **flagged** and left
 exactly as it is: not re-kinded to `trait`, not retired. Absence of a search hit
@@ -165,7 +168,8 @@ facts 의 모든 사실에 대해, 빠짐없이, 하나씩만 답한다.
 
 - "kind": "trait" (변하지 않는 것: 이름, 생일, 키우는 강아지) / "state" (지금만 참인
   것: 준비 중, 진행 중, 다니는 곳) / "event" (한 번 일어난 일: 회의에 참석했다,
-  면접에서 떨어졌다).
+  면접에서 떨어졌다). "event" 는 분류일 뿐이다. 그 사실을 빼려면 아래 action 을
+  "retire" 로 적어야 한다.
 - "evidence": candidates 가운데 그 사실을 실제로 말하고 있는 말의 id. 없으면 [].
   비슷한 단어가 나올 뿐인 말은 근거가 아니다.
 - "action":
@@ -175,6 +179,9 @@ facts 의 모든 사실에 대해, 빠짐없이, 하나씩만 답한다.
     나오는 날짜여야 한다. 날짜 없이 끝났다고 하려면 evidence 에 그렇게 말한
     recent 의 말 id 가 있어야 한다.
   - "retire": 틀렸다. evidence 에 그렇게 말한 recent 의 말 id.
+    kind 가 "event" 이면 뜻이 다르다: 틀린 것이 아니라 한 번 있었던 일이므로, 매번
+    떠올리는 기억에서 빼고 이력으로 옮긴다 (대화 기록에는 남는다). 이때는 recent 의
+    말이 없어도 된다. 지금도 알고 있어야 하는 일이면 "keep" 으로 둔다.
   - "merge": 다른 사실과 같은 내용이다. "target" 에 남길 사실의 id (더 자세하고
     정확한 쪽), evidence 에 둘 중 하나의 근거가 되는 말의 id.
 - "reason": 한 줄.
@@ -186,6 +193,8 @@ entities 는 필요할 때만 적는다. 같은 대상의 다른 표기이면
 {"action": "merge", "name": 없앨 이름, "into": 남길 이름}. 종류가 틀렸거나 없으면
 {"action": "rekind", "name": ..., "kind": "person" | "pet" | "organization" |
 "project" | "place" | "topic", "evidence": [그 이름에 대해 말하는 말의 id]}.
+merge 는 두 이름의 kind 가 같을 때만 받아들여진다. 다르거나 한쪽이 없으면, 틀린
+쪽을 고치는 rekind 를 evidence 와 함께 같은 답에 넣는다.
 
 설명이나 인사말 없이 JSON만.
 
@@ -228,6 +237,9 @@ class ReviewPlan:
     entity_kinds: list[tuple[str, str, str]] = field(default_factory=list)
     """(name, new kind, why)."""
     entity_rejected: list[str] = field(default_factory=list)
+    entity_state: dict[str, tuple[str | None, int | None]] = field(default_factory=dict)
+    """name -> (kind, merged_into) as the plan saw each entity it changes: what
+    `apply_review` checks the graph against, as `bodies` is for the facts."""
     flagged_entities: list[str] = field(default_factory=list)
     """Names that appear only in rows set aside as overheard (§5). Listed, kept."""
     bodies: dict[int, str] = field(default_factory=dict)
@@ -412,6 +424,7 @@ async def plan_review(
     # far would leave it; the merges below are judged against that.
     entities = store.entities(MAX_ENTITIES_SHOWN)
     kinds: dict[str, str | None] = {row["name"]: row["kind"] for row in entities}
+    seen = {row["name"]: (row["kind"], row["merged_into"]) for row in entities}
     owners = {_bare(name) for name in owner_names} - {""}
     assistants = {_bare(name) for name in assistant_names} - {""}
     entity_said: dict[str, list[sqlite3.Row]] = {}
@@ -486,6 +499,7 @@ async def plan_review(
         logger.warning("memory review: model unavailable (%s)", exc)
         plan.status = "unavailable"
         plan.problems.append(f"모델에 닿지 못했다: {exc}")
+        _remember_entities(plan, seen)
         return plan
 
     raw = extract_json(completion.text)
@@ -497,6 +511,7 @@ async def plan_review(
         plan.problems.insert(
             0, f"{completion.model} 의 답이 모든 사실을 정확히 한 번씩 판정하지 않았다."
         )
+        _remember_entities(plan, seen)
         return plan
 
     ended = {
@@ -516,7 +531,7 @@ async def plan_review(
         fact_id: {**dict(row), "evidence": json.dumps([*own[fact_id], *offered[fact_id]])}
         for fact_id, row in facts.items()
     }
-    leaving = {r.fact_id for r in rulings if r.action in REMOVALS or r.kind == "event"}
+    leaving = {r.fact_id for r in rulings if r.action in REMOVALS}
     support: dict[int, tuple[int, ...]] = {}
 
     for ruling in rulings:
@@ -526,7 +541,14 @@ async def plan_review(
         support[fact_id] = words
         removal: Proposal | None = None
 
-        if ruling.action == "expire" and fact_id in ended:
+        if ruling.action == "retire" and ruling.kind == "event":
+            # The review's own ending (module docstring): the model's reading,
+            # and only when it asked for the removal - `event` beside `keep`
+            # is a fact that stays.
+            removal = Proposal("retire", fact_id, evidence=found, kind="event",
+                               reason=ruling.reason)
+            plan.reasons[fact_id] = "event" + (f": {ruling.reason}" if ruling.reason else "")
+        elif ruling.action == "expire" and fact_id in ended:
             when, why = _ended(ended[fact_id], row, [shown[cited] for cited in words], today)
             checked = replace(ruling, evidence=found, kind=None)
             if when is None:
@@ -551,11 +573,6 @@ async def plan_review(
                 removal = checked
                 plan.reasons[fact_id] = _status_reason(checked)
 
-        if removal is None and ruling.kind == "event":
-            removal = Proposal("retire", fact_id, evidence=found, kind="event",
-                               reason=ruling.reason)
-            plan.reasons[fact_id] = "event" + (f": {ruling.reason}" if ruling.reason else "")
-
         if removal is not None:
             plan.facts.append(removal)
             continue
@@ -566,11 +583,14 @@ async def plan_review(
             plan.unsupported.append(fact_id)
         if ruling.kind in FACT_KINDS and row["kind"] != ruling.kind:
             rekind = Proposal("rekind", fact_id, evidence=found, kind=ruling.kind)
-            if ruling.kind == "trait" and not words:
-                # The direction that costs (`Consolidation._rule`): a trait is
-                # injected with no age and never goes stale.
+            if not words:
+                # Flagged means left exactly as it is. A `trait` with no words
+                # behind it would be injected with no age for ever; a `state`
+                # with none would start the weekly pass's staleness clock
+                # (`Consolidation._rule`), which a fact with no kind is exempt
+                # from - and 45 days later it could be expired on no words.
                 plan.rejected.append(
-                    (rekind, "a trait needs the owner's words, and none were found")
+                    (rekind, "no words of the owner's were found, so its kind is left alone")
                 )
             else:
                 plan.facts.append(rekind)
@@ -578,12 +598,22 @@ async def plan_review(
             plan.problems.append(f"#{fact_id}: {ruling.kind!r} is not trait, state or event")
 
     _plan_entities(plan, store, _entity_proposals(raw, plan.problems), kinds, shown, support)
+    _remember_entities(plan, seen)
 
     for proposal in (*plan.facts, *(p for p, _ in plan.rejected)):
         for cited in proposal.evidence:
             if cited in shown:
                 plan.quotes[cited] = _quote(shown[cited])
     return plan
+
+
+def _remember_entities(
+    plan: ReviewPlan, seen: dict[str, tuple[str | None, int | None]]
+) -> None:
+    """Record what each entity the plan changes looked like when it was planned."""
+    touched = [name for name, _, _ in plan.entity_kinds]
+    touched += [name for pair in plan.entities for name in pair]
+    plan.entity_state = {name: seen[name] for name in touched if name in seen}
 
 
 def _plan_entities(
@@ -672,9 +702,17 @@ def _plan_entities(
                 "the two names are not spellings of one name; merge them by hand if they are",
             )
         elif not kinds.get(name) or not kinds.get(other["name"]):
-            rejected(proposal, "both must have a kind before they can be merged")
+            rejected(
+                proposal,
+                "both must have a kind before they can be merged; if they are the same "
+                "thing, give both the same kind and merge them by hand",
+            )
         elif kinds[name] != kinds[other["name"]]:
-            rejected(proposal, f"one is a {kinds[name]} and the other a {kinds[other['name']]}")
+            rejected(
+                proposal,
+                f"one is a {kinds[name]} and the other a {kinds[other['name']]}; if they are "
+                "the same thing, give both the same kind and merge them by hand",
+            )
         elif any(name in pair for pair in plan.entities):
             rejected(proposal, "already part of another merge in this plan")
         else:
@@ -723,7 +761,8 @@ def format_plan(plan: ReviewPlan) -> str:
     for day, label, why, count in plan.label_days:
         lines.append(f"  - {day}: {label} {count}건 ({why})")
 
-    leaving = [p for p in plan.facts if p.action in REMOVALS]
+    events = [p for p in plan.facts if p.action in REMOVALS and p.kind == "event"]
+    leaving = [p for p in plan.facts if p.action in REMOVALS and p.kind != "event"]
     staying: dict[int, list[Proposal]] = {}
     for proposal in plan.facts:
         if proposal.action not in REMOVALS:
@@ -737,6 +776,22 @@ def format_plan(plan: ReviewPlan) -> str:
         lines.append(f"{text} — {plan.reasons.get(proposal.fact_id, '')}")
         lines += _cited(plan, proposal.evidence)
     lines += [] if leaving else ["- 없음"]
+
+    lines += [
+        "",
+        f"### 한 번 있었던 일이라 빼는 사실 ({len(events)}개)",
+        "",
+        "이 항목들은 주인이 한 말이 아니라 **모델의 분류에만** 근거한다. 틀린 사실이라서가",
+        "아니라 한 번 일어난 일이어서 매번 떠올리는 기억에서 빼는 것이고, 대화 기록에는",
+        "남는다. 지금도 알고 있어야 하는 일이 섞여 있으면 적용한 뒤 Restore 로 되살릴 것.",
+        "",
+    ]
+    for proposal in events:
+        lines.append(
+            f"- {body(proposal.fact_id)} — {plan.reasons.get(proposal.fact_id, '')}"
+        )
+        lines += _cited(plan, proposal.evidence)
+    lines += [] if events else ["- 없음"]
 
     lines += ["", f"### 남는 사실 가운데 근거나 종류가 붙는 것 ({len(staying)}개)", ""]
     for fact_id, proposals in staying.items():
@@ -813,6 +868,13 @@ def load_plan(data_dir: Path) -> ReviewPlan | None:
             rejected=[(proposal(item), str(why)) for item, why in raw["rejected"]],
             entity_kinds=[(str(a), str(b), str(c)) for a, b, c in raw["entity_kinds"]],
             entity_rejected=[str(item) for item in raw["entity_rejected"]],
+            entity_state={
+                str(name): (
+                    None if kind is None else str(kind),
+                    None if into is None else int(into),
+                )
+                for name, (kind, into) in raw["entity_state"].items()
+            },
             flagged_entities=[str(item) for item in raw["flagged_entities"]],
             bodies={int(k): str(v) for k, v in raw["bodies"].items()},
             quotes={int(k): str(v) for k, v in raw["quotes"].items()},
@@ -828,7 +890,9 @@ def load_plan(data_dir: Path) -> ReviewPlan | None:
 
 
 def _moved(plan: ReviewPlan, store: Store) -> list[str]:
-    """Facts the plan would change that are no longer what the owner read."""
+    """Facts and entities the plan would change that are no longer what the
+    owner read. Entities too, because a merge is the one change here with no
+    undo: it was agreed to about two rows of a certain kind."""
     moved = []
     for fact_id in dict.fromkeys(
         fid for p in plan.facts for fid in (p.fact_id, p.target_id) if fid is not None
@@ -840,6 +904,14 @@ def _moved(plan: ReviewPlan, store: Store) -> list[str]:
             or " ".join(str(row["body"]).split()) != plan.bodies.get(fact_id)
         ):
             moved.append(f"사실 #{fact_id} 이(가) 계획을 만든 뒤에 바뀌었다")
+    touched = [name for name, _, _ in plan.entity_kinds]
+    touched += [name for pair in plan.entities for name in pair]
+    for name in dict.fromkeys(touched):
+        entity = store.entity_by_name(name)
+        if entity is None or (entity["kind"], entity["merged_into"]) != plan.entity_state.get(
+            name
+        ):
+            moved.append(f"엔티티 {name} 이(가) 계획을 만든 뒤에 바뀌었다")
     return moved
 
 
@@ -905,6 +977,19 @@ async def apply_review(
             outcome.failed.append(f"종류 변경 {name}: {exc}")
     for loser, winner in plan.entities:
         try:
+            # Read again, now: the merge was planned against the kinds the
+            # re-kinds above would leave, and one of those may have failed
+            # ("database is locked" while the resident writes). The rule is
+            # `Consolidation._rule_entity`'s - both kinds known and the same -
+            # and it is checked against the rows, not against the plan.
+            one, other = store.entity_by_name(loser), store.entity_by_name(winner)
+            if one is None or other is None:
+                raise ValueError("no such entity")
+            if not one["kind"] or not other["kind"] or one["kind"] != other["kind"]:
+                raise ValueError(
+                    f"{loser} is {one['kind'] or 'unclassified'} and {winner} is "
+                    f"{other['kind'] or 'unclassified'}, so they were not merged"
+                )
             await notes.merge(loser, winner, now=moment)
             outcome.applied += 1
         except (OSError, sqlite3.Error, ValueError) as exc:
