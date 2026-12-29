@@ -2369,8 +2369,13 @@ async def run_voice(
     on_spoke: Callable[[], None] | None = None,
     opening_already_logged: bool = False,
     pcm_sink: Callable[[bytes, float], None] | None = None,
+    woke_at: float | None = None,
 ) -> int:
     """One spoken conversation at this machine, then exit.
+
+    `woke_at` is `time.monotonic()` when the wake word was heard, and is the zero
+    every `voice timing:` line is measured from (daemon/voice/timing.py). Only
+    `_wake_round` has one; anything else is timed from this call.
 
     Assembled here rather than inside the daemon's own loop because voice is a
     thing a person starts, not a thing that happens to them: the session is
@@ -2396,6 +2401,12 @@ async def run_voice(
     from daemon.voice import vertex
     from daemon.voice.gemini_live import WS_URL, GeminiLiveError, GeminiLiveSession
     from daemon.voice.openai_realtime import OpenAIRealtimeError, OpenAIRealtimeSession
+    from daemon.voice.preopen import PreOpenedSession
+    from daemon.voice.timing import VoiceTimeline
+
+    timeline = (
+        VoiceTimeline(since="voice request") if woke_at is None else VoiceTimeline(woke_at)
+    )
 
     if not settings.voice_enabled:
         logger.error("voice is off; set DAEMON_VOICE_ENABLED=true (see `daemon setup`)")
@@ -2553,23 +2564,6 @@ async def run_voice(
             if block
         ]
         system_instruction = "\n\n".join(instruction_parts) or None
-        audio = build_voice_audio()
-        # Before the handshake, so the acknowledgement is as close to the wake word
-        # as it can be. Nothing is feeding the session yet, so the cue cannot be
-        # heard as the owner interrupting.
-        #
-        # Not when the daemon is the one about to talk. The cue means "the
-        # microphone is yours", and `on_spoke` is set by exactly one caller:
-        # `_speak_unprompted`, which opens a session to *say* something unprompted.
-        # Playing it there tells the owner to go ahead and then talks over him 1.3 s
-        # later, which is the opposite of what it means. Under `origin/main` the
-        # order was line-then-cue - `/usr/bin/say` spoke first and this ran
-        # afterwards - so routing the line through the session inverted it; caught
-        # in review of PR #126, whose whole subject is how being spoken to first
-        # sounds. The cue comes back on the owner's next turn, in the same session,
-        # because the session stays open to listen.
-        if on_spoke is None:
-            await play_ready_cue(audio)
 
         def new_session() -> Any:
             """A fresh session per attempt. Reconnecting means starting clean: the
@@ -2643,7 +2637,43 @@ async def run_voice(
                     keepalive_secs=settings.screen_keepalive_secs,
                 )
 
+        first_session: PreOpenedSession | None = None
+        audio: AudioIO | None = None
+        cue: asyncio.Task[float] | None = None
         try:
+            # The handshake starts here, before the audio device exists, and runs
+            # while the engine is built inside the cue's `play` below - the two used
+            # to happen one after the other, 0.65-0.75 s of handshake queued behind a
+            # median 1.23 s build (daemon/voice/preopen.py has the measurement and
+            # the three ways this can go wrong). Only the first attempt: a reconnect
+            # in `_voice_attempts` builds and opens its own, as before.
+            first_session = PreOpenedSession(new_session(), timeline=timeline)
+            first_session.start()
+            audio = build_voice_audio()
+            if hasattr(audio, "on_timing"):
+                # Duck-typed: only the macOS engine has a build worth timing.
+                audio.on_timing = timeline.mark
+            # As close to the wake word as it can be, and no longer awaited here.
+            # Awaiting it was also awaiting the engine build inside its `play`, and
+            # the opening could not go out until that returned; now the conversation
+            # starts at once, sends the opening at setupComplete, and holds the
+            # *reply* until this has been scheduled (`VoiceConversation._cue`) - so
+            # the chime is still heard first, by construction rather than by timing.
+            # Nothing is feeding the session yet, so the cue cannot be heard as the
+            # owner interrupting.
+            #
+            # Not when the daemon is the one about to talk. The cue means "the
+            # microphone is yours", and `on_spoke` is set by exactly one caller:
+            # `_speak_unprompted`, which opens a session to *say* something
+            # unprompted. Playing it there tells the owner to go ahead and then talks
+            # over him 1.3 s later, which is the opposite of what it means. Under
+            # `origin/main` the order was line-then-cue - `/usr/bin/say` spoke first
+            # and this ran afterwards - so routing the line through the session
+            # inverted it; caught in review of PR #126, whose whole subject is how
+            # being spoken to first sounds. The cue comes back on the owner's next
+            # turn, in the same session, because the session stays open to listen.
+            if on_spoke is None:
+                cue = asyncio.create_task(_scheduled_cue(audio, timeline), name="voice-cue")
             return await _voice_attempts(
                 new_session,
                 audio,
@@ -2663,10 +2693,28 @@ async def run_voice(
                 # was queued - a second tap would have to repeat that arithmetic, and
                 # the copy that drifts is the one that makes the mouth look dubbed.
                 pcm_sink=pcm_sink,
+                first_session=first_session,
+                cue=cue,
+                timeline=timeline,
             )
         finally:
-            with suppress(Exception):
-                await audio.close()
+            # A no-op when the first attempt's conversation claimed it, which is
+            # every path that got that far. Every other one - the device could not be
+            # built, the round was cancelled first - left a socket billing and the
+            # key-redaction filter installed, and this is what closes them.
+            if first_session is not None:
+                await first_session.discard()
+            if cue is not None and not cue.done():
+                # Settled before the device closes, so a `play` still building the
+                # engine cannot race the teardown. The worker thread cannot be
+                # stopped from here; the engine's own lock orders it before `close`.
+                cue.cancel()
+                with suppress(Exception):
+                    async with asyncio.timeout(VOICE_CUE_SETTLE_SECONDS):
+                        await asyncio.gather(cue, return_exceptions=True)
+            if audio is not None:
+                with suppress(Exception):
+                    await audio.close()
             # Everything below is owned teardown: a shared runtime's store, tools
             # and MCP connections belong to the resident's lifespan and must
             # outlive this one conversation - closing them here would take the
@@ -2744,14 +2792,36 @@ def ready_cue(sample_rate: int) -> bytes:
 async def play_ready_cue(audio: AudioIO) -> None:
     """Tell the owner the microphone is theirs.
 
-    Played before the session is even opened, which is the whole point: the sooner it
-    lands the less of the handover a person talks into. Never raises - a missing cue
+    Played while the session's handshake is still in flight, which is the whole point:
+    the sooner it lands the less of the handover a person talks into. Never raises - a missing cue
     is a worse conversation, and an exception here would be no conversation.
     """
     try:
         await audio.play(ready_cue(audio.playback_sample_rate))
     except Exception:
         logger.debug("voice: could not play the ready cue", exc_info=True)
+
+
+VOICE_CUE_SETTLE_SECONDS = 2.0
+"""How long teardown waits for a cue still being scheduled before closing the device.
+Not a latency cost - it only runs when a conversation ended before its cue landed."""
+
+
+async def _scheduled_cue(audio: AudioIO, timeline: Any) -> float:
+    """`play_ready_cue`, as the future `VoiceConversation(cue=...)` waits on.
+
+    Resolves to the loop-clock instant the cue stops playing - `AudioIO.play` returns
+    once the buffer is scheduled, and nothing is queued ahead of it, so that is now
+    plus its length. The output device's own latency is not in it and is not known
+    here. A cue that could not be played still resolves, since `play_ready_cue`
+    never raises; its 180 ms are then counted anyway, which errs the safe way - the
+    first reply is treated as ending slightly later than it does, so the microphone
+    reopens a little late rather than into the tail of an answer.
+    """
+    loop = asyncio.get_running_loop()
+    await play_ready_cue(audio)
+    timeline.mark("cue scheduled")
+    return loop.time() + READY_CUE_MS / 1000.0
 
 
 VOICE_RECONNECT_ATTEMPTS = 3
@@ -2784,8 +2854,17 @@ async def _voice_attempts(
     on_spoke: Callable[[], None] | None = None,
     opening_already_logged: bool = False,
     pcm_sink: Callable[[bytes, float], None] | None = None,
+    first_session: Any = None,
+    cue: asyncio.Future[float] | None = None,
+    timeline: Any = None,
 ) -> int:
     """Hold a conversation, and pick it back up if the session is cut.
+
+    `first_session`, when given, is the first attempt's session with its handshake
+    already under way (daemon/voice/preopen.py) and is used *instead of* calling
+    `new_session` for that attempt - calling both would be two handshakes for one
+    attempt. `cue` goes to the first attempt only: a reconnect has no chime to queue
+    behind. Every later attempt builds and opens its session exactly as before.
 
     Until this existed a dropped socket simply ended `daemon voice`: mid-sentence,
     with a shell exit code, and nothing said about whether it was the network or the
@@ -2852,7 +2931,8 @@ async def _voice_attempts(
 
     speech_vad = _speech_vad()
     for attempt in range(1, VOICE_RECONNECT_ATTEMPTS + 1):
-        session = new_session()
+        first = attempt == 1
+        session = first_session if first and first_session is not None else new_session()
         conversation = VoiceConversation(
             session,
             audio,
@@ -2874,6 +2954,8 @@ async def _voice_attempts(
             # the new turn's timestamps make (daemon/face_lipsync/ring.py).
             pcm_sink=pcm_sink,
             vad=speech_vad,
+            cue=cue if first else None,
+            timeline=timeline,
         )
         failure: Exception | None = None
         try:
@@ -3080,6 +3162,9 @@ async def _wake_round(
         # stand-in - reads as alive, because a fake is never the thing being
         # diagnosed.
         return bool(getattr(getattr(gate, "counters", None), "frames_seen", 1))
+    # The zero for every `voice timing:` line this round logs - the same instant as
+    # the line below, so the two can be read against each other.
+    woke_at = time.monotonic()
     logger.info("wake: heard %r matching %r; opening a voice session", fired.heard, fired.matched)
     # The segment that fired the gate goes with it - but only when it carries more
     # than the name. Without it the session opens deaf to the question it was opened
@@ -3115,6 +3200,7 @@ async def _wake_round(
         # that the switch is a property of the process rather than of the moment the
         # gate came up.
         pcm_sink=getattr(state, "face_pcm_sink", None),
+        woke_at=woke_at,
     )
     # Let the conversation's Voice-Processing unit finish releasing the microphone
     # before the next round opens a fresh capture on it - see WAKE_REARM_SETTLE_SECONDS.

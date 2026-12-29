@@ -57,6 +57,7 @@ import asyncio
 import contextlib
 import logging
 import re
+import time
 from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, get_args
@@ -82,8 +83,10 @@ from daemon.voice.base import (
     VoiceActivityDetector,
     VoiceSession,
 )
+from daemon.voice.preopen import PreOpenedSession
 from daemon.voice.screen_share import ScreenShareController, ScreenSharePump
 from daemon.voice.speech_gate import SpeechGate
+from daemon.voice.timing import VoiceTimeline
 
 logger = logging.getLogger(__name__)
 
@@ -125,6 +128,18 @@ Ten seconds, from whenever the outstanding thing was sent. Bounded on purpose: a
 session that will never answer still ends here rather than waiting out
 `IDLE_TIMEOUT_SECONDS`, and a session nobody has asked anything of does not wait at
 all."""
+
+CUE_WAIT_SECONDS = 10.0
+"""The longest the first reply chunk waits for the ready cue to be scheduled.
+
+The cue's `play` is where the macOS engine is built and started - median 1.23 s,
+worst seen 4.43 s over 27 wake rounds (2026-12-29) - and the opening now goes out
+at `setupComplete` rather than after it, so the answer can arrive while the engine is
+still being built. It waits for the cue so the chime is heard first. Bounded because
+the measured failure of that build is a CoreAudio wedge that never returns
+(daemon/MEASURED.md), and a reply held forever behind it would be a wake word that
+does nothing; past this the reply goes to the speaker and takes its chances on the
+same wedged device the cue did."""
 
 EMPTY_TURN_PAUSE_SECONDS = 0.2
 """Breathing room between turn boundaries while waiting for that first answer, so
@@ -337,7 +352,12 @@ class VoiceStats:
     first_audio_seconds: float | None
     """From the conversation starting to the first audio chunk handed to the
     speaker: handshake, setup, the first utterance and the first response, all in
-    one number. None if it never spoke at all."""
+    one number. None if it never spoke at all.
+
+    "Starting" is when the handshake began, which since the pre-open
+    (daemon/voice/preopen.py) can be before `run`; and "handed to the speaker" is
+    after the chunk has waited for the ready cue, not when it arrived. Both are
+    re-based so the number keeps covering what it says it covers."""
 
     played_seconds: float
     """Audio handed to the speaker. Not audio heard - a barge-in drops part of
@@ -391,8 +411,38 @@ class VoiceConversation:
         face: FaceBus | None = None,
         pcm_sink: Callable[[bytes, float], None] | None = None,
         vad: VoiceActivityDetector | None = None,
+        cue: asyncio.Future[float] | None = None,
+        timeline: VoiceTimeline | None = None,
     ) -> None:
         self._session = session
+        self._cue = cue
+        """The ready cue, possibly still being scheduled when this conversation
+        starts; resolves to the loop-clock instant it finishes playing.
+
+        Handed in as a future rather than awaited before `run` because awaiting it
+        first is the wait `run_voice` used to have: the cue's `play` is where the
+        engine is built, and the opening could not go out until it returned. Now the
+        opening goes at `setupComplete` and the *reply* waits for the cue instead -
+        `_one_turn` awaits this before the first chunk reaches the speaker, so the
+        chime is scheduled on the player first by construction, not because the
+        engine usually wins the race. None when there is no cue: a proactive session
+        (`run_voice` says why) and every reconnect after the first attempt."""
+        self._cue_until = 0.0
+        """When the cue stops playing, once it has been scheduled. The first reply
+        queues behind it on the same player, so its own audible window starts here
+        rather than when its bytes arrived."""
+        self._timeline = timeline
+        """Where the wake-to-reply steps are logged (daemon/voice/timing.py). One
+        is made in `run` if none was handed in, so a bare conversation still times
+        itself, from its own start."""
+        self._heard_model = False
+        """Whether any model audio has arrived yet - for the one timing line that
+        marks its arrival, which is not the same instant as it reaching the speaker
+        now that the first chunk can wait for the cue."""
+        self._gate_closed_at: float | None = None
+        """`time.monotonic()` when the speech gate last closed on its own - the owner
+        stopped talking, plus the gate's 800 ms hangover - and nothing has answered
+        yet. The zero for the per-turn `voice timing: turn first audio` line."""
         self._audio = audio
         self._companion = companion
         self._channel = channel
@@ -626,10 +676,24 @@ class VoiceConversation:
         """
         # Before the session opens, so `first_audio_seconds` includes the handshake.
         # A provider is allowed 20s of setup budget before it gives up, and a report
-        # that started the clock afterwards would hide exactly that.
+        # that started the clock afterwards would hide exactly that. A pre-opened
+        # session's handshake began before this method did, so its own start is the
+        # clock's zero.
         self._started_at = asyncio.get_running_loop().time()
+        preopened = isinstance(self._session, PreOpenedSession)
+        if preopened and self._session.started_at is not None:
+            self._started_at = self._session.started_at
+        if self._timeline is None:
+            self._timeline = VoiceTimeline(since="conversation start")
+        if self._cue is not None:
+            self._cue.add_done_callback(self._cue_scheduled)
+        if not preopened:
+            # The pre-open marks its own, at the moment it actually starts.
+            self._timeline.mark("handshake started")
         try:
             async with self._session as session:
+                if not preopened:
+                    self._timeline.mark("setup complete")
                 # As soon as the session is live and before the turn loop starts:
                 # the pump needs a live session to send frames on, and binding it
                 # here (rather than earlier) is what gives a reconnect a fresh pump
@@ -653,7 +717,16 @@ class VoiceConversation:
                 # Before the microphone, so the utterance that opened the session is
                 # the first thing the model hears rather than racing live audio for
                 # its place in the turn.
+                #
+                # And no longer behind the ready cue. `run_voice` used to await the
+                # cue - and with it the 1.2 s engine build inside its `play` - before
+                # this method was even called; now the cue is still being scheduled
+                # while this goes out, and the answer it asks for waits for the cue
+                # in `_one_turn` instead (`_cue`). The model's ~0.5 s of composing
+                # then overlaps the engine rather than following it.
                 await self._send_opening(session)
+                if self._opening_audio or self._opening_text:
+                    self._timeline.mark("opening sent")
                 # A device that can say when its speaker has actually fallen silent
                 # (daemon/voice/apple_audio.py `on_playback_idle`) is asked to. The
                 # half-duplex gate otherwise runs on `_playback_until`, an estimate
@@ -876,10 +949,17 @@ class VoiceConversation:
             async for item in stream:
                 produced = True
                 if isinstance(item, bytes):
+                    starts_a_turn = not self._generating
                     self._generating = True
                     # Answered. Anything after this is the ordinary empty-turn rule's
-                    # business again.
+                    # business again. Cleared on *arrival*, before any wait for the
+                    # cue below: ANSWER_PATIENCE_SECONDS is about whether the server
+                    # is answering, counted from when the request went out - and with
+                    # the opening sent at setupComplete that is still the moment
+                    # `_send_opening` stamped, so the constant keeps its meaning.
                     self._awaiting_since = None
+                    self._note_model_audio(starts_a_turn)
+                    await self._after_the_cue()
                     at = loop.time()
                     self._on_audio(at, len(item))
                     if self._speech is not None:
@@ -887,7 +967,9 @@ class VoiceConversation:
                         # the rising edge synchronous - `speaking` turns on in the
                         # same await as the chunk itself, with no timer in between.
                         # `_face_pump` only ever has to notice the falling edge.
-                        self._speech.fed(item, at)
+                        # From the end of the cue when the reply queued behind it:
+                        # the mouth moves when the sound does, not when it arrived.
+                        self._speech.fed(item, max(at, self._cue_until))
                         self._speech.pump(at)
                     await self._audio.play(item)
                 elif isinstance(item, Interrupted):
@@ -1036,6 +1118,11 @@ class VoiceConversation:
                         if not was_open:
                             logger.debug("voice: speech gate open; the owner is talking")
                         self._defer_idle_close()
+                    elif was_open:
+                        # Closed by its own hangover - the owner stopped - rather
+                        # than by a `reset` from one of the gates above. The zero
+                        # for this turn's `voice timing: turn first audio` line.
+                        self._gate_closed_at = time.monotonic()
                     if not chunk:
                         continue
                 await session.send_audio(chunk)
@@ -1103,6 +1190,67 @@ class VoiceConversation:
         if self._playback_until > now:
             self._playback_until = now
 
+    def _cue_scheduled(self, cue: asyncio.Future[float]) -> None:
+        """The ready cue is on the player: count it as playing.
+
+        Into `_playback_until`, which the half-duplex gate and the idle budget both
+        read, because the first reply now queues *behind* the cue on the same
+        player. Without this the reply's audible window is computed from its arrival
+        and ends up to 180 ms before the speaker actually goes quiet - and reopening
+        the room into the tail of an answer is the echo leak the 2026-08-19 entry in
+        daemon/MEASURED.md describes. `_speaker_ran_dry` still clamps it back the
+        moment the engine reports the cue played out with nothing behind it.
+        """
+        if cue.cancelled() or cue.exception() is not None:
+            return
+        until = cue.result()
+        self._cue_until = until
+        self._playback_until = max(self._playback_until, until)
+
+    async def _after_the_cue(self) -> None:
+        """Hold the first reply chunk until the cue has been scheduled. Once.
+
+        This is the ordering guarantee, and it is explicit on purpose: both the cue
+        and the reply go to `AudioIO.play`, and on the Mac each `play` is a worker
+        thread taking the engine's lock - so which buffer the player gets first would
+        otherwise be whichever thread the OS ran first. Awaiting the cue's own
+        `play` to return means its buffer is already scheduled when the reply's
+        `play` starts. A cue that failed or timed out holds nothing.
+        """
+        cue, self._cue = self._cue, None
+        if cue is None:
+            return
+        if not cue.done():
+            done, _pending = await asyncio.wait({cue}, timeout=CUE_WAIT_SECONDS)
+            if not done:
+                logger.warning(
+                    "voice: the ready cue was not scheduled within %.0fs; playing the "
+                    "answer without waiting for it",
+                    CUE_WAIT_SECONDS,
+                )
+                return
+        # Here as well as from the done-callback, because a callback is only
+        # *scheduled* when the future completes and this chunk's `_on_audio` runs
+        # next - it has to see the cue's end already counted. Idempotent: a `max`.
+        self._cue_scheduled(cue)
+
+    def _note_model_audio(self, starts_a_turn: bool) -> None:
+        """Timing lines for a chunk's *arrival* - before any wait for the cue."""
+        timeline = self._timeline
+        if timeline is None:
+            return
+        if not self._heard_model:
+            self._heard_model = True
+            timeline.mark("first model audio received")
+        if starts_a_turn and self._gate_closed_at is not None:
+            # The owner's turn, end to end as this process can see it: their speech
+            # gate closing (the last speech frame plus HANGOVER_FRAMES' 800 ms) to
+            # the first chunk of the answer arriving. No transcript in the line.
+            timeline.interval(
+                "turn first audio", self._gate_closed_at, "the speech gate closed"
+            )
+        self._gate_closed_at = None
+
     def _on_audio(self, at: float, size: int) -> None:
         """Note one chunk on its way to the speaker, and when it will finish playing.
 
@@ -1120,6 +1268,8 @@ class VoiceConversation:
         first_chunk = self._first_audio_at is None
         if first_chunk:
             self._first_audio_at = at
+            if self._timeline is not None:
+                self._timeline.mark("first reply handed to the speaker")
         seconds = size / (self._audio.playback_sample_rate * PLAYBACK_BYTES_PER_FRAME)
         # Chunks queue behind each other, so playback ends after whatever is already
         # queued - not `at + seconds`, which would forget the backlog.

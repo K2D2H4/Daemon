@@ -1181,3 +1181,32 @@ it returns. It only ever *extends* the deadline: during a long answer `_on_audio
 already pushed it past the speaker's playing time, and resetting to `now + 30 s`
 there would undo that fix.
 
+## The wake round waited for the speaker before it dialled
+
+2026-12-29, `gemini-live-1`, API-key transport. Read off the resident's log for 27
+wake rounds: wake heard -> `opening a voice session` 0.16 s -> the macOS engine
+built inside the ready cue's `play`, **median 1.23 s** (0.41-4.43) -> only *then*
+the WebSocket: connect 0.23-0.26 s, `setupComplete` ~0.50 s with persona and 57
+tools -> context, opening, first audio 0.50-0.58 s. Chime to first reply 1.33-1.53 s.
+The handshake and the engine need nothing from each other.
+
+`daemon/voice/preopen.py` starts the handshake before the device is built, and the
+opening now goes at `setupComplete` with the reply held behind the cue on the same
+player (`VoiceConversation._cue`). Probed live without a microphone or speaker
+(real session, persona, 57 tools; a stand-in device whose first `play` sleeps the
+median 1.23 s), arms interleaved, 5 each, from the instant the round starts:
+
+| | first reply handed to the speaker |
+|---|---|
+| serial (the old order) | median **2.61 s** (2.52-2.66) |
+| handshake + opening overlapped with the engine | median **1.26 s** (1.24-1.34) |
+
+`setupComplete` landed at 0.66-0.78 s and the first audio at 1.17-1.34 s, so on a
+median engine the whole handshake-and-compose now hides under the build and the
+**engine is the floor**: in one trial the answer arrived 70 ms before the cue was
+scheduled and waited for it, which is the ordering guard doing its job. Not
+measured: the real engine's spread (a 0.41 s build no longer hides the handshake), a
+real speaker's output latency, a real room, and the continuity block the resident
+sends that this probe's empty memory did not. `voice timing:` lines in the
+resident's log are how to check the first three.
+
