@@ -25,7 +25,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -281,7 +281,7 @@ async def test_the_owner_asks_it_to_do_something_and_it_does(
 
         body = await health(app)
         assert body["conversation_loop"] == "running"
-        assert "11 tools" in body["tools"] or "8 tools" in body["tools"]
+        assert "13 tools" in body["tools"] or "10 tools" in body["tools"]
 
     # --- and now what is on disk, after a clean shutdown ---
     day = next((tmp_path / "memory" / "log").glob("*.md")).read_text(encoding="utf-8")
@@ -429,7 +429,7 @@ async def test_a_correction_said_in_chat_is_gone_from_the_next_turn(
         )
         # The evidence is the row of the very sentence that asked - which is only
         # true because the loop writes the owner's message down before the model
-        # is called (`CorrectMemory._turn_row`).
+        # is called (`daemon/tools/memory_tool.py:_turn_row`).
         said = next(r for r in store.recent(10) if "그거 이제 아니야" in r["content"])
         assert json.loads(row["evidence"]) == [int(said["id"])]
         assert [(c["tool"], c["verdict"], c["ran"]) for c in store.recent_tool_calls()] == [
@@ -468,6 +468,78 @@ async def test_a_forwarded_message_cannot_correct_a_memory(
     try:
         assert store.entry_by_id(fact)["status"] == "active"
         assert not store.recent_tool_calls()
+    finally:
+        store.close()
+
+
+async def test_the_owner_turns_her_off_and_down_in_words(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """"그만" and "좀 덜 말해" through the real `_build_tools`, loop and runner
+    (docs/design/2026-12-30-proactivity-design.md 2 rail 1, 3), in the default
+    `ask` mode with no approval round: the hold a wake obeys is on disk, the
+    message she had just sent is `stopped` rather than answered, and the rule is
+    under its heading where the next wake reads it."""
+    from daemon import clock
+    from daemon.persona.loader import learned_path, load_proactive_rules
+    from daemon.proactivity import outcomes
+    from daemon.proactivity.journal import Quiet
+
+    store = Store.open(tmp_path / DB_FILENAME)
+    try:
+        store.insert_utterance(
+            utterance_id="u1",
+            candidate_id=None,
+            kind="say",
+            text="MuseTalk 1.6이 나왔어요",
+            route="telegram",
+            gate_snapshot='{"ground_kinds": ["news"]}',
+            now=clock.now() - timedelta(minutes=3),
+        )
+    finally:
+        store.close()
+    api = FakeTelegram()
+    model = ScriptedModel(
+        {
+            "그만": [
+                ToolCall(id="c1", name="quiet_until", arguments={"until": "", "why": "그만"})
+            ],
+            "덜 말해": [
+                ToolCall(
+                    id="c2",
+                    name="proactive_preference",
+                    arguments={"rule": "먼저 거는 말은 하루 한두 번이면 된다", "key": "amount"},
+                )
+            ],
+        }
+    )
+    app = boot(monkeypatch, settings_for(tmp_path, DAEMON_TOOLS_MODE="ask"), model, api)
+
+    async with app.router.lifespan_context(app):
+        api.send(1, "그만")
+        await api.wait_for_reply(1)
+        api.send(2, "그리고 앞으로는 좀 덜 말해")
+        await api.wait_for_reply(2)
+        assert len(api.sent) == 2, f"an approval was asked for: {api.texts()}"
+        assert {"quiet_until", "proactive_preference"} <= {s.name for s in model.offered[0]}
+
+    hold = Quiet(tmp_path).current(clock.now())
+    assert hold is not None and (hold.by, hold.why) == ("owner", "그만")
+    assert load_proactive_rules(tmp_path) == ["먼저 거는 말은 하루 한두 번이면 된다"]
+    assert "## 먼저 말 걸 때" in learned_path(tmp_path).read_text(encoding="utf-8")
+    store = Store.open(tmp_path / DB_FILENAME)
+    try:
+        # Her answer to "그만" is in the log by now, so the stop message would
+        # settle as a reply if the tool had not got there first.
+        assert outcomes.settle(store, clock.now()) == {"replied": 0, "ignored": 0}
+        row = store.conn.execute("SELECT outcome FROM proactive_utterances").fetchone()
+        assert row["outcome"] == "stopped"
+        [rule] = store.active_persona_rules()
+        assert (rule["scope"], rule["origin"]) == ("proactive", "owner")
+        assert [(c["tool"], c["verdict"], c["ran"]) for c in store.recent_tool_calls()] == [
+            ("proactive_preference", "allow", 1),
+            ("quiet_until", "allow", 1),
+        ]
     finally:
         store.close()
 
@@ -621,7 +693,7 @@ async def test_the_browser_group_is_reachable_end_to_end(
 
     async with app.router.lifespan_context(app):
         body = await health(app)
-        assert "11 tools" in body["tools"]
+        assert "13 tools" in body["tools"]
         assert "browser=Google Chrome" in body["tools"]
 
         api.send(1, "이 페이지 뭐라고 써있어?")

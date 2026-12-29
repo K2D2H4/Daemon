@@ -240,6 +240,53 @@ async def test_build_wake_asks_for_the_floor_only_from_a_resident_with_a_wake_lo
             await close()
 
 
+async def test_a_wake_reads_the_rules_about_speaking_first_as_of_its_own_now(
+    tmp_path: Path,
+) -> None:
+    """The context's rules come from `learned.md`, proactive scope only - and a
+    replay stepping the clock is not shown a rule written after the moment it is
+    replaying."""
+    from daemon.persona.rules import LearnedRules, Proposal
+
+    settings = _proactive(tmp_path, proactive_mode="wake")
+    session = _session(tmp_path)
+    with open_store(settings) as store:
+        learned = LearnedRules(tmp_path, store)
+        await learned.add(
+            [
+                Proposal(body="대답은 짧게 한다", evidence=()),
+                Proposal(body="아침 10시 전엔 답이 거의 없다", evidence=(), scope="proactive"),
+            ],
+            now=session.now - timedelta(hours=1),
+        )
+        await learned.add(
+            [
+                Proposal(
+                    body="안부 인사는 하지 않는다", evidence=(), scope="proactive", origin="owner"
+                )
+            ],
+            now=session.now + timedelta(hours=1),
+        )
+
+    wake, close = await build_wake(settings)
+    try:
+        text = (await wake._context(session, "test")).text
+        later = WakeSession(
+            now=session.now + timedelta(hours=2),
+            reading=Reading(at=session.now),
+            journal=Journal(tmp_path),
+        )
+        after = (await wake._context(later, "test")).text
+    finally:
+        await close()
+
+    block = text.split("## 먼저 말 걸 때 (배운 것)")[1].split("\n## ")[0]
+    assert "- 아침 10시 전엔 답이 거의 없다" in block
+    assert "대답은 짧게 한다" not in block
+    assert "안부 인사는 하지 않는다" not in text
+    assert "- 안부 인사는 하지 않는다" in after
+
+
 # --- how her messages landed --------------------------------------------------
 
 NIGHT = datetime(2026, 8, 3, 19, 0, tzinfo=UTC)

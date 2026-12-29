@@ -201,7 +201,9 @@ def test_a_reply_after_now_is_not_seen(store: Store) -> None:
     assert settle(store, SPOKEN + timedelta(minutes=10)) == {"replied": 0, "ignored": 0}
     assert row(store)["outcome"] is None
 
-    settle(store, SPOKEN + timedelta(minutes=31))
+    # Two minutes on, not one: a typed message with nothing after it is a turn
+    # still being answered until then (`outcomes.OPEN_TURN`).
+    settle(store, SPOKEN + timedelta(minutes=32))
     assert row(store)["reply_latency_s"] == 1800
 
 

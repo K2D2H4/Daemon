@@ -4,7 +4,14 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from daemon.persona.loader import learned_path, load_persona, seed_path
+from daemon.persona.loader import (
+    learned_path,
+    load_persona,
+    load_proactive_rules,
+    rule_bodies,
+    rule_sections,
+    seed_path,
+)
 
 
 async def test_empty_when_neither_file_exists(data_dir: Path) -> None:
@@ -76,3 +83,73 @@ async def test_an_unreadable_seed_is_swallowed_not_raised(data_dir: Path) -> Non
     path.mkdir()
 
     assert await load_persona(data_dir) == ""
+
+
+# --- rules about when and how much she speaks first --------------------------
+
+
+def _both_scopes(data_dir: Path) -> None:
+    from daemon.persona.rules import render
+
+    learned_path(data_dir).write_text(
+        render(["아침엔 짧게 말한다"], ["아침 10시 전엔 답이 거의 없다", "안부 인사는 무시한다"]),
+        encoding="utf-8",
+    )
+
+
+async def test_load_persona_leaves_proactive_rules_out(data_dir: Path) -> None:
+    """A conversation turn is not a wake: when she speaks first is no part of how
+    she answers."""
+    _both_scopes(data_dir)
+
+    persona = await load_persona(data_dir)
+
+    assert "아침엔 짧게 말한다" in persona
+    assert "아침 10시 전엔" not in persona
+    assert "안부 인사" not in persona
+    assert "먼저 말 걸 때" not in persona
+
+
+async def test_only_proactive_rules_adds_no_learned_block(data_dir: Path) -> None:
+    from daemon.persona.rules import render
+
+    learned_path(data_dir).write_text(render([], ["안부 인사는 무시한다"]), encoding="utf-8")
+
+    assert await load_persona(data_dir) == ""
+
+
+def test_load_proactive_rules_reads_only_its_section(data_dir: Path) -> None:
+    _both_scopes(data_dir)
+
+    assert load_proactive_rules(data_dir) == [
+        "아침 10시 전엔 답이 거의 없다",
+        "안부 인사는 무시한다",
+    ]
+
+
+def test_load_proactive_rules_is_empty_without_a_file_or_a_readable_one(
+    data_dir: Path,
+) -> None:
+    assert load_proactive_rules(data_dir) == []
+    learned_path(data_dir).mkdir()
+    assert load_proactive_rules(data_dir) == []
+
+
+def test_rule_sections_splits_at_the_heading_and_rule_bodies_keeps_all(
+    data_dir: Path,
+) -> None:
+    """`rule_bodies` is what the divergence check compares with the mirror, so it
+    has to keep seeing every bullet whatever heading it sits under."""
+    _both_scopes(data_dir)
+    text = learned_path(data_dir).read_text(encoding="utf-8")
+
+    assert rule_sections(text) == (
+        ["아침엔 짧게 말한다"],
+        ["아침 10시 전엔 답이 거의 없다", "안부 인사는 무시한다"],
+    )
+    assert rule_bodies(text) == [
+        "아침엔 짧게 말한다",
+        "아침 10시 전엔 답이 거의 없다",
+        "안부 인사는 무시한다",
+    ]
+    assert rule_sections("- 헤딩 없는 규칙") == (["헤딩 없는 규칙"], [])

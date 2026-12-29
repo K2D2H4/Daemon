@@ -121,13 +121,9 @@ PENDING_WIRING = {
         "M1c+ / PR-2b - the read `daemon doctor` needs so a grant is visible (rule 12). M1c",
         ("store.py",),
     ),
-    # The third way a message she sent first can land: the owner told her to stop.
-    # `settle` and `write_observations` are called from `daemon/app.py`; this one
-    # waits for the tool the owner's "그만" reaches.
-    "mark_stopped": (
-        "M3 / Part 2 Task 10 - the `quiet_until` tool on owner turns calls it",
-        ("outcomes.py",),
-    ),
+    # `mark_stopped` was here through Part 2 Task 9 and is gone now: the
+    # `quiet_until` tool the owner's "그만" reaches calls it
+    # (`daemon/tools/proactive_tool.py`).
 }
 """Built, tested, and called by nothing - declared the way PENDING_CLASSES declares
 an unbuilt class, because these are functions and that dict only holds types.
@@ -266,6 +262,12 @@ WIRED_CLASSES = (
     # (`_build_tools`, when `channel` is passed - which only the resident's voice
     # runtime does).
     "SendMessage",
+
+    # How the owner turns her down, up or off in words (`_build_tools`, beside
+    # `correct_memory`, on every surface): the hold a wake obeys and the rules
+    # about speaking first that it reads.
+    "QuietUntil",
+    "ProactivePreference",
 
     # The face: `create_app` builds the one bus for the process and hands it to
     # `ConversationLoop`, `ToolRunner` and the voice conversation, all by keyword.

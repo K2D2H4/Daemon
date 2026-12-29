@@ -385,3 +385,187 @@ def test_the_header_explains_ownership(data_dir: Path) -> None:
     text = rules.render([])
     assert "never touch" in text
     assert "daemon persona forget" in text
+
+
+# --- rules about when and how much she speaks first --------------------------
+
+
+async def test_proactive_rules_render_under_their_heading(
+    learned: LearnedRules, data_dir: Path, store: Store
+) -> None:
+    await learned.add(
+        [
+            Proposal(body="아침 10시 전엔 답이 거의 없다", evidence=(), scope="proactive"),
+            Proposal(body="아침엔 짧게 말한다", evidence=()),
+        ],
+        now=NOW,
+    )
+
+    text = learned_path(data_dir).read_text(encoding="utf-8")
+    heading = text.index(rules.PROACTIVE_HEADING)
+    assert rules.PROACTIVE_HEADING == "## 먼저 말 걸 때"
+    assert text.index("- 아침엔 짧게 말한다") < heading
+    assert heading < text.index("- 아침 10시 전엔 답이 거의 없다")
+    assert text.count(rules.PROACTIVE_HEADING) == 1
+    by_body = {row["body"]: row for row in store.active_persona_rules()}
+    assert by_body["아침 10시 전엔 답이 거의 없다"]["scope"] == "proactive"
+    assert by_body["아침엔 짧게 말한다"]["scope"] == "persona"
+    assert {row["origin"] for row in by_body.values()} == {"agent"}
+    assert [row["body"] for row in store.active_persona_rules("proactive")] == [
+        "아침 10시 전엔 답이 거의 없다"
+    ]
+
+
+async def test_file_with_no_proactive_rules_has_no_heading(
+    learned: LearnedRules, data_dir: Path
+) -> None:
+    await learned.add([Proposal(body="아침엔 짧게 말한다", evidence=())], now=NOW)
+
+    assert rules.PROACTIVE_HEADING not in learned_path(data_dir).read_text(encoding="utf-8")
+    assert rules.PROACTIVE_HEADING not in rules.render(["규칙"], [" \n "])
+
+
+async def test_retiring_one_rule_keeps_the_others_under_their_headings(
+    learned: LearnedRules, data_dir: Path, store: Store
+) -> None:
+    """`retire` rewrites the whole file from the mirror too: a deletion request
+    must not move a rule about timing into the personality."""
+    gone, _, _ = await learned.add(
+        [
+            Proposal(body="지울 규칙", evidence=()),
+            Proposal(body="아침엔 짧게 말한다", evidence=()),
+            Proposal(body="기술 소식엔 반응이 좋다", evidence=(), scope="proactive"),
+        ],
+        now=NOW,
+    )
+
+    assert await learned.retire(gone, why="싫다", now=NOW)
+
+    text = learned_path(data_dir).read_text(encoding="utf-8")
+    assert "지울 규칙" not in text
+    assert text.index("- 아침엔 짧게 말한다") < text.index(rules.PROACTIVE_HEADING)
+    assert text.index(rules.PROACTIVE_HEADING) < text.index("- 기술 소식엔 반응이 좋다")
+
+
+async def test_rebuild_restores_scope_from_the_heading(
+    learned: LearnedRules, data_dir: Path, tmp_path: Path
+) -> None:
+    """`daemon reindex` after the sqlite file is gone: every rule comes back under
+    the scope its heading says, and as the default origin."""
+    await learned.add(
+        [
+            Proposal(body="아침엔 짧게 말한다", evidence=()),
+            Proposal(
+                body="아침엔 말 걸지 않는다", evidence=(), scope="proactive", origin="owner"
+            ),
+            Proposal(body="기술 소식엔 반응이 좋다", evidence=(), scope="proactive"),
+        ],
+        now=NOW,
+    )
+    file_before = learned_path(data_dir).read_bytes()
+
+    fresh = Store.open(tmp_path / "rebuilt.sqlite3")
+    try:
+        assert rules.rebuild(data_dir, fresh) == 3
+        scopes = {row["body"]: row["scope"] for row in fresh.active_persona_rules()}
+        origins = {row["origin"] for row in fresh.active_persona_rules()}
+        assert rules.rebuild(data_dir, fresh) == 0
+        # The next write renders from the rebuilt mirror: nothing changes sides.
+        await LearnedRules(data_dir, fresh).add(
+            [Proposal(body="새 규칙", evidence=())], now=NOW
+        )
+    finally:
+        fresh.close()
+
+    assert scopes == {
+        "아침엔 짧게 말한다": "persona",
+        "아침엔 말 걸지 않는다": "proactive",
+        "기술 소식엔 반응이 좋다": "proactive",
+    }
+    assert origins == {"agent"}
+    assert learned_path(data_dir).read_bytes() != file_before
+    text = learned_path(data_dir).read_text(encoding="utf-8")
+    assert text.index("- 새 규칙") < text.index(rules.PROACTIVE_HEADING)
+    assert text.index(rules.PROACTIVE_HEADING) < text.index("- 아침엔 말 걸지 않는다")
+
+
+async def test_owner_rule_supersedes_by_key(
+    learned: LearnedRules, data_dir: Path, store: Store
+) -> None:
+    await learned.add(
+        [
+            Proposal(
+                body="아침 10시 전엔 답이 거의 없다",
+                evidence=(),
+                supersession_key="morning",
+                scope="proactive",
+            )
+        ],
+        now=NOW,
+    )
+
+    [new_id] = await learned.add(
+        [
+            Proposal(
+                body="아침에도 말 걸어도 된다",
+                evidence=(),
+                supersession_key="morning",
+                scope="proactive",
+                origin="owner",
+            )
+        ],
+        now=NOW,
+    )
+
+    [row] = store.active_persona_rules("proactive")
+    assert (int(row["id"]), row["body"], row["origin"]) == (
+        new_id,
+        "아침에도 말 걸어도 된다",
+        "owner",
+    )
+    assert "아침 10시 전엔" not in learned_path(data_dir).read_text(encoding="utf-8")
+
+
+async def test_a_key_only_supersedes_within_its_own_scope(
+    learned: LearnedRules, store: Store
+) -> None:
+    """A rule about timing must not be able to retire a rule about who she is with
+    this owner just because a model chose the same word for both keys."""
+    await learned.add(
+        [Proposal(body="아침엔 짧게 말한다", evidence=(), supersession_key="morning")],
+        now=NOW,
+    )
+
+    await learned.add(
+        [
+            Proposal(
+                body="아침엔 말 걸지 않는다",
+                evidence=(),
+                supersession_key="morning",
+                scope="proactive",
+                origin="owner",
+            )
+        ],
+        now=NOW,
+    )
+
+    assert [row["body"] for row in store.active_persona_rules("persona")] == [
+        "아침엔 짧게 말한다"
+    ]
+    assert [row["body"] for row in store.active_persona_rules("proactive")] == [
+        "아침엔 말 걸지 않는다"
+    ]
+
+
+def test_counts_narrow_to_a_scope_and_an_origin(store: Store) -> None:
+    store.insert_persona_rule(body="가", created_at=NOW, evidence=[])
+    store.insert_persona_rule(body="나", created_at=NOW, evidence=[], scope="proactive")
+    store.insert_persona_rule(
+        body="다", created_at=NOW, evidence=[], scope="proactive", origin="owner"
+    )
+
+    assert store.count_active_persona_rules() == 3
+    assert store.count_active_persona_rules("persona") == 1
+    assert store.count_active_persona_rules("proactive") == 2
+    assert store.count_active_persona_rules("proactive", "agent") == 1
+    assert store.count_active_persona_rules(origin="owner") == 1

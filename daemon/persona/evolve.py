@@ -41,7 +41,7 @@ import logging
 import os
 import re
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -85,11 +85,15 @@ SYSTEM = """너는 이 사람을 어떻게 대하면 좋은지에 대한 관찰�
   규칙을 만들지 않는다. body 는 이 사람에 대한 사실처럼 짧게 한 문장으로 적는다
   (지시문이 아니다). evidence 는 이 규칙의 근거가 된 관찰의 id 목록(정수) - 입력에
   실제로 있던 id만 쓴다. key 는 이 규칙이 나중에 바뀔 수 있는 것이면 넣는다
-  (예: "greeting_style"). 같은 key 는 이전 규칙을 대체한다.
+  (예: "greeting_style"). 같은 key 는 이전 규칙을 대체한다. scope 는 둘 중 하나다:
+  내가 먼저 말을 거는 때나 양에 관한 규칙 - 언제 말 걸면 답이 오는지, 어떤 말에
+  반응하고 어떤 말을 무시하는지, 얼마나 자주가 좋은지 - 이면 "proactive", 그 밖에
+  이 사람을 대하는 법은 모두 "persona". "먼저 건 말(...)"로 시작하는 관찰은 내가 먼저
+  건 말이 어떻게 받아들여졌는지의 기록이고, 거기서 나온 규칙은 "proactive"다.
 
 확신이 없으면 넣지 않는다. 빈 배열도 정답이다. 설명이나 인사말 없이 JSON만 출력한다.
 
-{"rules": [{"body": "...", "evidence": [1, 2], "key": null}]}"""
+{"rules": [{"body": "...", "evidence": [1, 2], "key": null, "scope": "persona"}]}"""
 
 
 @dataclass(frozen=True)
@@ -123,12 +127,20 @@ class PersonaEvolution:
         max_new: int = 3,
         min_observations: int = 5,
         rules: LearnedRules | None = None,
+        proactive_max_new: int = 2,
+        proactive_max_active: int = 10,
     ) -> None:
+        """`max_active` and `max_new` bound the persona-scope rules she infers;
+        `proactive_max_active` and `proactive_max_new` bound the ones about when
+        and how much she speaks first, so neither kind crowds the other out. A
+        rule the owner spoke (`origin='owner'`) counts toward none of the four."""
         self._data_dir = data_dir
         self._store = store
         self._gateway = gateway
         self._max_active = max_active
         self._max_new = max_new
+        self._proactive_max_active = proactive_max_active
+        self._proactive_max_new = proactive_max_new
         self._min_observations = min_observations
         self._rules = rules or LearnedRules(data_dir, store)
 
@@ -166,16 +178,29 @@ class PersonaEvolution:
             )
 
         # --- gate 3: room in the active-rule budget? --------------------------
+        # Two budgets, and only what she inferred herself spends either. The pass
+        # is skipped when both are full; one full budget leaves the other open.
         active_rows = self._store.active_persona_rules()
         active_count = len(active_rows)
-        if active_count >= self._max_active:
+        inferred = {
+            scope: self._store.count_active_persona_rules(scope, "agent")
+            for scope in ("persona", "proactive")
+        }
+        room = {
+            "persona": max(0, self._max_active - inferred["persona"]),
+            "proactive": max(0, self._proactive_max_active - inferred["proactive"]),
+        }
+        if not any(room.values()):
             return EvolutionResult(
                 date=week,
                 observations_read=len(unconsumed),
                 proposed=0,
                 added=0,
                 retired=0,
-                skipped=f"rule budget full ({active_count}/{self._max_active})",
+                skipped=(
+                    f"rule budget full ({inferred['persona']}/{self._max_active}, "
+                    f"proactive {inferred['proactive']}/{self._proactive_max_active})"
+                ),
                 problems=(),
             )
 
@@ -247,14 +272,29 @@ class PersonaEvolution:
         proposals, problems = _clean(raw, unconsumed_ids)
         proposed = len(proposals)
 
-        # Rate limit: at most `max_new` this cycle, and never past `max_active`.
-        # Gate 3 already guarantees active_count < max_active, so room >= 1.
-        room = max(0, self._max_active - active_count)
-        capped = proposals[: min(self._max_new, room)]
-        if len(proposals) > len(capped):
+        # Rate limit, per scope: at most that scope's `max_new` this cycle, and
+        # never past its `max_active`. Gate 3 guarantees room in at least one.
+        allowed = {
+            "persona": min(self._max_new, room["persona"]),
+            "proactive": min(self._proactive_max_new, room["proactive"]),
+        }
+        capped = []
+        dropped = {"persona": 0, "proactive": 0}
+        for proposal in proposals:
+            if allowed[proposal.scope] > 0:
+                allowed[proposal.scope] -= 1
+                capped.append(proposal)
+            else:
+                dropped[proposal.scope] += 1
+        if dropped["persona"]:
             problems.append(
-                f"{len(proposals) - len(capped)} proposal(s) dropped: over this "
-                f"cycle's cap (max_new={self._max_new}, room={room})"
+                f"{dropped['persona']} persona proposal(s) dropped: over this "
+                f"cycle's cap (max_new={self._max_new}, room={room['persona']})"
+            )
+        if dropped["proactive"]:
+            problems.append(
+                f"{dropped['proactive']} proactive proposal(s) dropped: over this "
+                f"cycle's cap (max_new={self._proactive_max_new}, room={room['proactive']})"
             )
 
         existing_bodies = {row["body"] for row in active_rows}
@@ -418,7 +458,14 @@ def _clean(raw: dict[str, object], unconsumed_ids: set[int]) -> tuple[list[Propo
             problems.append("evidence was not a list")
 
         proposals.append(
-            Proposal(body=body, evidence=evidence, supersession_key=_narrow_key(item.get("key")))
+            Proposal(
+                body=body,
+                evidence=evidence,
+                supersession_key=_narrow_key(item.get("key")),
+                # Anything but the one known value - missing, misspelt, not a
+                # string - is a persona rule, as every rule was before scopes.
+                scope="proactive" if item.get("scope") == "proactive" else "persona",
+            )
         )
     return proposals, problems
 
@@ -453,11 +500,7 @@ def _claim_evidence_once(proposals: list[Proposal]) -> tuple[list[Proposal], lis
                 f"observation id(s) {dropped} already claimed by an earlier proposal "
                 f"in this batch; dropped from {proposal.body!r}"
             )
-            proposal = Proposal(
-                body=proposal.body,
-                evidence=tuple(kept),
-                supersession_key=proposal.supersession_key,
-            )
+            proposal = replace(proposal, evidence=tuple(kept))
         result.append(proposal)
     return result, problems
 

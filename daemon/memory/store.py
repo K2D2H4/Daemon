@@ -1998,23 +1998,40 @@ class Store:
         created_at: datetime,
         evidence: Sequence[int],
         supersession_key: str | None = None,
+        scope: str = "persona",
+        origin: str = "agent",
     ) -> int:
         """Append one persona rule to the mirror. Self-commits: the caller
         (`persona.rules.LearnedRules.add`) writes and fsyncs `learned.md`
         *before* calling this, so nothing here needs to defer a commit the way
-        `insert_entry` does for the curated tier."""
+        `insert_entry` does for the curated tier.
+
+        `scope` is what the rule is about - `persona`, or `proactive` for when and
+        how much she speaks first. `origin` is who decided it: `agent` for the
+        weekly pass and for a rebuilt row, `owner` for the owner's own word."""
         cursor = self.conn.execute(
-            "INSERT INTO persona_rules (body, created_at, evidence, supersession_key) "
-            "VALUES (?, ?, ?, ?)",
-            (body, utc_iso(created_at), json.dumps(list(evidence)), supersession_key),
+            "INSERT INTO persona_rules "
+            "(body, created_at, evidence, supersession_key, scope, origin) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                body,
+                utc_iso(created_at),
+                json.dumps(list(evidence)),
+                supersession_key,
+                scope,
+                origin,
+            ),
         )
         self.conn.commit()
         return int(cursor.lastrowid or 0)
 
-    def active_persona_rules(self) -> list[sqlite3.Row]:
-        """Active rules, oldest first - reads as an accumulated history."""
+    def active_persona_rules(self, scope: str | None = None) -> list[sqlite3.Row]:
+        """Active rules, oldest first - reads as an accumulated history. Every
+        scope unless one is named."""
         return self.conn.execute(
-            "SELECT * FROM persona_rules WHERE status = 'active' ORDER BY created_at ASC, id ASC"
+            "SELECT * FROM persona_rules WHERE status = 'active' "
+            "AND (? IS NULL OR scope = ?) ORDER BY created_at ASC, id ASC",
+            (scope, scope),
         ).fetchall()
 
     def retire_persona_rule(self, rule_id: int, *, when: datetime, why: str) -> bool:
@@ -2029,9 +2046,14 @@ class Store:
         self.conn.commit()
         return cursor.rowcount > 0
 
-    def count_active_persona_rules(self) -> int:
+    def count_active_persona_rules(
+        self, scope: str | None = None, origin: str | None = None
+    ) -> int:
+        """How many rules are active - of one scope, of one origin, or both."""
         row = self.conn.execute(
-            "SELECT COUNT(*) AS n FROM persona_rules WHERE status = 'active'"
+            "SELECT COUNT(*) AS n FROM persona_rules WHERE status = 'active' "
+            "AND (? IS NULL OR scope = ?) AND (? IS NULL OR origin = ?)",
+            (scope, scope, origin, origin),
         ).fetchone()
         return int(row["n"])
 

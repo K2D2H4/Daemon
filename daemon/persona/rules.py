@@ -34,15 +34,22 @@ from __future__ import annotations
 import asyncio
 import logging
 import sqlite3
-from collections.abc import Iterable
-from dataclasses import dataclass
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
+from typing import Literal
 
 from daemon.clock import now as clock_now
 from daemon.fs import write_private_replace
 from daemon.memory.store import Store
-from daemon.persona.loader import learned_path, read_file, rule_bodies
+from daemon.persona.loader import (
+    PROACTIVE_HEADING,
+    learned_path,
+    read_file,
+    rule_bodies,
+    rule_sections,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -66,21 +73,36 @@ class Proposal:
     """Observation ids this rule was derived from - the diary's citation and
     what gets marked consumed once the rule lands."""
     supersession_key: str | None = None
+    scope: Literal["persona", "proactive"] = "persona"
+    """What the rule is about: dealing with this owner, or when and how much to
+    speak first. The second kind is rendered under `PROACTIVE_HEADING` and read
+    only by a wake."""
+    origin: Literal["owner", "agent"] = "agent"
+    """Who decided it: the weekly pass, or the owner in their own words. A column
+    and never a bullet (non-negotiable 3), so a rebuilt row comes back `agent`."""
 
 
-def render(bodies: list[str]) -> str:
+def render(bodies: list[str], proactive: Sequence[str] = ()) -> str:
     """The whole file. One rule = one bullet; multi-line bodies are folded to
     one line, same reasoning as `memory.curated.render` - a body containing a
     newline would parse back as two rules, and a rule is a sentence, not a
     document. Also re-clamps to `MAX_BODY_CHARS`: this is the one function
     every write goes through, so it is the actual enforcement point regardless
-    of whether a caller already truncated."""
-    lines = [HEADER]
-    for body in bodies:
-        folded = _one_line(body)[:MAX_BODY_CHARS]
-        if folded:
-            lines.append(f"- {folded}")
+    of whether a caller already truncated.
+
+    `proactive` are the rules about when and how much she speaks first. They go
+    under `PROACTIVE_HEADING`, which is written only when there is one to put
+    under it - the heading is how `rebuild` knows a rule's scope."""
+    lines = [HEADER, *_bullets(bodies)]
+    timing = _bullets(proactive)
+    if timing:
+        lines += ["", PROACTIVE_HEADING, "", *timing]
     return "\n".join(lines) + "\n"
+
+
+def _bullets(bodies: Iterable[str]) -> list[str]:
+    folded = (_one_line(body)[:MAX_BODY_CHARS] for body in bodies)
+    return [f"- {body}" for body in folded if body]
 
 
 def _one_line(body: str) -> str:
@@ -91,23 +113,27 @@ def resolve_supersessions(
     proposals: list[Proposal],
 ) -> tuple[list[Proposal], list[Proposal]]:
     """Split one batch into (kept, discarded) wherever two proposals share a
-    supersession key.
+    supersession key within one scope.
 
     Must run before anything is written - see the module docstring. The one
     kept is the first to appear in `proposals`, not the last: a deterministic
     tie-break instead of "whichever got applied last", which is the failure
     mode being avoided.
+
+    A key belongs to its scope: a rule about when to speak first keyed
+    `morning` and a persona rule keyed `morning` are two rules, and neither
+    replaces the other - here or in `LearnedRules.add`.
     """
     kept: list[Proposal] = []
     discarded: list[Proposal] = []
-    seen: set[str] = set()
+    seen: set[tuple[str, str]] = set()
     for proposal in proposals:
         key = proposal.supersession_key
-        if key is not None and key in seen:
+        if key is not None and (proposal.scope, key) in seen:
             discarded.append(proposal)
             continue
         if key is not None:
-            seen.add(key)
+            seen.add((proposal.scope, key))
         kept.append(proposal)
     return kept, discarded
 
@@ -195,12 +221,7 @@ class LearnedRules:
 
         winners, _ = resolve_supersessions(proposals)
         winners = [
-            Proposal(
-                body=_one_line(p.body)[:MAX_BODY_CHARS],
-                evidence=p.evidence,
-                supersession_key=p.supersession_key,
-            )
-            for p in winners
+            replace(p, body=_one_line(p.body)[:MAX_BODY_CHARS]) for p in winners
         ]
         winners = [p for p in winners if p.body]
         if not winners:
@@ -220,23 +241,26 @@ class LearnedRules:
         if orphaned:
             raise LearnedFileDiverged(orphaned)
 
+        # A key supersedes within its own scope only (`resolve_supersessions`).
         active_id_by_key = {
-            row["supersession_key"]: int(row["id"])
+            (row["scope"], row["supersession_key"]): int(row["id"])
             for row in active_rows
             if row["supersession_key"]
         }
-        keys_touched = {p.supersession_key for p in winners if p.supersession_key}
+        keys_touched = {(p.scope, p.supersession_key) for p in winners if p.supersession_key}
         retiring = {key: active_id_by_key[key] for key in keys_touched if key in active_id_by_key}
 
-        kept_bodies = [
-            row["body"] for row in active_rows if int(row["id"]) not in retiring.values()
-        ]
-        text = render(kept_bodies + [p.body for p in winners])
+        kept = [
+            (row["scope"], row["body"])
+            for row in active_rows
+            if int(row["id"]) not in retiring.values()
+        ] + [(p.scope, p.body) for p in winners]
+        text = _render_scoped(kept)
 
         # Durable before anything below changes - docs/CONTRACTS.md non-negotiable 1.
         await asyncio.to_thread(write_private_replace, learned_path(self._data_dir), text)
 
-        for key, old_id in retiring.items():
+        for (_scope, key), old_id in retiring.items():
             self._store.retire_persona_rule(
                 old_id, when=moment, why=f"superseded by a new rule keyed {key!r}"
             )
@@ -248,6 +272,8 @@ class LearnedRules:
                 created_at=moment,
                 evidence=proposal.evidence,
                 supersession_key=proposal.supersession_key,
+                scope=proposal.scope,
+                origin=proposal.origin,
             )
             new_ids.append(new_id)
             self._store.consume_observations(proposal.evidence, new_id)
@@ -283,11 +309,21 @@ class LearnedRules:
             raise LearnedFileDiverged(orphaned)
 
         moment = now or clock_now()
-        remaining = [row["body"] for row in active_rows if int(row["id"]) != rule_id]
-        text = render(remaining)
+        text = _render_scoped(
+            (row["scope"], row["body"]) for row in active_rows if int(row["id"]) != rule_id
+        )
         await asyncio.to_thread(write_private_replace, learned_path(self._data_dir), text)
 
         return self._store.retire_persona_rule(rule_id, when=moment, why=why)
+
+
+def _render_scoped(rules: Iterable[tuple[str, str]]) -> str:
+    """The whole file from (scope, body) pairs, each body under its own heading."""
+    persona: list[str] = []
+    proactive: list[str] = []
+    for scope, body in rules:
+        (proactive if scope == "proactive" else persona).append(body)
+    return render(persona, proactive)
 
 
 # --- rebuild ------------------------------------------------------------
@@ -308,21 +344,28 @@ def rebuild(data_dir: Path, store: Store) -> int:
     previous week's pass recorded. Running this twice restores nothing the
     second time, because by then every file body already has a matching
     active row.
+
+    `scope` is restored from the heading a bullet sits under
+    (`loader.rule_sections`), the one thing about a rule the file does carry
+    besides its body. `origin` is not in the file and comes back `agent`: a rule
+    the owner spoke is, after a rebuild, one more of hers.
     """
     path = learned_path(data_dir)
     if not path.exists():
         return 0
-    bodies = rule_bodies(path.read_text(encoding="utf-8"))
-    if not bodies:
+    persona, proactive = rule_sections(path.read_text(encoding="utf-8"))
+    scoped = [(body, "persona") for body in persona]
+    scoped += [(body, "proactive") for body in proactive]
+    if not scoped:
         return 0
 
     active = {row["body"] for row in store.active_persona_rules()}
     moment = clock_now()
     restored = 0
-    for body in bodies:
+    for body, scope in scoped:
         if body in active:
             continue
-        store.insert_persona_rule(body=body, created_at=moment, evidence=())
+        store.insert_persona_rule(body=body, created_at=moment, evidence=(), scope=scope)
         restored += 1
     if restored:
         logger.warning(

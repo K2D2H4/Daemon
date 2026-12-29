@@ -35,6 +35,11 @@ IGNORED_AFTER = timedelta(hours=6)
 """How long a message goes unanswered before it counts as ignored. The one
 definition: the wake's context reads it too."""
 
+OPEN_TURN = timedelta(minutes=2)
+"""How long an owner message with nothing after it is taken to be a turn still
+being answered (`_turn_is_open`). Past it the turn is taken to have died without
+a reply, and the message counts."""
+
 _WEEKDAYS = "월화수목금토일"
 _GROUND_KINDS = ("event", "thread", "fact", "news")
 """`grounds.GroundKind`. Anything else found in a snapshot is not written down."""
@@ -46,12 +51,17 @@ def settle(store: Store, now: datetime) -> dict[str, int]:
     `replied` when the owner said something to her within six hours of it, and no
     later than `now`; `ignored` once the six hours are over. Returns how many of
     each were set.
+
+    A message whose turn is still being answered is not a reply yet, and the
+    message it would settle stays pending (`_turn_is_open`).
     """
     counts = {"replied": 0, "ignored": 0}
     for row in store.pending_utterances(now=now):
         spoken = from_iso(row["spoken_at"])
         deadline = spoken + IGNORED_AFTER
         reply = store.first_owner_message_after(spoken, until=min(now, deadline))
+        if reply is not None and _turn_is_open(store, reply, now):
+            continue
         if reply is not None:
             latency = int((from_iso(reply["ts"]) - spoken).total_seconds())
             counts["replied"] += store.set_utterance_outcome(
@@ -60,6 +70,28 @@ def settle(store: Store, now: datetime) -> dict[str, int]:
         elif now >= deadline:
             counts["ignored"] += store.set_utterance_outcome(row["id"], "ignored")
     return counts
+
+
+def _turn_is_open(store: Store, message: sqlite3.Row, now: datetime) -> bool:
+    """Whether the turn `message` opened may still be running: it is the newest
+    row in the log and younger than `OPEN_TURN`.
+
+    The owner's "그만" is an owner message like any other, and the loop writes it
+    down before the model is called - seconds before `quiet_until` reaches
+    `mark_stopped`. A wake that settled in between would record a reply, and an
+    outcome is never rewritten, so the night would write "답장" about the one
+    message she was told to stop over. Her answer is recorded only after every
+    tool call of the turn, so until a row follows the owner's, nothing is
+    concluded from it.
+
+    Typed turns only. A spoken turn's transcript is written at the turn boundary,
+    after its tool calls have run (`daemon/tools/memory_tool.py:_turn_row`), so a
+    voice row in the log is never a turn that might still call `quiet_until`.
+    """
+    if message["session_kind"] == "voice" or now - from_iso(message["ts"]) >= OPEN_TURN:
+        return False
+    newest = store.recent(1)
+    return bool(newest) and newest[0]["id"] == message["id"]
 
 
 def mark_stopped(store: Store, now: datetime) -> int:

@@ -1297,9 +1297,10 @@ async def build_wake(
     what she is shown - that read does not pass through the policy.
     """
     from daemon.fs import harden_existing
+    from daemon.memory.log import utc_iso
     from daemon.memory.store import Store
     from daemon.memory.writer import FileMemoryWriter
-    from daemon.persona.loader import load_persona
+    from daemon.persona.loader import load_persona, load_proactive_rules
     from daemon.proactivity.delivery import ProactiveDelivery
     from daemon.proactivity.journal import Journal, Quiet
     from daemon.proactivity.presence import MachinePresence
@@ -1386,6 +1387,19 @@ async def build_wake(
         return "\n\n".join(part for part in (owner, loaded) if part)
 
     async def context(session: WakeSession, trigger: str) -> WakeContext:
+        # What `learned.md` says about speaking first, as of the wake's `now`. The
+        # file is the source and carries no dates, so the bound a replay needs
+        # comes from the mirror: a rule whose row was created later is left out.
+        # A rule retired since is not put back - the file no longer holds it.
+        latest = utc_iso(session.now)
+        later = {
+            row["body"]
+            for row in store.active_persona_rules("proactive")
+            if row["created_at"] > latest
+        }
+        proactive_rules = [
+            rule for rule in load_proactive_rules(settings.data_dir) if rule not in later
+        ]
         return await assemble(
             now=session.now,
             trigger=trigger,
@@ -1398,9 +1412,7 @@ async def build_wake(
             assistant_names=(settings.assistant_name, *settings.wake_aliases),
             bridge=wake_bridge,
             calendar_email=settings.calendar_email,
-            # Nothing writes proactive-scope rules yet; Task 10 passes
-            # `load_proactive_rules` here.
-            proactive_rules=(),
+            proactive_rules=proactive_rules,
             nonce=session.nonce,
         )
 
@@ -4815,6 +4827,23 @@ async def _build_tools(
         )
     except Exception as exc:
         logger.error("correct_memory could not be built, continuing without it: %s", exc)
+
+    # Beside it, and on every surface for the same reason: "그만" and "좀 덜 말해"
+    # are how the owner turns her down, up or off (rail 1). Offered whichever
+    # proactive mode is on - the hold and the rules are files a wake reads, and
+    # setting them ahead of the switch costs nothing. The shared connection is
+    # enough here: neither tool leaves anything uncommitted across an await.
+    try:
+        from daemon.persona.rules import LearnedRules
+        from daemon.proactivity.journal import Quiet
+        from daemon.tools.proactive_tool import ProactivePreference, QuietUntil
+
+        registry.register(QuietUntil(Quiet(settings.data_dir), store))
+        registry.register(
+            ProactivePreference(LearnedRules(settings.data_dir, store), store)
+        )
+    except Exception as exc:
+        logger.error("the proactive tools could not be built, continuing without them: %s", exc)
 
     if delegate_wake is not None:
         # Voice-only: a spoken turn has no direct path to a nested-schema tool
