@@ -427,6 +427,19 @@ def test_a_known_gemini_live_voice_and_empty_both_construct() -> None:
     assert make_settings(provider="ollama", gemini_live_voice="").gemini_live_voice == ""
 
 
+def test_a_voice_library_id_constructs() -> None:
+    """gemini-live-1's library voices are locale-prefixed ids (`GET /v1beta/voices`),
+    not the thirty prebuilt names - and the owner's pick is one of them."""
+    for voice in ("ko-kr-commercial-6", "ko-kr-storyteller-11", "en-us-tavi"):
+        assert make_settings(provider="ollama", gemini_live_voice=voice).gemini_live_voice == voice
+
+
+def test_a_malformed_voice_library_id_fails_at_startup() -> None:
+    for voice in ("ko-kr", "KO-KR-commercial-6", "ko-kr-commercial 6", "ko_kr_commercial_6"):
+        with pytest.raises(ConfigError, match="DAEMON_GEMINI_LIVE_VOICE"):
+            make_settings(provider="ollama", gemini_live_voice=voice)
+
+
 def test_endpointing_is_unset_by_default_so_the_server_decides() -> None:
     """~800 ms of silence is the server's own default. A default of our own here
     would be a number nobody measured, presented as a decision."""

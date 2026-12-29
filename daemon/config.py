@@ -80,6 +80,13 @@ GEMINI_LIVE_VOICES = frozenset({
 from daemon/voice/*: importing the voice layer into config inverts the layering,
 the same reason SENSITIVITIES is duplicated."""
 
+GEMINI_LIVE_LIBRARY_VOICE = re.compile(r"[a-z]{2,3}-[a-z]{2,4}-[a-z0-9]+(?:-[a-z0-9]+)*")
+"""The shape of a voice-library id (`ko-kr-commercial-6`, `en-us-tavi`): the 2,000+
+voices `gemini-live-1` and `gemini-4-live` serve beside the thirty above, listed by
+`GET /v1beta/voices?type=prebuilt`. Checked by shape only - the library is too large
+and too live to copy here - so a well-formed id that does not exist, or a library id
+on a model that serves only the thirty, still comes back as the 1007 below."""
+
 VOICE_PROVIDERS = ("gemini", "openai")
 """Which hosted native-audio backend a voice session uses. Independent of the text
 `provider`: voice-model availability is a separate axis, and being explicit
@@ -369,7 +376,8 @@ class Settings(BaseSettings):
 
     gemini_live_voice: str = Field(default="", alias="DAEMON_GEMINI_LIVE_VOICE")
     """Which prebuilt voice the Gemini Live session speaks in: one of
-    GEMINI_LIVE_VOICES, or empty to leave it to the server. Checked at construction,
+    GEMINI_LIVE_VOICES, a GEMINI_LIVE_LIBRARY_VOICE id, or empty to leave it to the
+    server. Checked at construction,
     not on the wire: an unknown name comes back as a 1007 close the session treats as
     permanent, so a typo would end voice mode rather than fail the setting."""
 
@@ -1007,10 +1015,15 @@ class Settings(BaseSettings):
                     "or empty to leave it to the server"
                 )
 
-        if self.gemini_live_voice and self.gemini_live_voice not in GEMINI_LIVE_VOICES:
+        if (
+            self.gemini_live_voice
+            and self.gemini_live_voice not in GEMINI_LIVE_VOICES
+            and not GEMINI_LIVE_LIBRARY_VOICE.fullmatch(self.gemini_live_voice)
+        ):
             problems.append(
                 f"DAEMON_GEMINI_LIVE_VOICE is {self.gemini_live_voice!r}; expected one of "
-                "the Gemini Live voices, or empty to leave it to the server"
+                "the Gemini Live voices, a voice-library id such as ko-kr-commercial-6, "
+                "or empty to leave it to the server"
             )
 
         if self.openai_realtime_voice and self.openai_realtime_voice not in OPENAI_REALTIME_VOICES:
