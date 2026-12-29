@@ -695,10 +695,28 @@ def test_a_fact_with_no_kind_ages_like_a_state(seoul: None) -> None:
     assert "9월 2일 기준, 이후 확인 안 됨" in fact_lines(item)[0]
 
 
-def test_a_fact_with_no_kind_and_no_date_renders_plain(seoul: None) -> None:
-    item = fact("이직을 준비 중", kind=None, confirmed=None)
+@pytest.mark.parametrize("kind", [None, "state"])
+def test_an_undated_state_says_it_has_no_date(seoul: None, kind: str | None) -> None:
+    """Every row the v10 migration or a rebuild left behind looks like this, and
+    rendering it plain would serve a months-old job search as present tense."""
+    item = fact("이직을 준비 중", kind=kind, confirmed=None)
 
-    assert fact_lines(item) == ["- [#7] 이직을 준비 중"]
+    assert fact_lines(item) == ["- [#7] 이직을 준비 중 (확인 날짜 없음)"]
+
+
+def test_an_undated_trait_renders_plain(seoul: None) -> None:
+    item = fact("강아지 이름은 키위다", kind="trait", confirmed=None)
+
+    assert fact_lines(item) == ["- [#7] 강아지 이름은 키위다"]
+
+
+def test_an_age_over_a_year_names_the_year(seoul: None) -> None:
+    """"9월 2일" alone would read as this year's September."""
+    year_old = fact("이직을 준비 중", kind="state", confirmed=TODAY - timedelta(days=365))
+    older = fact("이직을 준비 중", kind="state", confirmed=datetime(2025, 9, 2, 1, 0, tzinfo=UTC))
+
+    assert fact_lines(year_old) == ["- [#7] 이직을 준비 중 (12월 29일 기준, 이후 확인 안 됨)"]
+    assert fact_lines(older) == ["- [#7] 이직을 준비 중 (2025년 9월 2일 기준, 이후 확인 안 됨)"]
 
 
 def test_untrusted_fact_keeps_its_prefix(seoul: None) -> None:

@@ -167,6 +167,9 @@ in a sidecar the rebuild reads; that is the door's design, not this record's.
   is excluded by every existing query without a change.
 * Until the later steps of the plan land, the new columns hold only defaults and
   nothing reads them. v10 by itself changes no behaviour.
+* **Protocol.** `RecalledItem` (`daemon/memory/base.py`, a protocol file) gained
+  `entry_id`, `kind` and `last_confirmed_at`, all optional and defaulting to
+  `None`, so that injection can show a fact's id and age (plan Tasks 4 and 7).
 
 ## What would change our mind
 

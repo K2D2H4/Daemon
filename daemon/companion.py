@@ -689,10 +689,11 @@ def fact_line(item: RecalledItem, now: datetime) -> str:
 
     `[#id]` is what a correction refers to the fact by. A state - and a row with
     no kind, which the design treats as one - that has gone unconfirmed for more
-    than `STATE_AGE_RENDER_DAYS` says as of when. A trait is stable and gets no
-    date, and neither does a row with no recorded confirmation: there is no date
-    to print, and inventing one from `updated_at` (the reindex, for a rebuilt row)
-    would state it as known.
+    than `STATE_AGE_RENDER_DAYS` says as of when, with the year once that is over
+    a year back. One with no recorded confirmation says there is no date: every
+    row the v10 migration or a rebuild left is like that, and plain would read as
+    present tense. No date is inferred from `updated_at` (the reindex, for a
+    rebuilt row), which would state it as known. A trait is stable and gets none.
 
     An untrusted-origin fact keeps saying so. This is the one place the provenance
     column earns its keep at read time.
@@ -703,10 +704,16 @@ def fact_line(item: RecalledItem, now: datetime) -> str:
     if item.origin not in {"owner", "agent"}:
         parts.append(f"({item.origin} source)")
     parts.append(_one_line(item.content))
-    if item.kind != "trait" and item.last_confirmed_at is not None:
+    if item.kind == "trait":
+        pass
+    elif item.last_confirmed_at is None:
+        parts.append("(확인 날짜 없음)")
+    else:
         day = clock.local(item.last_confirmed_at).date()
-        if (clock.local(now).date() - day).days > STATE_AGE_RENDER_DAYS:
-            parts.append(f"({day.month}월 {day.day}일 기준, 이후 확인 안 됨)")
+        age = (clock.local(now).date() - day).days
+        if age > STATE_AGE_RENDER_DAYS:
+            year = f"{day.year}년 " if age > 365 else ""
+            parts.append(f"({year}{day.month}월 {day.day}일 기준, 이후 확인 안 됨)")
     return " ".join(parts)
 
 
