@@ -180,25 +180,24 @@ class ProactiveDelivery:
         )
 
         spoke = sent = False
-        try:
-            if route in {"local_speaker", "both"}:
-                try:
-                    spoke = await self._say(text)
-                except Exception:
-                    # `_send` catches its channel; the speaker and the mic floor are
-                    # only *asked* to return False. One that raises instead is that
-                    # half not having happened - converted, not re-raised, so the
-                    # Telegram half of `both` still goes out and the row is settled
-                    # below like any other failed delivery.
-                    logger.exception("proactive: speaking a wake's %s raised", kind)
-            if route in {"telegram", "both"}:
-                sent = await self._send(text, utterance_id)
-        except BaseException:
-            # Cancelled mid-delivery (a shutdown). A row for a message that reached
-            # nobody would spend the fuse and show an unlabelable line, so it goes.
-            if not (spoke or sent):
-                self._store.delete_utterance(utterance_id)
-            raise
+        if route in {"local_speaker", "both"}:
+            try:
+                spoke = await self._say(text)
+            except Exception:
+                # `_send` catches its channel; the speaker and the mic floor are only
+                # *asked* to return False. One that raises instead is that half not
+                # having happened - converted, not re-raised, so the Telegram half of
+                # `both` still goes out and the row is settled below like any other
+                # failed delivery.
+                #
+                # A cancellation is not caught, here or around `_send`, and the row
+                # stays: `spoke` and `sent` mean "confirmed delivered", not "nothing
+                # left the process". Telegram may have accepted a message whose reply
+                # was never read, and deleting its row would break its label buttons,
+                # leave it out of the day's count and let the next wake say it again.
+                logger.exception("proactive: speaking a wake's %s raised", kind)
+        if route in {"telegram", "both"}:
+            sent = await self._send(text, utterance_id)
 
         achieved = _route_of(spoke=spoke, sent=sent)
         if achieved is None:

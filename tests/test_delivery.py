@@ -561,19 +561,26 @@ async def test_send_whose_speaker_raises_still_sends_the_telegram_half(
     assert store.utterances_since(since=NOW)[0]["route"] == "telegram"
 
 
-async def test_send_cancelled_before_anything_went_out_leaves_no_row(
-    store: Store, data_dir: Path
-) -> None:
+async def test_send_cancelled_mid_delivery_keeps_the_row(store: Store, data_dir: Path) -> None:
+    """`sent` means "confirmed delivered", not "nothing left the process". Telegram
+    can accept a message whose reply is never read because the task was cancelled;
+    the owner then has it on their phone. Deleting its row would make the label
+    buttons resolve to nothing, drop it from the day's count, and let the next wake
+    say it again - so the row stays, as `deliver` leaves it."""
     import asyncio
 
-    channel = FakeChannel()
-    delivery, memory = delivery_for(
-        store, data_dir, channel=channel, speaker=RaisingSpeaker(asyncio.CancelledError())
-    )
+    class AcceptedThenCancelled(FakeChannel):
+        async def send(self, message: OutboundMessage) -> None:
+            await super().send(message)
+            raise asyncio.CancelledError
+
+    channel = AcceptedThenCancelled()
+    delivery, _ = delivery_for(store, data_dir, channel=channel)
 
     with pytest.raises(asyncio.CancelledError):
-        await send(delivery, route="both")
+        await send(delivery)
 
-    assert channel.sent == []
-    assert store.utterances_since(since=NOW) == []
-    assert await memory.recent() == []
+    [row] = store.utterances_since(since=NOW)
+    assert row["id"] == channel.sent[0].utterance_id, "the button on the phone still resolves"
+    assert (row["kind"], row["route"]) == ("say", "telegram")
+    assert store.label_utterance(row["id"], "good", now=NOW) is True
