@@ -2045,6 +2045,9 @@ def _persona_check(settings: Settings) -> Check:
     try:
         active_rows = store.active_persona_rules()
         active = len(active_rows)
+        # What the weekly pass counts against `persona_max_active_rules`: the
+        # persona-scope rules she inferred, not the owner's or the proactive ones.
+        inferred = store.count_active_persona_rules("persona", "agent")
         unconsumed = len(store.unconsumed_observations(limit=10_000))
         last = store.last_persona_rule_created_at()
 
@@ -2058,8 +2061,8 @@ def _persona_check(settings: Settings) -> Check:
             next_run = (
                 f"not enough observations ({unconsumed}<{settings.persona_min_observations})"
             )
-        elif active >= settings.persona_max_active_rules:
-            next_run = f"rule budget full ({active}/{settings.persona_max_active_rules})"
+        elif inferred >= settings.persona_max_active_rules:
+            next_run = f"rule budget full ({inferred}/{settings.persona_max_active_rules})"
         else:
             next_run = ""
 

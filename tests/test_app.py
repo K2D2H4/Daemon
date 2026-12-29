@@ -23,6 +23,7 @@ from daemon.app import (
     PROACTIVE_TICK_MINUTES,
     _proactive_tick,
     _proactive_wake_poll,
+    build_persona_evolution,
     build_wake,
     create_app,
     open_store,
@@ -62,6 +63,18 @@ def test_create_app_exposes_a_face_bus_and_the_routes(tmp_path: Path) -> None:
 
 
 # --- the wake switch ----------------------------------------------------------
+
+
+@pytest.mark.parametrize(("mode", "scoped"), [("pipeline", False), ("wake", True)])
+async def test_the_weekly_pass_sorts_rules_by_scope_only_in_wake_mode(
+    tmp_path: Path, mode: str, scoped: bool
+) -> None:
+    """Pipeline mode has no wake to read a proactive-scope rule (ADR 0024)."""
+    evolution, close = await build_persona_evolution(_settings(tmp_path, proactive_mode=mode))
+    try:
+        assert evolution._proactive_scope is scoped
+    finally:
+        await close()
 
 
 def _proactive(tmp_path: Path, **kw: object) -> Settings:

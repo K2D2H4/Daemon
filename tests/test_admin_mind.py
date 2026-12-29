@@ -437,6 +437,26 @@ def test_the_anchor_reads_the_caps_and_both_files(tmp_path: Path, store: Store) 
     assert anchor["learned"]["lines"] == 3
 
 
+def test_the_anchor_counts_what_max_active_bounds(tmp_path: Path, store: Store) -> None:
+    """`max_active` bounds the persona-scope rules she inferred; the owner's own
+    and the proactive ones must not read as spending it."""
+    store.insert_persona_rule(body="성격 규칙", created_at=_dt(9), evidence=[])
+    store.insert_persona_rule(
+        body="말 거는 규칙", created_at=_dt(9), evidence=[], scope="proactive"
+    )
+    store.insert_persona_rule(
+        body="주인이 한 말", created_at=_dt(9), evidence=[], scope="proactive", origin="owner"
+    )
+    store.insert_persona_rule(
+        body="주인이 한 성격 말", created_at=_dt(9), evidence=[], origin="owner"
+    )
+
+    payload = persona_payload(store, tmp_path, _settings(tmp_path))
+
+    assert payload["anchor"]["active"] == 1
+    assert payload["rules_active"] == 4
+
+
 def test_anchor_unconsumed_reads_the_table_not_the_window(
     tmp_path: Path, store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:

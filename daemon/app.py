@@ -1624,6 +1624,7 @@ async def build_persona_evolution(
             max_active=settings.persona_max_active_rules,
             max_new=settings.persona_max_new_per_cycle,
             min_observations=settings.persona_min_observations,
+            proactive_scope=settings.proactive_mode == "wake",
         ),
         close,
     )

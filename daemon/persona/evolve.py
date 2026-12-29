@@ -129,11 +129,17 @@ class PersonaEvolution:
         rules: LearnedRules | None = None,
         proactive_max_new: int = 2,
         proactive_max_active: int = 10,
+        proactive_scope: bool = True,
     ) -> None:
         """`max_active` and `max_new` bound the persona-scope rules she infers;
         `proactive_max_active` and `proactive_max_new` bound the ones about when
         and how much she speaks first, so neither kind crowds the other out. A
-        rule the owner spoke (`origin='owner'`) counts toward none of the four."""
+        rule the owner spoke (`origin='owner'`) counts toward none of the four.
+
+        `proactive_scope=False` is pipeline mode (ADR 0024): no wake exists to
+        read a rule under `## 먼저 말 걸 때`, and `load_persona` drops that
+        section, so every proposal is a persona rule and only the persona caps
+        apply - one scope, as before the wake."""
         self._data_dir = data_dir
         self._store = store
         self._gateway = gateway
@@ -141,6 +147,7 @@ class PersonaEvolution:
         self._max_new = max_new
         self._proactive_max_active = proactive_max_active
         self._proactive_max_new = proactive_max_new
+        self._proactive_scope = proactive_scope
         self._min_observations = min_observations
         self._rules = rules or LearnedRules(data_dir, store)
 
@@ -188,7 +195,11 @@ class PersonaEvolution:
         }
         room = {
             "persona": max(0, self._max_active - inferred["persona"]),
-            "proactive": max(0, self._proactive_max_active - inferred["proactive"]),
+            "proactive": (
+                max(0, self._proactive_max_active - inferred["proactive"])
+                if self._proactive_scope
+                else 0
+            ),
         }
         if not any(room.values()):
             return EvolutionResult(
@@ -200,6 +211,8 @@ class PersonaEvolution:
                 skipped=(
                     f"rule budget full ({inferred['persona']}/{self._max_active}, "
                     f"proactive {inferred['proactive']}/{self._proactive_max_active})"
+                    if self._proactive_scope
+                    else f"rule budget full ({inferred['persona']}/{self._max_active})"
                 ),
                 problems=(),
             )
@@ -270,6 +283,10 @@ class PersonaEvolution:
 
         unconsumed_ids = {int(row["id"]) for row in unconsumed}
         proposals, problems = _clean(raw, unconsumed_ids)
+        if not self._proactive_scope:
+            # Pipeline mode: a rule labelled `proactive` would be written where
+            # neither the chat nor the pipeline judge reads it.
+            proposals = [replace(proposal, scope="persona") for proposal in proposals]
         proposed = len(proposals)
 
         # The owner's word wins (design 2, rail 1). A proposal keyed like a rule

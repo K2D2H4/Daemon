@@ -20,7 +20,7 @@ from daemon.config import Route
 from daemon.llm.gateway import LLMGateway
 from daemon.memory.store import Store
 from daemon.persona.evolve import PersonaEvolution, _week_start
-from daemon.persona.loader import learned_path, seed_path
+from daemon.persona.loader import learned_path, load_persona, seed_path
 from daemon.persona.rules import LearnedFileDiverged, LearnedRules, Proposal
 from daemon.persona.rules import rebuild as rebuild_persona_rules
 from daemon.persona.rules import render as render_learned
@@ -253,6 +253,77 @@ async def test_a_full_proactive_budget_does_not_block_a_persona_rule(
 
     assert result.added == 1
     assert _scopes(store) == {"persona": ["성격 규칙 0"], "proactive": ["말 거는 규칙"]}
+
+
+# --- pipeline mode keeps one scope ---------------------------------------------
+
+
+async def test_pipeline_mode_writes_a_proactive_proposal_as_a_persona_rule(
+    data_dir: Path, store: Store
+) -> None:
+    """No wake exists in pipeline mode to read `## 먼저 말 걸 때`, and
+    `load_persona` drops that section - a rule filed there would reach nobody."""
+    add_observations(store, 10)
+    evolution = pass_for(
+        data_dir, store, _scoped_reply(0, 1), min_observations=5, proactive_scope=False
+    )
+
+    result = await evolution.run(now=NOW)
+
+    assert result.added == 1
+    assert _scopes(store) == {"persona": ["말 거는 규칙 0"], "proactive": []}
+    assert "## 먼저 말 걸 때" not in learned_path(data_dir).read_text(encoding="utf-8")
+    assert "- 말 거는 규칙 0" in await load_persona(data_dir)
+
+
+async def test_pipeline_mode_applies_only_the_persona_cap(data_dir: Path, store: Store) -> None:
+    add_observations(store, 10)
+    evolution = pass_for(
+        data_dir, store, _scoped_reply(3, 3), min_observations=5, max_new=3, proactive_scope=False
+    )
+
+    result = await evolution.run(now=NOW)
+
+    assert result.proposed == 6
+    assert result.added == 3, "3 a week, as before the wake - not 3+2"
+    assert _scopes(store)["proactive"] == []
+    assert any("3 persona proposal(s) dropped" in problem for problem in result.problems)
+
+
+async def test_pipeline_mode_with_a_full_persona_budget_makes_no_model_call(
+    data_dir: Path, store: Store
+) -> None:
+    add_observations(store, 10)
+    for n in range(2):
+        store.insert_persona_rule(body=f"규칙 {n}", created_at=NOW, evidence=[])
+    provider = FakeProvider(FULL_REPLY)
+    evolution = PersonaEvolution(
+        data_dir,
+        store,
+        gateway_for(provider),
+        min_observations=5,
+        max_active=2,
+        proactive_scope=False,
+    )
+
+    result = await evolution.run(now=NOW)
+
+    assert result.skipped == "rule budget full (2/2)"
+    assert provider.calls == []
+
+
+async def test_wake_mode_still_files_a_proactive_proposal_under_its_own_heading(
+    data_dir: Path, store: Store
+) -> None:
+    add_observations(store, 10)
+    evolution = pass_for(
+        data_dir, store, _scoped_reply(0, 1), min_observations=5, proactive_scope=True
+    )
+
+    await evolution.run(now=NOW)
+
+    assert _scopes(store) == {"persona": [], "proactive": ["말 거는 규칙 0"]}
+    assert "- 말 거는 규칙 0" not in await load_persona(data_dir)
 
 
 def test_the_prompt_says_what_a_proactive_rule_is() -> None:
