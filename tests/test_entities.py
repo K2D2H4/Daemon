@@ -647,3 +647,16 @@ async def test_a_retry_naming_another_winner_is_refused(
 
     await notes.merge("ACME.io", "ACME", now=NOW)
     assert store.entity_winner("ACME.io")["name"] == "ACME"
+
+
+def test_alias_of_the_owner_is_not_eligible() -> None:
+    assert not entities.proactive_eligible(
+        "person",
+        "Daehyun",
+        owner_names=("김대현",),
+        assistant_names=(),
+        aliases=["김대현"],
+    )
+    assert entities.proactive_eligible(
+        "person", "지현", owner_names=("김대현",), assistant_names=(), aliases=["Jihyun"]
+    )

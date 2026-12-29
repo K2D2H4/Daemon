@@ -1477,9 +1477,7 @@ async def _memory_review(settings: Settings, *, apply: bool) -> int:
             gateway,
             wake_aliases=settings.wake_aliases,
             owner_names=(settings.owner_name, settings.owner_address_form),
-            # There is no setting for the assistant's name; what it answers to
-            # is the closest thing (`entities.proactive_eligible`).
-            assistant_names=settings.wake_aliases,
+            assistant_names=(settings.assistant_name, *settings.wake_aliases),
         )
         path = save_plan(settings.data_dir, plan)
         print(format_plan(plan))
