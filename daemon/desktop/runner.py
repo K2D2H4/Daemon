@@ -1,18 +1,24 @@
 """Runs a validated batch against a `DesktopDriver`: each step is sent at most once,
 and the batch stops when the owner, the screen or the Mac says to.
 docs/superpowers/specs/2026-12-29-desktop-control-design.md §2, §4 and §6.
+
+The order within a step is the safety property: find what the step is aimed at, then
+look at the window and the owner again, then ask `should_stop`, then send - with
+nothing awaited between that question and the send.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import unicodedata
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from functools import partial
 from typing import Any
 
-from daemon.desktop.driver import Control, DesktopDriver, Front
+from daemon.desktop.driver import Control, DesktopDriver, Front, UnknownApp
 from daemon.desktop.plan import GRID, Step, parse_chord
 
 log = logging.getLogger(__name__)
@@ -24,16 +30,17 @@ _CLICKS = {
     "right_click": (1, "right", "right-clicked"),
 }
 _NEEDS_SAME_FRONT = frozenset({*_CLICKS, "move", "scroll", "press", "type"})
-_KEYBOARD = frozenset({"press", "type"})
 
 _REASONS = {
     "owner_spoke": "the owner spoke",
     "owner_took_over": "the owner is using the keyboard or mouse",
     "target_changed": "what the steps were aimed at changed",
     "not_answering": "the Mac did not answer in time",
-    "failed": "the desktop driver failed",
+    "failed": "something failed on this machine",
 }
 _NAMES_LISTED, _NAME_CHARS = 12, 80
+_SEGMENT_CHARS = 200
+_MAYBE = "; this may or may not have happened, so do not repeat it"
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,14 +58,17 @@ class Report:
     """What became of a batch. `stopped` is why it ended early:
 
     - "": it did not.
-    - "owner_spoke": `should_stop` said so, before a step.
-    - "owner_took_over": the owner typed or held a mouse button, before a step.
+    - "owner_spoke": `should_stop` said so.
+    - "owner_took_over": the owner typed or held a mouse button.
     - "target_changed": another window came in front, or the named control was no
       longer that control.
     - "not_sent": a step could not be sent (no one control by that name, no window
       in front, a password field, nothing by that name to open).
-    - "not_answering": a driver call missed its deadline.
-    - "failed": the driver raised something it should not have.
+    - "not_answering": a driver call missed its deadline, or an earlier one that did
+      has still not returned.
+    - "failed": the driver or `should_stop` raised something it should not have.
+
+    Long typing can stop part-way: its outcome is then sent, and says how far it got.
     """
 
     outcomes: tuple[StepOutcome, ...]
@@ -101,13 +111,16 @@ class BatchRunner:
         self._call_timeout = call_timeout
         self._settle = settle
         self._wait_seconds = wait_seconds
+        self._abandoned: asyncio.Future[Any] | None = None  # a call that overran
 
     async def names(self, steps: Sequence[Step]) -> tuple[str | None, ...]:
         """The control each click would press right now, for `asks_first`. Sends
         nothing. All None when the Mac cannot say: `asks_first` then judges the name
         the model asked for."""
         nothing = (None,) * len(steps)
-        if not any(step.action in _CLICKS and step.name is not None for step in steps):
+        if self._hung() or not any(
+            step.action in _CLICKS and step.name is not None for step in steps
+        ):
             return nothing
         try:
             front = await self._call(self._driver.front)
@@ -127,79 +140,93 @@ class BatchRunner:
         return tuple(pressed_by(step) for step in steps)
 
     async def run(self, steps: Sequence[Step], *, should_stop: Callable[[], bool]) -> Report:
+        if self._hung():
+            # Its input may still arrive; nothing is sent on top of it.
+            return Report((), "not_answering", len(steps))
         outcomes: list[StepOutcome] = []
         stopped = ""
         target: tuple[int, int] | None = None  # (pid, window) the batch is aimed at
-        keys: int | None = None  # the owner's keyboard count that is not news
+        keys: int | None = None  # the owner's keyboard count when the batch began
 
         for index, step in enumerate(steps):
             if index:
                 await asyncio.sleep(self._settle)
-            if should_stop():
-                stopped = "owner_spoke"
+            # So that a stopped batch does not even look.
+            stopped = _asked_to_stop(should_stop)
+            if stopped:
                 break
 
             sending = ""  # set just before an input is handed to the driver
             try:
-                owner = await self._call(self._driver.owner_input)
                 if keys is None:
-                    keys = owner.keys
-                if owner.button_down or owner.keys > keys:
-                    stopped = "owner_took_over"
-                    break
+                    keys = (await self._call(self._driver.owner_input)).keys
 
+                # What the step is aimed at.
                 front = None
-                if step.action in _NEEDS_SAME_FRONT:
+                if step.action == "type" or (step.action in _CLICKS and step.name is not None):
                     front = await self._call(self._driver.front)
                     if target is None:
                         target = (front.pid, front.window)
                     elif target != (front.pid, front.window):
                         stopped = "target_changed"
                         break
+                if step.action == "type":
+                    how, note = "keyboard", ""
+                    act = partial(self._type, step, keys, should_stop)
+                    if await self._call(self._driver.focus_is_secure):
+                        act = None
+                        note = "a password field has the keyboard, and it is not typed into"
+                else:
+                    how, act, note = await self._prepare(step, front)
 
-                if step.action == "wait":
-                    await asyncio.sleep(self._wait_seconds)
-                    outcomes.append(StepOutcome(step, True, "wait", "waited"))
-                    target = None
-                    continue
-
-                how, act, note = await self._prepare(step, front)
+                # The last look: all of the above took time.
+                if act is not None and step.action in _NEEDS_SAME_FRONT:
+                    front = await self._call(self._driver.front)
+                    if target is None:
+                        target = (front.pid, front.window)
+                    elif target != (front.pid, front.window):
+                        stopped = "target_changed"
+                        break
+                    if step.action == "type" and not front.window:
+                        act, note = None, "no window in front"
                 if act is None:
                     outcomes.append(StepOutcome(step, False, "", note))
                     stopped = "not_sent"
                     break
+                stopped = await self._interrupted(keys, should_stop)
+                if stopped:
+                    break
+
+                # Nothing may be awaited between that answer and this send.
                 sending = how
                 try:
                     answer = await act()
-                except LookupError:
+                except UnknownApp:
                     if step.action != "open":
                         raise
                     missing = f"nothing called '{_shown(step.text or '')}' was found to open"
                     outcomes.append(StepOutcome(step, False, "", missing))
                     stopped = "not_sent"
                     break
+                if step.action == "type":
+                    outcome, stopped = answer
+                    outcomes.append(outcome)
+                    if stopped:
+                        break
+                    continue
                 if answer is False:  # only `press` answers: it is not that control now
                     note = f"'{_shown(step.name or '')}' changed before it could be pressed"
                     outcomes.append(StepOutcome(step, False, "", note))
                     stopped = "target_changed"
                     break
                 outcomes.append(StepOutcome(step, True, how, note))
-
-                if step.action == "open":
+                if step.action in ("open", "wait"):  # may well change what is in front
                     target = None
-                if step.action in _KEYBOARD and index + 1 < len(steps):
-                    # Our own keystrokes must not read as the owner's.
-                    keys = (await self._call(self._driver.owner_input)).keys
             except Exception as error:
-                if isinstance(error, TimeoutError):
-                    stopped, note = "not_answering", "the Mac did not answer in time"
-                else:
-                    log.warning("desktop: the driver failed on %s", step.action, exc_info=True)
-                    stopped, note = "failed", f"the desktop driver failed: {_shown(str(error))}"
-                if len(outcomes) == index:  # else this step is already reported
-                    if sending:
-                        note += "; this may or may not have happened, so do not repeat it"
-                    outcomes.append(StepOutcome(step, False, sending, note))
+                stopped, note = _went_wrong(step, error)
+                if sending:
+                    note += _MAYBE
+                outcomes.append(StepOutcome(step, False, sending, note))
                 break
 
         return Report(tuple(outcomes), stopped, len(steps) - len(outcomes))
@@ -207,31 +234,22 @@ class BatchRunner:
     async def _prepare(
         self, step: Step, front: Front | None
     ) -> tuple[str, Callable[[], Any] | None, str]:
-        """(how, the one call that sends this step, what to say). With no call, the
-        step is not to be sent and the text says why."""
+        """(how, the one call that sends this step, what to say), for every action but
+        `type`. With no call, the step is not to be sent and the text says why.
+        `front` is given for a named click."""
         driver = self._driver
 
         def send(method: Callable[..., Any], *args: Any, **kwargs: Any) -> Callable[[], Any]:
-            return lambda: self._call(method, *args, **kwargs)
+            return partial(self._call, method, *args, **kwargs)
 
+        if step.action == "wait":
+            return "wait", partial(asyncio.sleep, self._wait_seconds), "waited"
         if step.action == "open":
             name = step.text or ""
             return "open", send(driver.open, name), f"opened '{_shown(name)}'"
-
-        assert front is not None  # every other input is in `_NEEDS_SAME_FRONT`
         if step.action == "press":
             chord = parse_chord(step.text or "")
             return "keyboard", send(driver.chord, chord), f"pressed the keys {step.text}"
-        if step.action == "type":
-            if not front.window:
-                return "", None, "no window in front"
-            if await self._call(driver.focus_is_secure):
-                return "", None, "a password field has the keyboard, and it is not typed into"
-            text = step.text or ""
-            # Typing takes as long as the text is long.
-            budget = self._call_timeout + len(text) / 100
-            act = send(driver.type_text, text, budget=budget)
-            return "keyboard", act, f"typed {len(text)} characters"
         if step.action == "scroll":
             dy = step.dy or 0
             direction = "down" if dy >= 0 else "up"
@@ -243,6 +261,7 @@ class BatchRunner:
         count, button, done = _CLICKS[step.action]
         why_not = ""
         if step.name is not None:
+            assert front is not None
             if not front.window:
                 return "", None, "no window in front"
             controls = await self._call(driver.controls, front)
@@ -271,6 +290,48 @@ class BatchRunner:
         act_on = send(driver.click, x, y, count=count, button=button)
         return "pointer", act_on, f"{done} at ({step.x}, {step.y})"
 
+    async def _type(
+        self, step: Step, keys: int, should_stop: Callable[[], bool]
+    ) -> tuple[StepOutcome, str]:
+        """Types in segments, so that long text can be stopped part-way. Returns the
+        outcome and why it stopped ("" when all of it went). The caller has just
+        looked, so the first segment goes without another look."""
+        text = step.text or ""
+        typed = 0
+        sending = False
+        try:
+            for segment in _segments(text):
+                if typed:
+                    stopped = await self._interrupted(keys, should_stop)
+                    if stopped:
+                        note = f"typed {typed} of {len(text)} characters"
+                        return StepOutcome(step, True, "keyboard", note), stopped
+                sending = True
+                await self._call(
+                    self._driver.type_text,
+                    segment,
+                    budget=self._budget(replace(step, text=segment)),
+                )
+                sending = False
+                typed += len(segment)
+        except Exception as error:
+            stopped, note = _went_wrong(step, error)
+            if sending:
+                note += _MAYBE
+            if typed:
+                note = f"typed {typed} of {len(text)} characters, then {note}"
+            how = "keyboard" if sending or typed else ""
+            return StepOutcome(step, typed > 0, how, note), stopped
+        return StepOutcome(step, True, "keyboard", f"typed {len(text)} characters"), ""
+
+    async def _interrupted(self, keys: int, should_stop: Callable[[], bool]) -> str:
+        """Why nothing more should be sent, or "". `should_stop` is asked last and
+        nothing is awaited after it."""
+        owner = await self._call(self._driver.owner_input)
+        if owner.button_down or owner.keys > keys:
+            return "owner_took_over"
+        return _asked_to_stop(should_stop)
+
     async def _point(self, step: Step) -> tuple[int, int]:
         """The model's 0-1000 grid to points on the main display."""
         assert step.x is not None and step.y is not None
@@ -280,6 +341,16 @@ class BatchRunner:
             min(max(round(step.y * height / GRID), 0), height - 1),
         )
 
+    def _budget(self, step: Step) -> float:
+        """The deadline for the call that sends `step`: typing takes as long as the
+        text is long."""
+        if step.action == "type":
+            return self._call_timeout + len(step.text or "") / 100
+        return self._call_timeout
+
+    def _hung(self) -> bool:
+        return self._abandoned is not None and not self._abandoned.done()
+
     async def _call(
         self,
         method: Callable[..., Any],
@@ -288,12 +359,52 @@ class BatchRunner:
         **kwargs: Any,
     ) -> Any:
         """Every driver call: off the event loop, under a deadline (`call_timeout`
-        unless `budget` says otherwise). A thread that misses it is abandoned, never
-        joined."""
-        return await asyncio.wait_for(
-            asyncio.to_thread(method, *args, **kwargs),
-            self._call_timeout if budget is None else budget,
+        unless `budget` says otherwise). A call that misses it cannot be cancelled:
+        it is left running, and nothing else is called until it returns. (The
+        executor still joins its thread at shutdown.)"""
+        if self._hung():
+            raise TimeoutError
+        # Submitted here and now, unlike a task, which starts a loop turn later.
+        future = asyncio.get_running_loop().run_in_executor(
+            None, partial(method, *args, **kwargs)
         )
+        try:
+            await asyncio.wait({future}, timeout=self._call_timeout if budget is None else budget)
+        finally:
+            if not future.done():  # out of time, or `run` itself was cancelled
+                self._abandoned = future
+                # Read its eventual error, so asyncio does not report it as lost.
+                future.add_done_callback(lambda done: done.cancelled() or done.exception())
+        if not future.done():
+            raise TimeoutError
+        return future.result()
+
+
+def _asked_to_stop(should_stop: Callable[[], bool]) -> str:
+    try:
+        return "owner_spoke" if should_stop() else ""
+    except Exception:
+        log.warning("desktop: should_stop failed", exc_info=True)
+        return "failed"
+
+
+def _went_wrong(step: Step, error: Exception) -> tuple[str, str]:
+    """(stopped, note) for a driver call that did not come back properly."""
+    if isinstance(error, TimeoutError):
+        return "not_answering", "the Mac did not answer in time"
+    log.warning("desktop: the driver failed on %s", step.action, exc_info=error)
+    return "failed", f"the desktop driver failed: {_shown(str(error))}"
+
+
+def _segments(text: str) -> list[str]:
+    """Pieces of at most `_SEGMENT_CHARS`, cut only just after a space or a newline,
+    so never inside a word or a grapheme cluster. A longer unbroken run stays whole."""
+    segments = [""]
+    for word in re.findall(r"[^ \n]*[ \n]|[^ \n]+", text):
+        if segments[-1] and len(segments[-1]) + len(word) > _SEGMENT_CHARS:
+            segments.append("")
+        segments[-1] += word
+    return segments
 
 
 def _plain(name: str) -> str:
