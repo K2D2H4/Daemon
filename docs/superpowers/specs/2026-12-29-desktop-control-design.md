@@ -271,10 +271,13 @@ owner's decision: the model sees every connected display, at the least delay.*
   application was first asked to describe its content, the same pixels are sent again with
   new numbers, because its controls appear seconds later without a pixel changing.
 - **Numbers are never reused within a voice session.** Every look draws new ones. A
-  step that names a number not on the newest look is not sent; the daemon sends a
-  fresh look once and says the number was from an older picture, without listing the
-  live ones. A second such refusal in the same spoken request tells the model to ask
-  the owner what to press.
+  step that names a number not on the newest look is not sent, and the result says the
+  number was from an older picture, without listing the live ones. The first such refusal in
+  a spoken request brings no new look: the model has the newest pictures already, and it
+  calls again from those before new ones could reach it, so a look would make that number
+  old too (17 of 19 live). The second brings a fresh look, the third none, since that call
+  may have crossed the look on its way, and the fourth tells the model to ask the owner
+  what to press.
 - **A wrong number lands on a real control**, so the pay/delete question in §5 is
   judged on the name of the control the number resolves to, as well as on `effect`.
 

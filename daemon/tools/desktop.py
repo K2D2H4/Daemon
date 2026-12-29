@@ -35,6 +35,7 @@ _ASK_FIRST = (
     "nothing was done."
 )
 _OLD_NUMBER = "Not sent: that number is from an older picture."
+_HAVE_PICTURES = "Find it in the newest pictures you have and use the number drawn there."
 _NEW_PICTURES = "These are the screens now. Use a number drawn on them."
 _NOT_FOUND = "Not sent. Tell the owner you could not find it, and ask what to press."
 _NO_PICTURE = "No picture of the screens could be taken, so you cannot see what they show now."
@@ -98,6 +99,7 @@ class DesktopTool:
         self._batches = 0
         self._last_sent: tuple[Step, ...] | None = None
         self._old_numbers = 0
+        self._shown_numbers = False  # in this session
         self.spec = ToolSpec(
             name=DESKTOP_TOOL_NAME,
             description=(
@@ -208,13 +210,20 @@ class DesktopTool:
         return self._shown(text, await self._looker.look(force=True))
 
     async def _old_number(self, report: Report) -> ToolOutput:
-        """One fresh look per request; after that the owner is asked. The live numbers are
-        never listed: the model would pick one without looking."""
+        """The live numbers are never listed: the model would pick one without looking.
+
+        The first time, nothing new is shown. The model answers a result before pictures
+        sent after it can reach it, from the newest it has: a look here makes those
+        numbers old as well (17 of 19 sessions that met an old number called again with
+        one of those). The second time there is a fresh look, the third is a call that may have
+        crossed it, and after that the owner is asked."""
         sent = tuple(outcome for outcome in report.outcomes if outcome.sent)
         before = [Report(sent, "", 0).text()] if sent else []
         self._old_numbers += 1
-        if self._old_numbers > 1:
+        if self._old_numbers > 3:
             return ToolOutput("\n".join([*before, _NOT_FOUND]))
+        if not sent and self._shown_numbers and self._old_numbers != 2:
+            return ToolOutput(f"{_OLD_NUMBER} {_HAVE_PICTURES}")
         if sent:
             await asyncio.sleep(self._settle_seconds)
         look = await self._looker.look(force=True)
@@ -224,6 +233,7 @@ class DesktopTool:
     def _shown(self, text: str, look: Look | None) -> ToolOutput:
         if look is None:
             return ToolOutput(f"{text}\n{_NO_PICTURE}")
+        self._shown_numbers = True
         images = tuple(ImageBlock(picture, "image/jpeg") for picture in look.pictures)
         return ToolOutput(f"{text}\n{look.note}", images=images)
 
@@ -247,6 +257,7 @@ class DesktopTool:
     def new_session(self) -> None:
         """A new voice session: its model has seen no pictures and asked no question."""
         self._looker.reset()
+        self._shown_numbers = False
         self._confirmations.take()
         self.new_request()
 
@@ -258,7 +269,9 @@ class DesktopTool:
         # follows it, and those of the held batch, which a yes has to name again.
         if self._running or self.confirmation_pending():
             return None
-        return await self._looker.look()
+        look = await self._looker.look()
+        self._shown_numbers |= look is not None
+        return look
 
     async def aclose(self) -> None:
         """Ends the threads. `ToolRunner.aclose` calls it at shutdown."""
