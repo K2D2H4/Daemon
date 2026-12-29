@@ -1277,6 +1277,81 @@ def _warn_ignored_pipeline_settings(settings: Settings) -> None:
         )
 
 
+def wake_assembly(
+    *,
+    store: Any,
+    data_dir: Path,
+    quiet: Any,
+    delivery: Any,
+    policy: Any,
+    recall_for: Callable[[Any], Recall | None],
+    bridge: Any,
+    calendar_email: str,
+    notes_dir: Path | None,
+    owner_names: tuple[str, ...],
+    assistant_names: tuple[str, ...],
+    voice_enabled: bool,
+    tools_enabled: bool,
+) -> tuple[Callable[..., Awaitable[Any]], Callable[..., Any]]:
+    """`Wake`'s `context` and `runner`: what one wake sees and what it may do.
+
+    Shared by `build_wake` and `evals/proactive_replay.py`, so a replay cannot drift
+    from the product. `recall_for(now)` because a replay pins recall's clock.
+    """
+    from daemon.memory.log import utc_iso
+    from daemon.persona.loader import load_proactive_rules
+    from daemon.proactivity.wake_context import assemble
+    from daemon.proactivity.wake_tools import wake_registry
+    from daemon.tools.runner import ToolRunner
+
+    async def context(session: Any, trigger: str) -> Any:
+        # What `learned.md` says about speaking first, as of the wake's `now`. The
+        # file is the source and carries no dates, so the bound a replay needs
+        # comes from the mirror: a rule whose row was created later is left out.
+        # A rule retired since is not put back - the file no longer holds it.
+        latest = utc_iso(session.now)
+        later = {
+            row["body"]
+            for row in store.active_persona_rules("proactive")
+            if row["created_at"] > latest
+        }
+        proactive_rules = [
+            rule for rule in load_proactive_rules(data_dir) if rule not in later
+        ]
+        return await assemble(
+            now=session.now,
+            trigger=trigger,
+            reading=session.reading,
+            store=store,
+            journal=session.journal,
+            quiet=quiet,
+            data_dir=data_dir,
+            owner_names=owner_names,
+            assistant_names=assistant_names,
+            bridge=bridge,
+            calendar_email=calendar_email,
+            proactive_rules=proactive_rules,
+            nonce=session.nonce,
+        )
+
+    def runner(session: Any) -> Any:
+        registry = wake_registry(
+            session,
+            store=store,
+            delivery=delivery,
+            quiet=quiet,
+            recall=recall_for(session.now),
+            bridge=bridge,
+            calendar_email=calendar_email,
+            notes_dir=notes_dir,
+            voice_enabled=voice_enabled,
+            tools_enabled=tools_enabled,
+        )
+        return ToolRunner(registry, policy, store)
+
+    return context, runner
+
+
 async def build_wake(
     settings: Settings,
     *,
@@ -1297,17 +1372,13 @@ async def build_wake(
     what she is shown - that read does not pass through the policy.
     """
     from daemon.fs import harden_existing
-    from daemon.memory.log import utc_iso
     from daemon.memory.store import Store
     from daemon.memory.writer import FileMemoryWriter
-    from daemon.persona.loader import load_persona, load_proactive_rules
+    from daemon.persona.loader import load_persona
     from daemon.proactivity.delivery import ProactiveDelivery
     from daemon.proactivity.journal import Journal, Quiet
     from daemon.proactivity.presence import MachinePresence
-    from daemon.proactivity.wake_context import WakeContext, assemble
-    from daemon.proactivity.wake_tools import WakeSession, wake_registry
     from daemon.tools.policy import ToolPolicy
-    from daemon.tools.runner import ToolRunner
 
     harden_existing(settings.data_dir)
     store = Store.open(settings.data_dir / DB_FILENAME)
@@ -1386,50 +1457,21 @@ async def build_wake(
         loaded = await load_persona(settings.data_dir)
         return "\n\n".join(part for part in (owner, loaded) if part)
 
-    async def context(session: WakeSession, trigger: str) -> WakeContext:
-        # What `learned.md` says about speaking first, as of the wake's `now`. The
-        # file is the source and carries no dates, so the bound a replay needs
-        # comes from the mirror: a rule whose row was created later is left out.
-        # A rule retired since is not put back - the file no longer holds it.
-        latest = utc_iso(session.now)
-        later = {
-            row["body"]
-            for row in store.active_persona_rules("proactive")
-            if row["created_at"] > latest
-        }
-        proactive_rules = [
-            rule for rule in load_proactive_rules(settings.data_dir) if rule not in later
-        ]
-        return await assemble(
-            now=session.now,
-            trigger=trigger,
-            reading=session.reading,
-            store=store,
-            journal=session.journal,
-            quiet=quiet,
-            data_dir=settings.data_dir,
-            owner_names=(settings.owner_name, settings.owner_address_form),
-            assistant_names=(settings.assistant_name, *settings.wake_aliases),
-            bridge=wake_bridge,
-            calendar_email=settings.calendar_email,
-            proactive_rules=proactive_rules,
-            nonce=session.nonce,
-        )
-
-    def runner(session: WakeSession) -> ToolRunner:
-        registry = wake_registry(
-            session,
-            store=store,
-            delivery=delivery,
-            quiet=quiet,
-            recall=recall,
-            bridge=wake_bridge,
-            calendar_email=settings.calendar_email,
-            notes_dir=settings.notes_dir,
-            voice_enabled=settings.voice_enabled,
-            tools_enabled=settings.tools_enabled,
-        )
-        return ToolRunner(registry, policy, store)
+    context, runner = wake_assembly(
+        store=store,
+        data_dir=settings.data_dir,
+        quiet=quiet,
+        delivery=delivery,
+        policy=policy,
+        recall_for=lambda _now: recall,
+        bridge=wake_bridge,
+        calendar_email=settings.calendar_email,
+        notes_dir=settings.notes_dir,
+        owner_names=(settings.owner_name, settings.owner_address_form),
+        assistant_names=(settings.assistant_name, *settings.wake_aliases),
+        voice_enabled=settings.voice_enabled,
+        tools_enabled=settings.tools_enabled,
+    )
 
     wake = Wake(
         gateway=gateway,

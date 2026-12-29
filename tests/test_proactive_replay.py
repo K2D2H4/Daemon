@@ -7,6 +7,7 @@ The model is scripted; the wake, schedule, tools and delivery are real. No netwo
 from __future__ import annotations
 
 import hashlib
+import tempfile
 from collections.abc import Iterator
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
@@ -14,6 +15,7 @@ from pathlib import Path
 import pytest
 from conftest import FakeProvider
 
+from daemon.app import DB_FILENAME as DB
 from daemon.config import Route
 from daemon.llm.base import Completion, Message, ToolCall
 from daemon.llm.gateway import LLMGateway
@@ -22,14 +24,15 @@ from daemon.memory.store import Store
 from daemon.proactivity.journal import Quiet
 from daemon.tasks import Task
 from evals.proactive_replay import (
-    DB,
     ReplayMessage,
     ReplayRefused,
     ReplayReport,
+    _Presence,
     check,
     copy_store,
     format_report,
     guard,
+    main,
     replay,
 )
 
@@ -188,7 +191,8 @@ async def test_a_hold_and_journals_from_the_source_are_not_copied(source, tmp_pa
 
 
 async def test_nothing_is_voiced_inside_the_meeting_window(source, tmp_path: Path) -> None:
-    data, _store = source
+    data, store = source
+    say_to(store, at(11, 59), "자리에 있어")
 
     def voice(text: str) -> ToolCall:
         return call("say", text=text, channel="voice", why="w", grounds=["m:1"])
@@ -217,6 +221,88 @@ async def test_report_lists_every_silent_wake_with_its_why(source, tmp_path: Pat
     text = format_report(report)
     assert "03:00 [scheduled] 자는 시간이다" in text
     assert "wakes 24 (failed 0), messages 0, silent wakes 24, violations 0" in text
+
+
+async def test_presence_is_away_at_four_and_at_the_keyboard_after_a_message(source) -> None:
+    _data, store = source
+    say_to(store, at(11, 59), "자리에 있어")
+    presence = _Presence(store, (time(14), time(15)), ((time(1), time(9)),))
+
+    async def read(moment: datetime):
+        presence.now = moment
+        return await presence.read()
+
+    night = await read(at(4))
+    assert (night.at_keyboard, night.screen_locked) == (False, True)
+    assert night.idle_seconds == 3 * 3600 + 120
+    assert (await read(at(1))).at_keyboard is False
+
+    after = await read(at(12))
+    assert (after.at_keyboard, after.screen_locked, after.mic_busy) == (True, False, False)
+    # 11:59 has not happened yet: idle runs from the end of the night.
+    before = await read(at(11))
+    assert (before.at_keyboard, before.idle_seconds) == (False, 2 * 3600)
+    meeting = await read(at(14))
+    assert (meeting.mic_busy, meeting.foreground_app) == (True, "zoom.us")
+
+
+async def test_the_wake_is_shown_the_presence_of_the_hour(source, tmp_path: Path) -> None:
+    data, _store = source
+    provider = Hourly({})
+
+    await run(data, tmp_path / "work", provider)
+
+    assert "- 화면 잠금: 잠김" in provider.wakes[4]
+    assert "- 마지막 키보드·마우스 입력: 182분 전" in provider.wakes[4]
+    assert "- 화면 잠금: 풀려 있음" in provider.wakes[9]
+    assert "- 마지막 키보드·마우스 입력: 0분 전" in provider.wakes[9]
+
+
+async def test_report_keeps_what_was_looked_up_and_refused_beside_a_message(
+    source, tmp_path: Path
+) -> None:
+    data, _store = source
+
+    class Busy(Hourly):
+        async def complete(self, messages: list[Message], **kwargs: object) -> Completion:
+            if len(messages) == 2 and len(self.wakes) == 12:
+                self.wakes.append(messages[1].content)
+                asked = (
+                    call("recall", query="립싱크"),
+                    call("say", text="근거 없는 말", channel="telegram", why="w", grounds=[]),
+                    call("say", text="립싱크는요?", channel="telegram", why="w", grounds=["m:1"]),
+                )
+                return Completion(text="", model="wake-model", tool_calls=asked)
+            return await super().complete(messages, **kwargs)
+
+    report = await run(data, tmp_path / "work", Busy({}))
+
+    assert [m.text for m in report.messages] == ["립싱크는요?"]
+    ((when, aside),) = report.asides
+    assert when == at(12) and "refused: say:" in aside and "근거 없는 말" in aside
+    assert dict(report.looked)[at(12)] == ("recall: 립싱크",)
+    assert report.models == ["wake-model"]
+    text = format_report(report)
+    assert "12:00 recall: 립싱크" in text
+    assert "12:00 [scheduled] refused: say:" in text
+
+
+def test_a_temp_root_inside_real_data_is_refused_before_anything_is_made(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    resident, source_dir = tmp_path / "resident", tmp_path / "source"
+    source_dir.mkdir()
+    monkeypatch.setenv("DAEMON_DATA_DIR", str(resident))
+    monkeypatch.setenv("DAEMON_PROVIDER", "ollama")
+    monkeypatch.setenv("DAEMON_OLLAMA_MODEL", "m")
+    monkeypatch.setattr(tempfile, "tempdir", str(source_dir))
+    made: list[str] = []
+    monkeypatch.setattr(tempfile, "mkdtemp", lambda **kwargs: made.append("made") or "x")
+
+    with pytest.raises(ReplayRefused):
+        main(["--source", str(source_dir), "--day", "2026-08-03"])
+
+    assert made == [] and list(source_dir.iterdir()) == []
 
 
 def checked(text: str, *, grounds: tuple[str, ...] = ("f:1",), route: str = "telegram"):

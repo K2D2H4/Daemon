@@ -3,13 +3,17 @@
 Run it from the directory that holds the daemon's `.env`:
 
     python3 -m evals.proactive_replay --source <data dir> --day 2026-12-29 \\
-        [--step 10] [--meeting 14:00-15:00] [--search] [--json]
+        [--step 10] [--meeting 14:00-15:00] [--away 01:00-09:00] [--search] [--json]
 
 The wake, its schedule, its context, its tools, the delivery and the outcome pass are
 the product's own. What is replaced is the edges: messages are recorded instead of
 sent, presence is scripted (at the keyboard all day; in a call inside `--meeting`),
 and the clock is the stepped `now`. Everything runs on a throwaway copy of `--source`,
 which is only ever read.
+
+Presence comes from the day (`_Presence`): away with the screen locked inside each
+`--away` window; otherwise idle since the later of the owner's last message so far and
+the end of the last away window.
 
 `check` catches the anti-goals a string can catch. Whether a message was worth
 saying is for the person reading the report.
@@ -32,32 +36,27 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 
+from daemon.app import DB_FILENAME, wake_assembly
 from daemon.channels.base import OutboundMessage
 from daemon.companion import render_owner
 from daemon.llm.base import Embedder
 from daemon.llm.gateway import LLMGateway
-from daemon.memory.log import from_iso, utc_iso
+from daemon.memory.log import from_iso
 from daemon.memory.recall import HALF_LIFE_DAYS, MemoryRecall
 from daemon.memory.store import Store
 from daemon.memory.writer import FileMemoryWriter
-from daemon.persona.loader import load_persona, load_proactive_rules
+from daemon.persona.loader import load_persona
 from daemon.proactivity import outcomes, topics
-from daemon.proactivity.base import Reading
+from daemon.proactivity.base import AT_KEYBOARD_SECONDS, Reading
 from daemon.proactivity.delivery import ProactiveDelivery
 from daemon.proactivity.journal import PROACTIVE_SUBDIR, Journal, Quiet, WakeEntry
 from daemon.proactivity.wake import Wake
-from daemon.proactivity.wake_context import WakeContext, assemble
 from daemon.proactivity.wake_schedule import WakeSchedule
-from daemon.proactivity.wake_tools import WakeSession, wake_registry
 from daemon.tools.policy import ToolPolicy
-from daemon.tools.runner import ToolRunner
-
-DB = "daemon.sqlite3"
-"""`daemon.app.DB_FILENAME`, repeated so that importing the replay does not import
-the whole application."""
 
 _TEMPLATE_RE = re.compile(r"이야기 안 한 지|소식 끊긴 지")
 _VOICED = frozenset({"local_speaker", "both"})
+DEFAULT_AWAY = ((time(1), time(9)),)
 
 
 class ReplayRefused(RuntimeError):
@@ -78,6 +77,13 @@ class ReplayMessage:
 class ReplayReport:
     messages: list[ReplayMessage] = field(default_factory=list)
     silences: list[tuple[datetime, str]] = field(default_factory=list)
+    """Wakes that sent nothing, with why, and anything held or refused."""
+    asides: list[tuple[datetime, str]] = field(default_factory=list)
+    """What was held or refused on a wake that also sent something."""
+    looked: list[tuple[datetime, tuple[str, ...]]] = field(default_factory=list)
+    """Every wake, with what it looked up."""
+    models: list[str] = field(default_factory=list)
+    """Every model that answered."""
     violations: list[str] = field(default_factory=list)
     wakes: int = 0
     failed: int = 0
@@ -104,9 +110,9 @@ def copy_store(source: Path, work: Path) -> Path:
     from the newest of them.
     """
     work.mkdir(parents=True, exist_ok=True)
-    original = sqlite3.connect(f"{(source / DB).resolve().as_uri()}?mode=ro", uri=True)
+    original = sqlite3.connect(f"{(source / DB_FILENAME).resolve().as_uri()}?mode=ro", uri=True)
     try:
-        duplicate = sqlite3.connect(work / DB)
+        duplicate = sqlite3.connect(work / DB_FILENAME)
         try:
             original.backup(duplicate)
         finally:
@@ -143,28 +149,68 @@ class _Speaker:
 
 
 class _Presence:
-    """The owner at the keyboard, and in a call inside the meeting window."""
+    """The owner's presence at `now`, from the day itself.
 
-    def __init__(self, meeting: tuple[time, time] | None) -> None:
+    Inside an `away` window the screen is locked and idle grows from the window's
+    start, already past `AT_KEYBOARD_SECONDS`. Outside one, idle is the time since the
+    later of the owner's last message up to `now` and the end of the last away window,
+    so they are at the keyboard for `AT_KEYBOARD_SECONDS` after either. `meeting` adds
+    a busy mic and Zoom in front.
+    """
+
+    def __init__(
+        self,
+        store: Store,
+        meeting: tuple[time, time] | None,
+        away: Sequence[tuple[time, time]],
+    ) -> None:
+        self._store = store
         self._meeting = meeting
+        self._away = away
         self.now = datetime.min.replace(tzinfo=UTC)
 
     async def read(self) -> Reading:
         busy = _inside(self.now, self._meeting)
+        window = next((w for w in self._away if _inside(self.now, w)), None)
+        if window is None:
+            idle = (self.now - self._last_seen()).total_seconds()
+        else:
+            idle = AT_KEYBOARD_SECONDS + (self.now - _on(self.now, window[0])).total_seconds()
         return Reading(
             at=self.now,
-            idle_seconds=5.0,
+            idle_seconds=idle,
             foreground_app="zoom.us" if busy else "Warp",
             mic_busy=busy,
             output_busy=False,
             output_muted=False,
-            screen_locked=False,
+            screen_locked=window is not None,
             headphones=False,
         )
 
+    def _last_seen(self) -> datetime:
+        seen = []
+        for _start, end in self._away:
+            ended = _on(self.now, end)
+            if ended > self.now:
+                ended = _on(self.now - timedelta(days=1), end)
+            seen.append(ended)
+        for row in reversed(
+            self._store.conversation_between(self.now - timedelta(days=1), self.now)
+        ):
+            if row["role"] == "user" and row["origin"] == "owner":
+                seen.append(from_iso(row["ts"]))
+                break
+        # Midnight stands in when there is neither a message nor a window.
+        return max(seen, default=_on(self.now, time.min))
 
-def _inside(moment: datetime, meeting: tuple[time, time] | None) -> bool:
-    return meeting is not None and meeting[0] <= moment.astimezone().time() < meeting[1]
+
+def _on(moment: datetime, clock_time: time) -> datetime:
+    """`clock_time` on `moment`'s local day."""
+    return datetime.combine(moment.astimezone().date(), clock_time).astimezone()
+
+
+def _inside(moment: datetime, window: tuple[time, time] | None) -> bool:
+    return window is not None and window[0] <= moment.astimezone().time() < window[1]
 
 
 async def replay(
@@ -182,6 +228,10 @@ async def replay(
     bridge: topics.Bridge | None = None,
     calendar_email: str = "",
     notes_dir: Path | None = None,
+    away: Sequence[tuple[time, time]] = DEFAULT_AWAY,
+    tools_mode: str = "full",
+    tools_enabled: bool = True,
+    voice_enabled: bool = True,
 ) -> ReplayReport:
     """Poll the schedule every `step` through local `day` and wake when it says to.
 
@@ -194,62 +244,40 @@ async def replay(
         raise ValueError("search needs a bridge")
     if step <= timedelta(0):
         raise ValueError("step must be positive")
-    live = bridge if search else None
+    # As `build_wake`: with tools off there is no bridge, so no calendar either.
+    live = bridge if search and tools_enabled else None
     report = ReplayReport()
-    store = Store.open(work / DB)
+    store = Store.open(work / DB_FILENAME)
     try:
         journal, quiet = Journal(work), Quiet(work)
-        presence = _Presence(meeting)
+        presence = _Presence(store, meeting, away)
         delivery = ProactiveDelivery(
             store, FileMemoryWriter(work, store), channel=_Channel(), speaker=_Speaker()
         )
-        policy = ToolPolicy(store, mode="full", enabled=True)
+        policy = ToolPolicy(store, mode=tools_mode, enabled=tools_enabled)  # type: ignore[arg-type]
         owner = render_owner(*[*owner_names, "", ""][:2])
 
         async def persona() -> str:
             loaded = await load_persona(work)
             return "\n\n".join(part for part in (owner, loaded) if part)
 
-        # `context` and `runner` are `daemon.app.build_wake`'s, over the copy.
-        async def context(session: WakeSession, trigger: str) -> WakeContext:
-            latest = utc_iso(session.now)
-            later = {
-                row["body"]
-                for row in store.active_persona_rules("proactive")
-                if row["created_at"] > latest
-            }
-            return await assemble(
-                now=session.now,
-                trigger=trigger,
-                reading=session.reading,
-                store=store,
-                journal=session.journal,
-                quiet=quiet,
-                data_dir=work,
-                owner_names=owner_names,
-                assistant_names=assistant_names,
-                bridge=live,
-                calendar_email=calendar_email,
-                proactive_rules=[r for r in load_proactive_rules(work) if r not in later],
-                nonce=session.nonce,
-            )
-
-        def runner(session: WakeSession) -> ToolRunner:
-            registry = wake_registry(
-                session,
-                store=store,
-                delivery=delivery,
-                quiet=quiet,
-                recall=MemoryRecall(
-                    store, embedder, now=session.now, half_life_days=half_life_days
-                ),
-                bridge=live,
-                calendar_email=calendar_email,
-                notes_dir=notes_dir,
-                voice_enabled=True,
-                tools_enabled=True,
-            )
-            return ToolRunner(registry, policy, store)
+        context, runner = wake_assembly(
+            store=store,
+            data_dir=work,
+            quiet=quiet,
+            delivery=delivery,
+            policy=policy,
+            recall_for=lambda now: MemoryRecall(
+                store, embedder, now=now, half_life_days=half_life_days
+            ),
+            bridge=live,
+            calendar_email=calendar_email,
+            notes_dir=notes_dir,
+            owner_names=tuple(owner_names),
+            assistant_names=tuple(assistant_names),
+            voice_enabled=voice_enabled,
+            tools_enabled=tools_enabled,
+        )
 
         wake = Wake(
             gateway=gateway,
@@ -291,18 +319,24 @@ def _record(report: ReplayReport, entry: WakeEntry) -> None:
     report.failed += bool(entry.failed)
     report.input_tokens += entry.input_tokens
     report.output_tokens += entry.output_tokens
+    report.looked.append((entry.at, entry.looked))
+    if entry.model and entry.model not in report.models:
+        report.models.append(entry.model)
     for sent in entry.sent:
         report.messages.append(
             ReplayMessage(entry.at, sent.kind, sent.route, sent.text, sent.grounds, sent.why)
         )
+    aside = [f"held: {held.text}" for held in entry.held]
+    aside += [f"refused: {refused}" for refused in entry.refused]
+    if entry.failed:
+        aside.insert(0, f"FAILED: {entry.failed}")
     if entry.sent:
+        if aside:
+            report.asides.append((entry.at, f"[{entry.trigger}] " + " / ".join(aside)))
         return
-    why = [f"FAILED: {entry.failed}" if entry.failed else entry.quiet_why]
-    why += [f"held: {held.text}" for held in entry.held]
-    why += [f"refused: {refused}" for refused in entry.refused]
-    report.silences.append(
-        (entry.at, f"[{entry.trigger}] " + " / ".join(part for part in why if part))
-    )
+    if entry.quiet_why and not entry.failed:
+        aside.insert(0, entry.quiet_why)
+    report.silences.append((entry.at, f"[{entry.trigger}] " + " / ".join(aside)))
 
 
 def check(
@@ -347,6 +381,13 @@ def format_report(report: ReplayReport) -> str:
         ]
     lines += ["" if report.messages else "(none)", "## silent wakes"]
     lines += [f"{at.astimezone():%H:%M} {why}" for at, why in report.silences] or ["(none)"]
+    lines += ["", "## held and refused on wakes that sent"]
+    lines += [f"{at.astimezone():%H:%M} {what}" for at, what in report.asides] or ["(none)"]
+    lines += ["", "## looked"]
+    lines += [
+        f"{at.astimezone():%H:%M} {'; '.join(looked) or '(nothing)'}"
+        for at, looked in report.looked
+    ]
     lines += ["", "## violations", *(report.violations or ["(none)"])]
     return "\n".join(lines)
 
@@ -355,8 +396,12 @@ def _window(value: str) -> tuple[time, time]:
     start, _, end = value.partition("-")
     window = time.fromisoformat(start), time.fromisoformat(end)
     if window[0] >= window[1]:
-        raise argparse.ArgumentTypeError("the meeting must end after it starts, the same day")
+        raise argparse.ArgumentTypeError("the window must end after it starts, the same day")
     return window
+
+
+def _span(window: tuple[time, time]) -> str:
+    return f"{window[0]:%H:%M}-{window[1]:%H:%M}"
 
 
 async def _run_configured(args: argparse.Namespace) -> tuple[str, ReplayReport]:
@@ -364,15 +409,15 @@ async def _run_configured(args: argparse.Namespace) -> tuple[str, ReplayReport]:
     from daemon.app import _build_providers
     from daemon.config import Settings
     from daemon.llm.embedders.ollama import OllamaEmbedder
-    from daemon.tasks import Task
     from daemon.tools.base import Registry
     from daemon.tools.mcp import McpBridge, load_config
 
     settings = Settings()
+    # Before `mkdtemp`, so a temp root inside real data is refused with nothing made.
+    guard(args.source, Path(tempfile.gettempdir()), settings.data_dir)
     work = Path(tempfile.mkdtemp(prefix="daemon-replay-"))
     clients: list = []
     try:
-        guard(args.source, work, settings.data_dir)
         copy_store(args.source, work)
         providers = _build_providers(settings)
         embedder = OllamaEmbedder(settings.ollama_base_url, settings.embed_model)
@@ -384,12 +429,7 @@ async def _run_configured(args: argparse.Namespace) -> tuple[str, ReplayReport]:
             bridge = McpBridge(load_config(settings.data_dir))
             clients.append(bridge)
             await bridge.start(Registry())
-        model = settings.route_for(Task.PROACTIVE_WAKE).model
-        conditions = (
-            f"model {model}, run {date.today()}, day {args.day}, step {args.step} min, "
-            f"meeting {args.meeting and '-'.join(f'{t:%H:%M}' for t in args.meeting)}, "
-            f"search {'on' if args.search else 'off'}"
-        )
+        away = tuple(args.away or DEFAULT_AWAY)
         report = await replay(
             work,
             day=args.day,
@@ -406,6 +446,25 @@ async def _run_configured(args: argparse.Namespace) -> tuple[str, ReplayReport]:
             bridge=bridge,
             calendar_email=settings.calendar_email,
             notes_dir=settings.notes_dir,
+            away=away,
+            tools_mode=settings.tools_mode,
+            tools_enabled=settings.tools_enabled,
+            voice_enabled=settings.voice_enabled,
+        )
+        spans = ", ".join(_span(window) for window in away)
+        conditions = (
+            f"model {', '.join(report.models) or '(none answered)'}, "
+            f"embedder {settings.embed_model}, run {date.today()}, day {args.day}, "
+            f"step {args.step} min, "
+            f"meeting {_span(args.meeting) if args.meeting else 'none'}, "
+            f"search {'on' if args.search else 'off'}, "
+            f"calendar {'offered' if args.search and settings.tools_enabled else 'not connected'}, "
+            f"notes {'set' if settings.notes_dir else 'unset'}, "
+            f"tools {settings.tools_mode if settings.tools_enabled else 'off'}, "
+            f"voice {'on' if settings.voice_enabled else 'off'}\n"
+            f"presence: away {spans} (screen locked, idle from the window start); "
+            "otherwise idle since the later of the owner's last message and the end of an "
+            "away window; meeting adds a busy mic and zoom.us; speaker free, not muted"
         )
         return conditions, report
     finally:
@@ -423,6 +482,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--day", type=date.fromisoformat, required=True)
     parser.add_argument("--step", type=int, default=10, help="minutes between polls")
     parser.add_argument("--meeting", type=_window, help="HH:MM-HH:MM, local")
+    parser.add_argument(
+        "--away",
+        type=_window,
+        action="append",
+        help="HH:MM-HH:MM, local, repeatable; screen locked (default 01:00-09:00)",
+    )
     parser.add_argument("--search", action="store_true", help="offer calendar and web search")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
