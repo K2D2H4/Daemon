@@ -16,9 +16,13 @@ candidates ──► gate ──► one LLM call ──► delivery
 deterministic  deterministic  the only model call  presence-routed
 ```
 
-**Non-negotiable 7 is yours: silence is the default.** Candidate generation and the
-gate make zero model calls, there is exactly one LLM call, and only for a candidate
-that already passed the gate.
+**Non-negotiable 7 is yours, and it has two readings by mode** (`docs/adr/0024`). In
+`DAEMON_PROACTIVE_MODE=pipeline`, the default, it is the diagram above: silence is the
+default, candidate generation and the gate make zero model calls, there is exactly one
+LLM call, and only for a candidate that already passed the gate. In `wake` mode it is
+replaced: one bounded agent turn per wake decides whether she speaks; code supplies the
+context, the nine tools and the three rails, refuses an ungrounded message, and does not
+make that decision for her.
 
 - **Five kinds** in `schema.sql`: `open_loop`, `emotional`, `silence`,
   `pattern_time`, `association`. Four ship. `association` is deliberate silence with

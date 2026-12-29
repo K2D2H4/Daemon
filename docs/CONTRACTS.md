@@ -91,7 +91,10 @@ live-share pump's transport, which has no tool round in it.
 5. **`data/persona/seed.md` is human-owned. Nothing the daemon produces may be
    written into it.** That asymmetry is the anchor that prevents personality
    collapse. `data/persona/learned.md` is AI-owned; humans only read it or
-   request deletion.
+   request deletion - with one addition in wake mode: a preference about being
+   spoken to first that the owner says on their own turn ("아침엔 말 걸지 마") is
+   written there at once as an `origin='owner'` rule, outside the weekly cap
+   (`daemon/tools/proactive_tool.py`, docs/adr/0024 section 5).
 
    **Restated 2026-08-26** (docs/adr/0019-the-seed-is-authored-not-unreachable.md):
    this used to read "code must never write to it", and that was never quite the
@@ -167,8 +170,10 @@ live-share pump's transport, which has no tool round in it.
     `next_wake_in` reach nothing. None takes a URL, a recipient, or a path outside
     the notes root - a tool that does cannot join the list. `DAEMON_TOOLS_ENABLED`
     off still refuses the five that read or set aside; the four outcomes stay, or
-    the switch would silently turn proactivity off. Each call leaves its
-    `tool_calls` row (12), allowed or refused, with `channel='proactive_wake'`.
+    the switch would silently turn proactivity off. Each call to a **registered**
+    tool leaves its `tool_calls` row (12), allowed or refused, with
+    `channel='proactive_wake'`; a name the wake's registry does not hold is
+    answered by the runner before `decide` and leaves none, as on every other turn.
     And a gap closed in the other direction: **a voice session opened to speak her
     line is an agent turn, not the owner's.** Its tool calls go to `decide` as
     `origin='agent'` - and are refused - until the owner has spoken: the speech

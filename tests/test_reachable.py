@@ -42,8 +42,7 @@ PENDING_PROVIDERS: dict[str, str] = {
 PENDING_TASKS = {
     Task.RECALL_ESCALATION: "M1b+ - Lane 2 is specified, Lane 1 ships first",
     # `Task.PROACTIVE_WAKE` was here until Part 2's Task 7: `daemon/proactivity/wake.py`
-    # routes to it now. What is still unreachable is the class that does - `Wake`,
-    # in PENDING_CLASSES below.
+    # routes to it now, and `Wake` is built by `app.build_wake` (WIRED_CLASSES below).
 }
 
 PENDING_CLASSES: dict[str, str] = {

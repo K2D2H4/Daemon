@@ -35,7 +35,7 @@ says "measured" was checked against the real thing, and the number is in the fil
 | [0021](0021-the-calendar-read-happens-before-the-gate.md) | The calendar read happens before the gate, not after it | accepted, measured, extends 0015 |
 | [0022](0022-facts-carry-age-and-evidence.md) | Facts carry their age and evidence; a fact may leave without a successor | accepted, measured, changes schema.sql (v10), overrides 0010 in part |
 | [0023](0023-the-renderer-is-a-child-process.md) | The talking-head renderer is a child process | accepted, measured, scopes 0002 |
-| [0024](0024-she-wakes-and-decides.md) | She wakes and decides for herself | accepted, changes schema.sql (v11) and tasks.py, replaces CONTRACTS non-negotiable 7, supersedes 0016 in wake mode; further sections to come |
+| [0024](0024-she-wakes-and-decides.md) | She wakes and decides for herself | accepted, changes schema.sql (v11) and tasks.py, replaces CONTRACTS non-negotiable 7, narrows 10, supersedes 0016 in wake mode |
 
 ## Format
 

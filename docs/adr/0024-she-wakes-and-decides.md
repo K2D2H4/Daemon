@@ -1,7 +1,7 @@
 # 0024 — She wakes and decides for herself
 
 **Status:** accepted · 2026-12-30 · changes the frozen `daemon/memory/schema.sql` (v11) and
-`daemon/tasks.py` · replaces CONTRACTS non-negotiable 7 · later sections follow as the plan's tasks land
+`daemon/tasks.py` · replaces CONTRACTS non-negotiable 7 · narrows 10 by one named exception
 
 ## Context
 
@@ -133,11 +133,15 @@ once, read off what the tools recorded:
 | she named a time with `next_wake_in` | as recorded | what she asked, clamped by the tool |
 | no `next_wake_in` | as recorded | one hour |
 | nothing sent, nothing held, no `stay_quiet` | `quiet` is `(이유를 남기지 않음)` | as above |
-| the provider, the context or the store failed | `failed` carries the error; what was already sent stays in the block | 30 minutes, whatever she had asked |
+| the provider, the context or the store failed, nothing sent yet | `failed` carries the error | 30 minutes, whatever she had asked |
+| the same, after a message had gone out | `failed` carries the error; what was sent stays in the block | as a wake that ended well: what she asked, or one hour |
 | cancelled (shutdown) | `failed` is `cancelled` | 30 minutes |
 
 A failed wake returns a result instead of raising, so the schedule always has a
-next time and a failure cannot become a week of silence. Malformed tool arguments
+next time and a failure cannot become a week of silence. A wake that had already
+spoken is not retried, because the retry would be a second wake over a message the
+owner already has; `/health` reports it `ok`, and the journal block and the INFO
+line keep the failure. Malformed tool arguments
 are the tools' own `ToolError`s: she reads them in the same turn and the wake goes
 on.
 
@@ -151,6 +155,90 @@ marker and no earlier wake's text can know it.
 **What she is offered.** The runner's specs, filtered to `WAKE_TOOLS`. `decide` is
 still what refuses; the filter only keeps a registry that came to hold something
 else from advertising it to her.
+
+### 4. The rails, and rail 2 drawn wider than the plan
+
+Code keeps three limits and nothing else: the owner's quiet hold refuses every
+`say`/`offer`; voice is downgraded to Telegram when it would be an accident; and
+the fuses stop a day at 30 messages or 100 wakes (`daemon/proactivity/rails.py`).
+
+The plan's rail 2 was "no voice into a call or meeting". As built it is "voice only
+when every probe said the way is clear and the owner is there to hear it": a
+`voice`/`both` message also goes to Telegram when the owner is away from the
+machine, when the screen is locked, when the output is muted, and when any probe -
+microphone, speaker, mute, foreground app, idle time - returned `None`. A line
+spoken to an empty room or at zero volume would be journalled as delivered and
+never reach the owner, and `None` is not `False`. The message is never dropped by
+this rail; it changes route, and the journal says why.
+
+### 5. The owner's word: `quiet_until` and `proactive_preference`
+
+Two tools on ordinary owner turns (`daemon/tools/proactive_tool.py`), not on a
+wake. `quiet_until` sets or lifts the hold in `data/memory/proactive/quiet.md`.
+`proactive_preference` writes one rule under `## 먼저 말 걸 때` in
+`data/persona/learned.md`, `scope='proactive'`, `origin='owner'`.
+
+- **Owner turns only, checked twice.** `ToolPolicy.decide` refuses both on any turn
+  that is not the owner's, a wake included, so text she read on a wake can neither
+  quiet her nor teach her a rule. The tool then checks the turn's own row
+  (`memory_tool.owner_turn_row`, as `correct_memory` does) for what the gate cannot
+  see: an owner turn whose message was set aside as overheard.
+- **Registered in wake mode only.** The pipeline reads neither the hold nor the
+  rules; a tool that answers "조용히 있을게요" while the tick goes on speaking is a
+  promise nothing keeps.
+- **`proactive_preference` is a model-reachable write into `learned.md` outside the
+  weekly cap and the min-observations gate**, which until now were the only way a
+  rule got there. The justification is authorship: the rule is the owner's own
+  words on a turn code has checked is theirs, not something she inferred, and the
+  caps exist to bound inference. What bounds it instead: one rule per call, one
+  line, no link or address, the same key narrowing as the weekly pass, and
+  `daemon persona forget`. The model still chooses the wording, so a misheard
+  preference is possible and is one readable line.
+
+### 6. The learning loop
+
+- **Outcomes are columns.** `outcomes.settle` marks each sent message `replied`
+  (with latency), `ignored` after six hours, or `stopped` when the owner set a
+  hold; 👍/👎 stays in `label`. It runs before every wake and nightly.
+- **Nightly, one `origin='system'` observation per settled message**, after
+  reflection (`app._observe_outcomes`). The body is built from columns only - the
+  kinds of its grounds, local weekday and time, route, outcome, label - and never
+  from the message text or the reply, so nothing anyone wrote reaches the
+  personality by this path (non-negotiable 3). `observed` marks the row.
+- **Weekly, the persona pass sorts proposals by scope**, with a cap of its own for
+  proactive rules (2 new a week, 10 active) beside the persona cap, counting only
+  `origin='agent'` rows. A proposal that reuses the key of a rule the owner spoke
+  is dropped. Wakes read the proactive rules; chat does not (`load_persona` drops
+  the section).
+- **Pipeline mode keeps one scope.** With `DAEMON_PROACTIVE_MODE=pipeline` no wake
+  exists to read `## 먼저 말 걸 때`, so the weekly pass coerces every proposal to
+  `persona` and applies only the persona cap, exactly as before this ADR. A rule
+  labelled `proactive` there would have reached neither the chat nor the pipeline
+  judge. Wake rows do not exist in that mode, so the nightly step writes nothing.
+
+### 7. The wake prompt, as measured
+
+The design asked her to batch: say only what cannot wait, and hold the rest. Run
+through the replay harness (`evals/proactive_replay.py`) that prompt sent nothing.
+The committed prompt asks instead what a thoughtful assistant who knows the owner
+would mention today, has her look before she may stay quiet, and **does not treat
+a Telegram line at a waking hour as an interruption** - only voice is weighed
+strictly. That weakens the design's batching, knowingly: `hold` is for the owner
+being away, asleep or locked out, not for "not urgent enough".
+
+Replays of 2026-12-29 and 2026-12-30, run 2026-12-30, `gemini-3.8-flash`, embedder
+`bge-m3`, `--step 10 --meeting 14:00-15:00 --search`, away 01:00-09:00:
+
+| prompt | search connected | replays that sent | messages |
+|---|---|---|---|
+| old | no, then yes | 0 of 4 | 0 |
+| committed | yes | 6 of 6 | 8, about 1.3 a day; at most 3 in a day |
+
+`hold` was used and released in about 2 of the 6. The holdout day (2026-11-26, not
+used for tuning) stayed silent. No run produced a `check` violation. Six replays of
+two thin days is a small sample, and 1.3 a day is under the two to five the prompt
+names; it was not pushed further, because those days held about two things worth
+saying. A prompt or persona change is re-run through the replay before and after.
 
 ## Consequences
 
@@ -180,8 +268,15 @@ else from advertising it to her.
   nine is refused by `decide` and audited.
 - Wake mode costs more model calls than the pipeline did, up to the ceiling in
   section 3.
+- Switching from `wake` back to `pipeline` leaves any proactive-scope rules and the
+  quiet hold in their files, read by nothing until the mode is switched again.
+- `daemon doctor` and the admin anchor count what `persona_max_active_rules`
+  bounds - persona-scope rules she inferred - not every active rule.
 
 ## What would change our mind
 
 Another kind of rule that needs its own cap, or an outcome that is not one of the three,
-would mean these `CHECK` lists were drawn too early and need a table rebuild.
+would mean these `CHECK` lists were drawn too early and need a table rebuild. Labels
+saying the Telegram lines are noise would bring the batching of section 7 back. A
+`proactive_preference` rule the owner did not say would mean the owner's-word path needs
+the confirmation it was built without.
