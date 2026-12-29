@@ -4,6 +4,7 @@ keyboard; what only a real window can show is `evals/desktop_driver_live.py`."""
 from __future__ import annotations
 
 import contextlib
+import itertools
 import subprocess
 from functools import partial
 from pathlib import Path
@@ -366,13 +367,17 @@ def test_open_of_nothing_by_that_name_is_unknown(driver, ran):
 
 class FakeAX:
     """An element is a dict of attributes. "silent" is how many of its reads time out,
-    "broken" the error its reads answer, "pid" its process when not the application's."""
+    "broken" the error its reads answer, "pid" its process when not the application's.
+
+    Like macOS, it hands out a new object for an element each time one is asked for by
+    place or as a parent: only "id" says that two are the same."""
 
     AXValueRef = type("AXValueRef", (), {})
     kAXValueCGPointType, kAXValueCGSizeType = "point", "size"
 
     def __init__(self, window, menu_bar=None) -> None:
         self.app = {"AXFocusedWindow": window, "AXMenuBar": menu_bar}
+        self.app |= {"AXRole": "AXApplication", "id": "application"}
         self.set: list[tuple[str, Any]] = []
         self.set_answer = 0
         self.performed: list[str] = []
@@ -398,7 +403,7 @@ class FakeAX:
         return {}
 
     def CFEqual(self, one, other):
-        return one is other
+        return one["id"] == other["id"]
 
     def AXUIElementGetPid(self, element, _):
         return 0, element.get("pid", 1)
@@ -406,7 +411,7 @@ class FakeAX:
     def AXUIElementCopyElementAtPosition(self, system, x, y, _):
         """The deepest element with the point in it, the last of siblings on top."""
         if self.over is not None:
-            return 0, self.over
+            return 0, dict(self.over)
 
         def under(element):
             for child in reversed(element.get("AXChildren", ())):
@@ -417,13 +422,15 @@ class FakeAX:
             return element if here else None
 
         found = under(self.app["AXFocusedWindow"])
-        return (0, found) if found is not None else (-25200, None)
+        return (0, dict(found)) if found is not None else (-25200, None)
 
     def parent(self, child):
+        if self.CFEqual(child, self.app["AXFocusedWindow"]):
+            return self.app
         queue = [self.app["AXFocusedWindow"]]
         for each in queue:
-            if any(child is one for one in each.get("AXChildren", ())):
-                return each
+            if any(self.CFEqual(child, one) for one in each.get("AXChildren", ())):
+                return dict(each)
             queue += each.get("AXChildren", ())
         return None
 
@@ -464,8 +471,11 @@ FOREVER = 10**6
 FRONT = Front(1, "", 1)
 
 
+_ids = itertools.count()
+
+
 def element(role: str, at=(-1000, 5), size=(20, 10), **attributes: Any) -> dict[str, Any]:
-    return {"AXRole": role, "AXPosition": at, "AXSize": size, **attributes}
+    return {"id": next(_ids), "AXRole": role, "AXPosition": at, "AXSize": size, **attributes}
 
 
 def button(name: str, **more: Any) -> dict[str, Any]:
@@ -527,7 +537,9 @@ def test_an_element_that_never_answers_leaves_the_list_partial(driver):
 @pytest.mark.parametrize("error", [-25200, -25202])
 def test_an_element_that_cannot_be_read_leaves_the_list_partial(driver, error):
     assert walk(driver, button("취소", broken=error), button("저장")) == ["저장"]
-    assert driver.controls_truncated is True
+    assert driver.controls_truncated is True and driver.controls_unread is True
+    assert walk(driver, button("취소"), button("저장"), control_budget=1) == ["취소"]
+    assert driver.controls_truncated is True and driver.controls_unread is False
 
 
 def test_a_single_read_is_tried_twice_and_then_is_a_timeout(driver):
@@ -844,6 +856,128 @@ def test_what_is_typed_is_not_read_to_tell_what_is_in_the_middle(driver, role):
     box = element(role, AXTitle="받는 사람", settable=True, AXChildren=[typed])
     (control,) = look(driver, box)
     assert named_click(driver, control) is True
+    assert driver._ax.valued == []
+
+
+def under_an_ancestor(driver, around: dict[str, Any]) -> Control:
+    """The control "미리보기" with `around` as its parent and as what is hit."""
+    around["AXChildren"] = [pointer_only("미리보기")]
+    found = {control.name: control for control in look(driver, around)}
+    driver._ax.over = around
+    return found["미리보기"]
+
+
+@pytest.mark.parametrize("which", ["window", "application"])
+async def test_a_hit_on_the_window_or_the_application_is_not_the_control(driver, which):
+    look(driver, pointer_only("저장"))
+    app = driver._ax.app
+    driver._ax.over = app if which == "application" else app["AXFocusedWindow"]
+    report = await run_click(driver, "저장")
+    assert driver._cg.posted == [] and report.stopped == "target_changed"
+
+
+@pytest.mark.parametrize("role", ["AXWindow", "AXSheet", "AXDrawer", "AXApplication", "AXUnknown"])
+def test_what_holds_everything_is_not_the_control(driver, role):
+    assert named_click(driver, under_an_ancestor(driver, element(role))) is False
+    assert driver._cg.posted == []
+
+
+def test_a_hit_on_the_system_wide_element_is_not_the_control(driver):
+    (control,) = look(driver, pointer_only("저장"))
+    driver._ax.over = element("AXSystemWide")
+    assert named_click(driver, control) is False
+    assert driver._cg.posted == []
+
+
+async def test_a_button_in_a_row_is_not_the_row_that_is_hit(driver):
+    label = element("AXStaticText", AXValue="전체 삭제")
+    row = element("AXRow", actions=("AXPress",))
+    row["AXChildren"] = [label, pointer_only("미리보기")]
+    look(driver, row)
+    driver._ax.over = row
+    report = await run_click(driver, "미리보기")
+    assert driver._cg.posted == [] and report.stopped == "target_changed"
+
+
+@pytest.mark.parametrize(
+    ("around", "clicked"),
+    [
+        (element("AXRow", AXTitle="전체 삭제", actions=("AXPress",)), False),
+        (element("AXRow", AXTitle="전체 삭제"), False),  # the click would choose the row
+        (element("AXRow"), True),
+        (element("AXGroup", AXTitle="도구"), True),
+        (element("AXScrollArea"), True),
+    ],
+)
+def test_what_is_hit_around_a_control_decides_whether_it_is_clicked(driver, around, clicked):
+    assert named_click(driver, under_an_ancestor(driver, around)) is clicked
+    assert bool(driver._cg.posted) is clicked
+
+
+def test_something_in_the_middle_that_cannot_be_read_is_not_the_control(driver):
+    inner = element("AXGroup", AXChildren=[element("AXImage")])
+    (control,) = look(driver, pointer_only("저장", AXChildren=[inner]))
+    inner["AXRole"] = None
+    assert named_click(driver, control) is False
+    assert driver._cg.posted == []
+
+
+def test_the_last_thing_asked_before_the_click_is_what_is_there(driver, monkeypatch):
+    calls = []
+    for name, ask in list(vars(FakeAX).items()):
+        if name.startswith("AXUIElement"):
+
+            def noted(ax, *args, _name=name, _ask=ask):
+                calls.append(_name)
+                return _ask(ax, *args)
+
+            monkeypatch.setattr(FakeAX, name, noted)
+    (control,) = look(driver, pointer_only("저장", AXChildren=[element("AXImage")]))
+    assert named_click(driver, control) is True
+    assert calls[-1] == "AXUIElementCopyElementAtPosition"
+
+
+@pytest.mark.parametrize("last", ["another", "nothing", "late"])
+def test_what_appears_during_the_checks_gets_no_click(driver, monkeypatch, last):
+    (control,) = look(driver, pointer_only("저장"))
+    now, asked = [0.0], []
+    monkeypatch.setattr(macos.time, "monotonic", lambda: now[0])
+    hit = FakeAX.AXUIElementCopyElementAtPosition
+
+    def then_changes(ax, *args):
+        asked.append(1)
+        if len(asked) == 1:
+            return hit(ax, *args)
+        if last == "late":
+            now[0] += 1.5
+            return hit(ax, *args)
+        return (0, element("AXGroup")) if last == "another" else (-25200, None)
+
+    monkeypatch.setattr(FakeAX, "AXUIElementCopyElementAtPosition", then_changes)
+    with pytest.raises(TimeoutError) if last == "late" else contextlib.nullcontext():
+        assert named_click(driver, control) is False
+    assert len(asked) == 2 and driver._cg.posted == []
+
+
+@pytest.mark.parametrize("role", ["AXComboBox", "AXTextArea"])
+def test_no_text_is_read_when_the_middle_is_something_typed_in(driver, role):
+    typed = element("AXStaticText", AXValue="비밀", at=(-1000, 5))
+    label = element("AXStaticText", AXValue="받는 사람", at=(-800, 5))
+    box = element(role, AXChildren=[typed])
+    (row,) = look(driver, element("AXRow", AXChildren=[label, box]))
+    driver._ax.valued.clear()
+    # Its name was that text, so it cannot be checked again, and the middle is not it.
+    assert named_click(driver, row) is False
+    assert driver._ax.valued == [] and driver._cg.posted == []
+
+
+@pytest.mark.parametrize("act", [MacDesktopDriver.press, named_click])
+def test_a_choice_in_a_combo_box_that_loses_its_title_is_not_read(driver, act):
+    choice = element("AXStaticText", AXTitle="민지", AXValue="비밀", actions=("AXPress",))
+    box = element("AXComboBox", AXTitle="받는 사람", at=(-900, 5), AXChildren=[choice])
+    _, control = look(driver, box)
+    del choice["AXTitle"]
+    assert act(driver, control) is False
     assert driver._ax.valued == []
 
 

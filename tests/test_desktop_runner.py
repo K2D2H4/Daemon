@@ -232,6 +232,16 @@ async def test_a_name_looked_up_in_a_partial_list_needs_a_point_as_well(names):
     )
 
 
+async def test_a_name_looked_up_past_something_unreadable_says_so():
+    driver = FakeDriver("저장")
+    driver.controls_truncated = driver.controls_unread = True
+    report = await run(driver, step("click", name="저장"))
+    assert driver.acts() == [] and report.stopped == "not_sent"
+    assert report.outcomes[0].note == (
+        "part of the app's controls could not be read; give a point as well"
+    )
+
+
 async def test_one_match_in_a_partial_list_is_pressed_when_a_point_was_given():
     driver = FakeDriver("저장")
     driver.controls_truncated = True

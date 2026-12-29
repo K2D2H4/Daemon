@@ -57,7 +57,8 @@ class DesktopDriver(Protocol):
 
         A driver that gives up part-way through a large window may also have a
         `controls_truncated: bool` attribute, true when the last list is not all of them;
-        one without it is taken to list everything."""
+        one without it is taken to list everything. `controls_unread: bool` beside it
+        says that part of the reason is something that could not be read."""
         ...
 
     def press(self, control: Control) -> bool:
@@ -72,8 +73,9 @@ class DesktopDriver(Protocol):
         """`click` at the control's centre, once it is certain that the control is what
         gets it. False, with nothing sent: its role, name or frame is no longer what
         `controls()` said, or the topmost thing at its centre, of any application, is
-        neither the control nor something in it or around it, or is in another control
-        inside it that has its own name, such as a button in the middle of a row."""
+        neither the control nor something in it or around it. Nor is it the control when
+        a control with another name is hit in it (a button in the middle of a row) or
+        around it, or when what is hit is the whole window or application."""
         ...
 
     def focus_is_secure(self) -> bool: ...

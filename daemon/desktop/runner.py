@@ -297,8 +297,10 @@ class BatchRunner:
                 and getattr(driver, "controls_truncated", False)
             ):
                 # Another by that name, or the only one, may be among the unread.
-                more = "the app has more controls than could be read; give a point as well"
-                return "", None, more
+                more = "the app has more controls than could be read"
+                if getattr(driver, "controls_unread", False):
+                    more = "part of the app's controls could not be read"
+                return "", None, f"{more}; give a point as well"
             if len(matches) == 1:
                 control = matches[0]
                 if step.action == "click" and control.pressable:
