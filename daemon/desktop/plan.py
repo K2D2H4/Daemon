@@ -27,6 +27,7 @@ ACTIONS = (
 )
 EFFECTS = ("none", "pay", "delete", "send", "move", "run", "agree")
 MAX_STEPS, MAX_TYPE_CHARS, SCROLL_LIMIT, GRID = 8, 5000, 3000, 1000
+_SHOWN_CHARS = 80
 
 _CLICKS = frozenset({"click", "double_click", "right_click"})
 _INPUTS = _CLICKS | {"type", "press", "scroll", "open"}
@@ -109,11 +110,21 @@ _ALIASES = {
 }
 
 # One-sided on purpose: a false "ask" costs a question, a false "run" deletes
-# something - so "삭제 취소" asks. English matches whole words ("Payload" does not
-# ask); Korean matches the stem, which carries its endings ("결제하기").
+# something - so "삭제 취소" and "Undelete" ask. English matches a whole word by its
+# stem and inflections ("Payload" and "Binary" do not ask); Korean matches the
+# stem, which carries its endings ("결제하기").
 _PAY_OR_DELETE = re.compile(
-    r"(?<![a-z])(?:delete|remove|trash|erase|pay|payment|buy|purchase|order|checkout)s?(?![a-z])"
-    r"|삭제|지우|지워|휴지통|제거|결제|구매|주문",
+    r"(?<![a-z])(?:"
+    r"(?:un)?delet(?:e|es|ed|ing)"
+    r"|(?:remov|eras|purchas)(?:e|es|ed|ing)"
+    r"|(?:trash|discard|order|checkout)(?:s|es|ed|ing)?"
+    r"|empt(?:y|ies|ied|ying)"
+    r"|bins?"
+    r"|pay(?:s|ing|ments?)?|paid"
+    r"|buy(?:s|ing)?"
+    r")(?![a-z])"
+    r"|삭제|지우|지워|지운|지움|지웠|지울|비우|비워|비움|비웠|비울|휴지통|제거"
+    r"|결제|구매|주문|송금|이체|납부",
     re.IGNORECASE,
 )
 
@@ -199,8 +210,8 @@ def desktop_parameters() -> dict[str, Any]:
 
 def parse_batch(arguments: Mapping[str, Any]) -> tuple[Step, ...]:
     """Every step, or `PlanError` - one bad step means nothing is sent."""
-    steps = arguments.get("steps")
-    if set(arguments) != {"steps"} or not isinstance(steps, list):
+    steps = arguments.get("steps") if isinstance(arguments, Mapping) else None
+    if not isinstance(steps, list) or set(arguments) != {"steps"}:
         raise PlanError(f'send only "steps", a list such as [{_EXAMPLES["click"]}]')
     if not 1 <= len(steps) <= MAX_STEPS:
         raise PlanError(f"send 1 to {MAX_STEPS} steps, not {len(steps)}")
@@ -233,6 +244,11 @@ def _parse_step(raw: Any, number: int) -> Step:
     if ("x" in raw) != ("y" in raw):
         raise refuse("x and y go together")
 
+    if action in ("type", "open") and isinstance(raw.get("text"), str):
+        try:
+            raw["text"].encode("utf-8")
+        except UnicodeEncodeError as error:
+            raise refuse("text holds a lone surrogate, which cannot be typed") from error
     if action == "open" and not (isinstance(raw.get("text"), str) and raw["text"].strip()):
         raise refuse("open needs text: the name of an app or folder")
     if action == "move" and "x" not in raw:
@@ -291,15 +307,15 @@ def asks_first(step: Step, control_name: str | None) -> bool:
     """Whether this step needs the owner's yes. The model's `effect` can add a
     question and can never remove one.
 
-    `control_name` is the control the step resolved to; without one, the name the
-    model asked for is judged.
+    Both `control_name`, the control the step resolved to, and the name the model
+    asked for are judged.
     """
     if step.effect in ("pay", "delete"):
         return True
-    name = step.name if control_name is None else control_name
-    # macOS hands out decomposed Hangul (file names), which the stems would miss.
-    if name and _PAY_OR_DELETE.search(unicodedata.normalize("NFC", name)):
-        return True
+    for name in (control_name, step.name):
+        # macOS hands out decomposed Hangul (file names), which the stems would miss.
+        if name and _PAY_OR_DELETE.search(unicodedata.normalize("NFC", name)):
+            return True
     if step.action == "press" and step.text is not None:
         return _deletes(parse_chord(step.text))
     return False
@@ -332,5 +348,9 @@ def describe(step: Step) -> str:
 
 
 def _quoted(value: str) -> str:
+    # Cut before escaping, so the cut cannot split an escape.
+    if len(value) > _SHOWN_CHARS:
+        value = value[: _SHOWN_CHARS - 1] + "…"
+    value = value.replace("\\", "\\\\").replace('"', '\\"')
     # `splitlines` also breaks on U+2028 and friends, which would split the row.
     return '"' + "\\n".join(value.splitlines()) + '"'

@@ -234,19 +234,23 @@ def test_type_then_press_is_not_cut():
     assert cut_for_fresh_look(steps) == (steps, 0)
 
 
-@pytest.mark.parametrize("effect", ["pay", "delete"])
+ASKING_EFFECTS = ["pay", "delete"]
+QUIET_EFFECTS = ["none", "send", "move", "run", "agree"]
+
+
+@pytest.mark.parametrize("effect", ASKING_EFFECTS)
 def test_pay_and_delete_ask_first(effect):
     assert asks_first(Step("click", effect, name="x"), "확인") is True
     assert asks_first(Step("press", effect, text="enter"), None) is True
 
 
-@pytest.mark.parametrize("effect", ["none", "send", "move", "run", "agree"])
+@pytest.mark.parametrize("effect", QUIET_EFFECTS)
 def test_other_effects_do_not_ask(effect):
     assert asks_first(Step("click", effect, name="확인"), "확인") is False
 
 
 def test_the_effects_are_covered_by_the_two_lists():
-    assert set(EFFECTS) == {"pay", "delete", "none", "send", "move", "run", "agree"}
+    assert sorted(ASKING_EFFECTS + QUIET_EFFECTS) == sorted(EFFECTS)
 
 
 @pytest.mark.parametrize(
@@ -269,6 +273,40 @@ def test_the_effects_are_covered_by_the_two_lists():
         "DELETE항목",
         "삭제 취소",
         unicodedata.normalize("NFD", "삭제"),
+        "비우기",
+        "휴지통 비우기",
+        "비워 두기",
+        "Empty Bin",
+        "Empty",
+        "Emptying",
+        "Move to Bin",
+        "Bin",
+        "Deleting",
+        "Deleted",
+        "Removing",
+        "Removed",
+        "Erase",
+        "Erasing",
+        "Discard",
+        "Discarded",
+        "Undelete",
+        "지움",
+        "지웠음",
+        "지울 항목",
+        "지우기",
+        "제거",
+        "영구 삭제",
+        "송금",
+        "이체하기",
+        "납부",
+        "구매",
+        "주문하기",
+        "Checkout",
+        "Pay",
+        "Paying",
+        "Payments",
+        "Purchasing",
+        "Ordered",
     ],
 )
 def test_a_control_named_like_delete_or_pay_asks_whatever_the_effect(name):
@@ -319,10 +357,55 @@ def test_editing_chords_do_not_ask(chord):
 
 
 @pytest.mark.parametrize(
-    "name", ["저장", "Export", "취소", "Display", "Border", "Payload", "Undelete"]
+    "name",
+    [
+        "저장",
+        "Export",
+        "취소",
+        "Display",
+        "Border",
+        "Payload",
+        "Binary",
+        "Cabin",
+        "Robin",
+        "Emptiness",
+        "Paypal",
+        "비밀번호",
+    ],
 )
 def test_ordinary_names_do_not_ask(name):
     assert asks_first(Step("click", "none", name=name), name) is False
+
+
+@pytest.mark.parametrize("control_name", ["", "확인"])
+def test_the_requested_name_is_judged_beside_the_resolved_control(control_name):
+    assert asks_first(Step("click", "none", name="삭제"), control_name) is True
+
+
+def test_the_resolved_control_is_judged_beside_the_requested_name():
+    assert asks_first(Step("click", "none", name="확인"), "삭제") is True
+
+
+@pytest.mark.parametrize("arguments", [None, "steps", [], [{"action": "wait"}], 3])
+def test_arguments_that_are_not_an_object_are_a_plan_error(arguments):
+    with pytest.raises(PlanError):
+        parse_batch(arguments)
+
+
+@pytest.mark.parametrize("action", ["type", "open"])
+def test_text_that_cannot_be_utf8_is_rejected(action):
+    assert "step 1" in _rejected(action=action, text="a\ud800b")
+
+
+def test_describe_escapes_quotes_and_backslashes():
+    assert describe(Step("type", "none", text='a "b" \\n')) == 'type "a \\"b\\" \\\\n"'
+    assert describe(Step("click", "none", name='x" [delete]')) == 'click "x\\" [delete]"'
+
+
+def test_describe_truncates_long_text_to_80_chars():
+    assert describe(Step("type", "none", text="가" * 80)) == f'type "{"가" * 80}"'
+    assert describe(Step("type", "none", text="가" * 5000)) == f'type "{"가" * 79}…"'
+    assert describe(Step("click", "delete", name="n" * 200)) == f'click "{"n" * 79}…" [delete]'
 
 
 def test_typed_words_are_not_a_control_name():
