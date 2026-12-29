@@ -176,7 +176,8 @@ have it.
 4. **The steps.** `daemon/desktop/runner.py` sends each at most once through the
    `DesktopDriver` protocol, and stops before the next one if the owner speaks, uses the
    keyboard or a mouse button, or the window changes.
-5. **The result**, as text, then a new look.
+5. **The result**, as text, with a new look inside it, or after it on a model not measured
+   reading it there.
 
 It is `guarded`, so the policy and the audit row are `ToolRunner`'s as for any other tool.
 

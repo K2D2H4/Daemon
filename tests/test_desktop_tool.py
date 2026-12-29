@@ -116,6 +116,7 @@ async def test_a_batch_runs_and_returns_the_new_pictures():
     assert "Sent: pressed '내보내기'" in out.content and NOTE in out.content
     assert [image.data for image in out.images] == [b"one", b"two"]
     assert {image.media_type for image in out.images} == {"image/jpeg"}
+    assert out.images_in_result
     assert it.looker.looks == [True]
 
 
@@ -557,6 +558,7 @@ async def test_an_old_number_gets_one_fresh_look_and_then_the_owner_is_asked():
         f"number drawn on them.\n{NOTE}"
     )
     assert len(out.images) == 2 and it.looker.looks == [True]
+    assert not out.images_in_result, "only the look after a batch was measured there"
 
     assert (await it.tool.run(mark(1))).images == ()
     again = await it.tool.run(mark(1))
@@ -708,6 +710,7 @@ async def test_the_confirmed_run_leaves_the_ordinary_audit_row(tmp_path: Path):
         rows = store.recent_tool_calls()
     assert it.driver.pressed == ["삭제"]
     assert result.ok and result.images and result.name == DESKTOP_TOOL_NAME
+    assert result.images_in_result
     assert len(rows) == 2 and all(row["tool"] == DESKTOP_TOOL_NAME for row in rows)
     ran = [row for row in rows if "Sent: pressed '삭제'" in (row["output_excerpt"] or "")]
     assert len(ran) == 1 and ran[0]["ran"] and ran[0]["preview"] == 'click "삭제" [delete]'

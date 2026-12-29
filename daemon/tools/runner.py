@@ -359,13 +359,13 @@ class ToolRunner:
         started = perf_counter()
         ok = True
         images: tuple[ImageBlock, ...] = ()
-        outside = False
+        inside = outside = False
         cancelled: asyncio.CancelledError | None = None
         try:
             raw = await tool.run(arguments)
             if isinstance(raw, ToolOutput):
                 content, images = raw.content, raw.images
-                outside = raw.brings_outside_content
+                inside, outside = raw.images_in_result, raw.brings_outside_content
             else:
                 content, images = raw, ()
         except ToolError as exc:
@@ -396,7 +396,7 @@ class ToolRunner:
             raise cancelled
         return ToolResult(
             call_id=call_id, name=name, content=content, ok=ok, elapsed_ms=elapsed_ms,
-            images=images, brings_outside_content=outside,
+            images=images, images_in_result=inside, brings_outside_content=outside,
         )
 
 

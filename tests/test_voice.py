@@ -24,7 +24,7 @@ import pytest
 from websockets.exceptions import ConnectionClosedError, ConnectionClosedOK, InvalidStatus
 from websockets.frames import Close
 
-from daemon.llm.base import ToolCall, ToolSpec, call_name
+from daemon.llm.base import ImageBlock, ToolCall, ToolSpec, call_name
 from daemon.tools.base import ToolResult
 from daemon.voice import gemini_live, vertex
 from daemon.voice.base import Interrupted, Transcript, VoiceSession
@@ -1782,6 +1782,43 @@ async def test_a_result_goes_back_as_a_function_response() -> None:
     assert answered["id"] == "fc_1"
     assert answered["name"] == "read_file"
     assert answered["response"] == {"result": "안녕"}
+
+
+@pytest.mark.parametrize(
+    ("model", "inside"),
+    [
+        ("gemini-live-1", True),
+        ("models/gemini-live-1", True),
+        ("gemini-3.8-live", False),
+        ("gemini-3.1-flash-live-preview", False),
+    ],
+)
+async def test_pictures_go_inside_the_function_response_on_a_measured_model_only(
+    model: str, inside: bool
+) -> None:
+    """A field a model does not take closes the socket 1007."""
+    connection = FakeConnection(SETUP_COMPLETE)
+    live = GeminiLiveSession(KEY, model, connect=connector(connection), tools=[READ_FILE])
+    pictures = (ImageBlock(b"\xff\xd8one", "image/jpeg"), ImageBlock(b"\xff\xd8two", "image/jpeg"))
+    async with live:
+        assert live.images_in_tool_result is inside
+        await live.send_tool_response(
+            [
+                ToolResult(call_id="fc_1", name="desktop", content="Sent.", images=pictures),
+                ToolResult(call_id="fc_2", name="read_file", content="a"),
+            ]
+        )
+
+    shown, plain = connection.messages("toolResponse")[0]["functionResponses"]
+    assert shown["response"] == {"result": "Sent."}
+    assert "parts" not in plain
+    if not inside:
+        assert "parts" not in shown
+        return
+    assert [part["inlineData"]["mimeType"] for part in shown["parts"]] == ["image/jpeg"] * 2
+    assert [base64.b64decode(part["inlineData"]["data"]) for part in shown["parts"]] == [
+        b"\xff\xd8one", b"\xff\xd8two"
+    ]
 
 
 async def test_a_failed_tool_says_so_rather_than_returning_its_error_as_a_result() -> None:

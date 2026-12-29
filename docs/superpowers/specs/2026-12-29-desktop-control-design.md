@@ -261,9 +261,13 @@ owner's decision: the model sees every connected display, at the least delay.*
   parts that do not end the turn.
 - **When.** At the moment the local speech gate opens on the owner's voice, so the
   capture and the upload happen while they are still talking; and again after every
-  batch, once the input has settled, the way the first version already described —
+  batch, once the input has settled. On `gemini-live-1` those pictures travel inside the
+  tool response: one answer that nothing interrupts, from the new picture 50/50, against
+  35/50 when they followed it (`evals/voice_look_delivery_spike.py`). On a model where that
+  is not measured, and for the fresh look after an old number, it is the way the first
+  version already described —
   tool response first, as text, then the pictures (`_deliver_images`; 0/20 → 19/20 for
-  this ordering), with Opensky's note: what was sent, do not repeat it, answer in one
+  this ordering). The note with them is Opensky's: what was sent, do not repeat it, answer in one
   short sentence if nothing is left, otherwise do the next step.
 - **Nothing is sent when nothing changed**: a look whose pixels equal the last one
   sent is dropped. (A 64×36 thumbnail misses a changed label; compare the pictures.)

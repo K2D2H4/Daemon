@@ -69,6 +69,12 @@ silent. Both directions measured; the numbers are in
 `evals/screen_frame_arrival_spike.py` reproduces them. `send_frame` stays: it is the
 live-share pump's transport, which has no tool round in it.
 
+**`VoiceSession.images_in_tool_result`**, additive too, says whether a session carries a
+result's images inside the `toolResponse`. It is true only for the models in
+`daemon/voice/gemini_live.py:IMAGES_IN_TOOL_RESULT_MODELS`, which were measured reading them
+there (`evals/voice_look_delivery_spike.py`), and only the look after a `desktop` batch goes
+that way. A second model or tool needs its own measurement.
+
 **A voice session is offered flat tool schemas only, with one exception: `desktop`**
 ([ADR 0023](adr/0023-the-daemon-touches-the-screen.md)). `Companion.specs` filters with
 `daemon/tools/schema.py:is_flat_schema`, because a live model has been measured faking a

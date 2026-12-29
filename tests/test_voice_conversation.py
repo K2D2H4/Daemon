@@ -19,7 +19,7 @@ import json
 import pathlib
 import threading
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -147,6 +147,7 @@ class FakeSession:
         self._said: dict[str, list[str]] = {"user": [], "assistant": []}
         self._partials: asyncio.Queue[Transcript | None] = asyncio.Queue()
         self._peek_happened = asyncio.Event()
+        self.images_in_tool_result = False
 
     async def __aenter__(self) -> FakeSession:
         self.entered = True
@@ -4453,7 +4454,11 @@ class _Desktop:
         self.release = asyncio.Event()
         self.release.set()
         self.asks = False
-        self.output = ToolOutput("Sent: 1 step.", images=(ImageBlock(b"after", "image/jpeg"),))
+        self.output = ToolOutput(
+            "Sent: 1 step.",
+            images=(ImageBlock(b"after", "image/jpeg"),),
+            images_in_result=True,
+        )
         self.looks: list[Look | None | Exception] = []
         # The look at the start of the session, apart from those speech asks for.
         self.starts = 0
@@ -4684,6 +4689,54 @@ async def test_the_pictures_after_a_batch_carry_the_desktop_note(db: Any) -> Non
         "sent. If nothing is left to do, say so in one short sentence. Otherwise do the "
         "next step."
     )
+
+
+async def test_the_pictures_after_a_batch_go_inside_its_result_where_the_session_can(
+    db: Any,
+) -> None:
+    it = _room(db)
+    it.session.images_in_tool_result = True
+    async with _talking(it.conv):
+        it.conv._unsent_look = Look((b"older",), "D")
+        await it.session.say(_batch())
+        (result,) = it.session.tool_responses[-1]
+        assert [image.data for image in result.images] == [b"after"]
+        assert result.content == "Sent: 1 step.", "nothing follows it"
+        assert it.session.images == [] and it.session.order[-1] == "response"
+        assert it.conv._unsent_look is None, "these are newer"
+        assert it.conv._batch_out_at == it.conv._result_out_at == it.conv._speech_gate.heard
+
+
+async def test_other_pictures_still_follow_the_result(db: Any) -> None:
+    """Only the look after a batch was measured inside a result."""
+    it = _room(db)
+    it.session.images_in_tool_result = True
+    it.desktop.output = replace(it.desktop.output, images_in_result=False)
+    async with _talking(it.conv):
+        await it.session.say(_batch())
+        (result,) = it.session.tool_responses[-1]
+        assert result.images == () and "follows as an image" in result.content
+        assert it.session.order[-2:] == ["response", "images"]
+
+
+@pytest.mark.parametrize("inside", [True, False])
+async def test_words_during_a_batch_follow_its_result_and_pictures(
+    db: Any, inside: bool
+) -> None:
+    it = _room(db)
+    it.session.images_in_tool_result = inside
+    it.desktop.release.clear()
+    async with _talking(it.conv):
+        it.session.wire.put_nowait(_batch())
+        await it.desktop.started.wait()
+        await _hear(it.audio, *_TALK, *[_SPEECH_FRAME] * 5)
+        it.desktop.release.set()
+        await it.session.say()
+        assert it.desktop.calls[:2] == ["run", "owner_spoke"]
+        sent = ["response"] if inside else ["response", "images"]
+        order = it.session.order
+        assert order[order.index("response"):] == [*sent, "audio"]
+        assert _frames(it.session.sent) == [_SPEECH_FRAME] * 17
 
 
 # Stopping

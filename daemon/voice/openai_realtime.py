@@ -254,6 +254,7 @@ class OpenAIRealtimeSession:
     """Implements the `VoiceSession` protocol in daemon/voice/base.py."""
 
     name = "openai-realtime"
+    images_in_tool_result = False
 
     def __init__(
         self,

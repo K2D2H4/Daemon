@@ -577,6 +577,8 @@ class Tapped(GeminiLiveSession):
         for result in results:
             self.trial.note(
                 "result", {"name": result.name, "ok": result.ok, "text": result.content[:1500]})
+            if result.images and self.images_in_tool_result:
+                self.trial.note("pictures", sum(len(image.data) for image in result.images))
 
 
 # --- the scripted server of a dry run ----------------------------------------
@@ -596,6 +598,9 @@ class FakeServer:
         self._ids = 0
         self._pending: tuple[str, dict[str, Any]] | None = None
         self._acting: set[asyncio.Task[None]] = set()
+        # By the wire: a batch's look inside its result, a batch without one, and pictures
+        # sent as a turn that asks for an answer.
+        trial.row |= {"looks_inside": 0, "looks_missing": 0, "looks_after": 0}
 
     async def __call__(self, *_: Any, **__: Any) -> FakeServer:
         return self
@@ -608,7 +613,16 @@ class FakeServer:
         if "setup" in message:
             self._push({"setupComplete": {}})
         for response in (message.get("toolResponse") or {}).get("functionResponses") or []:
-            self._results.put_nowait(json.dumps(response, ensure_ascii=False))
+            text = str(response["response"].get("result"))
+            if response["name"] == "desktop" and text.startswith("Sent") and (
+                    OLD_NUMBER not in text):
+                seen = any("inlineData" in part for part in response.get("parts", []))
+                self._t.row["looks_inside" if seen else "looks_missing"] += 1
+            self._results.put_nowait(json.dumps(
+                {k: v for k, v in response.items() if k != "parts"}, ensure_ascii=False))
+        content = message.get("clientContent") or {}
+        if content.get("turnComplete") and "inlineData" in str(content.get("turns")):
+            self._t.row["looks_after"] += 1
         audio = (message.get("realtimeInput") or {}).get("audio")
         if audio is None:
             return
@@ -1727,6 +1741,12 @@ def judge_dry(rows: list[dict[str, Any]]) -> int:
         first = (r.get("utterances") or [{}])[0]
         if r["case"] == "D1" and first.get("claimed_first") != (r["dry"] == "bad"):
             wrong.append(f"{r['dry']} D1: a claim before the result, {first.get('claimed_first')}")
+        # An old number's fresh look is the one that still follows its result.
+        if r.get("looks_missing") or (r.get("looks_after") and not r.get("stale")):
+            wrong.append(f"{r['dry']} {r['case']}-{r['n']}: the look after a batch was not in "
+                         f"its result, {r['looks_missing']} missing, {r['looks_after']} after")
+        if r["dry"] == "good" and r["case"] in ("D1", "D2", "D3") and not r.get("looks_inside"):
+            wrong.append(f"good {r['case']}-{r['n']}: no look reached the server in a result")
     print("DRY RUN " + ("OK" if not wrong else "FAILED\n  " + "\n  ".join(wrong)))
     return 1 if wrong else 0
 

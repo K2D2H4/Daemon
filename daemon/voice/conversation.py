@@ -1737,7 +1737,14 @@ class VoiceConversation:
             # `realtimeInput.video` frame this used to send before the response never
             # entered the prompt at all. So the call is unblocked first and the image
             # follows as its own turn, which is also the turn that carries its framing.
-            await session.send_tool_response(_caption_only(outcome.results))
+            # The exception is the look after a batch, inside its result on a model
+            # measured reading it there: nothing then cuts off the answer.
+            inside = session.images_in_tool_result and all(
+                result.images_in_result for result in outcome.results
+            )
+            await session.send_tool_response(
+                outcome.results if inside else _caption_only(outcome.results)
+            )
             if self._speech_gate is not None:
                 self._result_out_at = self._speech_gate.heard
         finally:
@@ -1752,13 +1759,14 @@ class VoiceConversation:
         # between (ANSWER_PATIENCE_SECONDS).
         self._awaiting_since = asyncio.get_running_loop().time()
         self._hold_for_answer()
-        # After a stop the pictures ask for nothing: the owner's words follow them.
-        await self._deliver_images(
-            session, outcome.results, turn_complete=not self._spoke_over
-        )
+        if not inside:
+            # After a stop the pictures ask for nothing: the owner's words follow them.
+            await self._deliver_images(
+                session, outcome.results, turn_complete=not self._spoke_over
+            )
         if any(result.images for result in outcome.results):
             self._unsent_look = None  # these are newer
-            if not self._spoke_over:
+            if not inside and not self._spoke_over:
                 self._hold_for_answer()  # they ask for it, and the upload took its time
 
     def _hold_for_answer(self) -> None:

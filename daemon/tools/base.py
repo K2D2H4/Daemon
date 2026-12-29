@@ -56,6 +56,8 @@ class ToolResult:
     images: tuple[ImageBlock, ...] = ()
     """Images this call captured, carried back so the loop can attach them as a
     user turn (Task 1.6)."""
+    images_in_result: bool = False
+    """`ToolOutput`'s, for the voice loop."""
     brings_outside_content: bool = False
     """`ToolOutput`'s, for the runner."""
 
@@ -69,6 +71,9 @@ class ToolOutput:
 
     content: str
     images: tuple[ImageBlock, ...] = ()
+    images_in_result: bool = False
+    """The images may travel inside the result, in a voice session that can carry them there
+    (`VoiceSession.images_in_tool_result`). Otherwise they follow it."""
     brings_outside_content: bool = False
     """True marks the turn for this one result, whatever the tool's class says."""
 

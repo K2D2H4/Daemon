@@ -207,7 +207,8 @@ class DesktopTool:
         if not touched:
             return ToolOutput(text)
         await asyncio.sleep(self._settle_seconds)
-        return self._shown(text, await self._looker.look(force=True))
+        shown = self._shown(text, await self._looker.look(force=True))
+        return replace(shown, images_in_result=True)
 
     async def _old_number(self, report: Report) -> ToolOutput:
         """The live numbers are never listed: the model would pick one without looking.
