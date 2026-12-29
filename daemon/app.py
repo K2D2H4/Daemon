@@ -2303,6 +2303,12 @@ def _build_desktop(settings: Settings) -> Any:
             "Settings > Privacy & Security > Accessibility, then restart)"
         )
         return None
+    if _speech_vad() is None:
+        logger.warning(
+            "desktop control off: no local voice activity detection, so the owner could "
+            "neither stop it by voice nor say yes to a delete"
+        )
+        return None
     try:
         from daemon.desktop.confirm import Confirmations
         from daemon.desktop.look import Looker

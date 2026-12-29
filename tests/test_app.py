@@ -28,7 +28,7 @@ from daemon.memory.store import Store
 from daemon.memory.writer import FileMemoryWriter
 from daemon.tools.schema import DESKTOP_TOOL_NAME
 from tests.test_desktop_runner import FakeDriver
-from tests.test_voice_conversation import FakeAudio, FakeSession, Turn
+from tests.test_voice_conversation import FakeAudio, FakeSession, Turn, _GateVad
 
 
 def _settings(tmp_path: Path, **kw: object) -> Settings:
@@ -81,6 +81,7 @@ def drivers(monkeypatch: pytest.MonkeyPatch) -> list[_Driver]:
 
     monkeypatch.setattr("daemon.desktop.macos.MacDesktopDriver", make)
     monkeypatch.setattr(app_module, "accessibility_trusted", lambda: True)
+    monkeypatch.setattr(app_module, "_speech_vad", _GateVad)
     return made
 
 
@@ -178,6 +179,22 @@ async def test_desktop_is_not_registered_without_the_grant(
     assert drivers == [] and "desktop: accessibility trusted=False" in caplog.text
     warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
     assert any("desktop" in line and "Accessibility" in line for line in warnings)
+
+
+async def test_desktop_is_not_registered_without_a_local_vad(
+    tmp_path: Path,
+    drivers: list[_Driver],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Nothing could stop it by voice, and no yes would count."""
+    monkeypatch.setattr(app_module, "_speech_vad", lambda: None)
+    async with _runtime(_voice_settings(tmp_path)) as runtime:
+        assert DESKTOP_TOOL_NAME not in _names(runtime) and runtime.desktop is None
+        assert SCREEN_TOOLS <= _names(runtime)
+    assert drivers == []
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert any("desktop control off" in line and "voice activity" in line for line in warnings)
 
 
 async def test_desktop_is_not_registered_while_it_is_off(

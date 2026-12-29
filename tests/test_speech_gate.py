@@ -195,3 +195,17 @@ def test_speaking_ends_with_the_speech_and_not_with_the_hangover() -> None:
     assert g.speaking is True
     feed_all(g, [ROOM])
     assert g.open is True and g.speaking is False
+
+
+def test_quiet_counts_the_frames_since_the_last_speech() -> None:
+    g = gate()
+    feed_all(g, [ROOM] * 3)
+    assert g.quiet_frames == 3
+    feed_all(g, [SPEECH])
+    assert g.quiet_frames == 0
+    feed_all(g, [ROOM] * 2)
+    assert g.quiet_frames == 2
+    g.reset()
+    assert g.quiet_frames == 0, "nothing is known about what was not heard"
+    feed_all(g, [SPEECH] * 4 + [ROOM] * 5)
+    assert g.open is True and g.quiet_frames == 5

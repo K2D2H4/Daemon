@@ -215,7 +215,8 @@ async def test_a_delete_step_holds_the_whole_batch_and_sends_nothing():
     assert out.content == (
         'Not sent. This would press "a"; press "cmd+backspace". Ask the owner, in one short '
         "sentence, whether to go ahead, and then wait. Do not call desktop again for this: "
-        "it will be done when they say yes."
+        "it will be done when they say yes. When they answer, do not say it is done: the "
+        "result will be sent to you, and only then say what happened."
     )
 
 

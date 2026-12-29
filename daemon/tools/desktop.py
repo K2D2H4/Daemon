@@ -31,7 +31,8 @@ from daemon.tools.schema import DESKTOP_TOOL_NAME
 _ASK_FIRST = (
     "Not sent. This would {what}. Ask the owner, in one short sentence, whether to go "
     "ahead, and then wait. Do not call desktop again for this: it will be done when they "
-    "say yes."
+    "say yes. When they answer, do not say it is done: the result will be sent to you, and "
+    "only then say what happened."
 )
 _OLD_NUMBER = "Not sent: that number is from an older picture."
 _NEW_PICTURES = "These are the screens now. Use a number drawn on them."

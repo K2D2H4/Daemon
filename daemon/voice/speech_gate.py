@@ -98,6 +98,9 @@ class SpeechGate:
         self._speech_run = 0
         self._silence_run = 0
         self.open = False
+        self.quiet_frames = 0
+        """Non-speech frames since the last speech, open or shut. Zero after a `reset`:
+        nothing is known about what was not heard."""
 
     @property
     def speaking(self) -> bool:
@@ -129,6 +132,7 @@ class SpeechGate:
 
     def _frame(self, frame: bytes) -> bytes:
         speech = float(self.vad.probability(frame)) >= self._threshold
+        self.quiet_frames = 0 if speech else self.quiet_frames + 1
         if self.open:
             if speech:
                 self._silence_run = 0
@@ -157,6 +161,7 @@ class SpeechGate:
         """Forget what came before: the pre-roll, a run in progress, the VAD's
         context. Called whenever the caller drops microphone audio, so the gate does
         not open on the far side of a gap with the audio from before it."""
+        self.quiet_frames = 0
         if not (self.open or self._pre_roll or self._pending or self._speech_run):
             return
         self.open = False
