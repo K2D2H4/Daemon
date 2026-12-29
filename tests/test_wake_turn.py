@@ -586,3 +586,17 @@ async def test_an_unoffered_tool_call_is_refused_and_audited(world: World) -> No
 def test_her_prompt_names_what_the_brief_says_it_must() -> None:
     for word in ("hold", "next_wake_in", "근거", "wake-read", "무시"):
         assert word in WAKE_SYSTEM
+    # Look before deciding, a text is not a voice in the room, what was held comes
+    # out when the owner is back, and the bar is not urgency.
+    for word in (
+        "recall",
+        "search_news",
+        "텔레그램",
+        "voice",
+        "owner_returned",
+        "conversation_ended",
+        "나중에 말하려던 것",
+        "사려 깊은 비서",
+    ):
+        assert word in WAKE_SYSTEM
+    assert "지금이 아니면 안 되는 것만" not in WAKE_SYSTEM
