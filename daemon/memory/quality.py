@@ -43,16 +43,17 @@ format itself is unchanged and the label never enters prose a model reads
 Measured on the owner's log, 2026-08-06 to 2026-12-29: 756 voice `user` rows in
 116 sessions (rows cut into sessions wherever 120 s pass in silence).
 
-*Noise.* 126 rows hold no Hangul. 46 are labelled `noise` - 24 in another
+*Noise.* 126 rows hold no Hangul. 39 are labelled `noise` - 17 in another
 script, 22 scraps with no word in them - one sits in an overheard session and is
-`ambient`, and 79 are kept. Two rows that do hold Hangul are a bare "음.".
+`ambient`, and 86 are kept. Two rows that do hold Hangul are a bare "음.".
 "Give me a lap." is among the kept, although it is almost certainly a mis-hearing:
 this owner practises English interviews with the daemon, a short English sentence
 is exactly what that sounds like, and nothing in the text tells the two apart. So
 anything written in Latin letters that could be English is kept, and what is left
 is what could not be anyone talking to the daemon in a language it is spoken to in:
-another script entirely (Hindi, Thai, kana, Cyrillic, an accented Spanish
-sentence), or a scrap with no word in it ("la", "un", "{UNINTELLIGIBLE}", a bare
+another script entirely (Hindi, Thai, kana, Cyrillic), an accented scrap with no
+plain word beside it ("ça", "¿Ah?"), or a scrap with no word in it ("la", "un",
+"{UNINTELLIGIBLE}", a bare
 "음."). English that is in fact garbage is left for verification-before-storage to
 refuse as evidence; the door errs toward keeping.
 
@@ -101,6 +102,7 @@ import json
 import logging
 import os
 import re
+import unicodedata
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -137,6 +139,8 @@ keeping: a transcript of "ㅇㅇ" is odd, and it is still Korean."""
 _SYLLABLE = re.compile(r"[\uAC00-\uD7A3]")
 _WORD = re.compile(r"[0-9A-Za-z\u3130-\u318F\uAC00-\uD7A3]+")
 _LATIN_WORD = re.compile(r"[A-Za-z]+")
+_LETTERS = re.compile(r"[^\W\d_]+")
+"""Whole words in any script, so `café` is one accented word and not `caf`."""
 
 _FOREIGN_MARKS = "¿¡"
 """Punctuation that only another language uses: "¿Ah?" has no accented letter in
@@ -151,11 +155,14 @@ ENGLISH_MIN_WORD_LETTERS = 3
 Below it, only the handful of English words that really are that short count."""
 
 _SHORT_ENGLISH = frozenset(
-    "i ok no hi oh go so ah yo me my we he it is am do up on in at to of or if".split()
+    """i ok no hi oh go so ah yo me my we he it is am do up on in at to of or if
+    ai tv pr hr pc ui ux qa os id ip db vp pm""".split()
 )
 """English words of one or two letters. What this exists to tell apart is "OK."
 and "No, no." - things the owner says - from "la", "un", "da", "Za", "de la": a
-Korean syllable the transcriber spelled out in Latin letters."""
+Korean syllable the transcriber spelled out in Latin letters. The second line is
+two-letter content words: "AI?", "TV", "PR" are whole questions in this owner's
+working day."""
 
 _FILLERS = frozenset({"음", "음음", "흠", "으음", "흐음", "엄", "으", "에"})
 """Hesitation sounds, and nothing that can be an answer. `응`, `네`, `어`, `아니`
@@ -174,10 +181,20 @@ def classify_utterance(text: str) -> tuple[Quality, str | None]:
         if words and all(word in _FILLERS for word in words):
             return "noise", "too_short"
         return "ok", None
-    if any(not char.isascii() and (char.isalpha() or char in _FOREIGN_MARKS) for char in text):
-        # Another script, or Latin with an accent: Devanagari, kana, Thai,
-        # Cyrillic, "¿Cómo? Venga.". Not Korean and not English, which are the
-        # two languages anyone speaks to this daemon in.
+    foreign = [char for char in text if not char.isascii() and char.isalpha()]
+    if any(not unicodedata.name(char, "").startswith("LATIN") for char in foreign):
+        # Another script: Devanagari, kana, Thai, Cyrillic. Not Korean and not
+        # English, which are the two languages anyone speaks to this daemon in.
+        return "noise", "no_hangul"
+    if foreign or any(mark in text for mark in _FOREIGN_MARKS):
+        # Latin with an accent is not automatically another language - "I love
+        # that café.", "Let me send my résumé." - so it is noise only when no
+        # plain word stands beside the accented one: "ça", "¿Ah?".
+        if any(
+            word.isascii() and len(word) >= ENGLISH_MIN_WORD_LETTERS
+            for word in _LETTERS.findall(text)
+        ):
+            return "ok", None
         return "noise", "no_hangul"
     if _could_be_english(text):
         return "ok", None
@@ -212,6 +229,10 @@ sessions reaches 0.25 - which is why it is the third condition and not the first
 MEETING_UNANSWERED_RUN = 6
 """User turns in a row with no reply between them: several people talking, and a
 model that was not being asked anything. The owner's sessions peak at 5."""
+
+WAKE_MISMATCH_MIN_TURNS = 2
+"""User turns before `wake_mismatch` can fire. See
+`_wake_fired_on_someone_elses_sentence`."""
 
 WAKE_MID_SENTENCE_INDEX = 2
 """How many words must precede the wake word before it stops being a call. "야
@@ -276,17 +297,22 @@ def _addresses_daemon(text: str, aliases: Sequence[str]) -> bool:
 
 
 def _wake_fired_on_someone_elses_sentence(users: Sequence[str], aliases: Sequence[str]) -> bool:
-    """The `wake_mismatch` rule. Three things, all of them:
+    """The `wake_mismatch` rule. Four things, all of them:
 
       * the alias stands as a word of its own, two or more words into the first
         transcript - `연락처` and `연락해야` are other words;
       * that transcript is politely spoken - "연락 드렸어요" is said to a person,
         "연락 왔었어?" is asked of the daemon;
       * and the session as a whole is polite speech, by the same share a meeting
-        needs, so one polite sentence does not set a conversation aside.
+        needs, so one polite sentence does not set a conversation aside;
+      * and there *is* a session: a lone "오늘 엄마한테 연락 왔었어요?" is all three
+        of the above and is an owner who speaks 존댓말 asking a question. One
+        sentence cannot show who it was said to; a second one can.
 
     The caller has already established that nobody addressed the daemon.
     """
+    if len(users) < WAKE_MISMATCH_MIN_TURNS:
+        return False
     first = users[0]
     words = _WORD.findall(first)
     if not any(word in aliases for word in words[WAKE_MID_SENTENCE_INDEX:]):

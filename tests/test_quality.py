@@ -111,12 +111,29 @@ def test_hindi_chant_is_noise() -> None:
 
 @pytest.mark.parametrize(
     "text",
-    ["la ¿Te la digo, güey?", "いつ の", "есть 100", "เย่ ๆ ๆ", "¿Cómo? Venga.", "ça", "¿Ah?"],
+    [
+        "いつ の", "есть 100", "เย่ ๆ ๆ", "अल्लाह", "कनेक्शन x ^ 6Y", "我 接 出 来 。",
+        "ça", "¿Ah?", "Sí.",
+    ],
 )
 def test_another_script_is_noise(text: str) -> None:
     """Real rows, each one Korean or a television heard as another language.
-    Nobody speaks to this daemon in kana, Thai, Cyrillic or accented Spanish."""
+    Nobody speaks to this daemon in kana, Thai, Cyrillic or Devanagari - and an
+    accented scrap with no plain word beside it is not English either."""
     assert classify_utterance(text) == ("noise", "no_hangul")
+
+
+@pytest.mark.parametrize(
+    "text", ["I love that café.", "Let me send my résumé.", "That was naïve of me."]
+)
+def test_english_with_an_accented_word_is_ok(text: str) -> None:
+    """One accent does not make a sentence foreign."""
+    assert classify_utterance(text) == ("ok", None)
+
+
+@pytest.mark.parametrize("text", ["AI?", "TV", "PR", "OK", "QA."])
+def test_a_two_letter_content_word_is_ok(text: str) -> None:
+    assert classify_utterance(text) == ("ok", None)
 
 
 @pytest.mark.parametrize(
@@ -277,6 +294,13 @@ def test_the_wake_alias_as_an_ordinary_word_is_not_a_mismatch(first: str) -> Non
     about a call, a contact, a reminder is the owner talking to the daemon - and
     each of these once came back with the whole session set aside."""
     turns = _session([first, "응 그거.", "고마워.", "그래."])
+    assert classify_session(turns, wake_aliases=ALIASES) == {}
+
+
+def test_a_single_polite_turn_is_never_a_wake_mismatch() -> None:
+    """An owner who speaks 존댓말, one question, session over. Everything about
+    the sentence matches the overheard call except that there is no call."""
+    turns = _session(["오늘 엄마한테 연락 왔었어요?"])
     assert classify_session(turns, wake_aliases=ALIASES) == {}
 
 
