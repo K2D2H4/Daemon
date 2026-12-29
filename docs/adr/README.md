@@ -21,7 +21,7 @@ says "measured" was checked against the real thing, and the number is in the fil
 | [0007](0007-no-default-hosted-provider.md) | The hosted provider has no default | accepted |
 | [0008](0008-three-stages-one-model-call.md) | Proactivity is three stages, one model call | accepted |
 | [0009](0009-images-in-the-message-contract.md) | Images in the Message contract | accepted |
-| [0010](0010-supersession-needs-an-id-not-a-name.md) | Supersession keys off an id, not a name | accepted, measured |
+| [0010](0010-supersession-needs-an-id-not-a-name.md) | Supersession keys off an id, not a name | accepted, measured, partly superseded by 0022 |
 | [0011](0011-the-file-holds-more-than-it-injects.md) | core.md holds every active fact, not the injected ones | accepted, measured |
 | [0012](0012-voice-is-its-own-axis.md) | Voice is its own axis, not a preset tier | accepted |
 | [0013](0013-split-the-presence-signals.md) | Split the presence signals | accepted, measured |
@@ -33,6 +33,7 @@ says "measured" was checked against the real thing, and the number is in the fil
 | [0019](0019-the-seed-is-authored-not-unreachable.md) | The seed is authored by the owner, not unreachable by code | accepted, measured, refines 0003 |
 | [0020](0020-lip-sync-makes-a-clip-ambient.md) | Lip-sync makes a clip ambient; a clip runs to its own end | accepted, measured, scopes 0017 |
 | [0021](0021-the-calendar-read-happens-before-the-gate.md) | The calendar read happens before the gate, not after it | accepted, measured, extends 0015 |
+| [0022](0022-facts-carry-age-and-evidence.md) | Facts carry their age and evidence; a fact may leave without a successor | accepted, measured, changes schema.sql (v10), overrides 0010 in part |
 
 ## Format
 

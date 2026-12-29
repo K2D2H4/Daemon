@@ -1,0 +1,433 @@
+"""Schema v9 -> v10 (docs/adr/0022).
+
+v10 is the first migration that rebuilds a table holding what the owner said
+about themselves. `proactive_candidates` (v8, v9) was regenerable work-in-flight;
+`memory_entries` carries `importance`, `supersession_key` and the retirement
+chain, none of which `daemon reindex` can restore from `core.md`. So every test
+here asserts on rows that were there *before*, not merely that the new columns
+accept a value: a rebuild that forgets to copy is indistinguishable from a
+working one until someone looks for a fact that is gone.
+
+The v9 file is built from `tests/fixtures/schema_v9.sql`, a frozen copy of the
+real v9 contract, rather than from an abridged CREATE TABLE written here - an
+abridged table would migrate cleanly while the real one, with its FTS triggers
+and partial unique index, did not.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+from daemon.memory.store import SCHEMA_VERSION, Store
+
+SCHEMA_V9 = Path(__file__).parent / "fixtures" / "schema_v9.sql"
+
+LOG = "memory/log/2026-08-03.md"
+
+
+def v9_database(path: Path) -> None:
+    """A v9 file with something in every table v10 touches.
+
+    Three curated facts, one of them retired into another: `superseded_by` is the
+    pointer a careless rebuild loses (copying without `id` renumbers the rows and
+    the pointer then names a different fact).
+    """
+    conn = sqlite3.connect(path)
+    conn.executescript(SCHEMA_V9.read_text(encoding="utf-8"))
+    conn.execute(
+        "INSERT INTO schema_version (version, applied_at) VALUES (9, '2026-09-01T00:00:00Z')"
+    )
+    conn.executemany(
+        "INSERT INTO messages (id, ts, role, content, origin, session_kind, modality, "
+        "channel, sender_id, log_file) VALUES (?, ?, ?, ?, ?, ?, ?, 'telegram', '42', ?)",
+        [
+            (1, "2026-08-03T07:14:00Z", "user", "우리 강아지 이름은 키위야", "owner",
+             "interactive", "text", LOG),
+            (2, "2026-08-03T07:14:05Z", "assistant", "키위, 귀여운 이름이네요", "agent",
+             "interactive", "text", LOG),
+            (3, "2026-08-03T09:00:00Z", "user", "요즘 이직을 준비하고 있어", "owner",
+             "voice", "voice", LOG),
+        ],
+    )
+    conn.executemany(
+        "INSERT INTO memory_entries (id, body, importance, trigger_phrases, origin, "
+        "session_kind, modality, created_at, updated_at, supersession_key, status, "
+        "superseded_by, source_file, source_anchor) "
+        "VALUES (?, ?, ?, ?, 'agent', 'reflection', 'text', ?, ?, ?, ?, ?, ?, ?)",
+        [
+            # ids are deliberately not 1..3: a rebuild that lets sqlite assign
+            # them would land on 1, 2, 3 and still pass a count check.
+            (5, "사용자의 이름은 김대현이다", 9, '["이름"]', "2026-08-04T00:00:00Z",
+             "2026-08-10T00:00:00Z", "user_name", "active", None, "memory/core.md", "a5"),
+            (2, "사용자는 개발자이다", 6, "[]", "2026-08-03T00:00:00Z",
+             "2026-08-10T00:00:00Z", "user_job", "retired", 5, "memory/core.md", "a2"),
+            (7, "강아지 키위를 키운다", 7, '["키위", "강아지"]', "2026-08-05T00:00:00Z",
+             "2026-08-05T00:00:00Z", None, "active", None, None, None),
+        ],
+    )
+    conn.executemany(
+        "INSERT INTO entities (id, name, kind, file, created_at, updated_at, mention_count) "
+        "VALUES (?, ?, ?, ?, '2026-08-03T00:00:00Z', '2026-08-03T00:00:00Z', ?)",
+        [
+            (1, "Kiwi", "person", "memory/entities/Kiwi.md", 4),
+            (2, "UJET", "organization", "memory/entities/UJET.md", 2),
+        ],
+    )
+    conn.execute("INSERT INTO entity_links (src_id, dst_id) VALUES (1, 2)")
+    conn.commit()
+    conn.close()
+
+
+COUNTED = ("messages", "memory_entries", "entities", "entity_links")
+
+
+def counts(conn: sqlite3.Connection) -> dict[str, int]:
+    return {t: conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in COUNTED}
+
+
+def shape(conn: sqlite3.Connection, table: str) -> list[tuple]:
+    """Columns as sqlite reports them, in order: (name, type, notnull, default)."""
+    return [
+        (r[1], r[2], r[3], r[4]) for r in conn.execute(f"PRAGMA table_info({table})")
+    ]
+
+
+def test_fresh_db_is_v10(tmp_path: Path) -> None:
+    store = Store.open(tmp_path / "daemon.sqlite3")
+    try:
+        assert SCHEMA_VERSION == 10
+        assert store.schema_version() == 10
+        columns = {
+            table: {r["name"] for r in store.conn.execute(f"PRAGMA table_info({table})")}
+            for table in ("messages", "memory_entries", "entities")
+        }
+        assert {"quality", "quality_reason", "quality_by"} <= columns["messages"]
+        assert {
+            "kind", "observed_at", "last_confirmed_at", "valid_until", "evidence",
+            "source", "status_reason", "status_by",
+        } <= columns["memory_entries"]
+        assert {"merged_into", "aliases"} <= columns["entities"]
+    finally:
+        store.close()
+
+
+def test_v9_file_migrates_to_v10_keeping_every_row(tmp_path: Path) -> None:
+    path = tmp_path / "v9.sqlite3"
+    v9_database(path)
+    before_conn = sqlite3.connect(path)
+    before = counts(before_conn)
+    before_conn.close()
+    assert before == {"messages": 3, "memory_entries": 3, "entities": 2, "entity_links": 1}
+
+    store = Store.open(path)
+    try:
+        assert store.schema_version() == SCHEMA_VERSION
+        assert counts(store.conn) == before
+
+        # Every old column of every old fact, by id - not just how many there are.
+        facts = {
+            r["id"]: dict(r)
+            for r in store.conn.execute("SELECT * FROM memory_entries ORDER BY id")
+        }
+        assert sorted(facts) == [2, 5, 7]
+        assert facts[2]["status"] == "retired"
+        assert facts[2]["superseded_by"] == 5, "the retirement chain lost its pointer"
+        assert facts[5]["body"] == "사용자의 이름은 김대현이다"
+        assert facts[5]["importance"] == 9, "importance cannot be rebuilt from core.md"
+        assert facts[5]["supersession_key"] == "user_name"
+        assert facts[5]["trigger_phrases"] == '["이름"]'
+        assert facts[5]["created_at"] == "2026-08-04T00:00:00Z"
+        assert facts[5]["updated_at"] == "2026-08-10T00:00:00Z"
+        assert facts[5]["source_file"] == "memory/core.md"
+        assert facts[5]["source_anchor"] == "a5"
+        assert facts[7]["trigger_phrases"] == '["키위", "강아지"]'
+
+        # New columns at their defaults: nothing is guessed during the migration.
+        # Dating and kinding existing facts is the cleanup command's job (it has
+        # to look for evidence), not something a schema bump may invent.
+        for fact in facts.values():
+            assert fact["kind"] is None
+            assert fact["observed_at"] is None
+            assert fact["last_confirmed_at"] is None
+            assert fact["valid_until"] is None
+            assert fact["evidence"] == "[]"
+            assert fact["source"] == "conversation"
+            assert fact["status_reason"] is None
+            assert fact["status_by"] is None
+
+        messages = store.conn.execute("SELECT * FROM messages ORDER BY id").fetchall()
+        assert [m["content"] for m in messages] == [
+            "우리 강아지 이름은 키위야",
+            "키위, 귀여운 이름이네요",
+            "요즘 이직을 준비하고 있어",
+        ]
+        assert [m["modality"] for m in messages] == ["text", "text", "voice"]
+        for m in messages:
+            assert m["quality"] == "ok"
+            assert m["quality_reason"] is None
+            assert m["quality_by"] == "classifier"
+
+        entities = store.conn.execute("SELECT * FROM entities ORDER BY id").fetchall()
+        assert [(e["name"], e["kind"], e["mention_count"]) for e in entities] == [
+            ("Kiwi", "person", 4),
+            ("UJET", "organization", 2),
+        ]
+        for e in entities:
+            assert e["merged_into"] is None
+            assert e["aliases"] == "[]"
+
+        # FTS is an external-content index keyed by rowid. The rebuild keeps the
+        # ids, so the existing index still points at the right bodies...
+        hit = store.conn.execute(
+            "SELECT rowid FROM memory_fts WHERE memory_fts MATCH '김대현이다'"
+        ).fetchall()
+        assert [r["rowid"] for r in hit] == [5]
+        hit = store.conn.execute(
+            "SELECT rowid FROM messages_fts WHERE messages_fts MATCH '이직을'"
+        ).fetchall()
+        assert [r["rowid"] for r in hit] == [3]
+        # ...and sqlite's own check agrees the index matches the rebuilt table.
+        store.conn.execute(
+            "INSERT INTO memory_fts (memory_fts, rank) VALUES ('integrity-check', 1)"
+        )
+
+        # DROP TABLE takes the table's triggers with it. Without them a fact
+        # written after the migration is stored and never findable.
+        store.conn.execute(
+            "INSERT INTO memory_entries (body, origin, session_kind, created_at, updated_at) "
+            "VALUES ('주말마다 한강에서 러닝을 한다', 'agent', 'reflection', "
+            "'2026-09-02T00:00:00Z', '2026-09-02T00:00:00Z')"
+        )
+        hit = store.conn.execute(
+            "SELECT rowid FROM memory_fts WHERE memory_fts MATCH '한강에서'"
+        ).fetchall()
+        assert len(hit) == 1, "the insert trigger did not survive the rebuild"
+        store.conn.execute(
+            "UPDATE memory_entries SET body = '주말마다 탄천에서 러닝을 한다' WHERE id = ?",
+            (hit[0]["rowid"],),
+        )
+        assert not store.conn.execute(
+            "SELECT 1 FROM memory_fts WHERE memory_fts MATCH '한강에서'"
+        ).fetchall(), "the update trigger did not survive the rebuild"
+        assert store.conn.execute(
+            "SELECT 1 FROM memory_fts WHERE memory_fts MATCH '탄천에서'"
+        ).fetchall()
+
+        names = {
+            r["name"]
+            for r in store.conn.execute(
+                "SELECT name FROM sqlite_master WHERE tbl_name = 'memory_entries'"
+            )
+        }
+        assert {
+            "idx_memory_active", "idx_memory_supersession",
+            "memory_ai", "memory_ad", "memory_au",
+        } <= names
+        assert not store.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE name = 'memory_entries_v10'"
+        ).fetchall()
+
+        # The partial unique index is what keeps one active fact per key.
+        with pytest.raises(sqlite3.IntegrityError):
+            store.conn.execute(
+                "INSERT INTO memory_entries (body, origin, session_kind, created_at, "
+                "updated_at, supersession_key) VALUES ('이름은 김대현', 'agent', "
+                "'reflection', '2026-09-02T00:00:00Z', '2026-09-02T00:00:00Z', 'user_name')"
+            )
+        # ...and the self-reference is still a real foreign key.
+        with pytest.raises(sqlite3.IntegrityError):
+            store.conn.execute("UPDATE memory_entries SET superseded_by = 999 WHERE id = 7")
+        assert store.conn.execute("PRAGMA foreign_key_check").fetchall() == []
+    finally:
+        store.close()
+
+
+def test_a_migrated_file_has_the_shape_of_a_fresh_one(tmp_path: Path) -> None:
+    """The v10 DDL is written twice - schema.sql for a new file, `_migrate` for an
+    old one - and nothing but this stops the two drifting. Column *order* is part
+    of it: `ALTER TABLE ADD COLUMN` appends, so schema.sql has to list the added
+    `messages` and `entities` columns last or the same SELECT * means two things."""
+    old = tmp_path / "v9.sqlite3"
+    v9_database(old)
+    migrated = Store.open(old)
+    fresh = Store.open(tmp_path / "fresh.sqlite3")
+    try:
+        for table in ("messages", "memory_entries", "entities"):
+            assert shape(migrated.conn, table) == shape(fresh.conn, table), table
+    finally:
+        migrated.close()
+        fresh.close()
+
+
+def test_status_accepts_expired_after_migration(tmp_path: Path) -> None:
+    path = tmp_path / "v9.sqlite3"
+    v9_database(path)
+    store = Store.open(path)
+    try:
+        store.conn.execute(
+            "UPDATE memory_entries SET status = 'expired', status_reason = 'valid_until', "
+            "status_by = 'expiry' WHERE id = 7"
+        )
+        row = store.conn.execute("SELECT status FROM memory_entries WHERE id = 7").fetchone()
+        assert row["status"] == "expired"
+        # Widened, not removed: a status outside the vocabulary is still refused.
+        with pytest.raises(sqlite3.IntegrityError):
+            store.conn.execute("UPDATE memory_entries SET status = 'deleted' WHERE id = 7")
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("migrated", [False, True], ids=["fresh", "migrated"])
+def test_quality_rejects_unknown_value(tmp_path: Path, migrated: bool) -> None:
+    path = tmp_path / "daemon.sqlite3"
+    if migrated:
+        v9_database(path)
+    store = Store.open(path)
+    try:
+        insert = (
+            "INSERT INTO messages (ts, role, content, origin, session_kind, modality, "
+            "channel, log_file, quality) VALUES ('2026-08-03T10:00:00Z', 'user', ?, "
+            "'owner', 'voice', 'voice', 'voice', ?, ?)"
+        )
+        for quality in ("ok", "ambient", "noise"):
+            store.conn.execute(insert, ("회의 중에 들린 말", LOG, quality))
+        with pytest.raises(sqlite3.IntegrityError):
+            store.conn.execute(insert, ("회의 중에 들린 말", LOG, "overheard"))
+        with pytest.raises(sqlite3.IntegrityError):
+            store.conn.execute("UPDATE messages SET quality_by = 'model' WHERE id = 1")
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize(
+    ("statement", "why"),
+    [
+        ("UPDATE memory_entries SET kind = 'event' WHERE id = 7",
+         "events are not curated (design 2), so the column refuses one"),
+        ("UPDATE memory_entries SET source = 'notion' WHERE id = 7", "unknown source"),
+        ("UPDATE memory_entries SET evidence = 'not json' WHERE id = 7", "evidence is JSON"),
+        ("UPDATE entities SET aliases = '키위' WHERE id = 1", "aliases is JSON"),
+        ("UPDATE entities SET merged_into = 999 WHERE id = 1", "merged_into is a foreign key"),
+    ],
+)
+def test_the_new_columns_refuse_values_outside_their_vocabulary(
+    tmp_path: Path, statement: str, why: str
+) -> None:
+    path = tmp_path / "v9.sqlite3"
+    v9_database(path)
+    store = Store.open(path)
+    try:
+        with pytest.raises(sqlite3.IntegrityError):
+            store.conn.execute(statement)
+        store.conn.execute(
+            "UPDATE memory_entries SET kind = 'state', source = 'owner_correction', "
+            "evidence = '[1, 3]', valid_until = '2026-11-22' WHERE id = 7"
+        )
+        store.conn.execute(
+            "UPDATE entities SET merged_into = 2, aliases = '[\"키위\"]' WHERE id = 1"
+        )
+    finally:
+        store.close()
+
+
+def test_an_interrupted_v10_migration_changes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Interrupted at the worst point - `memory_entries` already dropped, its
+    replacement not yet renamed - a restart must find the v9 file exactly as it
+    was, *including* `messages` and `entities` without their new columns. A
+    half-applied v10 that still says v9 would be migrated again, and the second
+    run would then be adding columns that are already there."""
+    path = tmp_path / "v9.sqlite3"
+    v9_database(path)
+
+    # sqlite3.Connection cannot be monkeypatched in place (immutable C type);
+    # see test_an_interrupted_v8_migration_leaves_the_original_table_intact.
+    class ExplodingConnection(sqlite3.Connection):
+        def execute(self, sql, *args, **kwargs):
+            if isinstance(sql, str) and "RENAME TO memory_entries" in sql:
+                raise RuntimeError("simulated crash between DROP and RENAME")
+            return super().execute(sql, *args, **kwargs)
+
+    real_connect = sqlite3.connect
+
+    def connect_with_exploding_execute(*args, **kwargs):
+        kwargs.setdefault("factory", ExplodingConnection)
+        return real_connect(*args, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.setattr(sqlite3, "connect", connect_with_exploding_execute)
+        with pytest.raises(RuntimeError, match="simulated crash"):
+            Store.open(path)
+
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    try:
+        assert conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0] == 9
+        assert not conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE name = 'memory_entries_v10'"
+        ).fetchall()
+        rows = conn.execute(
+            "SELECT id, status, superseded_by FROM memory_entries ORDER BY id"
+        ).fetchall()
+        assert [tuple(r) for r in rows] == [
+            (2, "retired", 5), (5, "active", None), (7, "active", None),
+        ]
+        for table, column in (
+            ("messages", "quality"), ("memory_entries", "kind"), ("entities", "aliases"),
+        ):
+            names = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+            assert column not in names, f"{table}.{column} landed without the rest of v10"
+    finally:
+        conn.close()
+
+    # And the retry a restart performs then completes.
+    store = Store.open(path)
+    try:
+        assert store.schema_version() == SCHEMA_VERSION
+        assert counts(store.conn) == {
+            "messages": 3, "memory_entries": 3, "entities": 2, "entity_links": 1,
+        }
+    finally:
+        store.close()
+
+
+def test_a_file_older_than_the_curated_tier_still_reaches_v10(tmp_path: Path) -> None:
+    """A v1 file holds `messages` and nothing else. There is no `memory_entries`
+    to rebuild and no `entities` to alter - schema.sql creates both, already in
+    the v10 shape, right after `_migrate` returns."""
+    path = tmp_path / "v1.sqlite3"
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        """
+        CREATE TABLE schema_version (version INTEGER NOT NULL, applied_at TEXT NOT NULL) STRICT;
+        INSERT INTO schema_version VALUES (1, '2026-08-01T00:00:00Z');
+        CREATE TABLE messages (
+            id INTEGER PRIMARY KEY, ts TEXT NOT NULL, role TEXT NOT NULL,
+            content TEXT NOT NULL, origin TEXT NOT NULL, session_kind TEXT NOT NULL,
+            modality TEXT NOT NULL, channel TEXT NOT NULL, sender_id TEXT,
+            log_file TEXT NOT NULL, recalled INTEGER NOT NULL DEFAULT 0
+        ) STRICT;
+        INSERT INTO messages (ts, role, content, origin, session_kind, modality, channel, log_file)
+            VALUES ('2026-08-01T00:00:00Z', 'user', '안녕', 'owner', 'interactive', 'text',
+                    'telegram', 'memory/log/2026-08-01.md');
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    store = Store.open(path)
+    try:
+        assert store.schema_version() == SCHEMA_VERSION
+        row = store.conn.execute("SELECT content, quality FROM messages").fetchone()
+        assert (row["content"], row["quality"]) == ("안녕", "ok")
+        store.conn.execute(
+            "INSERT INTO memory_entries (body, origin, session_kind, created_at, updated_at, "
+            "status) VALUES ('만료된 사실', 'agent', 'reflection', '2026-08-01T00:00:00Z', "
+            "'2026-08-01T00:00:00Z', 'expired')"
+        )
+    finally:
+        store.close()

@@ -30,7 +30,7 @@ from daemon.memory.log import from_iso, local_date, utc_iso
 logger = logging.getLogger(__name__)
 
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 _INSERT_MESSAGE = """
 INSERT INTO messages
@@ -202,11 +202,202 @@ class Store:
                 raise
             else:
                 self.conn.commit()
+        if found < 10:
+            self._migrate_v10(existing)
         self.conn.execute(
             "INSERT INTO schema_version (version, applied_at) VALUES (?, ?)",
             (SCHEMA_VERSION, utc_iso(datetime.now(UTC))),
         )
         self.conn.commit()
+
+    def _migrate_v10(self, message_columns: set[str]) -> None:
+        """v10 (docs/adr/0022): quality labels on `messages`, kind / dates /
+        evidence on `memory_entries` with `status` widened to admit 'expired',
+        merge pointers on `entities`.
+
+        This is the first migration that rebuilds a table the markdown cannot
+        fully restore. `proactive_candidates` (v8, v9) was work in flight;
+        `memory_entries` holds `importance`, `supersession_key` and the
+        retirement chain, and `curated.py` says in so many words that a rebuild
+        from `core.md` does not bring those back. So the rules the v9 block
+        states apply here with more at stake:
+
+        * **One explicit transaction for all three tables**, not one each. If
+          `messages` gained its columns and the `memory_entries` rebuild then
+          failed, the file would still say v9 and be half v10. Everything below
+          is guarded by "is the column already there", so that state would be
+          survivable - but not being in it is better than surviving it. SQLite
+          DDL is transactional, and `execute()` after an explicit BEGIN does not
+          auto-commit; `executescript` would (see the v9 comment above).
+        * **Ids are copied, never reassigned.** `superseded_by` names a row id,
+          and `memory_fts` is an external-content index keyed by rowid: it is not
+          touched by the DROP, so it stays correct exactly as long as every body
+          keeps the rowid it had.
+        * **DROP TABLE takes the table's indexes and triggers with it.** They are
+          recreated inside the transaction rather than left to schema.sql, which
+          runs next and would also create them: between the commit here and that
+          script, the table would otherwise exist with no partial unique index
+          and no FTS triggers, and a crash in that window is a file whose later
+          facts are stored and never findable.
+        * **Nothing is guessed.** New columns land at their defaults: `kind` NULL,
+          no dates, no evidence, every message 'ok'. Labelling the existing log
+          and dating the existing facts needs the classifier and a search for
+          evidence - that is the cleanup command's job, dry-run first, not
+          something a schema bump may do unannounced on open.
+
+        A file old enough to lack `memory_entries` or `entities` skips that part;
+        schema.sql creates the table fresh, already in this shape.
+        """
+
+        def columns(table: str) -> set[str]:
+            return {row["name"] for row in self.conn.execute(f"PRAGMA table_info({table})")}
+
+        statements: list[str] = []
+        for column, ddl in (
+            (
+                "quality",
+                "ALTER TABLE messages ADD COLUMN quality TEXT NOT NULL DEFAULT 'ok' "
+                "CHECK (quality IN ('ok', 'ambient', 'noise'))",
+            ),
+            ("quality_reason", "ALTER TABLE messages ADD COLUMN quality_reason TEXT"),
+            (
+                "quality_by",
+                "ALTER TABLE messages ADD COLUMN quality_by TEXT NOT NULL DEFAULT 'classifier' "
+                "CHECK (quality_by IN ('classifier', 'owner'))",
+            ),
+        ):
+            if message_columns and column not in message_columns:
+                statements.append(ddl)
+
+        entity_columns = columns("entities")
+        for column, ddl in (
+            (
+                "merged_into",
+                "ALTER TABLE entities ADD COLUMN merged_into INTEGER REFERENCES entities (id)",
+            ),
+            (
+                "aliases",
+                "ALTER TABLE entities ADD COLUMN aliases TEXT NOT NULL DEFAULT '[]' "
+                "CHECK (json_valid(aliases))",
+            ),
+        ):
+            if entity_columns and column not in entity_columns:
+                statements.append(ddl)
+
+        memory_columns = columns("memory_entries")
+        # `kind` already present means the rebuild has happened (a retry after a
+        # failure later in `_migrate`); doing it again would copy only the v9
+        # columns and reset the new ones.
+        if memory_columns and "kind" not in memory_columns:
+            # Widening `status` is a CHECK change, so a rebuild - the same
+            # create-copy-drop-rename as proactive_candidates_v9. The DDL is the
+            # *current* shape, new columns included, so the table is rebuilt once.
+            # tests/test_store_migration.py compares the result column by column
+            # with a fresh file, because this text and schema.sql's are two
+            # copies of one contract.
+            statements += [
+                """
+                CREATE TABLE memory_entries_v10 (
+                    id                INTEGER PRIMARY KEY,
+                    body              TEXT    NOT NULL,
+                    importance        INTEGER NOT NULL DEFAULT 5
+                                      CHECK (importance BETWEEN 1 AND 10),
+                    trigger_phrases   TEXT    NOT NULL DEFAULT '[]'
+                                      CHECK (json_valid(trigger_phrases)),
+                    origin            TEXT    NOT NULL CHECK (origin IN (
+                                          'owner', 'agent', 'untrusted', 'system'
+                                      )),
+                    session_kind      TEXT    NOT NULL CHECK (session_kind IN (
+                                          'interactive', 'voice', 'proactive', 'reflection'
+                                      )),
+                    modality          TEXT    NOT NULL DEFAULT 'text'
+                                      CHECK (modality IN ('text', 'voice')),
+                    created_at        TEXT    NOT NULL,
+                    updated_at        TEXT    NOT NULL,
+                    supersession_key  TEXT,
+                    status            TEXT    NOT NULL DEFAULT 'active'
+                                      CHECK (status IN ('active', 'retired', 'expired')),
+                    superseded_by     INTEGER REFERENCES memory_entries (id),
+                    source_file       TEXT,
+                    source_anchor     TEXT,
+                    kind              TEXT    CHECK (kind IS NULL OR kind IN ('trait', 'state')),
+                    observed_at       TEXT,
+                    last_confirmed_at TEXT,
+                    valid_until       TEXT,
+                    evidence          TEXT    NOT NULL DEFAULT '[]' CHECK (json_valid(evidence)),
+                    source            TEXT    NOT NULL DEFAULT 'conversation' CHECK (source IN (
+                                          'conversation', 'gmail', 'slack', 'calendar',
+                                          'owner_correction'
+                                      )),
+                    status_reason     TEXT,
+                    status_by         TEXT
+                ) STRICT
+                """,
+                """
+                INSERT INTO memory_entries_v10
+                    (id, body, importance, trigger_phrases, origin, session_kind, modality,
+                     created_at, updated_at, supersession_key, status, superseded_by,
+                     source_file, source_anchor)
+                    SELECT id, body, importance, trigger_phrases, origin, session_kind,
+                           modality, created_at, updated_at, supersession_key, status,
+                           superseded_by, source_file, source_anchor
+                    FROM memory_entries
+                """,
+                "DROP TABLE memory_entries",
+                "ALTER TABLE memory_entries_v10 RENAME TO memory_entries",
+                "CREATE INDEX idx_memory_active ON memory_entries (status, updated_at)",
+                "CREATE UNIQUE INDEX idx_memory_supersession ON memory_entries (supersession_key) "
+                "WHERE status = 'active' AND supersession_key IS NOT NULL",
+                """
+                CREATE TRIGGER memory_ai AFTER INSERT ON memory_entries BEGIN
+                    INSERT INTO memory_fts (rowid, body) VALUES (new.id, new.body);
+                END
+                """,
+                """
+                CREATE TRIGGER memory_ad AFTER DELETE ON memory_entries BEGIN
+                    INSERT INTO memory_fts (memory_fts, rowid, body)
+                        VALUES ('delete', old.id, old.body);
+                END
+                """,
+                """
+                CREATE TRIGGER memory_au AFTER UPDATE ON memory_entries BEGIN
+                    INSERT INTO memory_fts (memory_fts, rowid, body)
+                        VALUES ('delete', old.id, old.body);
+                    INSERT INTO memory_fts (rowid, body) VALUES (new.id, new.body);
+                END
+                """,
+            ]
+        if not statements:
+            return
+        # Off for the rebuild, as SQLite's own table-rebuild procedure has it:
+        # with enforcement on, DROP TABLE is an implicit DELETE of every row of a
+        # table that references itself. A no-op inside a transaction, so it has to
+        # come before BEGIN. `apply_schema` turns it back on right after this
+        # method returns. No `PRAGMA foreign_key_check` gate afterwards, on
+        # purpose: ids and pointers are copied verbatim, so the copy cannot create
+        # a dangling `superseded_by`, and one that was already there must not be
+        # what stops the daemon from starting.
+        self.conn.execute("PRAGMA foreign_keys = OFF")
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            before = self._count("memory_entries") if memory_columns else 0
+            for statement in statements:
+                self.conn.execute(statement)
+            if memory_columns:
+                after = self._count("memory_entries")
+                if after != before:
+                    raise RuntimeError(
+                        f"schema v10: memory_entries held {before} rows before the rebuild "
+                        f"and {after} after; rolled back, nothing was changed"
+                    )
+        except BaseException:
+            self.conn.rollback()
+            raise
+        else:
+            self.conn.commit()
+
+    def _count(self, table: str) -> int:
+        return int(self.conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
 
     # --- channel cursor -----------------------------------------------------
 
