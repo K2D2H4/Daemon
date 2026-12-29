@@ -128,6 +128,7 @@ class BatchRunner:
         self._settle = settle
         self._wait_seconds = wait_seconds
         self._abandoned: Future[Any] | None = None  # a call that overran
+        self._outcomes: list[StepOutcome] = []  # of the latest `run`
         # The runner's own, so that no other work in the daemon can hold an input
         # back until after the last `should_stop()`.
         self._worker = ThreadPoolExecutor(
@@ -171,13 +172,44 @@ class BatchRunner:
 
         return tuple(pressed_by(step) for step in steps)
 
-    async def run(self, steps: Sequence[Step], *, should_stop: Callable[[], bool]) -> Report:
+    def has_old_number(self, steps: Sequence[Step]) -> bool:
+        """Whether a step names a number that is not on the newest look."""
+        for step in steps:
+            if step.mark is not None:
+                try:
+                    self._marked(step.mark)
+                except (StaleMark, UnknownMark):
+                    return True
+        return False
+
+    async def front(self) -> tuple[int, int] | None:
+        """(pid, window) of what is in front, or None when the Mac does not say."""
+        try:
+            front = await self._call(self._driver.front)
+        except Exception:
+            log.warning("desktop: could not read what is in front", exc_info=True)
+            return None
+        return front.pid, front.window
+
+    def so_far(self) -> Report:
+        """What the latest `run` has done, for one that was cancelled."""
+        return Report(tuple(self._outcomes), "", 0)
+
+    async def run(
+        self,
+        steps: Sequence[Step],
+        *,
+        should_stop: Callable[[], bool],
+        front: tuple[int, int] | None = None,
+    ) -> Report:
+        """`front`: the (pid, window) the batch is meant for; by default, whichever is in
+        front when it begins."""
+        outcomes = self._outcomes = []
         if self._hung():
             # Its input may still arrive; nothing is sent on top of it.
             return Report((), "not_answering", len(steps))
-        outcomes: list[StepOutcome] = []
         stopped = ""
-        target: tuple[int, int] | None = None  # (pid, window) the batch is aimed at
+        target = front  # (pid, window) the batch is aimed at
         keys: int | None = None  # the owner's keyboard count when the batch began
 
         for index, step in enumerate(steps):
@@ -282,6 +314,11 @@ class BatchRunner:
                 outcomes.append(StepOutcome(step, False, "", note))
                 stopped = "stale_picture"
                 break
+            except asyncio.CancelledError:
+                if sending:
+                    note = f"{step.action} was cancelled{_MAYBE}"
+                    outcomes.append(StepOutcome(step, False, sending, note))
+                raise
             except Exception as error:
                 stopped, note = _went_wrong(step, error)
                 if isinstance(error, _NeverStarted):

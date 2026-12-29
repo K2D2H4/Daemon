@@ -8,6 +8,7 @@ keeps "every executed call is audited" true by construction rather than by revie
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -276,6 +277,7 @@ class ToolRunner:
         started = perf_counter()
         ok = True
         images: tuple[ImageBlock, ...] = ()
+        cancelled: asyncio.CancelledError | None = None
         try:
             raw = await tool.run(arguments)
             if isinstance(raw, ToolOutput):
@@ -292,6 +294,12 @@ class ToolRunner:
             # traceback for whoever has to fix it.
             logger.exception("tool %s raised", name)
             ok, content = False, f"{name} failed unexpectedly: {exc}"
+        except asyncio.CancelledError as exc:
+            # Shutdown, or a session that ended while the tool ran. What it had already
+            # done to the machine is done, so the row is written before this goes on.
+            cancelled = exc
+            ok = False
+            content = f"cancelled; part of it may have happened. {exc}".rstrip()
         elapsed_ms = int((perf_counter() - started) * 1000)
 
         self._audit.record_tool_call(
@@ -310,6 +318,8 @@ class ToolRunner:
             elapsed_ms=elapsed_ms,
         )
         logger.info("tool.ran tool=%s ok=%s ms=%d", name, ok, elapsed_ms)
+        if cancelled is not None:
+            raise cancelled
         return ToolResult(
             call_id=call_id, name=name, content=content, ok=ok, elapsed_ms=elapsed_ms, images=images
         )

@@ -17,11 +17,12 @@ CONFIRM_TTL_SECONDS = 60.0
 # "but", the name of a file - makes it something other than a plain yes.
 _YES = re.compile(
     r"(?:(?:"
-    r"응|어|그래|그래요|네|넵|예|맞아|맞아요|좋아|좋아요|오케이"
-    r"|해|해요|해 ?줘|해 ?줘요|해 ?주세요|진행해|진행해 ?줘"
-    r"|지워|지워요|지워 ?줘|지워 ?주세요|삭제해|삭제해 ?줘|결제해|결제해 ?줘"
-    r"|yes|yeah|yep|yup|sure|ok|okay|do it|go ahead|delete it|please"
-    r")(?: |$))+"
+    r"응|응응|어|어어|그래|그래요|네|네네|넵|예|맞아|맞아요|좋아|좋아요|오케이"
+    r"|해|해요|해 ?줘|해 ?줘요|해 ?주세요|진행해|진행해 ?줘|진행해 ?주세요"
+    r"|지워|지워요|지워 ?줘|지워 ?주세요|삭제해|삭제해 ?줘|삭제해 ?주세요"
+    r"|결제해|결제해 ?줘|결제해 ?주세요"
+    r"|yes|yeah|yep|yup|sure|ok|okay|do it|go ahead|delete it"
+    r")(?: |$))+(?:please)?"
 )
 
 
@@ -34,7 +35,8 @@ class Held:
 
 def is_yes(utterance: str) -> bool:
     text = unicodedata.normalize("NFKC", utterance).casefold()
-    if "?" in text:  # "응?" is "what?"
+    # "응?" is "what?", and "어..." is somebody still thinking.
+    if "?" in text or text.rstrip().endswith(".."):
         return False
     return _YES.fullmatch(" ".join(re.sub(r"[^\w\s]", " ", text).split())) is not None
 

@@ -5,7 +5,8 @@ from __future__ import annotations
 
 import asyncio
 import threading
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -14,7 +15,7 @@ import pytest
 
 from daemon.companion import Companion
 from daemon.desktop.confirm import Confirmations
-from daemon.desktop.driver import Control, Display
+from daemon.desktop.driver import Control, Display, Front
 from daemon.desktop.look import Look
 from daemon.desktop.marks import Marks
 from daemon.desktop.runner import BatchRunner
@@ -255,6 +256,71 @@ async def test_a_new_batch_while_one_is_held_drops_the_hold():
     assert it.driver.pressed == ["저장"]
 
 
+@pytest.mark.parametrize("refused", ["over the limit", "malformed", "busy"])
+async def test_a_refused_batch_drops_the_hold_too(refused):
+    """The next "응" would be to whatever the model asks after being refused."""
+    it = rig("삭제", max_batches=1 if refused == "over the limit" else 20)
+    await it.tool.run(click("삭제", "delete"))
+    assert it.tool.confirmation_pending()
+    if refused == "malformed":
+        with pytest.raises(ToolError):
+            await it.tool.run({"steps": [{"action": "drag", "effect": "none"}]})
+    else:
+        it.tool._running = refused == "busy"
+        assert (await it.tool.run(keys("a"))).content.startswith("Not sent: ")
+        it.tool._running = False
+    assert not it.tool.confirmation_pending()
+    assert await yes(it) is None and it.driver.acts() == []
+
+
+@pytest.mark.parametrize(
+    "steps",
+    [
+        keys("cmd+backspace")["steps"],
+        [{"action": "click", "effect": "delete", "x": 5, "y": 5}],
+        # `open` does not look at what is in front.
+        [{"action": "open", "effect": "delete", "text": "Finder"}],
+    ],
+)
+@pytest.mark.parametrize("front", [Front(2, "Mail", 7), Front(1, "Finder", 8)])
+async def test_a_yes_does_nothing_once_another_window_is_in_front(steps, front):
+    it = rig()
+    await it.tool.run({"steps": steps})
+    it.driver.window = front
+    out = await yes(it)
+    assert out.content == (
+        "Not done: the window in front changed while waiting. Nothing was sent."
+    )
+    assert it.driver.acts() == [] and out.images == ()
+    assert not it.tool.confirmation_pending()
+
+
+async def test_a_yes_with_the_same_window_in_front_runs():
+    it = rig()
+    await it.tool.run(keys("cmd+backspace"))
+    assert "Sent: pressed the keys cmd+backspace" in (await yes(it)).content
+
+
+async def test_a_window_that_comes_in_front_just_after_the_yes_gets_nothing():
+    it = rig()
+    await it.tool.run(keys("cmd+backspace"))
+    it.driver.fronts = [Front(1, "Finder", 7), Front(2, "Mail", 9)]
+    assert "Stopped: what the steps were aimed at changed" in (await yes(it)).content
+    assert it.driver.acts() == []
+
+
+async def test_nothing_is_held_when_the_window_in_front_cannot_be_read():
+    it = rig()
+
+    def fail() -> None:
+        raise OSError("no answer")
+
+    it.driver.on["front"] = fail
+    out = await it.tool.run(keys("cmd+backspace"))
+    assert out.content.startswith("Not sent: the Mac did not say which window is in front")
+    assert not it.tool.confirmation_pending()
+
+
 async def test_the_owner_answering_is_a_new_request_and_keeps_the_hold():
     it = rig("삭제")
     await it.tool.run(click("삭제", "delete"))
@@ -298,6 +364,20 @@ async def test_an_old_number_gets_one_fresh_look_and_then_the_owner_is_asked():
     assert (await it.tool.run(mark(1))).images
 
 
+@pytest.mark.parametrize(
+    "before", [[], [{"action": "move", "effect": "none", "x": 1, "y": 1}]]
+)
+async def test_an_old_number_on_a_delete_is_not_asked_about(before):
+    """The question could not name what would go, and the yes could do nothing."""
+    it = rig("저장")
+    await it.tool.look_for_speech()
+    await it.tool.look_for_speech()
+    for text in ("Not sent: that number is from an older", "Not sent. Tell the owner"):
+        out = await it.tool.run({"steps": [*before, *mark(1, "delete")["steps"]]})
+        assert out.content.startswith(text)
+        assert not it.tool.confirmation_pending() and it.driver.acts() == []
+
+
 async def test_an_old_number_without_a_look_does_not_claim_pictures():
     it = rig("저장")
     it.looker.answers = False
@@ -308,6 +388,9 @@ async def test_an_old_number_without_a_look_does_not_claim_pictures():
 
 async def test_what_was_sent_before_an_old_number_is_still_reported():
     it = rig("저장")
+    await it.tool.look_for_speech()
+    # A look that was under way when the batch began.
+    it.driver.on["move"] = it.looker._marks.reset
     move = {"action": "move", "effect": "none", "x": 1, "y": 1}
     out = await it.tool.run({"steps": [move, *mark(1)["steps"]]})
     assert out.content.startswith("Sent: moved the pointer to (1, 1).\nNot sent: that number")
@@ -406,6 +489,99 @@ async def test_the_held_batch_leaves_its_own_audit_row(tmp_path: Path):
     assert len(rows) == 3
     ran = [row for row in rows if "Sent: pressed '삭제'" in (row["output_excerpt"] or "")]
     assert len(ran) == 1 and ran[0]["ran"] and ran[0]["preview"] == 'click "삭제" [delete]'
+
+
+@asynccontextmanager
+async def audited(it: Rig, path: Path) -> AsyncIterator[tuple[Companion, Store]]:
+    store = Store.open(path / "daemon.sqlite3")
+    registry = Registry()
+    registry.register(it.tool)
+    tools = ToolRunner(registry, ToolPolicy(store, mode="full"), store)
+    try:
+        yield Companion(None, data_dir=path, tools=tools), store  # type: ignore[arg-type]
+    finally:
+        store.close()
+
+
+OWNER = {"origin": "owner", "channel": "voice", "sender_id": None}
+
+
+async def test_a_yes_for_a_window_that_is_gone_leaves_a_row(tmp_path: Path):
+    it = rig()
+    async with audited(it, tmp_path) as (companion, store):
+        await it.tool.run(keys("cmd+backspace"))
+        it.driver.window = Front(2, "Mail", 9)
+        result = await companion.run_held_desktop(it.tool, "응", **OWNER)
+        (row,) = store.recent_tool_calls()
+    assert result.content == row["output_excerpt"]
+    assert row["output_excerpt"].startswith("Not done: the window in front changed")
+
+
+@pytest.mark.parametrize("when", ["between steps", "in a step", "waiting for the screen"])
+async def test_a_batch_cancelled_part_way_leaves_one_row_saying_what_was_sent(
+    tmp_path: Path, when: str
+):
+    it = rig()
+    await it.tool.run(keys("z"))  # an earlier batch, which is not what was cancelled
+    started, release = asyncio.Event(), threading.Event()
+    loop = asyncio.get_running_loop()
+
+    def reached() -> None:
+        loop.call_soon_threadsafe(started.set)
+
+    def hang() -> None:
+        reached()
+        release.wait(5)
+
+    steps = keys("a")["steps"]
+    if when == "in a step":
+        it.driver.on["scroll"] = hang
+        steps = [*steps, {"action": "scroll", "effect": "none", "dy": 5}]
+    else:
+        it.driver.on["chord"] = reached
+    if when == "waiting for the screen":
+        it.tool._settle_seconds = 30
+    if when == "between steps":
+        it.runner._settle = 30
+        steps = steps * 2
+    async with audited(it, tmp_path) as (companion, store):
+        call = ToolCall(id="1", name=DESKTOP_TOOL_NAME, arguments={"steps": steps})
+        running = asyncio.create_task(companion.run_tools([call], **OWNER))
+        await asyncio.wait_for(started.wait(), 5)
+        await asyncio.sleep(0.05)
+        running.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await running
+        release.set()
+        (row,) = store.recent_tool_calls()
+    assert row["ran"] and not row["ok"]
+    assert "cancelled" in row["output_excerpt"]
+    assert "Sent: pressed the keys a." in row["output_excerpt"]
+    assert "keys z" not in row["output_excerpt"]
+    assert ("may or may not have happened" in row["output_excerpt"]) is (when == "in a step")
+
+
+async def test_a_batch_cancelled_before_anything_was_sent_claims_nothing(tmp_path: Path):
+    it = rig("저장")
+    await it.tool.run(keys("z"))
+    started, release = asyncio.Event(), threading.Event()
+    loop = asyncio.get_running_loop()
+
+    def hang() -> None:
+        loop.call_soon_threadsafe(started.set)
+        release.wait(5)
+
+    it.driver.on["controls"] = hang  # while the names are looked up
+    async with audited(it, tmp_path) as (companion, store):
+        call = ToolCall(id="1", name=DESKTOP_TOOL_NAME, arguments=click("저장"))
+        running = asyncio.create_task(companion.run_tools([call], **OWNER))
+        await asyncio.wait_for(started.wait(), 5)
+        running.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await running
+        release.set()
+        (row,) = store.recent_tool_calls()
+    assert "Sent" not in row["output_excerpt"] and it.driver.pressed == []
 
 
 async def test_a_yes_that_is_not_the_owners_runs_nothing(tmp_path: Path):

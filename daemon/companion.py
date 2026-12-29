@@ -34,6 +34,7 @@ import secrets
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from daemon import clock, timesense
 from daemon.llm.base import ToolCall, ToolSpec
@@ -41,11 +42,13 @@ from daemon.memory.base import LoggedMessage, MemoryWriter, Recall, RecalledItem
 from daemon.persona import loader as persona
 from daemon.persona import tics
 from daemon.tools.base import ToolResult
-from daemon.tools.desktop import DesktopControl
 from daemon.tools.mcp import NAME_SEPARATOR, google_authenticated_email
 from daemon.tools.policy import Claimed, Command
 from daemon.tools.runner import Outcome, ToolRunner, TurnContext
 from daemon.tools.schema import DELEGATE_TOOL_NAME, DESKTOP_TOOL_NAME, is_flat_schema
+
+if TYPE_CHECKING:
+    from daemon.tools.desktop import DesktopControl
 
 logger = logging.getLogger(__name__)
 

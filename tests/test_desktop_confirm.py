@@ -26,6 +26,7 @@ class Clock:
     [
         *("응", "어", "그래", "해", "지워", "네", "응, 지워", "yes", "Yeah do it"),
         *("응.", " 네 ", "응 지워 줘", "그래 그래", "OK, go ahead."),
+        *("응응", "네네", "응 삭제해 주세요", "결제해 주세요", "진행해 주세요", "yes please"),
         unicodedata.normalize("NFD", "응 지워"),
     ],
 )
@@ -38,6 +39,7 @@ def test_yes(said):
     [
         *("아니", "잠깐", "응 아니", "하지 마", "no", "", "그거 말고 다른 거"),
         *("응?", "어？", "지우지 마", "안 지워", "yes but not that one", "...", "어 잠깐"),
+        *("어...", "어…", "please", "그래 그만"),
         # A request, not an answer: its own transcript arrives after the hold it caused.
         "이 파일 지워 줘",
     ],

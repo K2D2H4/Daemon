@@ -2506,6 +2506,10 @@ async def run_voice(
         else:
             writer, recall, embedder = shared.writer, shared.recall, None
         if owns:
+            if settings.desktop_enabled:
+                logger.warning(
+                    "desktop control off: only the resident's own voice runtime has it"
+                )
             # The controller for the live-share start/stop tools (Task 2.3). Built
             # only when screen sharing is on at all - `None` otherwise, which is what
             # keeps those two tools off `_build_tools`'s registry entirely. Built here

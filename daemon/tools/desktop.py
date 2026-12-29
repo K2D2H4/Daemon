@@ -37,11 +37,16 @@ _OLD_NUMBER = "Not sent: that number is from an older picture."
 _NEW_PICTURES = "These are the screens now. Use a number drawn on them."
 _NOT_FOUND = "Not sent. Tell the owner you could not find it, and ask what to press."
 _NO_PICTURE = "No picture of the screens could be taken, so you cannot see what they show now."
+_FRONT_CHANGED = "Not done: the window in front changed while waiting. Nothing was sent."
+_FRONT_UNREAD = "Not sent: the Mac did not say which window is in front. Tell the owner."
 _BUSY = "Not sent: another batch is still running. Wait for its result."
 _REPEATED = (
     "Not sent: this is the batch that was just sent, with the same steps. If the newest "
     "pictures show it is needed once more, call again."
 )
+
+
+_HeldCall = tuple[Mapping[str, Any], tuple[int, int]]
 
 
 class DesktopControl(Protocol):
@@ -90,10 +95,11 @@ class DesktopTool:
         self._max_batches = max_batches
         self._running = False
         self._owner_spoke = False
-        # The held batch as it was called, and the one the owner said yes to. The latter
-        # is known by identity, so no call the model makes can be taken for it.
-        self._held: Mapping[str, Any] | None = None
-        self._approved: Mapping[str, Any] | None = None
+        # The held batch as it was called, with the (pid, window) that was in front, and
+        # the one the owner said yes to. The latter is known by identity, so no call the
+        # model makes can be taken for it.
+        self._held: _HeldCall | None = None
+        self._approved: _HeldCall | None = None
         # Of this spoken request.
         self._batches = 0
         self._last_sent: tuple[Step, ...] | None = None
@@ -116,18 +122,25 @@ class DesktopTool:
             return f"desktop, not a valid batch: {error}"
 
     async def run(self, arguments: Mapping[str, Any]) -> ToolOutput:
+        approved, self._approved = self._approved, None
+        if approved is None or arguments is not approved[0]:
+            approved = None
+            # Before anything can refuse this call: the owner's next "응" would be to what
+            # the model says about the refusal.
+            self._drop_hold()
         if self._running:
             return ToolOutput(_BUSY)
         self._running, self._owner_spoke = True, False
         try:
-            return await self._run(arguments)
+            return await self._run(arguments, approved[1] if approved else None)
         finally:
             self._running = False
 
-    async def _run(self, arguments: Mapping[str, Any]) -> ToolOutput:
-        approved = self._approved is not None and arguments is self._approved
-        self._approved = None
-        if not approved:
+    async def _run(
+        self, arguments: Mapping[str, Any], held_front: tuple[int, int] | None
+    ) -> ToolOutput:
+        """`held_front` is given for the batch the owner said yes to."""
+        if held_front is None:
             self._batches += 1
             if self._batches > self._max_batches:
                 return ToolOutput(
@@ -140,19 +153,44 @@ class DesktopTool:
             raise ToolError(str(error)) from error
         steps, waiting = cut_for_fresh_look(batch)
 
-        if not approved:
-            self._drop_hold()
+        if held_front is not None:
+            front = await self._runner.front()
+            if front != held_front:
+                return ToolOutput(_FRONT_UNREAD if front is None else _FRONT_CHANGED)
+        else:
             if batch == self._last_sent:
                 self._last_sent = None
                 return ToolOutput(_REPEATED)
             names = await self._runner.names(steps)
-            if any(map(asks_first, steps, names)):
+            asks = any(map(asks_first, steps, names))
+            front = await self._runner.front() if asks else None
+            # Nothing is awaited between this and the hold. An old number is never asked
+            # about: there is no saying what it would press, and a yes could not press it.
+            if self._runner.has_old_number(steps):
+                return await self._old_number(Report((), "stale_picture", len(steps)))
+            if asks:
+                if front is None:
+                    return ToolOutput(_FRONT_UNREAD)
                 what = _what(steps, names)
                 self._confirmations.hold(steps, what)
-                self._held = dict(arguments)
+                self._held = dict(arguments), front
                 return ToolOutput(_ASK_FIRST.format(what=what))
+        try:
+            return await self._send(batch, steps, waiting, held_front)
+        except asyncio.CancelledError as error:
+            # For the audit row: input that has gone out is not taken back.
+            raise asyncio.CancelledError(self._runner.so_far().text()) from error
 
-        report = await self._runner.run(steps, should_stop=lambda: self._owner_spoke)
+    async def _send(
+        self,
+        batch: tuple[Step, ...],
+        steps: tuple[Step, ...],
+        waiting: int,
+        front: tuple[int, int] | None,
+    ) -> ToolOutput:
+        report = await self._runner.run(
+            steps, should_stop=lambda: self._owner_spoke, front=front
+        )
         # With `how`, a step that was not confirmed may have arrived all the same.
         touched = any(outcome.sent or outcome.how for outcome in report.outcomes)
         self._last_sent = batch if touched else None
@@ -209,7 +247,7 @@ class DesktopTool:
     def owner_answered(self, utterance: str) -> Mapping[str, Any] | None:
         held, self._held = self._held, None
         self._approved = held if self._confirmations.answer(utterance) is not None else None
-        return self._approved
+        return self._approved[0] if self._approved is not None else None
 
     async def look_for_speech(self) -> Look | None:
         # A look ends the numbers before it: those of a batch being sent, whose own look

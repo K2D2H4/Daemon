@@ -213,6 +213,20 @@ async def test_the_text_tool_layer_never_registers_desktop(
         store.close()
 
 
+async def test_a_session_without_the_prebuilt_runtime_says_why_there_is_no_desktop(
+    tmp_path: Path,
+    drivers: list[_Driver],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setattr(app_module, "build_voice_audio", lambda: FakeAudio())
+    monkeypatch.setattr(
+        "daemon.voice.gemini_live.GeminiLiveSession", lambda **kwargs: FakeSession(Turn())
+    )
+    await app_module.run_voice(_voice_settings(tmp_path))
+    assert "desktop control off: only the resident" in caplog.text
+
+
 @pytest.mark.parametrize("on", [True, False])
 async def test_each_voice_session_is_told_the_rules_and_starts_from_number_1(
     tmp_path: Path, drivers: list[_Driver], monkeypatch: pytest.MonkeyPatch, on: bool
