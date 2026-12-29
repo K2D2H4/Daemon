@@ -363,7 +363,11 @@ exactly what will be deleted or paid. Then:
   question in the same breath, and nothing on the screen can produce one. Otherwise
   it is treated as a new request: held, and asked about again.
 - A `confirmed` call with no matching hold is not an error the owner hears about: the
-  batch is held and the model is told to ask.
+  batch is held afresh, and the model is told to ask, that the yes did not count, and that
+  nothing is broken. Given only the text it had been given before its question, it told the
+  owner it was stuck in 9 of 12 runs. The added words have not been run live. Two refusals
+  hold nothing: another window in front, because the question does not name the window, and
+  an old number.
 - The first utterance after the question is the answer. A second one with no
   `confirmed` call in between ends the hold, and the pictures flow again: the owner
   has moved on.

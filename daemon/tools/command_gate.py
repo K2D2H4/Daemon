@@ -19,6 +19,13 @@ ASK_FIRST = (
     "yes, call {tool} again with the same arguments and confirmed set to true. If they say "
     "no, or anything unclear, do not call: tell them nothing was done. Why it waits: {why}."
 )
+ASK_AGAIN = (
+    "`confirmed` did not count this time, and nothing is broken: a yes counts only when it is "
+    "the first thing heard after the question. Ask the same question once more now, and wait; "
+    "their next yes can count."
+)
+"""After the ask-first text of a call that said `confirmed`, here and in `desktop`. With that
+text alone, which it had been given before, the model told the owner that it was stuck."""
 READ = "content that is not the owner's own words has been read"
 AGAIN = "it was held before, and the owner's yes to it has not come since"
 

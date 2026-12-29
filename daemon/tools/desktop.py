@@ -26,6 +26,7 @@ from daemon.desktop.plan import (
 from daemon.desktop.runner import BatchRunner, Report
 from daemon.llm.base import ImageBlock, ToolSpec
 from daemon.tools.base import Risk, ToolError, ToolOutput
+from daemon.tools.command_gate import ASK_AGAIN
 from daemon.tools.schema import DESKTOP_TOOL_NAME
 
 _ASK_FIRST = (
@@ -130,19 +131,22 @@ class DesktopTool:
         # model says about the refusal. Only a call that says `confirmed` can run what was
         # held, and only this once.
         held = self._confirmations.take()
-        if not (isinstance(arguments, Mapping) and arguments.get("confirmed") is True):
+        confirmed = isinstance(arguments, Mapping) and arguments.get("confirmed") is True
+        if not confirmed:
             held = None
         if self._running:
             return ToolOutput(_BUSY)
         self._running = True
         try:
-            return await self._run(_plan(arguments), held)
+            return await self._run(_plan(arguments), held, confirmed)
         finally:
             # Cleared here and not at the start, where it would forget an owner who was
             # already speaking.
             self._running = self._owner_spoke = False
 
-    async def _run(self, arguments: Mapping[str, Any], held: Held | None) -> ToolOutput:
+    async def _run(
+        self, arguments: Mapping[str, Any], held: Held | None, confirmed: bool
+    ) -> ToolOutput:
         """`held` is what was waiting when the model called with `confirmed`. It is the
         owner's yes only for the same steps, and only if they have begun to speak since
         they were asked: the model cannot answer its own question. Anything else is a new
@@ -184,7 +188,8 @@ class DesktopTool:
                     return ToolOutput(_FRONT_UNREAD)
                 what = _what(steps, names)
                 self._confirmations.hold(steps, what, front)
-                return ToolOutput(_ASK_FIRST.format(what=what))
+                ask = _ASK_FIRST.format(what=what)
+                return ToolOutput(f"{ask} {ASK_AGAIN}" if confirmed else ask)
         try:
             return await self._send(batch, steps, waiting, held_front)
         except asyncio.CancelledError as error:

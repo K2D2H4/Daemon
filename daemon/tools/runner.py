@@ -27,7 +27,7 @@ from daemon.tools.base import (
     ToolResult,
     canonical_arguments,
 )
-from daemon.tools.command_gate import ASK_FIRST, CommandGate
+from daemon.tools.command_gate import ASK_AGAIN, ASK_FIRST, CommandGate
 from daemon.tools.policy import Approval, Claimed, Command, ToolPolicy
 
 logger = logging.getLogger(__name__)
@@ -257,15 +257,14 @@ class ToolRunner:
             )
 
         why = ""
+        confirmed = call.arguments.get("confirmed") is True
         if (
             context.commands is not None
             and hasattr(tool, "asks_after_outside_content")
             and _would_start(tool, call.arguments)
             and tool.asks_after_outside_content(call.arguments)
         ):
-            why = context.commands.must_wait(
-                preview, confirmed=call.arguments.get("confirmed") is True
-            )
+            why = context.commands.must_wait(preview, confirmed=confirmed)
         if why:
             self._audit.record_tool_call(
                 tool=call.name,
@@ -278,10 +277,11 @@ class ToolRunner:
                 channel=context.channel,
                 sender_id=context.sender_id,
             )
+            ask = ASK_FIRST.format(what=preview, tool=call.name, why=why)
             return ToolResult(
                 call_id=call.id,
                 name=call.name,
-                content=ASK_FIRST.format(what=preview, tool=call.name, why=why),
+                content=f"{ask} {ASK_AGAIN}" if confirmed else ask,
                 ok=False,
             )
 

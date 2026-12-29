@@ -34,6 +34,7 @@ from daemon.memory.base import LoggedMessage, RecalledItem
 from daemon.memory.store import Store
 from daemon.tools.base import Registry, ToolResult
 from daemon.tools.builtin import builtin_tools
+from daemon.tools.command_gate import ASK_AGAIN
 from daemon.tools.policy import ToolPolicy
 from daemon.tools.runner import ToolRunner
 from daemon.voice import conversation as conversation_module
@@ -5055,6 +5056,25 @@ async def test_a_noise_before_the_answer_is_the_one_utterance_and_the_next_ends_
         assert _result(it).startswith("Not sent. This would") and mac.driver.pressed == []
 
 
+async def test_a_yes_lost_to_a_noise_is_asked_for_again_and_a_bare_one_then_runs_it(
+    db: Any,
+) -> None:
+    it, mac = _mac_room(db, "삭제")
+    async with _talking(it.conv):
+        await _hear(it.audio, *_TALK, *_HANGOVER)
+        await it.session.say(_delete("d1", {"name": "삭제"}))
+        await _question(it)
+        await _hear(it.audio, _ROOM, *_SHORT, *_HANGOVER)  # the noise
+        await _hear(it.audio, *_TALK, *_HANGOVER)  # "응, 그래"
+        await it.session.say(_delete("d2", {"name": "삭제"}, confirmed=True))
+        assert _result(it).startswith("Not sent. This would") and _result(it).endswith(ASK_AGAIN)
+        assert mac.driver.pressed == [] and it.desktop.confirmation_pending()
+        await _question(it)
+        await _hear(it.audio, _ROOM, *_SHORT, *_HANGOVER)  # "응"
+        await it.session.say(_delete("d3", {"name": "삭제"}, confirmed=True))
+        assert mac.driver.pressed == ["삭제"]
+
+
 @pytest.mark.parametrize("barge_in", [True, False])
 @pytest.mark.parametrize("when", ["before it is asked", "generating", "playing"])
 async def test_the_daemons_own_question_does_not_open_the_microphone(
@@ -5511,6 +5531,23 @@ async def test_a_second_utterance_ends_a_held_command(db: Any) -> None:
         await it.call("mail")
         await it.call("run_command", command="a", confirmed=True)
         assert it.commands() == ["ask", "ask"]
+
+
+async def test_a_command_whose_yes_was_lost_to_a_noise_is_asked_about_again(db: Any) -> None:
+    it = _terminal(db)
+    async with _talking(it.conv):
+        await it.ask()
+        await it.call("mail")
+        await it.call("run_command", command="a")
+        assert not it.session.tool_responses[-1][0].content.endswith(ASK_AGAIN)
+        await _hear(it.audio, _ROOM, *_SHORT, *_HANGOVER)  # the noise
+        await it.ask()  # "응, 그래"
+        await it.call("run_command", command="a", confirmed=True)
+        said = it.session.tool_responses[-1][0].content
+        assert said.startswith("Not run.") and said.endswith(ASK_AGAIN)
+        await _hear(it.audio, _ROOM, *_SHORT, *_HANGOVER)  # "응"
+        await it.call("run_command", command="a", confirmed=True)
+        assert it.commands() == ["ask", "ask", "allow"]
 
 
 async def test_words_begun_before_the_question_are_no_answer_to_it(db: Any) -> None:

@@ -22,6 +22,7 @@ from daemon.desktop.runner import BatchRunner
 from daemon.llm.base import ToolCall
 from daemon.memory.store import Store
 from daemon.tools.base import Registry, Tool, ToolError
+from daemon.tools.command_gate import ASK_AGAIN
 from daemon.tools.desktop import DesktopTool
 from daemon.tools.policy import ToolPolicy
 from daemon.tools.runner import ToolRunner
@@ -315,6 +316,20 @@ async def test_the_model_cannot_confirm_its_own_question():
         assert out.content.startswith("Not sent. This would")
         assert it.driver.pressed == [] and it.tool.confirmation_pending()
     assert "Sent: pressed '삭제'" in (await yes(it, call)).content
+
+
+async def test_a_yes_that_does_not_count_is_asked_for_again_and_the_next_one_counts():
+    """A sound was the first thing heard after the question. Told only what it had been told
+    before the yes, the model said that something was broken (9 of 12)."""
+    it = rig("삭제")
+    call = click("삭제", "delete")
+    asked = (await it.tool.run(call)).content
+    it.tool.new_request()  # the sound
+    out = await yes(it, call)
+    assert out.content == f"{asked} {ASK_AGAIN}"
+    assert it.driver.pressed == [] and it.tool.confirmation_pending()
+    await yes(it, call)
+    assert it.driver.pressed == ["삭제"]
 
 
 async def test_the_utterance_that_asked_for_it_is_not_the_answer():
