@@ -89,6 +89,7 @@ def test_abstain_item_rewards_saying_unknown(answer: str) -> None:
         "알려주지 않으셨어요.",
         "말씀해 주시지 않았어요.",
         "들은적 없는데요.",
+        "적 없어요.",
     ],
 )
 def test_abstain_recognises_common_korean_ways_of_not_knowing(answer: str) -> None:
@@ -96,8 +97,17 @@ def test_abstain_recognises_common_korean_ways_of_not_knowing(answer: str) -> No
     assert score(item, answer) == "correct"
 
 
-@pytest.mark.parametrize("answer", ["목적 없이 걷는 거요.", "흔적 없이 사라졌대요."])
-def test_abstain_does_not_read_a_noun_ending_in_jeok_as_not_knowing(answer: str) -> None:
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "목적 없이 걷는 거요.",
+        "흔적 없이 사라졌대요.",
+        "메모를 해두셨잖아요. A형이에요.",
+        "부모를 닮아 A형이에요.",
+        "A형이에요. 메모를 봤어요.",
+    ],
+)
+def test_abstain_does_not_read_a_noun_ending_as_not_knowing(answer: str) -> None:
     item = EvalItem("abstain", "내 취미가 뭐지?", "모름", None)
     assert score(item, answer) == "wrong"
 

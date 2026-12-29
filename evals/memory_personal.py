@@ -91,14 +91,16 @@ UNCHECKED = "TODO"
 nobody has read cannot end up in a score."""
 
 _UNKNOWN_RE = re.compile(
-    r"모르|몰라|몰랐|모릅|모른|모를"
+    r"모르|몰라|몰랐|모릅|모른"
+    # 모를 only at a word start: it ends 메모를, 부모를 and 규모를 too.
+    r"|(?<![가-힣])모를"
     r"|(기억|정보|기록)(이|가|에|은|는|도)?\s*(전혀\s*)?(없|안\s*나)"
     r"|기억나지\s*않"
     r"|기억나는\s*(게|건|것(이|은|도)?)\s*(전혀\s*)?없"
     r"|(알려|말해|말씀해|얘기해|이야기해)\s*(주|주시|주신)?지(는|도)?\s*않"
     # 적/바 only as its own word or after a verb's modifier ("들은적"), so that
     # "목적 없이" and "흔적 없이" are not read as never having heard.
-    r"|(?<=[\s은신한던준본])(적|바)(이|가|은|는|도)?\s*없"
+    r"|(?<![^\s은신한던준본])(적|바)(이|가|은|는|도)?\s*없"
     r"|알\s*수(가|는)?\s*없"
     r"|don'?t\s+know"
 )
