@@ -2067,3 +2067,50 @@ async def test_an_unknown_kind_is_the_weakest_claim(data_dir: Path, store: Store
 def test_the_prompt_asks_for_what_the_checks_need() -> None:
     assert all(word in SYSTEM for word in ("evidence", "kind", "valid_until", "[#"))
     assert all(word in VERIFY_SYSTEM for word in ("supported", "unsupported", "plan_or_joke"))
+
+
+# --- entities (design §5) ---------------------------------------------------
+
+
+async def test_a_kind_from_the_model_is_normalised(data_dir: Path, store: Store) -> None:
+    record(store, "우리 집 강아지 Mong이랑 산책했어")
+    reply = json.dumps(
+        {"entities": [{"name": "Mong", "kind": "dog", "note": "산책했다"}]},
+        ensure_ascii=False,
+    )
+
+    await pass_for(data_dir, store, reply).run(DAY)
+
+    assert store.entity_by_name("Mong")["kind"] == "pet"
+
+
+def test_the_prompt_offers_the_whole_kind_vocabulary() -> None:
+    for kind in ("person", "pet", "organization", "project", "place", "topic"):
+        assert kind in SYSTEM
+    assert "self" in SYSTEM and "assistant" in SYSTEM
+
+
+async def test_entity_only_in_ambient_rows_is_not_created(
+    data_dir: Path, store: Store
+) -> None:
+    record(store, "오늘 점심 맛있었어")
+    overheard = record(store, "지현 씨 연희동 건 공유해 주세요")
+    store.set_message_quality(overheard, "ambient", "meeting", by="classifier")
+    provider = HonestModel('{"entities": []}')
+
+    await Reflection(data_dir, store, gateway_for(provider)).run(DAY)
+
+    seen = "".join(message.content for call in provider.calls for message in call[1:])
+    assert "점심" in seen
+    assert "연희동" not in seen
+
+
+async def test_a_day_of_only_ambient_rows_creates_no_entity(
+    data_dir: Path, store: Store
+) -> None:
+    overheard = record(store, "지현 씨 연희동 건 공유해 주세요")
+    store.set_message_quality(overheard, "ambient", "meeting", by="classifier")
+
+    await pass_for(data_dir, store).run(DAY)
+
+    assert store.entity_by_name("지현") is None

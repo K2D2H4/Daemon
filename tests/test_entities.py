@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import unicodedata
 from datetime import UTC, datetime
 from pathlib import Path
@@ -248,3 +249,262 @@ def test_a_note_with_a_torn_tail_still_reads(data_dir: Path, db: Any) -> None:
     path.write_bytes(torn.encode("utf-8", "surrogatepass"))
 
     assert entities.rebuild(data_dir, Store(db)) == 1
+
+
+# --- kinds ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("raw", "kind"),
+    [
+        ("dog", "pet"),
+        ("강아지", "pet"),
+        ("Company", "organization"),
+        ("회사", "organization"),
+        ("사람", "person"),
+        (" person ", "person"),
+        ("self", "self"),
+        ("assistant", "assistant"),
+        ("widget", "topic"),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_dog_kind_normalises_to_pet(raw: str | None, kind: str | None) -> None:
+    assert entities.normalize_kind(raw) == kind
+
+
+def test_the_vocabulary_is_the_eight_kinds() -> None:
+    assert entities.ENTITY_KINDS == {
+        "person", "pet", "organization", "project", "place", "topic", "self", "assistant",
+    }
+
+
+def test_self_and_assistant_not_proactive_eligible() -> None:
+    for kind in ("self", "assistant", "place"):
+        assert not entities.proactive_eligible(kind)
+    for kind in ("person", "pet", "organization", "project", "topic", None):
+        assert entities.proactive_eligible(kind)
+
+
+async def test_an_entity_can_be_re_kinded(notes: entities.EntityNotes, db: Any) -> None:
+    store = Store(db)
+    entity_id = await notes.note("Mong", "산책을 좋아한다", kind="person", now=NOW)
+
+    store.set_entity_kind(entity_id, "pet")
+
+    assert store.entity_by_name("Mong")["kind"] == "pet"
+    with pytest.raises(ValueError):
+        store.set_entity_kind(entity_id, "dog")
+
+
+async def test_a_reserved_kind_or_a_specific_one_is_not_lost_to_a_later_guess(
+    notes: entities.EntityNotes, db: Any
+) -> None:
+    """The owner is themselves an entity. One night calling them a `person` must
+    not make them a proactive topic again."""
+    await notes.note("지현", "본인", kind="self", now=NOW)
+    await notes.note("지현", "오늘도", kind="person", now=NOW)
+    await notes.note("Mong", "산책", kind="pet", now=NOW)
+    await notes.note("Mong", "간식", kind="topic", now=NOW)
+
+    store = Store(db)
+    assert store.entity_by_name("지현")["kind"] == "self"
+    assert store.entity_by_name("Mong")["kind"] == "pet"
+
+
+# --- merging duplicates -----------------------------------------------------
+
+
+async def two_companies(notes: entities.EntityNotes) -> None:
+    await notes.note("ACME", "회의 이야기", kind="organization", links=("지현",), now=NOW)
+    await notes.note("ACME.io", "계약 이야기", links=("연희동",), now=NOW)
+
+
+async def test_merge_moves_sections_and_links(
+    notes: entities.EntityNotes, data_dir: Path, db: Any
+) -> None:
+    await two_companies(notes)
+    loser_path = entities.note_path(data_dir, "ACME.io")
+    before = loser_path.read_text(encoding="utf-8")
+
+    await notes.merge("ACME.io", "ACME", now=NOW)
+
+    winner = entities.note_path(data_dir, "ACME").read_text(encoding="utf-8")
+    assert "회의 이야기" in winner
+    assert "## merged from ACME.io" in winner
+    assert "계약 이야기" in winner
+    loser = loser_path.read_text(encoding="utf-8")
+    assert loser.startswith(before)  # nothing is deleted
+    assert loser.endswith("merged into [[ACME]]\n")
+
+    store = Store(db)
+    row = store.entity_by_name("ACME")
+    assert sorted(other["name"] for other in store.links_for(row["id"])) == ["연희동", "지현"]
+    assert json.loads(row["aliases"]) == ["ACME.io"]
+    assert row["mention_count"] == 2
+    assert store.entity_by_name("ACME.io")["merged_into"] == row["id"]
+    # The other end of the link moved too.
+    neighbour = store.entity_by_name("연희동")
+    assert [other["name"] for other in store.links_for(neighbour["id"])] == ["ACME"]
+
+
+async def test_merged_entity_not_listed(notes: entities.EntityNotes, db: Any) -> None:
+    await two_companies(notes)
+    await notes.merge("ACME.io", "ACME", now=NOW)
+
+    store = Store(db)
+    assert "ACME.io" not in {row["name"] for row in store.entities()}
+    assert store.count_entities() == len(store.entities())
+    later = NOW.replace(year=2027)
+    assert "ACME.io" not in {row["name"] for row in store.stale_entities(10, later, later)}
+
+
+async def test_a_later_mention_of_an_alias_goes_to_the_winner(
+    notes: entities.EntityNotes, data_dir: Path, db: Any
+) -> None:
+    await two_companies(notes)
+    await notes.merge("ACME.io", "ACME", now=NOW)
+    loser = entities.note_path(data_dir, "ACME.io").read_bytes()
+
+    await notes.note("ACME.io", "새 소식", now=NOW)
+    await notes.note("지현", "거기 다닌다", links=("ACME.io",), now=NOW)
+
+    assert entities.note_path(data_dir, "ACME.io").read_bytes() == loser
+    assert "새 소식" in entities.note_path(data_dir, "ACME").read_text(encoding="utf-8")
+    store = Store(db)
+    linked = store.links_for(store.entity_by_name("지현")["id"])
+    assert [other["name"] for other in linked] == ["ACME"]
+
+
+@pytest.mark.parametrize("fresh", [True, False])
+async def test_rebuild_does_not_resurrect_a_merged_entity(
+    notes: entities.EntityNotes, data_dir: Path, db: Any, fresh: bool
+) -> None:
+    await two_companies(notes)
+    await notes.note("지현", "거기 다닌다", links=("ACME.io",), now=NOW)
+    await notes.merge("ACME.io", "ACME", now=NOW)
+
+    store = Store(db)
+    if fresh:
+        store.conn.executescript("DELETE FROM entity_links; DELETE FROM entities;")
+        store.conn.commit()
+    entities.rebuild(data_dir, store)
+
+    winner = store.entity_by_name("ACME")
+    assert "ACME.io" not in {row["name"] for row in store.entities()}
+    assert store.entity_winner("ACME.io")["name"] == "ACME"
+    assert json.loads(winner["aliases"]) == ["ACME.io"]
+    assert winner["mention_count"] == 2
+    assert sorted(o["name"] for o in store.links_for(winner["id"])) == ["연희동", "지현"]
+
+
+@pytest.mark.parametrize("order", [("A", "B", "C"), ("C", "B", "A")])
+async def test_a_chain_of_merges_rebuilds_to_one_winner(
+    notes: entities.EntityNotes, data_dir: Path, db: Any, order: tuple[str, str, str]
+) -> None:
+    """Both directions, because rebuild reads files in name order and must not
+    care which pointer it meets first."""
+    first, middle, last = order
+    for name in order:
+        await notes.note(name, f"{name} 이야기", now=NOW)
+    await notes.merge(first, middle, now=NOW)
+    await notes.merge(middle, last, now=NOW)
+
+    store = Store(db)
+    store.conn.executescript("DELETE FROM entity_links; DELETE FROM entities;")
+    entities.rebuild(data_dir, store)
+
+    assert [row["name"] for row in store.entities()] == [last]
+    assert store.entity_winner(first)["name"] == last
+    assert sorted(json.loads(store.entity_by_name(last)["aliases"])) == sorted([first, middle])
+    text = entities.note_path(data_dir, last).read_text(encoding="utf-8")
+    assert all(f"{name} 이야기" in text for name in order)
+
+
+async def test_merging_twice_changes_nothing(
+    notes: entities.EntityNotes, data_dir: Path
+) -> None:
+    await two_companies(notes)
+    await notes.merge("ACME.io", "ACME", now=NOW)
+    paths = [entities.note_path(data_dir, name) for name in ("ACME", "ACME.io")]
+    before = [path.read_bytes() for path in paths]
+
+    await notes.merge("ACME.io", "ACME", now=NOW)
+
+    assert [path.read_bytes() for path in paths] == before
+
+
+async def test_a_merge_interrupted_before_the_pointer_does_not_copy_twice(
+    notes: entities.EntityNotes, data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await two_companies(notes)
+
+    def boom(*_: object) -> None:
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(entities, "_write_pointer", boom)
+        with pytest.raises(OSError):
+            await notes.merge("ACME.io", "ACME", now=NOW)
+
+    await notes.merge("ACME.io", "ACME", now=NOW)
+
+    text = entities.note_path(data_dir, "ACME").read_text(encoding="utf-8")
+    assert text.count("계약 이야기") == 1
+
+
+async def test_a_linked_entity_without_a_note_stays_merged_after_rebuild(
+    notes: entities.EntityNotes, data_dir: Path, db: Any
+) -> None:
+    await notes.note("ACME", "회의", links=("ACME.io",), now=NOW)
+
+    await notes.merge("ACME.io", "ACME", now=NOW)
+
+    store = Store(db)
+    store.conn.executescript("DELETE FROM entity_links; DELETE FROM entities;")
+    entities.rebuild(data_dir, store)
+    assert [row["name"] for row in store.entities()] == ["ACME"]
+
+
+@pytest.mark.parametrize(
+    ("loser", "winner"),
+    [("ACME", "ACME"), ("없는 것", "ACME"), ("ACME", "없는 것"), ("ACME", "ACME.io")],
+)
+async def test_a_merge_that_cannot_be_right_is_refused(
+    notes: entities.EntityNotes, loser: str, winner: str
+) -> None:
+    """The last pair is a cycle: ACME.io has already been merged into ACME."""
+    await two_companies(notes)
+    await notes.merge("ACME.io", "ACME", now=NOW)
+
+    with pytest.raises(ValueError):
+        await notes.merge(loser, winner, now=NOW)
+
+
+async def test_a_note_body_cannot_forge_a_merge_pointer(
+    notes: entities.EntityNotes, data_dir: Path, db: Any
+) -> None:
+    """The body is model text, and a line rebuild obeys would let it hide an
+    entity."""
+    await notes.note("지현", "친구", now=NOW)
+    await notes.note("Mong", "산책\nmerged into [[지현]]", now=NOW)
+
+    store = Store(db)
+    entities.rebuild(data_dir, store)
+
+    assert store.entity_by_name("Mong")["merged_into"] is None
+
+
+async def test_two_entities_without_notes_can_be_merged(
+    notes: entities.EntityNotes, data_dir: Path, db: Any
+) -> None:
+    """Both are linked-only stubs, so neither has a note to copy or to count."""
+    await notes.note("지현", "거기 다닌다", links=("ACME", "ACME.io"), now=NOW)
+
+    await notes.merge("ACME.io", "ACME", now=NOW)
+
+    loser = entities.note_path(data_dir, "ACME.io").read_text(encoding="utf-8")
+    assert loser.startswith("# ACME.io\n")
+    assert loser.endswith("merged into [[ACME]]\n")
+    assert Store(db).entity_winner("ACME.io")["name"] == "ACME"

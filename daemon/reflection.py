@@ -152,8 +152,11 @@ SYSTEM = """너는 하루치 대화를 정리하는 역할이다. 아래 규칙�
   그 날짜를 valid_until 에 적는다. 농담이나 가정으로 한 말은 사실이 아니니 넣지 않는다.
   valid_until 은 그 사실이 끝나는 날짜가 근거로 든 말에 실제로 나올 때만
   "YYYY-MM-DD" 로 적는다 (예: 마감일, 출국일). 아니면 null. 날짜를 추측하지 않는다.
-- entities: 사람 / 장소 / 프로젝트 / 주제. note 는 그 대상에 대해 알게 된 것
-  한두 문장. links 는 함께 언급된 다른 대상의 이름.
+- entities: 사람 / 반려동물 / 조직 / 장소 / 프로젝트 / 주제. note 는 그 대상에
+  대해 알게 된 것 한두 문장. links 는 함께 언급된 다른 대상의 이름.
+  kind 는 person, pet, organization, project, place, topic, self, assistant 중
+  하나. 강아지·고양이 같은 동물은 pet, 회사·팀·학교는 organization.
+  self 는 '나'(이 사람) 자신, assistant 는 '너'(비서) 자신에게만 쓴다.
 - observations: 이 사람을 어떻게 대하면 좋은지에 대한 관찰.
   대화 내용이 아니라 대화 방식에 대한 것이다. confidence 는 0~1.
 
@@ -380,7 +383,7 @@ def _clean(raw: dict[str, object]) -> tuple[Conclusion, list[str]]:
             EntityDraft(
                 name=name,
                 note=note,
-                kind=_text(item, "kind") or None,
+                kind=entity_notes.normalize_kind(_text(item, "kind")),
                 links=_links(item, problems),
             )
         )

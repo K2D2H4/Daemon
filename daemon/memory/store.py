@@ -35,6 +35,13 @@ logger = logging.getLogger(__name__)
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 SCHEMA_VERSION = 10
 
+ENTITY_KINDS = frozenset(
+    {"person", "pet", "organization", "project", "place", "topic", "self", "assistant"}
+)
+"""The vocabulary of `entities.kind` (design §5), which the schema leaves unchecked.
+`self` is the owner and `assistant` the daemon. Here rather than in `entities.py`
+because that module imports this one."""
+
 _INSERT_MESSAGE = """
 INSERT INTO messages
     (ts, role, content, origin, session_kind, modality, channel, sender_id, log_file,
@@ -1660,7 +1667,11 @@ class Store:
 
         `kind` is only ever filled in, never overwritten with NULL: a later pass
         that mentions someone without classifying them must not erase what an
-        earlier pass worked out.
+        earlier pass worked out. Two more things a later mention cannot undo: the
+        reserved `self` / `assistant` (one night calling the owner a `person`
+        would make them a proactive topic again), and a specific kind giving way
+        to `topic`, which is what `normalize_kind` answers for a word it does not
+        know. `set_entity_kind` is how those are changed on purpose.
         """
         stamp = utc_iso(now)
         with self.conn:
@@ -1668,7 +1679,10 @@ class Store:
                 "INSERT INTO entities (name, kind, file, created_at, updated_at, mention_count) "
                 "VALUES (?, ?, ?, ?, ?, 1) "
                 "ON CONFLICT (name) DO UPDATE SET "
-                "  kind = COALESCE(excluded.kind, entities.kind), "
+                "  kind = CASE "
+                "    WHEN entities.kind IN ('self', 'assistant') THEN entities.kind "
+                "    WHEN excluded.kind = 'topic' THEN COALESCE(entities.kind, 'topic') "
+                "    ELSE COALESCE(excluded.kind, entities.kind) END, "
                 "  file = excluded.file, "
                 "  updated_at = excluded.updated_at, "
                 "  mention_count = entities.mention_count + 1",
@@ -1690,15 +1704,96 @@ class Store:
         return self.conn.execute("SELECT * FROM entities WHERE name = ?", (name,)).fetchone()
 
     def entities(self, limit: int = 500) -> list[sqlite3.Row]:
-        """Most-mentioned first - the reading order for a graph nobody curated."""
+        """Most-mentioned first - the reading order for a graph nobody curated.
+        A merged duplicate is its winner's alias now, so it is not listed."""
         return self.conn.execute(
-            "SELECT * FROM entities ORDER BY mention_count DESC, name ASC LIMIT ?",
+            "SELECT * FROM entities WHERE merged_into IS NULL "
+            "ORDER BY mention_count DESC, name ASC LIMIT ?",
             (limit,),
         ).fetchall()
 
     def count_entities(self) -> int:
-        row = self.conn.execute("SELECT COUNT(*) AS n FROM entities").fetchone()
+        row = self.conn.execute(
+            "SELECT COUNT(*) AS n FROM entities WHERE merged_into IS NULL"
+        ).fetchone()
         return int(row["n"])
+
+    def entity_winner(self, name: str) -> sqlite3.Row | None:
+        """The row `name` stands for now: its own, or the one it was merged into."""
+        row = self.entity_by_name(name)
+        return None if row is None else self._follow_merges(row)
+
+    def _follow_merges(self, row: sqlite3.Row) -> sqlite3.Row:
+        # `seen` because the pointers can come from files a person edited, and a
+        # loop there must not hang the process.
+        seen = {int(row["id"])}
+        while row["merged_into"] is not None and int(row["merged_into"]) not in seen:
+            seen.add(int(row["merged_into"]))
+            row = self.conn.execute(
+                "SELECT * FROM entities WHERE id = ?", (row["merged_into"],)
+            ).fetchone()
+        return row
+
+    def set_entity_kind(self, entity_id: int, kind: str) -> None:
+        """Re-kind one entity, reserved kinds included. The column has no CHECK, so
+        this is where the vocabulary is enforced."""
+        if kind not in ENTITY_KINDS:
+            raise ValueError(f"unknown entity kind {kind!r}")
+        with self.conn:
+            self.conn.execute("UPDATE entities SET kind = ? WHERE id = ?", (kind, entity_id))
+
+    def merge_entities(self, loser_id: int, winner_id: int, *, now: datetime) -> None:
+        """Make `loser_id` an alias of `winner_id`: links repointed, the loser's
+        names added to the winner's `aliases`, the loser row kept with
+        `merged_into`. Nothing is deleted except link rows, which are redrawn
+        against the winner in the same transaction.
+
+        A winner that was itself merged is followed to the end, and whatever
+        already pointed at the loser is moved along, so every `merged_into` names
+        a live row whichever order a chain of merges arrives in. Running it twice
+        changes nothing - `rebuild` relies on that.
+        """
+        query = "SELECT * FROM entities WHERE id = ?"
+        loser = self.conn.execute(query, (loser_id,)).fetchone()
+        winner = self.conn.execute(query, (winner_id,)).fetchone()
+        if loser is None or winner is None:
+            raise ValueError(f"no such entity: {loser_id if loser is None else winner_id}")
+        winner = self._follow_merges(winner)
+        winner_id = int(winner["id"])
+        if winner_id == loser_id:
+            raise ValueError(f"cannot merge {loser['name']!r} into itself")
+
+        aliases = json.loads(winner["aliases"]) + [loser["name"]] + json.loads(loser["aliases"])
+        stamp = utc_iso(now)
+        with self.conn:
+            self.conn.execute(
+                "INSERT OR IGNORE INTO entity_links (src_id, dst_id) "
+                "SELECT ?, dst_id FROM entity_links WHERE src_id = ? AND dst_id != ?",
+                (winner_id, loser_id, winner_id),
+            )
+            self.conn.execute(
+                "INSERT OR IGNORE INTO entity_links (src_id, dst_id) "
+                "SELECT src_id, ? FROM entity_links WHERE dst_id = ? AND src_id != ?",
+                (winner_id, loser_id, winner_id),
+            )
+            self.conn.execute(
+                "DELETE FROM entity_links WHERE src_id = ? OR dst_id = ?", (loser_id, loser_id)
+            )
+            self.conn.execute(
+                "UPDATE entities SET merged_into = ? WHERE id = ? OR merged_into = ?",
+                (winner_id, loser_id, loser_id),
+            )
+            self.conn.execute("UPDATE entities SET updated_at = ? WHERE id = ?", (stamp, loser_id))
+            # The winner was last talked about whenever either name was; stamping
+            # `now` would hide it from `stale_entities` for having been tidied.
+            self.conn.execute(
+                "UPDATE entities SET aliases = ?, updated_at = MAX(updated_at, ?) WHERE id = ?",
+                (
+                    json.dumps(list(dict.fromkeys(aliases)), ensure_ascii=False),
+                    loser["updated_at"],
+                    winner_id,
+                ),
+            )
 
     def link_entities(self, src_id: int, dst_id: int) -> None:
         """Record that two entities appeared together. Undirected in meaning, so
@@ -1717,7 +1812,7 @@ class Store:
     def links_for(self, entity_id: int) -> list[sqlite3.Row]:
         return self.conn.execute(
             "SELECT e.* FROM entity_links l JOIN entities e ON e.id = l.dst_id "
-            "WHERE l.src_id = ? ORDER BY e.name",
+            "WHERE l.src_id = ? AND e.merged_into IS NULL ORDER BY e.name",
             (entity_id,),
         ).fetchall()
 
@@ -2090,6 +2185,7 @@ class Store:
         return self.conn.execute(
             "SELECT e.name, e.updated_at FROM entities e "
             "WHERE e.updated_at < ? "
+            "AND e.merged_into IS NULL "
             "AND NOT EXISTS ("
             "  SELECT 1 FROM proactive_candidates c "
             "  WHERE c.kind = 'topic' "
