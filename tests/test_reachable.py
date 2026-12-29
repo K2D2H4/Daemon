@@ -84,7 +84,9 @@ PENDING_CLASSES: dict[str, str] = {
     # `ClipQueue` was here until the multi-clip plan's task 4, and this test failing
     # on it is what said so: `daemon/app.py:_lipsync_loop` builds one per render loop
     # now. Deleting the entry is the file working.
-    "Journal": "M3 - proactivity Part 2 Task 8 wires the wake",
+
+    # The wake journal and the quiet hold: built ahead of the wake that reads them.
+    "Journal":"M3 - proactivity Part 2 Task 8 wires the wake",
     "Quiet": "M3 - proactivity Part 2 Task 8 wires the wake",
 }
 

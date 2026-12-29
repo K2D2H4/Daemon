@@ -374,12 +374,19 @@ class Quiet:
         self._path = data_dir / PROACTIVE_SUBDIR / "quiet.md"
 
     def current(self, now: datetime) -> QuietHold | None:
+        if not self._path.exists():
+            return None
+        holds = [hold for label, hold in _lines(self._path, _HOLD_FIELDS) if label == "hold"]
+        if not holds:
+            # Fails closed: a hand edit that breaks the line must not lift the owner's
+            # word. `by` is "owner" because the file is theirs. The end moves with `now`,
+            # so this lasts until the file is fixed, `set` or `clear`.
+            logger.error("journal: %s has no readable hold line; holding", self._path.name)
+            why = "quiet.md has no readable hold line; holding until it is fixed or cleared"
+            return QuietHold(end_of_local_day(now), "owner", why, now)
         # `set_at` is deliberately not compared: a wake that started just before the
         # owner said "그만" carries an earlier `now` and must still be held.
-        for label, hold in _lines(self._path, _HOLD_FIELDS):
-            if label == "hold" and hold.until > now:
-                return hold
-        return None
+        return next((hold for hold in holds if hold.until > now), None)
 
     def set(self, until: datetime | None, *, by: HoldBy, why: str, now: datetime) -> QuietHold:
         hold = QuietHold(end_of_local_day(now) if until is None else until, by, why, now)

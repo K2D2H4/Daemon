@@ -255,12 +255,33 @@ def test_why_cannot_forge_the_until_field(data_dir: Path) -> None:
     assert Quiet(data_dir).current(at(28, 11)) is None
 
 
-def test_a_corrupt_hold_is_skipped_not_fatal(
-    data_dir: Path, caplog: pytest.LogCaptureFixture
+@pytest.mark.parametrize("broken", ["offset removed", "emptied", "prose only"])
+def test_an_unreadable_hold_keeps_her_quiet(
+    broken: str, seoul: None, data_dir: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
+    quiet = Quiet(data_dir)
+    quiet.set(at(31, 9), by="admin", why="휴가", now=at(28, 9))
     path = data_dir / "memory" / "proactive" / "quiet.md"
-    path.parent.mkdir(parents=True)
-    path.write_text('- hold `{"until": "내일"}`\n', encoding="utf-8")
-    with caplog.at_level(logging.WARNING):
-        assert Quiet(data_dir).current(at(28, 9)) is None
-    assert "skipped" in caplog.text
+    text = path.read_text(encoding="utf-8")
+    edits = {
+        "offset removed": text.replace("+09:00", "", 1),
+        "emptied": "",
+        "prose only": "# quiet\n\n금요일까지 말 걸지 마\n",
+    }
+    assert edits[broken] != text
+    path.write_text(edits[broken], encoding="utf-8")
+
+    with caplog.at_level(logging.ERROR):
+        hold = quiet.current(at(28, 10))
+    assert hold is not None
+    assert (hold.by, hold.until) == ("owner", end_of_local_day(at(28, 10)))
+    assert [record.levelno for record in caplog.records] == [logging.ERROR]
+    # It does not run out on its own; only a fix, `set` or `clear` lifts it.
+    assert quiet.current(at(30, 10)) is not None
+
+    assert quiet.clear() is True
+    assert quiet.current(at(30, 10)) is None
+    path.write_text(edits[broken], encoding="utf-8")
+    fixed = quiet.set(at(30, 11), by="owner", why="", now=at(30, 10))
+    assert quiet.current(at(30, 10)) == fixed
+    assert quiet.current(at(30, 11)) is None
