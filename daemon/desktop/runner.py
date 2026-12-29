@@ -48,9 +48,20 @@ class StepOutcome:
 
 @dataclass(frozen=True, slots=True)
 class Report:
+    """What became of a batch. `stopped` is why it ended early:
+
+    - "": it did not.
+    - "owner_spoke": `should_stop` said so, before a step.
+    - "owner_took_over": the owner typed or held a mouse button, before a step.
+    - "target_changed": another window came in front, or the named control was no
+      longer that control.
+    - "not_sent": a step could not be sent (no one control by that name, no window
+      in front, a password field, nothing by that name to open).
+    - "not_answering": a driver call missed its deadline.
+    - "failed": the driver raised something it should not have.
+    """
+
     outcomes: tuple[StepOutcome, ...]
-    # "" | "owner_spoke" | "owner_took_over" | "target_changed" | "not_answering"
-    # | "failed" (the driver raised something it should not have)
     stopped: str
     unsent: int  # steps after the stop that were never tried
 
@@ -66,8 +77,12 @@ class Report:
         if self.stopped:
             sent = sum(outcome.sent for outcome in self.outcomes)
             total = len(self.outcomes) + self.unsent
+            if self.stopped == "not_sent":  # it is the last outcome
+                reason = f"step {len(self.outcomes)} was not sent"
+            else:
+                reason = _REASONS[self.stopped]
             lines.append(
-                f"Stopped: {_REASONS[self.stopped]}. {sent} of {total} steps were sent; "
+                f"Stopped: {reason}. {sent} of {total} steps were sent; "
                 f"{self.unsent} {'was' if self.unsent == 1 else 'were'} not tried."
             )
         return "\n".join(lines)
@@ -151,7 +166,8 @@ class BatchRunner:
                 how, act, note = await self._prepare(step, front)
                 if act is None:
                     outcomes.append(StepOutcome(step, False, "", note))
-                    continue
+                    stopped = "not_sent"
+                    break
                 sending = how
                 try:
                     answer = await act()
@@ -160,7 +176,8 @@ class BatchRunner:
                         raise
                     missing = f"nothing called '{_shown(step.text or '')}' was found to open"
                     outcomes.append(StepOutcome(step, False, "", missing))
-                    continue
+                    stopped = "not_sent"
+                    break
                 if answer is False:  # only `press` answers: it is not that control now
                     note = f"'{_shown(step.name or '')}' changed before it could be pressed"
                     outcomes.append(StepOutcome(step, False, "", note))
@@ -211,7 +228,10 @@ class BatchRunner:
             if await self._call(driver.focus_is_secure):
                 return "", None, "a password field has the keyboard, and it is not typed into"
             text = step.text or ""
-            return "keyboard", send(driver.type_text, text), f"typed {len(text)} characters"
+            # Typing takes as long as the text is long.
+            budget = self._call_timeout + len(text) / 100
+            act = send(driver.type_text, text, budget=budget)
+            return "keyboard", act, f"typed {len(text)} characters"
         if step.action == "scroll":
             dy = step.dy or 0
             direction = "down" if dy >= 0 else "up"
@@ -228,8 +248,16 @@ class BatchRunner:
             controls = await self._call(driver.controls, front)
             matches = _matching(controls, step.name)
             if len(matches) == 1:
-                note = f"pressed '{_shown(matches[0].name)}'"
-                return "accessibility", send(driver.press, matches[0]), note
+                control = matches[0]
+                if step.action == "click":
+                    note = f"pressed '{_shown(control.name)}'"
+                    return "accessibility", send(driver.press, control), note
+                # A press is a plain click only; these need the pointer.
+                width, height = await self._call(driver.screen)
+                x = min(max(control.x + control.w // 2, 0), width - 1)
+                y = min(max(control.y + control.h // 2, 0), height - 1)
+                act_on = send(driver.click, x, y, count=count, button=button)
+                return "pointer", act_on, f"{done} '{_shown(control.name)}'"
             if matches:
                 why_not = (
                     f"{len(matches)} match '{_shown(step.name)}', so which one is meant "
@@ -252,11 +280,19 @@ class BatchRunner:
             min(max(round(step.y * height / GRID), 0), height - 1),
         )
 
-    async def _call(self, method: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
-        """Every driver call: off the event loop, under a deadline. A thread that
-        misses it is abandoned, never joined."""
+    async def _call(
+        self,
+        method: Callable[..., Any],
+        *args: Any,
+        budget: float | None = None,
+        **kwargs: Any,
+    ) -> Any:
+        """Every driver call: off the event loop, under a deadline (`call_timeout`
+        unless `budget` says otherwise). A thread that misses it is abandoned, never
+        joined."""
         return await asyncio.wait_for(
-            asyncio.to_thread(method, *args, **kwargs), self._call_timeout
+            asyncio.to_thread(method, *args, **kwargs),
+            self._call_timeout if budget is None else budget,
         )
 
 

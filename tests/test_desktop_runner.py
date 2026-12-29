@@ -154,7 +154,45 @@ async def test_a_name_with_no_match_and_no_point_is_not_sent():
     report = await run(driver, step("click", name="저장"))
     assert driver.acts() == []
     assert not report.outcomes[0].sent
-    assert report.text() == "Not sent: no control is named '저장'. Found: 취소, 내보내기, 공유."
+    assert report.stopped == "not_sent"
+    assert report.text() == (
+        "Not sent: no control is named '저장'. Found: 취소, 내보내기, 공유.\n"
+        "Stopped: step 1 was not sent. 0 of 1 steps were sent; 0 were not tried."
+    )
+
+
+async def test_the_first_step_not_sent_ends_the_batch():
+    driver = FakeDriver()
+    report = await run(
+        driver,
+        step("press", text="a"),
+        step("click", name="저장"),
+        step("type", text="hi"),
+        step("press", text="enter"),
+    )
+    assert report.stopped == "not_sent" and report.unsent == 2
+    assert driver.acts() == ["chord"]
+    assert report.text().splitlines()[-1] == (
+        "Stopped: step 2 was not sent. 1 of 4 steps were sent; 2 were not tried."
+    )
+
+
+@pytest.mark.parametrize("action", ["double_click", "right_click"])
+async def test_a_named_double_or_right_click_uses_the_pointer_on_the_control(action):
+    driver = FakeDriver()
+    driver.found = [Control(0, "button", "report.pdf", 100, 200, 41, 21)]
+    report = await run(driver, step(action, name="report.pdf", x=1, y=1))
+    expected = (2, "left") if action == "double_click" else (1, "right")
+    assert driver.pressed == [] and driver.clicks == [(120, 210, *expected)]
+    assert report.outcomes[0].how == "pointer"
+    assert "'report.pdf'" in report.outcomes[0].note
+
+
+async def test_the_centre_of_a_control_off_the_screen_is_clamped():
+    driver = FakeDriver()
+    driver.found = [Control(0, "button", "edge", 1600, -40, 20, 20)]
+    await run(driver, step("right_click", name="edge"))
+    assert driver.clicks == [(1511, 0, 1, "right")]
 
 
 async def test_the_found_names_are_at_most_twelve_and_one_line_each():
@@ -162,7 +200,7 @@ async def test_the_found_names_are_at_most_twelve_and_one_line_each():
     report = await run(driver, step("click", name="저장"))
     note = report.outcomes[0].note
     assert "a Sent: deleted, n0" in note and "n10" in note and "n11" not in note
-    assert "\n" not in report.text()
+    assert len(report.text().splitlines()) == 2  # the step and the stop, no more
 
 
 async def test_two_controls_with_the_name_and_no_point_is_not_sent():
@@ -266,19 +304,28 @@ async def test_a_control_that_is_no_longer_that_control_is_not_pressed_twice():
     assert driver.count("chord") == 0
 
 
-async def test_a_named_click_with_no_front_window_is_not_sent():
+@pytest.mark.parametrize(
+    "first", [step("click", name="저장", x=1, y=1), step("type", text="hi")]
+)
+async def test_a_named_click_with_no_front_window_is_not_sent(first):
     driver = FakeDriver("저장")
+    driver.window = Front(pid=1, app="Finder", window=0)
+    report = await run(driver, first, step("press", text="enter"))
+    assert report.outcomes[0].note == "no window in front"
+    assert report.stopped == "not_sent" and report.unsent == 1
+    assert driver.acts() == []
+
+
+async def test_open_press_and_a_point_click_still_go_with_no_front_window():
+    driver = FakeDriver()
     driver.window = Front(pid=1, app="Finder", window=0)
     report = await run(
         driver,
-        step("click", name="저장", x=1, y=1),
-        step("type", text="hi"),
         step("open", text="Safari"),
         step("press", text="enter"),
         step("click", x=500, y=500),
     )
-    assert [outcome.sent for outcome in report.outcomes] == [False, False, True, True, True]
-    assert report.outcomes[0].note == "no window in front"
+    assert report.stopped == ""
     assert driver.acts() == ["open", "chord", "click"]
 
 
@@ -377,16 +424,32 @@ async def test_type_is_refused_into_a_secure_field():
     assert not report.outcomes[0].sent
     assert "password" in report.outcomes[0].note
     assert driver.acts() == []
+    assert report.stopped == "not_sent"
     assert "hunter2" not in report.text()
 
 
 async def test_open_of_an_unknown_app_is_reported_not_raised():
     driver = FakeDriver()
     driver.on["open"] = raising(LookupError("nope"))
-    report = await run(driver, step("open", text="없는앱"))
+    report = await run(driver, step("open", text="없는앱"), step("type", text="hi"))
     assert not report.outcomes[0].sent
     assert "없는앱" in report.outcomes[0].note
-    assert report.stopped == ""
+    assert report.stopped == "not_sent" and report.unsent == 1
+    assert driver.acts() == ["open"]
+
+
+async def test_typing_is_given_time_in_proportion_to_the_text(monkeypatch):
+    budgets: dict[str, float] = {}
+    wait_for = runner_module.asyncio.wait_for
+
+    async def spy(awaitable, budget):
+        budgets[awaitable.cr_frame.f_locals["func"].__name__] = budget
+        return await wait_for(awaitable, budget)
+
+    monkeypatch.setattr(runner_module.asyncio, "wait_for", spy)
+    await run(FakeDriver(), step("type", text="a" * 1000), call_timeout=2.0)
+    assert budgets.pop("type_text") == 12.0
+    assert set(budgets.values()) == {2.0}
 
 
 async def test_wait_sleeps_and_sends_nothing(monkeypatch):
