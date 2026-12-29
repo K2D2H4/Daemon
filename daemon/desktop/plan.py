@@ -33,7 +33,7 @@ _INPUTS = _CLICKS | {"type", "press", "scroll", "open"}
 """What can change the screen, so that a later click needs a new picture."""
 
 _FIELDS: dict[str, frozenset[str]] = {
-    "open": frozenset({"name"}),
+    "open": frozenset({"text"}),
     "move": frozenset({"x", "y"}),
     "click": frozenset({"name", "x", "y"}),
     "double_click": frozenset({"name", "x", "y"}),
@@ -45,7 +45,7 @@ _FIELDS: dict[str, frozenset[str]] = {
 }
 
 _EXAMPLES = {
-    "open": '{"action": "open", "effect": "none", "name": "Safari"}',
+    "open": '{"action": "open", "effect": "none", "text": "Safari"}',
     "move": '{"action": "move", "effect": "none", "x": 500, "y": 20}',
     "click": '{"action": "click", "effect": "none", "name": "Save", "x": 630, "y": 700}',
     "double_click": '{"action": "double_click", "effect": "none", "x": 200, "y": 300}',
@@ -57,9 +57,11 @@ _EXAMPLES = {
 }
 
 _MODIFIERS = ("primary", "ctrl", "alt", "shift", "meta")
+# "+" separates the parts, so the plus key is not addressable: zoom-in is cmd+=.
 KEYS = frozenset(
     (
         *"abcdefghijklmnopqrstuvwxyz0123456789",
+        *",./;'[]\\-=`",
         *("enter", "escape", "tab", "space", "backspace", "delete"),
         *("up", "down", "left", "right", "home", "end", "pageup", "pagedown"),
         *(f"f{number}" for number in range(1, 13)),
@@ -105,17 +107,6 @@ _ALIASES = {
     "page down": "pagedown",
     "next": "pagedown",
 }
-
-_DELETING_CHORDS = frozenset(
-    (frozenset(modifiers), key)
-    for modifiers, key in (
-        (("primary",), "backspace"),
-        (("primary",), "delete"),
-        (("primary", "shift"), "backspace"),
-        (("primary", "alt"), "backspace"),
-        (("shift",), "delete"),
-    )
-)
 
 # One-sided on purpose: a false "ask" costs a question, a false "run" deletes
 # something - so "삭제 취소" asks. English matches whole words ("Payload" does not
@@ -166,8 +157,8 @@ def desktop_parameters() -> dict[str, Any]:
             },
             "name": {
                 "type": "string",
-                "description": "open: the app or folder. Clicks: the control's visible label; "
-                "prefer this over x and y when the label is visible.",
+                "description": "Clicks only: the control's visible label; prefer this over x "
+                "and y when the label is visible.",
             },
             "x": {
                 "type": "integer",
@@ -183,8 +174,9 @@ def desktop_parameters() -> dict[str, Any]:
             },
             "text": {
                 "type": "string",
-                "description": "type: the text, up to 5000 characters. press: one chord, "
-                "modifiers plus exactly one key, such as cmd+s or enter.",
+                "description": "open: the app or folder. type: the text, up to 5000 "
+                "characters. press: one chord, modifiers plus exactly one key, such as "
+                "cmd+s or enter.",
             },
         },
         "required": ["action", "effect"],
@@ -241,8 +233,8 @@ def _parse_step(raw: Any, number: int) -> Step:
     if ("x" in raw) != ("y" in raw):
         raise refuse("x and y go together")
 
-    if action == "open" and "name" not in raw:
-        raise refuse("open needs the name of an app or folder")
+    if action == "open" and not (isinstance(raw.get("text"), str) and raw["text"].strip()):
+        raise refuse("open needs text: the name of an app or folder")
     if action == "move" and "x" not in raw:
         raise refuse("move needs x and y")
     if action in _CLICKS and "name" not in raw and "x" not in raw:
@@ -290,7 +282,7 @@ def parse_chord(text: str) -> Chord:
         raise PlanError(
             f"{text!r} is not one chord: modifiers (cmd, ctrl, alt, shift, meta) plus exactly "
             "one key (a letter, a digit, enter, escape, tab, space, backspace, delete, an "
-            "arrow, home, end, pageup, pagedown, f1-f12), such as cmd+shift+t"
+            "arrow, home, end, pageup, pagedown, f1-f12, punctuation), such as cmd+shift+t"
         )
     return Chord(tuple(modifiers), key)
 
@@ -309,9 +301,18 @@ def asks_first(step: Step, control_name: str | None) -> bool:
     if name and _PAY_OR_DELETE.search(unicodedata.normalize("NFC", name)):
         return True
     if step.action == "press" and step.text is not None:
-        chord = parse_chord(step.text)
-        return (frozenset(chord.modifiers), chord.key) in _DELETING_CHORDS
+        return _deletes(parse_chord(step.text))
     return False
+
+
+def _deletes(chord: Chord) -> bool:
+    """Command (or meta) with either delete key, and shift+delete. A rule, not a
+    list: cmd+alt+shift+backspace empties the Trash without asking."""
+    if chord.key not in ("backspace", "delete"):
+        return False
+    if {"primary", "meta"} & set(chord.modifiers):
+        return True
+    return chord.key == "delete" and "shift" in chord.modifiers
 
 
 def describe(step: Step) -> str:

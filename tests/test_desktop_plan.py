@@ -131,10 +131,13 @@ def test_marks_and_capture_actions_are_unknown_in_phase_1(action):
     assert "unknown action" in _rejected(action=action)
 
 
-def test_open_needs_a_name():
+def test_open_needs_text():
     _rejected(action="open")
-    _rejected(action="open", name="")
-    assert _one(action="open", name="메모").name == "메모"
+    _rejected(action="open", text="")
+    _rejected(action="open", text="  ")
+    _rejected(action="open", name="메모")
+    assert _one(action="open", text="메모").text == "메모"
+    assert describe(_one(action="open", text="메모")) == 'open "메모"'
 
 
 def test_press_needs_a_chord_that_parses():
@@ -149,7 +152,7 @@ def test_press_needs_a_chord_that_parses():
         {"action": "wait", "text": "x"},
         {"action": "type", "text": "x", "name": "주소창"},
         {"action": "scroll", "dy": 1, "x": 1, "y": 1},
-        {"action": "open", "name": "메모", "text": "메모"},
+        {"action": "open", "text": "메모", "name": "메모"},
         {"action": "click", "name": "저장", "button": "left"},
     ],
 )
@@ -164,11 +167,31 @@ def test_chord_aliases():
     assert parse_chord("command+Page Down") == Chord(("primary",), "pagedown")
     assert parse_chord("ctrl+arrowleft") == Chord(("ctrl",), "left")
     assert parse_chord("F12") == Chord((), "f12")
+    assert parse_chord("cmd+,") == Chord(("primary",), ",")
+    assert parse_chord("cmd+=") == Chord(("primary",), "=")
+    assert parse_chord("cmd+-") == Chord(("primary",), "-")
+
+
+@pytest.mark.parametrize("key", [",", ".", "/", ";", "'", "[", "]", "\\", "-", "=", "`"])
+def test_punctuation_keys_parse(key):
+    assert parse_chord(f"cmd+{key}") == Chord(("primary",), key)
 
 
 @pytest.mark.parametrize(
     "text",
-    ["cmd+a+b", "cmd+", "", "+a", "cmd", "a+cmd", "cmd+primary+a", "f13", "hello", "primary+한"],
+    [
+        "cmd+a+b",
+        "cmd+",
+        "cmd++",
+        "",
+        "+a",
+        "cmd",
+        "a+cmd",
+        "cmd+primary+a",
+        "f13",
+        "hello",
+        "primary+한",
+    ],
 )
 def test_chord_takes_exactly_one_key(text):
     with pytest.raises(PlanError):
@@ -265,6 +288,11 @@ def test_the_requested_name_is_judged_when_no_control_was_resolved():
         "cmd+shift+backspace",
         "shift+cmd+backspace",
         "cmd+option+backspace",
+        "cmd+option+shift+backspace",
+        "cmd+option+delete",
+        "ctrl+cmd+backspace",
+        "win+backspace",
+        "meta+shift+delete",
         "shift+delete",
     ],
 )
@@ -272,7 +300,20 @@ def test_a_deleting_chord_asks(chord):
     assert asks_first(Step("press", "none", text=chord), None) is True
 
 
-@pytest.mark.parametrize("chord", ["backspace", "delete", "cmd+s", "shift+backspace", "enter"])
+@pytest.mark.parametrize(
+    "chord",
+    [
+        "backspace",
+        "delete",
+        "alt+backspace",
+        "alt+delete",
+        "ctrl+backspace",
+        "shift+backspace",
+        "cmd+s",
+        "shift+enter",
+        "enter",
+    ],
+)
 def test_editing_chords_do_not_ask(chord):
     assert asks_first(Step("press", "none", text=chord), None) is False
 
