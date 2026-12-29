@@ -112,6 +112,43 @@ async def test_the_number_is_at_the_top_left_of_its_control_on_its_display(long_
     assert yellow_box(right) is None
 
 
+@pytest.mark.parametrize("long_edge", [1024, 1536])
+@pytest.mark.parametrize(
+    ("at", "shown"),
+    [
+        # A row that starts under the window in front, which ends at x=1000.
+        ((800, 700, 900, 30), (1000, 0, 1500, 1440)),
+        # At the very top of its window, where a tag above it is on what is behind.
+        ((1200, 402, 80, 30), (1000, 400, 1000, 600)),
+        # Its top scrolled out of an area that starts at y=500.
+        ((1200, 480, 300, 60), (1100, 500, 600, 400)),
+        # All of its left half and the lower part covered.
+        ((900, 690, 400, 100), (1090, 600, 600, 142)),
+    ],
+)
+async def test_a_number_is_drawn_only_where_its_own_control_can_be_seen(long_edge, at, shown):
+    driver = FakeDriver()
+    driver.found = [Control(0, "row", "보고서", *at, pid=1, window=1, shown=shown)]
+    look = await looker(driver, long_edge=long_edge).look()
+    scale = long_edge / MAIN.w
+    left, top, right, bottom = yellow_box(pixels(look.pictures[0]))
+    x, y, w, h = shown
+    assert left >= x * scale and top >= y * scale
+    assert right <= (x + w) * scale and bottom <= (y + h) * scale
+    # And on the control itself.
+    assert left < (at[0] + at[2]) * scale and right > at[0] * scale
+    assert top < (at[1] + at[3]) * scale and bottom > at[1] * scale
+
+
+async def test_a_number_with_room_stays_where_it_was_measured():
+    driver = FakeDriver()
+    pictures = []
+    for shown in (None, (900, 600, 800, 300)):
+        driver.found = [Control(0, "button", "저장", 1000, 700, 80, 30, shown=shown)]
+        pictures.append((await looker(driver).look()).pictures)
+    assert pictures[0] == pictures[1]
+
+
 async def test_every_picture_carries_its_displays_label():
     look = await looker(FakeDriver()).look()
     for jpeg in look.pictures:
@@ -152,6 +189,16 @@ async def test_a_new_voice_session_gets_its_pictures_though_nothing_changed():
     look = looker(driver, marks)
     await look.look()
     marks.reset()
+    assert await look.look() is not None
+    assert marks.resolve(1)
+
+
+async def test_a_session_that_begins_during_a_look_keeps_its_first_numbers():
+    driver, marks = FakeDriver(), Marks()
+    look = looker(driver, marks)
+    driver.on["visible_controls"] = marks.reset
+    assert await look.look() is None
+    del driver.on["visible_controls"]
     assert await look.look() is not None
     assert marks.resolve(1)
 

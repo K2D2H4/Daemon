@@ -13,6 +13,10 @@ disk and sends nothing anywhere.
   (c) 40 numbers drawn on every picture, and the JPEGs
   and a whole `Looker.look(force=True)`, which is the three in turn
 
+Then, for every number of ten real looks, it asks the window list which window is topmost
+at the control's centre and at the tag's middle and four corners, and counts the numbers
+for which all of them are the control's own window. The pictures are thrown away unseen.
+
 **Measured 2026-12-29** (Apple M4 Max, macOS 27, three displays, the owner's own desktop
 in use: 15-16 windows on the screens, 4 of them not wholly covered). Medians of 10 after 2
 warm-ups, ms, with the range. The machine was also busy with other work, and the desktop
@@ -38,6 +42,20 @@ was not the same from one run to the next.
     sums of medians    419, 517, 431, 497
     a whole look       415, 591, 575, 567 (340-672)
 
+  With windows above the ordinary ones covering too, and tags kept on their own window, two
+  runs, load 49-55:
+    (a) 0.35 s limit   204-217           286 controls, as with 1.0 s
+    sums of medians    354, 344
+    a whole look       421, 416 (364-953)
+    numbers wholly on their own window   2280 of 2280 in 19 looks; 542 of the 2400 drawn
+                       were moved from the place first measured, by 11 px in the median
+                       and 23 at most, of 1536. With every tag at that place: 461 of 593.
+  With a notification banner on the screen: 240 of 240, and the main display kept its 153
+  controls. When only the Dock's window was left out it had none.
+
+The last check cannot see a tag drawn on the banner itself: the window server gives one clear
+window over the whole display and not the banner's place.
+
 Not measured: a slower Mac, one display, or a first look at an Electron or Chromium
 application, whose content takes seconds to appear and is not in that look.
 """
@@ -51,7 +69,9 @@ import statistics
 import time
 from collections import Counter
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any
+from unittest import mock
 
 from daemon.config import Settings
 from daemon.desktop import look as looking
@@ -92,8 +112,9 @@ class Counted(MacDesktopDriver):
         """(on the screens, of which any part can be seen)."""
         windows, screens = self._windows(), self._displays()
         frames = [window.frame for window in windows]
-        shown = [bool(shown_parts(f, screens, frames[:i])) for i, f in enumerate(frames)]
-        return len(windows), sum(shown)
+        ordinary = [i for i, window in enumerate(windows) if not window.layer]
+        shown = [bool(shown_parts(frames[i], screens, frames[:i])) for i in ordinary]
+        return len(ordinary), sum(shown)
 
 
 def listing(driver: Counted, limit: float, repeats: int) -> tuple[float, float]:
@@ -117,6 +138,99 @@ def listing(driver: Counted, limit: float, repeats: int) -> tuple[float, float]:
           f"by display {per}; windows seen {shown}, not finished {min(cut)}-{max(cut)}")
     print(f"    roles {dict(Counter(control.role for control in controls).most_common())}")
     return median, statistics.median(counts)
+
+
+def topmost(point: tuple[float, float], windows: list[dict[str, Any]], clear: set[int]) -> int:
+    """The number of the frontmost window there, read from the raw list and not through the
+    driver, whose own idea of what covers what is being checked."""
+    x, y = point
+    for window in windows:
+        b = window["kCGWindowBounds"]
+        if (
+            window["kCGWindowLayer"] >= 0
+            and window.get("kCGWindowAlpha", 1) > 0
+            and window["kCGWindowNumber"] not in clear
+            and b["X"] <= x < b["X"] + b["Width"]
+            and b["Y"] <= y < b["Y"] + b["Height"]
+        ):
+            return int(window["kCGWindowNumber"])
+    return 0
+
+
+def window_list() -> tuple[list[dict[str, Any]], set[int]]:
+    """Front to back, and the numbers of the clear ones as large as a display, which the
+    Dock always has and Notification Center has while it shows a banner."""
+    import Quartz
+    from AppKit import NSRunningApplication
+
+    windows = list(Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionOnScreenOnly, 0))
+    _, ids, _ = Quartz.CGGetActiveDisplayList(16, None, None)
+    sizes = [Quartz.CGDisplayBounds(each).size for each in ids]
+    clear = set()
+    for window in windows:
+        b = window["kCGWindowBounds"]
+        if window["kCGWindowLayer"] > 0 and any(
+            (b["Width"], b["Height"]) == (size.width, size.height) for size in sizes
+        ):
+            owner = NSRunningApplication.runningApplicationWithProcessIdentifier_(
+                window["kCGWindowOwnerPID"]
+            )
+            if owner is not None and owner.bundleIdentifier() in (
+                "com.apple.dock",
+                "com.apple.notificationcenterui",
+            ):
+                clear.add(int(window["kCGWindowNumber"]))
+    return windows, clear
+
+
+async def consistency(driver: Counted, edge: int, looks: int) -> None:
+    """Counts only."""
+    looker = looking.Looker(driver, Marks(), long_edge=edge, timeout=5.0)
+    total, good, wrong = Counter(), Counter(), Counter()
+    moves: list[int] = []  # picture pixels, the longer of across and down
+    skipped = 0
+    place = looking._spot
+    for _ in range(looks):
+        tags: list[tuple[Any, list[tuple[float, float]]]] = []
+
+        def noted(mark, display, scale, size, tag, tags=tags):
+            x, y = place(mark, display, scale, size, tag)
+            bare = replace(mark, control=replace(mark.control, shown=None))
+            was = place(bare, display, scale, size, tag)
+            if (x, y) != was:
+                moves.append(max(abs(x - was[0]), abs(y - was[1])))
+            across, down = (x, x + tag[0]), (y, y + tag[1])
+            points = [(px, py) for px in across for py in down]
+            points.append((sum(across) / 2, sum(down) / 2))
+            tags.append(
+                (mark, [(display.x + (a + 0.5) / scale, display.y + (b + 0.5) / scale)
+                        for a, b in points])
+            )
+            return x, y
+
+        before, _ = window_list()
+        with mock.patch.object(looking, "_spot", noted):
+            done = await looker.look(force=True)
+        windows, clear = window_list()
+        same = [[(w["kCGWindowNumber"], dict(w["kCGWindowBounds"])) for w in listing]
+                for listing in (before, windows)]
+        if done is None or same[0] != same[1]:
+            skipped += 1  # nothing to compare, or the desktop changed meanwhile
+            continue
+        for mark, points in tags:
+            total[mark.display] += 1
+            own = mark.control.window
+            centre = topmost(mark.control.centre, windows, clear) == own
+            tag = [topmost(point, windows, clear) == own for point in points]
+            good[mark.display] += centre and all(tag)
+            wrong["centre"] += not centre
+            wrong["tag's middle"] += not tag[-1]
+            wrong["a corner of the tag"] += not all(tag[:-1])
+    per = {f"display {d}": f"{good[d]} of {total[d]}" for d in sorted(total)}
+    print(f"numbers wholly on their own window: {good.total()} of {total.total()}  {per}  "
+          f"not on it: {dict(wrong)}  moved from the measured place {len(moves)}, by "
+          f"{statistics.median(moves or [0]):.0f} px, at most {max(moves, default=0)}  "
+          f"looks {looks - skipped}, left out because the desktop changed or none came {skipped}")
 
 
 def spread(display: Display) -> list[Control]:
@@ -160,6 +274,7 @@ def main() -> None:
               f"({min(times):.0f}-{max(times):.0f}), {failed} gave none")
 
     asyncio.run(looks())
+    asyncio.run(consistency(driver, edge, args.repeats))
 
 
 if __name__ == "__main__":

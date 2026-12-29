@@ -211,7 +211,10 @@ class BatchRunner:
                         break
                     if not await self._call(self._driver.raise_window, marked):
                         name = _shown(marked.name)
-                        note = f"the window '{name}' is in would not come to the front"
+                        note = (
+                            f"the window '{name}' is in would not come to the front; "
+                            "it may have moved"
+                        )
                         outcomes.append(StepOutcome(step, False, "", note))
                         stopped = "not_sent"
                         break

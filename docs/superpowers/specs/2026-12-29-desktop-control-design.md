@@ -266,6 +266,9 @@ owner's decision: the model sees every connected display, at the least delay.*
   short sentence if nothing is left, otherwise do the next step.
 - **Nothing is sent when nothing changed**: a look whose pixels equal the last one
   sent is dropped. (A 64×36 thumbnail misses a changed label; compare the pictures.)
+  One exception, `controls_coming`: for up to 5 s after an Electron or Chromium
+  application was first asked to describe its content, the same pixels are sent again with
+  new numbers, because its controls appear seconds later without a pixel changing.
 - **Numbers are never reused within a voice session.** Every look draws new ones. A
   step that names a number not on the newest look is not sent; the daemon sends a
   fresh look once and says the number was from an older picture, without listing the

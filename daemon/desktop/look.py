@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+import math
 from collections.abc import Callable, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
@@ -65,6 +66,7 @@ class Looker:
         return None
 
     async def _look(self, force: bool) -> Look | None:
+        before = self._marks.changes
         displays = await self._call(self._driver.displays)
         pictures = await self._call(self._driver.capture, self._long_edge)
         if len(pictures) != len(displays):
@@ -77,6 +79,8 @@ class Looker:
             self._driver.visible_controls, limit_seconds=self._list_seconds
         )
         coming = getattr(self._driver, "controls_coming", False)
+        if self._marks.changes != before:
+            return None  # a new session began meanwhile, and 1 is for its own first look
         # Here and not on the thread: a call given up on must not issue numbers later.
         marks = self._marks.issue(controls, displays)
         changes = self._marks.changes
@@ -117,8 +121,8 @@ def _draw_all(
 
 
 def _draw(picture: bytes, display: Display, marks: Sequence[Mark]) -> bytes:
-    """The display's label in the top left corner and, on every marked control, a yellow
-    tag whose bottom left meets the control's top left."""
+    """The display's label in the top left corner and a yellow tag on every marked
+    control."""
     from PIL import Image, ImageDraw
 
     image = Image.open(io.BytesIO(picture)).convert("RGB")
@@ -134,10 +138,9 @@ def _draw(picture: bytes, display: Display, marks: Sequence[Mark]) -> bytes:
     scale = image.width / display.w
     font, height = _font(_MARK_FONT * size), round(_MARK_HEIGHT * size)
     for mark in marks:
-        x = max(0, round((mark.control.x - display.x) * scale) - round(5 * size))
-        y = max(0, round((mark.control.y - display.y) * scale) - round(10 * size))
         text = str(mark.number)
         width = round(draw.textlength(text, font=font)) + round(5 * size)
+        x, y = _spot(mark, display, scale, size, (width, height))
         draw.rounded_rectangle(
             (x, y, x + width, y + height),
             radius=3 * size,
@@ -152,6 +155,27 @@ def _draw(picture: bytes, display: Display, marks: Sequence[Mark]) -> bytes:
     out = io.BytesIO()
     image.save(out, format="JPEG", quality=_JPEG_QUALITY)
     return out.getvalue()
+
+
+def _spot(
+    mark: Mark, display: Display, scale: float, size: float, tag: tuple[int, int]
+) -> tuple[int, int]:
+    """The top left of the tag, in pixels: its bottom left meets the control's top left, as
+    it was measured, unless part of the tag would then be outside `Control.shown`. Then it
+    is moved in, no further than it takes, and is still on the control."""
+    control = mark.control
+    x = max(0, round((control.x - display.x) * scale) - round(5 * size))
+    y = max(0, round((control.y - display.y) * scale) - round(10 * size))
+    if control.shown is None:
+        return x, y
+    left, top, across, down = control.shown
+    left, top = left - display.x, top - display.y
+
+    def within(at: int, length: int, start: float, end: float) -> int:
+        # The drawn rectangle includes its last pixel. Too little room: from the start.
+        return max(min(at, math.floor(end * scale) - length - 1), math.ceil(start * scale))
+
+    return within(x, tag[0], left, left + across), within(y, tag[1], top, top + down)
 
 
 def _font(size: float) -> Any:

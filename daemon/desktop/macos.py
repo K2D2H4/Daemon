@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import ctypes
 import itertools
+import logging
 import math
 import subprocess
 import threading
@@ -36,6 +37,8 @@ from typing import Any, NamedTuple
 
 from daemon.desktop.driver import Control, Display, Front, OwnerInput, UnknownApp
 from daemon.desktop.plan import Chord
+
+log = logging.getLogger(__name__)
 
 Frame = tuple[float, float, float, float]  # x, y, width, height
 
@@ -115,6 +118,9 @@ _FOLDERS = {
 
 _WALK_SECONDS = 1.0  # no accessibility call of `controls()` starts later, whatever the budgets
 _ACT_SECONDS = 1.0  # `press` and `click_control` send nothing later; the runner waits 2 s
+# Each keeps a clear window over a whole display, the second while a banner shows. The
+# window server calls them opaque, and does not say where in the second the banner is.
+_CLEAR_OVER_A_DISPLAY = {"com.apple.dock", "com.apple.notificationcenterui"}
 _LAST_ANSWER = 0.05  # for what was asked just before the end of a listing
 _WALKERS = 8  # applications listed side by side
 _CAPTURE_SECONDS = 2.0  # one answer of ScreenCaptureKit
@@ -261,6 +267,22 @@ def has_size(frame: Frame) -> bool:
     return frame[2] > 0 and frame[3] > 0
 
 
+def shown_around(frame: Frame, parts: Sequence[Frame], clip: Frame | None) -> Frame:
+    """Of the parts of a window that can be seen, the one with the frame's centre. Only what
+    is in `clip` of it when the frame's top left is scrolled out of that."""
+    x, y, w, h = frame
+    middle = (x + w / 2 - 0.5, y + h / 2 - 0.5, 1, 1)
+
+    def shared(part: Frame) -> float:
+        _, _, across, down = overlap(middle, part)
+        return across * down
+
+    part = max(parts, key=shared)
+    if clip is None or (clip[0] <= x and clip[1] <= y):
+        return part
+    return overlap(part, clip)
+
+
 def can_be_clicked(frame: Frame, screens: Sequence[Frame], clip: Frame | None) -> bool:
     """Whether its centre is on a display and not scrolled out of `clip`."""
     x, y = frame[0] + frame[2] / 2, frame[1] + frame[3] / 2
@@ -316,6 +338,7 @@ class _Window(NamedTuple):
     pid: int
     number: int
     frame: Frame
+    layer: int  # 0 is an ordinary one; menus and floating panels are above
 
 
 class _Here(threading.local):
@@ -564,22 +587,32 @@ class MacDesktopDriver:
         return 0 if error else number
 
     def _topmost_window_number(self, pid: int) -> int:
-        return next((window.number for window in self._windows() if window.pid == pid), 0)
+        ours = (each.number for each in self._windows() if each.pid == pid and not each.layer)
+        return next(ours, 0)
 
     def _windows(self) -> list[_Window]:
-        """The ordinary windows on the screens, front to back."""
+        """What is on the screens from the ordinary windows up, front to back, without
+        `_CLEAR_OVER_A_DISPLAY`."""
         options = (
             self._cg.kCGWindowListOptionOnScreenOnly
             | self._cg.kCGWindowListExcludeDesktopElements
         )
+        screens = self._displays()
         windows = []
         for window in self._cg.CGWindowListCopyWindowInfo(options, 0) or ():
-            if window["kCGWindowLayer"] == 0 and window.get("kCGWindowAlpha", 1) > 0:
-                bounds = window["kCGWindowBounds"]
-                frame = tuple(bounds[side] for side in ("X", "Y", "Width", "Height"))
-                numbers = window["kCGWindowOwnerPID"], window["kCGWindowNumber"]
-                windows.append(_Window(*map(int, numbers), frame))
+            layer, pid = window["kCGWindowLayer"], int(window["kCGWindowOwnerPID"])
+            if layer < 0 or window.get("kCGWindowAlpha", 1) <= 0:
+                continue
+            bounds = window["kCGWindowBounds"]
+            frame = tuple(bounds[side] for side in ("X", "Y", "Width", "Height"))
+            whole = layer and any(overlap(frame, screen) == screen for screen in screens)
+            if not (whole and self._is_clear(pid)):
+                windows.append(_Window(pid, int(window["kCGWindowNumber"]), frame, layer))
         return windows
+
+    def _is_clear(self, pid: int) -> bool:
+        running = self._running_app.runningApplicationWithProcessIdentifier_(pid)
+        return running is not None and str(running.bundleIdentifier()) in _CLEAR_OVER_A_DISPLAY
 
     def controls(self, front: Front) -> list[Control]:
         self._named, self.controls_truncated, self.controls_unread = {}, False, False
@@ -609,6 +642,8 @@ class MacDesktopDriver:
         frames = [window.frame for window in windows]
         shown: dict[int, dict[int, list[Frame]]] = {}  # pid -> place -> what can be seen
         for place in order:
+            if windows[place].layer:
+                continue  # it only covers
             if parts := shown_parts(frames[place], screens, frames[:place]):
                 shown.setdefault(windows[place].pid, {})[place] = parts
         # An application answers one question at a time, but several answer side by side,
@@ -620,8 +655,10 @@ class MacDesktopDriver:
         ]
         wait(jobs, timeout=max(deadline - time.monotonic(), 0) + _LAST_ANSWER)
         for job in jobs:
-            if job.done():
-                job.result()  # only what nobody expected raises
+            if not job.done():
+                job.cancel()  # or it would start when nobody waits for it
+            elif error := job.exception():  # nothing foreseen; the others' controls stand
+                log.warning("desktop: one application was not listed", exc_info=error)
         self.controls_coming = any(time.monotonic() < self._seen.get(pid, 0.0) for pid in shown)
         marked = [held for place in order for held in listed.get(place, ())]
         self._marked = {held.control.ref: held for held in marked}
@@ -635,7 +672,9 @@ class MacDesktopDriver:
         except OSError:
             pid = 0
         places = list(range(len(windows)))
-        front = next((place for place in places if windows[place].pid == pid), None)
+        front = next(
+            (each for each in places if windows[each].pid == pid and not windows[each].layer), None
+        )
         return sorted(places, key=lambda place: place != front)
 
     def _list_windows(
@@ -658,7 +697,7 @@ class MacDesktopDriver:
                     number = windows[place].number
                     if number not in known:
                         continue
-                    # A sheet or popover is a window above to the window server, and in this
+                    # A sheet, popover or menu is a window above to the window server, and in this
                     # window's tree to accessibility.
                     covers = [
                         each.frame
@@ -780,6 +819,7 @@ class MacDesktopDriver:
                     or (kind == "cell" and not control.pressable)
                 )
                 if control is not None and not part:
+                    control = replace(control, shown=shown_around(frame, screens, clip))
                     found.append(_Held(element, control, node.typed))
                     inside = control
             if kind not in _HOLDS_MORE:
@@ -1026,15 +1066,21 @@ class MacDesktopDriver:
             self._ax.AXUIElementPerformAction(window, "AXRaise")
             self._ax.AXUIElementSetAttributeValue(app, "AXFrontmost", True)
             try:
-                while (
-                    self._front_pid() != control.pid
-                    or self._focused_window_number(control.pid) != control.window
-                ):
+                while not self._is_in_front(control):
                     self._in_time()
                     time.sleep(_BETWEEN_FRONTS)
             except _OutOfTime:
                 return False
         return True
+
+    def _is_in_front(self, control: Control) -> bool:
+        try:
+            front = self._front_pid()
+            return (
+                front == control.pid and self._focused_window_number(front) == control.window
+            )
+        except OSError:  # while applications change places there may be no answer
+            return False
 
     def _as_it_is(self, element: Any, control: Control, may_read: bool) -> Control | None:
         """The held element described again."""

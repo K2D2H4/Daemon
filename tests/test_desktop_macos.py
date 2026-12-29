@@ -4,6 +4,7 @@ keyboard; what only a real window can show is `evals/desktop_driver_live.py`."""
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import itertools
 import subprocess
 import threading
@@ -1215,11 +1216,87 @@ def test_a_window_nobody_can_see_is_not_even_asked(desk):
     assert sorted(asked) == [1, 2]
 
 
-@pytest.mark.parametrize("more", [{"alpha": 0}, {"layer": 25}])
-def test_what_is_not_an_ordinary_window_neither_covers_nor_is_listed(desk, more):
+@pytest.mark.parametrize("more", [{"alpha": 0}, {"layer": -1}])
+def test_what_nobody_can_see_or_is_behind_everything_covers_nothing(desk, more):
     desk.window(2, 20, HERE, button("유령", at=(50, 50)), **more)
     desk.window(1, 10, HERE, button("저장", at=(50, 50)))
     assert desk.names() == ["저장"]
+
+
+@pytest.mark.parametrize("layer", [3, 101, 103])
+@pytest.mark.parametrize("pid", [1, 2])
+def test_a_menu_or_a_floating_panel_covers_and_is_not_listed(desk, layer, pid):
+    panel = button("패널", at=(120, 120))
+    desk.window(pid, 20, (100, 100, 200, 200), panel, layer=layer)
+    desk.window(1, 10, HERE, button("저장", at=(110, 110)), button("취소", at=(400, 50)))
+    assert desk.names() == ["취소"]
+
+
+def test_an_open_menu_keeps_its_items_and_hides_what_is_under_it(desk):
+    menu = element(
+        "AXMenu", at=(100, 100), size=(200, 200), AXChildren=[button("이름순", at=(110, 110))]
+    )
+    desk.window(1, 20, (100, 100, 200, 200), layer=101, listed=False)
+    parent = desk.window(1, 10, HERE, button("삭제", at=(110, 110)), menu)
+    desk.apps[1]["AXFocusedWindow"] = parent
+    assert desk.names() == ["이름순"]
+
+
+@pytest.mark.parametrize(
+    ("bundle", "size", "listed"),
+    [
+        ("com.apple.dock", (1512, 982), ["저장"]),
+        ("com.apple.notificationcenterui", (1512, 982), ["저장"]),
+        ("com.apple.dock", (200, 200), []),  # its own menu does hide
+        ("com.example.overlay", (1512, 982), []),
+    ],
+)
+def test_only_a_system_window_over_a_whole_display_hides_nothing(desk, bundle, size, listed):
+    desk.window(9, 90, (0, 0, *size), layer=20)
+    desk.window(1, 10, HERE, button("저장", at=(50, 50)))
+    owner = SimpleNamespace(bundleIdentifier=lambda: bundle, bundleURL=lambda: None)
+    desk.running = lambda pid: owner if pid == 9 else None
+    assert desk.names() == listed
+
+
+def test_a_control_says_where_around_its_centre_it_can_be_seen(desk):
+    """The row starts under the window in front; its number must not be drawn there."""
+    desk.window(1, 10, (0, 0, 400, 400))
+    row = button("보고서", at=(300, 100), size=(600, 30))
+    desk.window(2, 20, (200, 0, 800, 400), row)
+    (control,) = desk.look()
+    assert control.shown == (400, 0, 600, 400)
+    assert control == dataclasses.replace(control, shown=None)  # `press` compares
+
+
+def test_a_window_seen_on_both_sides_of_another_says_which_side(desk):
+    desk.window(1, 10, (400, 0, 200, 400))
+    left, right = button("왼쪽", at=(210, 50)), button("오른쪽", at=(700, 50))
+    desk.window(2, 20, (200, 0, 800, 400), left, right)
+    assert {control.name: control.shown for control in desk.look()} == {
+        "왼쪽": (200, 0, 200, 400),
+        "오른쪽": (600, 0, 400, 400),
+    }
+
+
+def test_a_control_scrolled_half_out_is_seen_only_inside_its_scroll_area(desk):
+    half = button("위", at=(20, 85), size=(60, 40))
+    whole = button("아래", at=(20, 150))
+    area = element("AXScrollArea", at=(10, 100), size=(300, 200), AXChildren=[half, whole])
+    desk.window(1, 10, HERE, area)
+    assert [control.shown for control in desk.look()] == [(10, 100, 300, 200), HERE]
+
+
+def test_an_application_that_fails_strangely_leaves_the_others_listed(desk):
+    desk.window(1, 10, HERE, button("저장", at=(50, 50)))
+    desk.window(2, 20, THERE, button("취소", at=(-1900, 50)))
+
+    def running(pid):
+        if pid == 1:
+            raise KeyError("strange")
+
+    desk.running = running
+    assert desk.names() == ["취소"]
 
 
 def test_the_front_window_comes_first_and_content_last_within_each(desk):
@@ -1340,6 +1417,22 @@ def test_a_window_behind_is_raised_and_then_in_front(desk):
     assert desk.driver.raise_window(control) is True
     assert desk.raised == [20] and desk.front == 2
     assert ("AXFrontmost", True) in desk.driver._ax.set
+
+
+def test_no_answer_while_the_front_changes_is_asked_again(desk):
+    desk.window(1, 10, HERE)
+    desk.window(2, 20, THERE, button("취소", at=(-1900, 50)))
+    (control,) = desk.look()
+    answers = [OSError("nobody is in front"), 1, 2]
+
+    def front():
+        answer = answers.pop(0)
+        if isinstance(answer, OSError):
+            raise answer
+        return answer
+
+    desk.driver._front_pid = front
+    assert desk.driver.raise_window(control) is True and answers == []
 
 
 def test_a_window_that_does_not_come_forward_is_said(desk, monkeypatch):

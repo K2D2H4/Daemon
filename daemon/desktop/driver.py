@@ -3,7 +3,7 @@ the runner sees only this, so it is tested with a fake."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Protocol
 
 from daemon.desktop.plan import Chord
@@ -42,6 +42,9 @@ class Control:
     pressable: bool = True  # False: `press` cannot reach it, so it takes `click_control`
     pid: int = 0  # whose it is, and in which window; 0 = the front window's
     window: int = 0
+    # The rectangle around its centre (x, y, w, h, in points) that nothing covers and that
+    # is its own window's; a number drawn outside it may be on something else.
+    shown: tuple[float, float, float, float] | None = field(default=None, compare=False)
 
     @property
     def centre(self) -> tuple[int, int]:
