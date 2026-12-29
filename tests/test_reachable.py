@@ -88,6 +88,16 @@ PENDING_CLASSES: dict[str, str] = {
     # The wake journal and the quiet hold: built ahead of the wake that reads them.
     "Journal":"M3 - proactivity Part 2 Task 8 wires the wake",
     "Quiet": "M3 - proactivity Part 2 Task 8 wires the wake",
+    # What a wake may read, and the session those tools share. `WakeSession` flips
+    # when Task 7's wake builds one. The four tools will be built by Task 5's
+    # `wake_registry` inside their own module, which `_constructed` skips - so these
+    # four cannot flip on their own, and what has to be tracked from Task 5 on is
+    # `wake_registry` in PENDING_WIRING. Remove them when Task 8 wires it.
+    "WakeSession": "M3 - proactivity Part 2 Task 7 builds one per wake",
+    "RecallTool": "M3 - proactivity Part 2 Task 8 wires the wake",
+    "CalendarRead": "M3 - proactivity Part 2 Task 8 wires the wake",
+    "NotesRead": "M3 - proactivity Part 2 Task 8 wires the wake",
+    "SearchNews": "M3 - proactivity Part 2 Task 8 wires the wake",
 }
 
 PENDING_WIRING = {
