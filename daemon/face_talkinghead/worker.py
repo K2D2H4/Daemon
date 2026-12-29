@@ -112,6 +112,15 @@ def main() -> int:
         connection.send_bytes(np.ascontiguousarray(models.render(volumes, kp_s, kp_d)).tobytes())
 
 
+INTERPRETER = (sys.executable, "-P")
+"""How the child is started. `-P` keeps the working directory off its import path.
+
+Without it `-m` puts the working directory first, and the resident's is the owner's
+checkout - which holds a `daemon/` of its own. v0.1.90 shipped that way: the child
+imported the checkout's older package, found no `face_talkinghead` in it, and the
+engine never started on the one machine it was built for."""
+
+
 class RenderWorker:
     """The daemon's side: start the worker, hand it clips, ask it for crops.
 
@@ -131,7 +140,7 @@ class RenderWorker:
         server.listen(1)
         server.settimeout(START_TIMEOUT)
         self._process = subprocess.Popen(
-            [sys.executable, "-m", "daemon.face_talkinghead.worker", address],
+            [*INTERPRETER, "-m", "daemon.face_talkinghead.worker", address],
             stdin=subprocess.PIPE,
         )
         assert self._process.stdin is not None

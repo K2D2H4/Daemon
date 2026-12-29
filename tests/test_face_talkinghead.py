@@ -192,6 +192,32 @@ def test_an_utterance_is_covered_one_chunk_of_silence_after_its_audio() -> None:
     assert steps == 3 and utterance.produced == 3 * CHUNK
 
 
+# --- how the render worker is started ----------------------------------------
+
+
+def test_the_worker_imports_the_running_package_not_one_in_the_working_directory(
+    tmp_path: Path,
+) -> None:
+    """The resident runs from the owner's checkout, which has a `daemon/` of its own.
+    v0.1.90's child imported that one and found no `face_talkinghead` in it."""
+    import subprocess
+
+    import daemon
+    from daemon.face_talkinghead.worker import INTERPRETER
+
+    (tmp_path / "daemon").mkdir()
+    (tmp_path / "daemon" / "__init__.py").write_text("")
+    found = subprocess.run(
+        [*INTERPRETER, "-c", "import daemon; print(daemon.__file__)"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=True,
+    )
+    assert Path(found.stdout.strip()) == Path(daemon.__file__)
+
+
 # --- the assembly --------------------------------------------------------------
 
 
