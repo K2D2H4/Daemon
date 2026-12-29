@@ -19,9 +19,12 @@ _AGREES = (
     r"응|응응|웅|어|어어|그래|그래요|네|네네|넵|예"
     r"|yes|yeah|yep|yup|sure"
 )
+# These start one but are not one: "싫어" and "not sure" can lose their start as well.
+_NOT_ALONE = r"어|어어|sure|please"
 # All of the utterance must be made of those and these. One word that is not here - "아니",
 # "말고", "but", the name of a file - makes it something other than a plain yes.
 _YES = re.compile(
+    rf"(?!(?:(?:{_NOT_ALONE})(?: |$))+$)"
     rf"(?:{_AGREES})(?: |$)"
     rf"(?:(?:{_AGREES}"
     r"|맞아|맞아요|좋아|좋아요|오케이"

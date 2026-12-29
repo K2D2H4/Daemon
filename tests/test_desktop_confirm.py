@@ -24,7 +24,8 @@ class Clock:
 @pytest.mark.parametrize(
     "said",
     [
-        *("응", "어", "웅", "예", "그래", "네", "응, 지워", "yes", "Yeah do it", "yep", "Sure."),
+        *("응", "웅", "예", "그래", "네", "응, 지워", "yes", "Yeah do it", "yep"),
+        *("어, 지워", "어 그래", "어어 해 줘", "Sure, go ahead."),
         *("응.", " 네 ", "응 지워 줘", "그래 그래", "그래 지워", "네 해 주세요", "yes, go ahead."),
         *("응응", "네네", "응 삭제해 주세요", "네, 결제해 주세요", "yes please"),
         unicodedata.normalize("NFD", "응 지워"),
@@ -45,6 +46,8 @@ def test_yes(said):
         *("해", "지워", "해 줘", "지워 줘", "좋아", "돼", "맞아", "오케이", "삭제해 줘"),
         *("결제해 주세요", "진행해 주세요", "do it", "delete it", "go ahead", "ok", "Okay."),
         *("지워 응", "OK, go ahead."),
+        # And of "싫어", "됐어" and "not sure".
+        *("어", "어.", "어어", "어 어", "sure", "Sure.", "sure, please"),
         # A request, not an answer: its own transcript arrives after the hold it caused.
         "이 파일 지워 줘",
     ],
