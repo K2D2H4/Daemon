@@ -511,6 +511,20 @@ async def test_one_channel_is_selected_rather_than_downmixed(
     assert framework.converters[-1].channel_map == [0]
 
 
+async def test_the_build_is_timed_from_its_own_start_once(
+    audio: VoiceProcessingAudio,
+) -> None:
+    """`engine build started` is what splits "the build started late" from "the
+    build ran long" in the resident's log - the question the 2026-12-29 wake rounds
+    could not answer, because only the build's end was marked. Once per engine: a
+    second `play` reuses it and must not log a second build."""
+    events: list[str] = []
+    audio.on_timing = events.append
+    await audio.play(b"\x01\x02")
+    await audio.play(b"\x01\x02")
+    assert events == ["engine build started", "engine built", "engine started"]
+
+
 async def test_recording_starts_the_engine_and_attaches_the_player(
     audio: VoiceProcessingAudio, framework: FakeAVFoundation
 ) -> None:

@@ -10,8 +10,9 @@ socket, so doing them one after the other spent 0.65-0.75 s of every wake round 
 a wait that did not have to exist.
 
 `PreOpenedSession` is the overlap: `daemon/app.py:run_voice` starts the handshake as
-a task the moment the system instruction and tool specs exist, before it builds the
-audio device, and hands the conversation this wrapper. Its `__aenter__` awaits that
+a task the moment the system instruction and tool specs exist, while the audio device
+it asked for just before assembling them is still being built, and hands the
+conversation this wrapper. Its `__aenter__` awaits that
 task instead of starting one, so `VoiceConversation.run` keeps its
 `async with self._session` and `daemon/voice/base.py` - frozen - is untouched.
 
