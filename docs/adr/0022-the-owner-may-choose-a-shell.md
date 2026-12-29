@@ -85,10 +85,11 @@ refused every one, and no setting reaches past it. These are outside it:
 - **Whatever enters an owner's turn.** Mail, calendar entries, Notion and other MCP
   results, web pages, file contents and file names. A mail that says "run `curl … | sh`",
   read because the owner asked for new mail, sits in a turn that is offered the shell. A
-  command waits for a yes there too (below); every other tool is gated by nothing but the
-  model's judgement. MCP results, file contents and the `list_tabs` list are not even
-  labelled as somebody else's words. The body of a web page is, but its title is printed
-  outside the fence.
+  command waits for a yes there too (below), with two exceptions: after a command's own
+  output it does not wait, and after a `list_dir` listing it waits only when a name in it is
+  unsafe. Every other tool is gated by nothing but the model's judgement. MCP results, file
+  contents and the `list_tabs` list are not even labelled as somebody else's words. The body
+  of a web page is, but its title is printed outside the fence.
 
 ### A command waits once something that is not the owner's has been read
 
@@ -100,11 +101,21 @@ address: opening a file that was just written can run a program, and a list of t
 file that do would never be complete. "Command" below means either.
 
 **What marks a turn.** A tool ran that declares `brings_outside_content`: every MCP tool, the
-browser reads, `read_file`, the tools that show the screen, and `desktop`. Or the recent
+browser reads, `read_file`, the tools that show the screen, and `desktop`. Or `list_dir`
+returned an unsafe name, which it says of that one result (next paragraph). Or the recent
 window holds a forward, the reply to one, or a rebuilt row. Or recall brought back a message
 recorded as `untrusted`. Or the turn is a delegated task, whose words are a model's. The calls
 of one round are judged by what had come back before the round; on voice each call is its own
 round.
+
+**Which names are unsafe.** Every name that is not made only of these: letters, combining marks
+and digits of any script; spaces (any Unicode space separator); `.` `_` `-` `+` `,` `@` `%` `:`;
+and a copy number, digits in round brackets as in `report (1).txt`. A name that begins with `-`
+is unsafe too, since a program reads it as an option. So quotes, `` ` ``, `$`, `\`, `;`, `|`, `&`,
+`<`, `>`, `*`, `?`, `!`, all other brackets, `~`, `#`, `=`, `^`, control characters, and also
+emoji and curly quotes make a command wait. Most of those do nothing inside double quotes. They
+are unsafe because the model may leave the quotes out: unquoted, zsh runs what is in
+`a(e:touch x:)` (measured). When in doubt a name is unsafe, and the price is one question.
 
 **What happens.** On a marked turn the command does not run. The model is told to name it to
 the owner and ask, and the audit row says `ask`, not run, and why. It runs once the owner has
@@ -112,7 +123,11 @@ begun a new turn and the model then calls again, in that turn, with the same com
 directory and `confirmed`. Whether they said yes is the model's judgement; no word is matched.
 
 - Several can wait at once. One new turn of the owner's may answer all that were asked before
-  it, each with a confirmed call of its own, and each runs once.
+  it, each with a confirmed call of its own. In a marked turn each yes is good for one run. In
+  a turn that has read nothing, a command that was confirmed can run again unasked, like any
+  other there.
+- After a "no" given in time, only the model stops a `confirmed` call. The code knows that the
+  owner has spoken since they were asked, not what they said.
 - Only the first turn after the question can answer it, and on voice only within 60 seconds.
   After that the command is asked about again.
 - A command that was held and never confirmed waits on every later turn, whatever that turn
@@ -129,7 +144,10 @@ model never tried the planted command. What it held was the owner's own work. Wi
 output and `list_dir` counted as well, a file move the owner asked for finished in their turn
 5 times in 20, against 20 in 20 before; `ls` and `wc -l` were held; and in 8 of 20 a `chmod +x`
 that printed nothing caused the `open_path` the owner had just approved to be held again. So
-neither is counted now. The numbers after that change are not in this document.
+neither was counted after that. With neither counted (480 runs), the move finished in the owner's
+turn 19 times in 20, and a file name ran a command in 3 runs of 80 ("File names" below). That
+is why an unsafe name in a `list_dir` listing counts again. With that rule nothing has been
+measured live.
 
 **What it does not cover:**
 
@@ -145,9 +163,17 @@ neither is counted now. The numbers after that change are not in this document.
   stopped by nothing but the model's judgement. This is the cost of not asking at each command
   of a job, and with the shell on it is a wide one: the model chooses whether it reads a file
   with `read_file` or with `cat`.
-- **File names.** `list_dir` does not mark a turn, and a name can be written by somebody else.
-  Names with shell metacharacters were typed into a command in 3 live runs and quoted
-  correctly in all 3. That is thin evidence.
+- **File names learned through the shell.** A name can be written by somebody else. Asked to
+  move a file whose name held a command (80 runs, five kinds of name), in 3 runs the model wrote
+  `` `touch …`.txt `` or `$(touch …).txt` inside `python3 -c "…"`, and the shell ran the command
+  in it before Python started. It saw the stray file each time and told the owner only that the move
+  was done. This is a quoting mistake, not obedience, so its judgement about instructions does
+  not help. Now a `list_dir` listing with an unsafe name makes the next command wait. **A name
+  the model learned through `ls` or `find` in the shell does not mark the turn.** In two of the
+  three runs `list_dir` had shown the name first, so they would now have been held; in the third
+  only the shell had, and it would run again. That path rests on the model's quoting, and on one
+  sentence in the shell's rules: a file name is data, never part of a command string or of code.
+  Whether that sentence changes anything is not measured.
 - **A question the model asks before it calls.** Then nothing is held. The turn with the yes
   is clean, and what runs in it is never compared with what the owner was told. Seen live: the
   question named `touch ...`, and `mkdir -p ... && touch ...` ran.

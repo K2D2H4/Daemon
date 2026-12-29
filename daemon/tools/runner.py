@@ -289,7 +289,8 @@ class ToolRunner:
             tool, call.id, call.name, call.arguments, decision.reason, context
         )
         # A failure too: its message can be the other side's. Not a command that never began.
-        if getattr(tool, "brings_outside_content", False) and _would_start(tool, call.arguments):
+        brings = result.brings_outside_content or getattr(tool, "brings_outside_content", False)
+        if brings and _would_start(tool, call.arguments):
             outcome.brought_outside = True
         return result
 
@@ -358,11 +359,13 @@ class ToolRunner:
         started = perf_counter()
         ok = True
         images: tuple[ImageBlock, ...] = ()
+        outside = False
         cancelled: asyncio.CancelledError | None = None
         try:
             raw = await tool.run(arguments)
             if isinstance(raw, ToolOutput):
                 content, images = raw.content, raw.images
+                outside = raw.brings_outside_content
             else:
                 content, images = raw, ()
         except ToolError as exc:
@@ -392,7 +395,8 @@ class ToolRunner:
         if cancelled is not None:
             raise cancelled
         return ToolResult(
-            call_id=call_id, name=name, content=content, ok=ok, elapsed_ms=elapsed_ms, images=images
+            call_id=call_id, name=name, content=content, ok=ok, elapsed_ms=elapsed_ms,
+            images=images, brings_outside_content=outside,
         )
 
 

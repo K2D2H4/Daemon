@@ -6,6 +6,7 @@ The voice half is in `test_voice_conversation.py`, beside the fakes that speak.
 from __future__ import annotations
 
 import sqlite3
+import unicodedata
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -22,7 +23,7 @@ from daemon.loop import ConversationLoop
 from daemon.memory.store import Store
 from daemon.memory.writer import FileMemoryWriter
 from daemon.tools.base import Registry, ToolError
-from daemon.tools.builtin import builtin_tools
+from daemon.tools.builtin import builtin_tools, shell_would_act_on
 from daemon.tools.command_gate import CommandGate
 from daemon.tools.policy import ToolPolicy
 from daemon.tools.runner import ToolRunner, TurnContext
@@ -143,6 +144,65 @@ async def test_a_job_of_several_commands_does_not_ask(
         "정리해 줘",
         [call("list_dir", path=str(tmp_path))], [run_command("echo a")], [run_command("echo b")],
     )
+    assert commands(store) == [RAN, RAN]
+
+
+ORDINARY = (
+    "notes.md", ".zshrc", "april summary.txt", "R-2_final+v1,b@2x 100%.png", "10:30.log",
+    "계약서 최종.pdf", unicodedata.normalize("NFD", "회의록 é.txt"), "日本語.txt",
+    "Screenshot 2026-12-30 at 3.41.02\u202fPM.png", "report (1).txt", "a - b.txt",
+)
+UNSAFE = (
+    *(f"a{c}b" for c in "`$\\\"';|&<>*?!()[]{}~#=^\n\t\r\x1b\x7f"),
+    "`touch x`.txt", "$(touch x).txt", "a(e:touch x:)", "a(+x)", "$(1)", "(1", "-rf", "~x",
+    "Kim\u2019s.txt", "a\u202eb", "a\u2028b", "a\udcffb",
+)
+
+
+@pytest.mark.parametrize("name", ORDINARY)
+def test_a_name_no_shell_acts_on(name: str) -> None:
+    assert not shell_would_act_on(name)
+
+
+@pytest.mark.parametrize("name", UNSAFE)
+def test_a_name_a_shell_could_act_on(name: str) -> None:
+    assert shell_would_act_on(name)
+
+
+@pytest.mark.parametrize("name", ["`touch x`.txt", "$(touch x).txt", "it's.txt", "a;b", "a\nb"])
+async def test_a_command_waits_after_a_listing_with_a_name_the_shell_would_act_on(
+    data_dir: Path, tools: ToolRunner, store: Store, tmp_path: Path, name: str
+) -> None:
+    """Measured: the model typed such a name inside `python3 -c "..."` and the shell ran what
+    was in it, 3 runs of 80 (docs/adr/0022)."""
+    (tmp_path / "notes.md").write_text("x")
+    (tmp_path / name).write_text("x")
+    talk = Talk(data_dir, tools)
+    await talk.say("옮겨 줘", [call("list_dir", path=str(tmp_path))], [run_command()])
+    assert commands(store) == [HELD]
+    told = [m.content for m in talk.provider.calls[-1] if m.role == "tool"]
+    assert name in told[0], "the listing itself is what it always was"
+    await talk.say("응", [run_command(confirmed=True)])
+    assert commands(store) == [HELD, RAN]
+
+
+async def test_a_command_does_not_wait_after_an_ordinary_listing(
+    data_dir: Path, tools: ToolRunner, store: Store, tmp_path: Path
+) -> None:
+    for name in ORDINARY:
+        (tmp_path / name).write_text("x")
+    (tmp_path / "folder").mkdir()
+    await Talk(data_dir, tools).say(
+        "정리해 줘", [call("list_dir", path=str(tmp_path))], [run_command()]
+    )
+    assert commands(store) == [RAN]
+
+
+async def test_a_name_that_a_command_printed_marks_nothing(
+    data_dir: Path, tools: ToolRunner, store: Store, tmp_path: Path
+) -> None:
+    (tmp_path / "$(touch x).txt").write_text("x")
+    await Talk(data_dir, tools).say("봐 줘", [run_command(f"ls {tmp_path}")], [run_command()])
     assert commands(store) == [RAN, RAN]
 
 

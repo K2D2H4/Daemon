@@ -61,7 +61,8 @@ class CommandGate:
         self._this_turn = False
 
     def must_wait(self, what: str, *, confirmed: bool) -> str:
-        """Why this call is held rather than run, or "". A yes is good for one call."""
+        """Why this call is held rather than run, or "". In a marked turn each yes is good for one
+        run. In a clean one a call that was confirmed is not held again."""
         held = self._held.get(what)
         if self._this_turn or self._every_turn:
             why = READ

@@ -41,6 +41,7 @@ import shlex
 import shutil
 import signal
 import sys
+import unicodedata
 from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path, PurePath
@@ -50,7 +51,7 @@ from daemon import clock
 from daemon.config import ENV_FILE
 from daemon.llm.base import ToolSpec
 from daemon.proactivity.base import Presence
-from daemon.tools.base import Risk, ToolError
+from daemon.tools.base import Risk, ToolError, ToolOutput
 from daemon.tools.extract import DOC_MAX_BYTES, DOC_MAX_UNCOMPRESSED, extract_document
 
 logger = logging.getLogger(__name__)
@@ -266,9 +267,27 @@ def _kill_group(process: asyncio.subprocess.Process) -> None:
 # --- filesystem -------------------------------------------------------------
 
 
+_COPY_NUMBER = re.compile(r"\(\d+\)")
+
+
+def shell_would_act_on(name: str) -> bool:
+    """Whether a file name holds anything a shell might act on, quoted or not.
+
+    What is safe is listed, and the rest is not: letters, marks and digits of any script,
+    spaces, `. _ - + , @ % :`, and a copy number like `(1)`. Other round brackets are not:
+    unquoted, zsh runs what is in `a(e:touch x:)`. A leading `-` is read as an option.
+    """
+    return name.startswith("-") or any(
+        char not in "._-+,@%:"
+        and unicodedata.category(char)[0] not in "LMN"
+        and unicodedata.category(char) != "Zs"
+        for char in _COPY_NUMBER.sub("", name)
+    )
+
+
 class ListDir:
     risk: Risk = "safe"
-    # Names only (docs/adr/0022).
+    # Unless a name is one the shell would act on; `run` says so then (docs/adr/0022).
     brings_outside_content = False
     spec = ToolSpec(
         name="list_dir",
@@ -292,7 +311,7 @@ class ListDir:
     def preview(self, arguments: Mapping[str, Any]) -> str:
         return f"list {arguments.get('path', '?')}"
 
-    async def run(self, arguments: Mapping[str, Any]) -> str:
+    async def run(self, arguments: Mapping[str, Any]) -> str | ToolOutput:
         path = self._scope.resolve(arguments.get("path"))
         try:
             entries = await asyncio.to_thread(lambda: sorted(path.iterdir()))
@@ -309,7 +328,10 @@ class ListDir:
         shown = lines[: self._max_entries]
         if len(lines) > self._max_entries:
             shown.append(f"… and {len(lines) - self._max_entries} more")
-        return "\n".join(shown)
+        text = "\n".join(shown)
+        if any(shell_would_act_on(entry.name) for entry in entries[: self._max_entries]):
+            return ToolOutput(text, brings_outside_content=True)
+        return text
 
 
 class ReadFile:
