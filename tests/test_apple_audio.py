@@ -729,18 +729,25 @@ async def test_a_tap_buffer_becomes_16k_mono_pcm(
 
 
 async def test_the_converter_status_comes_back_in_the_return_tuple(
-    audio: VoiceProcessingAudio, framework: FakeAVFoundation
+    audio: VoiceProcessingAudio, framework: FakeAVFoundation, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """pyobjc hands the block None for the out-pointer, so the C-style usage cannot
     set a status at all - every conversion reported Error and produced silence. The
     fake returns 3 for a block that does not return a tuple, so this test is what
     stops that regression."""
+    # `record()` installs the tap on a thread, which one turn of the loop does not wait for.
+    installed = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    install = FakeNode.installTapOnBus_bufferSize_format_block_
+
+    def and_say_so(node: FakeNode, *args: Any) -> None:
+        install(node, *args)
+        loop.call_soon_threadsafe(installed.set)
+
+    monkeypatch.setattr(FakeNode, "installTapOnBus_bufferSize_format_block_", and_say_so)
     stream = audio.record()
     pending = asyncio.create_task(anext(stream))  # type: ignore[arg-type]
-    # `record()` installs the tap on a thread, which one turn of the loop does not wait for.
-    async with asyncio.timeout(5.0):
-        while not (framework.engines and framework.engines[-1].inputNode().taps):
-            await asyncio.sleep(0.001)
+    await asyncio.wait_for(installed.wait(), timeout=5.0)
 
     tone = np.full(4800, 0.4, dtype="<f4")
     tap_of(framework)(input_buffer(framework, tone), None)
