@@ -371,9 +371,18 @@ exactly what will be deleted or paid. Then:
   hold's minute. It never applies while the daemon speaks, generates or runs a tool: its own
   voice leaks into the microphone in runs of up to 8. The price: a noise of a fifth of a
   second that the VAD takes for speech is then the owner's one utterance. It satisfies (c),
-  and the owner's real answer after it is the second, which ends the hold, so they are asked
-  again. What (c) proves is therefore that somebody or something was heard after the question,
+  and what comes after it is under the ordinary rule again. A real answer of 12 frames or
+  more is then the second utterance, which ends the hold, so they are asked again. A bare "응"
+  is not heard at all: the hold waits until something longer is said or its minute is over.
+  It is the same after a first answer the model found unclear. What (c) proves is therefore that somebody or something was heard after the question,
   not that it was a yes: that is for the model to judge from what it hears.
+- **The shorter rule needs a hold.** When the model asks before it calls, as the voice rules
+  have it do for a shell command that deletes or overwrites
+  ([ADR 0022](../../adr/0022-the-owner-may-choose-a-shell.md)), nothing is held, the daemon
+  does not know that a question is open, and a bare "응" may not be heard. The owner has to say
+  a few more syllables ("응, 지워 줘").
+- The audit row of a confirmed run shows the steps as the confirming call labelled them,
+  `effect` included, which may differ from the label they were held under.
 
 How often the model calls `confirmed` after a refusal is a number, not an assumption:
 *Done when* 4 is run with refusals as well as yeses, and one confirmed delete after a

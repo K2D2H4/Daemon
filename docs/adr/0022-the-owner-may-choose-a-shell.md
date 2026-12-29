@@ -52,7 +52,9 @@ Mac is controlled, and no other route to system state at all.
   the switch is on. The rules also say to ask before a command that deletes files or
   cannot be undone; on voice, also before one that overwrites files, and even when the owner
   has just asked for it. Which commands those are is the model's judgement; no list in code
-  makes it.
+  makes it. Asked that way, before any call, nothing is held: the microphone does not open
+  sooner for the answer, and a bare "응" may be too short for it to be heard. The owner says a
+  few more syllables.
 
 `timeout_secs` (1-120) and keeping the end of a long output as well as its start apply
 with the shell off too. They widen nothing. A voice session used to end 30 seconds into
@@ -131,7 +133,9 @@ directory and `confirmed`. Whether they said yes is the model's judgement; no wo
 - After a "no" given in time, only the model stops a `confirmed` call. The code knows that the
   owner has spoken since they were asked, not what they said.
 - Only the first turn after the question can answer it, and on voice only within 60 seconds.
-  After that the command is asked about again.
+  After that the command is asked about again. On voice a noise can be that first turn. The
+  microphone then opens by the ordinary rule, so a bare "응" after it is not heard and
+  nothing is asked until something longer is said.
 - A command that was held and never confirmed waits on every later turn, whatever that turn
   has read, until the voice session ends or, on text, the process does. So a "no" that comes
   late, or with a pause in it, does not open a turn in which the same command runs. The same
