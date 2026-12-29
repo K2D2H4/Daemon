@@ -33,7 +33,7 @@ from fastapi import FastAPI
 from daemon import __version__, mic_floor
 from daemon.channels.base import Channel
 from daemon.clock import now_iso
-from daemon.companion import Companion, ResolveId
+from daemon.companion import Companion, ResolveId, render_owner
 from daemon.config import (
     ANTHROPIC,
     ENV_FILE,
@@ -453,6 +453,8 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
             Companion(
                 memory,
                 data_dir=settings.data_dir,
+                owner_name=settings.owner_name,
+                owner_address_form=settings.owner_address_form,
                 recall=recall,
                 recall_limit=settings.recall_limit,
                 resolve_id=resolve_id,
@@ -487,6 +489,8 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
                 return Companion(
                     memory,
                     data_dir=settings.data_dir,
+                    owner_name=settings.owner_name,
+                    owner_address_form=settings.owner_address_form,
                     recall=recall,
                     recall_limit=settings.recall_limit,
                     resolve_id=resolve_id,
@@ -1110,7 +1114,12 @@ async def build_proactive_tick(
         gateway = LLMGateway(
             providers, settings.routing_table(), fallback=settings.fallback_route()
         )
-        judge = Judge(gateway, data_dir=settings.data_dir, bridge=tick_bridge)
+        judge = Judge(
+            gateway,
+            data_dir=settings.data_dir,
+            bridge=tick_bridge,
+            owner_block=render_owner(settings.owner_name, settings.owner_address_form),
+        )
 
         channel = None
         try:
@@ -2564,6 +2573,8 @@ async def run_voice(
         companion = Companion(
             writer,
             data_dir=settings.data_dir,
+            owner_name=settings.owner_name,
+            owner_address_form=settings.owner_address_form,
             recall=recall,
             recall_limit=settings.recall_limit,
             # The half the voice path never had. Without a resolver `record` cannot

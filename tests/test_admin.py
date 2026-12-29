@@ -1393,3 +1393,33 @@ def test_the_memory_tab_renders_set_aside_rows_with_a_flip_control(tmp_path: Pat
     assert "SET ASIDE" in html
     assert "/admin/api/messages/${id}/quality" in html
     assert "data-quality" in html
+
+
+def test_patch_sets_owner_name_and_survives_restart(tmp_path: Path) -> None:
+    """A Korean value with a space in it goes through `.env` unquoted."""
+    env = tmp_path / ".env"
+    env.write_text("DAEMON_PROVIDER=ollama\n", encoding="utf-8")
+    app = create_app(_settings(tmp_path))
+    app.state.env_path = env
+    client = TestClient(app, base_url=LOOPBACK)
+
+    resp = client.patch(
+        "/admin/api/settings",
+        json={"owner_name": "김민수", "owner_address_form": "민수 님"},
+    )
+    assert resp.status_code == 200
+
+    restarted = create_app(Settings(_env_file=str(env), data_dir=tmp_path))
+    got = TestClient(restarted, base_url=LOOPBACK).get("/admin/api/settings").json()
+    assert got["editable"]["owner_name"] == "김민수"
+    assert got["editable"]["owner_address_form"] == "민수 님"
+
+
+def test_the_settings_page_draws_the_owner_fields() -> None:
+    """An editable key with no control is a setting only curl can reach."""
+    page = (Path(__file__).resolve().parents[1] / "daemon/admin/static/index.html").read_text(
+        encoding="utf-8"
+    )
+
+    assert "fieldStr('owner_name'" in page
+    assert "fieldStr('owner_address_form'" in page

@@ -1238,3 +1238,11 @@ def test_openai_compatible_base_url_must_be_http() -> None:
             _env_file=None,
             **{**COMPAT_ENV, "DAEMON_OPENAI_COMPATIBLE_BASE_URL": "api.deepseek.com"},
         )
+
+
+def test_owner_fields_default_empty() -> None:
+    """Empty is the state of every install that has not said who it belongs to."""
+    settings = Settings(_env_file=None, provider="ollama")
+
+    assert settings.owner_name == ""
+    assert settings.owner_address_form == ""

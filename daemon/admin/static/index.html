@@ -1602,6 +1602,10 @@ function renderSettings(){
   const toggles=names=>names.map(b=>fieldToggle(b,e[b])).join('');
   let h='';
   h+=card('MODEL','<div class="grid2">'+brainField(val('provider',e.provider),e,o)+'</div>');
+  h+=card('OWNER','<div class="grid2">'+fieldStr('owner_name',e.owner_name)
+    +fieldStr('owner_address_form',e.owner_address_form)+'</div>'
+    +'<p class="cap" style="margin:12px 0 0">Your name and what to call you, told to chat, voice and '
+    +'unprompted messages alike. An empty address form means your name followed by \u201c\ub2d8\u201d.</p>');
   h+=card('CAPABILITIES',toggles(['tools_enabled','browser_enabled','screen_enabled','mcp_enabled','proactive_enabled'])
     +'<div class="grid2" style="margin-top:16px">'+fieldStr('tools_mode',e.tools_mode,o.tool_modes)
     +fieldCombo('calendar_email',e.calendar_email,o.calendar_accounts)+'</div>'

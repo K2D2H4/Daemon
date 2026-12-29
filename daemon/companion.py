@@ -220,6 +220,20 @@ Older than this, a fresh greeting is the correct behaviour and recall is the
 right tool, so the block is simply absent."""
 
 
+def render_owner(name: str, address_form: str) -> str:
+    """Who the owner is, as one line of prompt. "" when nothing was said.
+
+    A function rather than only a `Companion` method because the proactive judge
+    has no `Companion` and must say exactly the same line. A nameless address form
+    renders alone: an empty name slot ("주인: .") reads as a blank to fill in, which
+    is the invention this exists to stop.
+    """
+    name, address_form = name.strip(), address_form.strip()
+    if not name:
+        return f"부를 때는 '{address_form}'." if address_form else ""
+    return f"주인: {name}. 부를 때는 '{address_form or f'{name} 님'}'."
+
+
 class Companion:
     """One daemon's capabilities, whichever endpoint is asking.
 
@@ -237,8 +251,11 @@ class Companion:
         resolve_id: ResolveId | None = None,
         tools: ToolRunner | None = None,
         labels: MessageLabels | None = None,
+        owner_name: str = "",
+        owner_address_form: str = "",
     ) -> None:
         self._memory = memory
+        self._owner = render_owner(owner_name, owner_address_form)
         self._labels = labels
         self._data_dir = Path(data_dir)
         self._recall = recall
@@ -265,8 +282,17 @@ class Companion:
         That question is `specs`, because it depends on who is speaking."""
         return self._tools is not None
 
+    def owner_block(self) -> str:
+        """Who the owner is (`render_owner`), or "" when the settings are empty."""
+        return self._owner
+
     async def persona(self) -> str:
-        """Who the daemon is, as prompt text. Empty if there is no persona yet.
+        """Who the daemon is, as prompt text, behind the line saying who the owner
+        is. Empty if there is neither.
+
+        The owner line rides here rather than as its own block so that every
+        endpoint already asking for the persona - text, voice, approvals,
+        delegation - gets it without being taught to.
 
         Re-read per call, which is a promise the product makes: `seed.md` is the
         file the owner edits to change how they are spoken to, and the edit lands on
@@ -274,7 +300,8 @@ class Companion:
         accumulated learned rules - is `daemon/persona/loader.py`'s job, so this is
         one call and stays one call.
         """
-        return await persona.load_persona(self._data_dir)
+        loaded = await persona.load_persona(self._data_dir)
+        return "\n\n".join(part for part in (self._owner, loaded) if part)
 
     async def context(
         self,

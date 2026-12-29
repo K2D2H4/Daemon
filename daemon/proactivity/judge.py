@@ -299,9 +299,18 @@ class Judge:
     """The one model call. Constructed per run; holds nothing between decisions."""
 
     def __init__(
-        self, gateway: LLMGateway, data_dir: Path, *, bridge: topics.Bridge | None = None
+        self,
+        gateway: LLMGateway,
+        data_dir: Path,
+        *,
+        bridge: topics.Bridge | None = None,
+        owner_block: str = "",
     ) -> None:
         self._gateway = gateway
+        # `companion.render_owner`'s line, handed over rather than rebuilt here.
+        # This path has the least to go on - no window, no recall - and it is the
+        # one that invented a name for the owner (design 2026-12-29 §6).
+        self._owner = owner_block
         # ADR 0015: deterministic code, not the model, may issue one read-only
         # search for a `topic` candidate - `bridge` is that code's only route to
         # the network. `None` is the honest default: every caller that does not
@@ -471,11 +480,13 @@ class Judge:
         *either* file has content, so an install with no seed.md and a populated
         learned.md would pass a single check and speak first in nobody's voice.
         The seed is the anchor (PLAN 5.1); learned rules are what accumulated on
-        top of it and cannot stand in for it.
+        top of it and cannot stand in for it. The owner line goes in front once
+        the seed is there, and never counts as one.
         """
         if not (await read_file(seed_path(self._data_dir))).strip():
             return ""
-        return await load_persona(self._data_dir)
+        loaded = await load_persona(self._data_dir)
+        return "\n\n".join(part for part in (self._owner, loaded) if part)
 
 
 def _reason_block(candidate: Candidate) -> str:

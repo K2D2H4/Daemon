@@ -23,6 +23,7 @@ from daemon import clock, timesense
 from daemon.companion import TOOL_CONTRACT, Companion, google_account_hint, render_recall
 from daemon.llm.base import ToolSpec
 from daemon.memory.base import LoggedMessage, RecalledItem
+from daemon.persona.loader import load_persona
 from daemon.tools.schema import DELEGATE_TOOL_NAME
 
 
@@ -844,3 +845,41 @@ async def test_no_repeated_phrase_means_no_tic_block(data_dir: Path) -> None:
     blocks = await companion.context("응", history=history)
 
     assert not [block for block in blocks if block.startswith("[verbal-tics]")]
+
+
+# --- who the owner is -------------------------------------------------------
+
+
+async def test_persona_carries_owner_address(data_dir: Path) -> None:
+    """Ahead of the seed, which says "이름 + 님" and names nobody."""
+    (data_dir / "persona" / "seed.md").write_text("이름 + 님으로 부른다.", encoding="utf-8")
+    companion = Companion(FakeMemory(), data_dir=data_dir, owner_name="김민수")
+
+    persona = await companion.persona()
+
+    assert persona.startswith("주인: 김민수. 부를 때는 '김민수 님'.\n\n")
+    assert "이름 + 님으로 부른다." in persona
+    assert persona in await companion.context("안녕")
+
+
+def test_the_address_form_wins_over_the_fallback(data_dir: Path) -> None:
+    companion = Companion(
+        FakeMemory(), data_dir=data_dir, owner_name="김민수", owner_address_form="민수 씨"
+    )
+
+    assert companion.owner_block() == "주인: 김민수. 부를 때는 '민수 씨'."
+
+
+def test_an_address_form_alone_names_nobody(data_dir: Path) -> None:
+    """No "주인: ." - an empty name slot is an invitation to fill it in."""
+    companion = Companion(FakeMemory(), data_dir=data_dir, owner_address_form="선생님")
+
+    assert companion.owner_block() == "부를 때는 '선생님'."
+
+
+async def test_empty_owner_adds_nothing(data_dir: Path) -> None:
+    (data_dir / "persona" / "seed.md").write_text("말수가 적다.", encoding="utf-8")
+    companion = Companion(FakeMemory(), data_dir=data_dir, owner_name="  ")
+
+    assert companion.owner_block() == ""
+    assert await companion.persona() == await load_persona(data_dir)

@@ -833,3 +833,21 @@ def test_no_test_runs_where_a_developers_env_file_would_be_found() -> None:
         f"a {ENV_FILE!r} sits in the working directory, so Settings() reads it "
         "instead of what the test chose"
     )
+
+
+def test_every_path_that_speaks_is_told_who_the_owner_is() -> None:
+    """Three `Companion`s and one `Judge`, each built on its own line of app.py. The
+    arguments default to empty, so one forgotten call is a path that invents a name
+    again with every other test green - measured: "유노 님", "창근 님"."""
+    import ast
+
+    tree = ast.parse((DAEMON / "app.py").read_text(encoding="utf-8"))
+    wanted = {"Companion": {"owner_name", "owner_address_form"}, "Judge": {"owner_block"}}
+    seen: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and getattr(node.func, "id", None) in wanted:
+            name = node.func.id  # type: ignore[attr-defined]
+            seen.add(name)
+            missing = wanted[name] - {keyword.arg for keyword in node.keywords}
+            assert not missing, f"app.py:{node.lineno} builds {name} without {missing}"
+    assert seen == set(wanted)
