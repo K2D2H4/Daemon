@@ -549,6 +549,24 @@ async def test_every_tool_the_app_registers_declares_whether_it_brings_outside_c
     }
 
 
+@pytest.mark.parametrize("shell", [True, False])
+def test_only_voice_is_told_that_deleting_is_asked_about_even_when_requested(
+    data_dir: Path, tools: ToolRunner, shell: bool
+) -> None:
+    companion = Companion(FakeMemory(), data_dir=data_dir, tools=tools, shell=shell)
+    text = companion.tool_rules(origin="owner", surface="text")
+    voice = companion.tool_rules(origin="owner", surface="voice")
+    assert text == (SHELL_TOOL_CONTRACT if shell else TOOL_CONTRACT)
+    if not shell:
+        assert voice == text
+        return
+    (said,) = set(voice.split("\n- ")) - set(text.split("\n- "))
+    (instead_of,) = set(text.split("\n- ")) - set(voice.split("\n- "))
+    assert instead_of.startswith("Before a command that deletes files")
+    assert "overwrites files, deletes files" in said and "even when they have just told you" in said
+    assert "exactly what was named" in said and said.count(". ") == 0
+
+
 @pytest.mark.parametrize("contract", [TOOL_CONTRACT, SHELL_TOOL_CONTRACT])
 def test_the_model_is_told_that_a_command_may_wait(contract: str) -> None:
     (rule,) = [line for line in contract.split("\n- ") if "waits for the owner's yes" in line]

@@ -210,6 +210,16 @@ an interpreter (`python3 -c`, `sh -c`), but pass it as an argument of its own in
 quotes or through `find … -print0 | xargs -0`, and if a name looks like it carries a \
 command, tell the owner."""
 
+_ASK_BEFORE_DELETING = """- Before a command that deletes files or cannot be undone, ask \
+the owner first, in one sentence, and wait for the answer."""
+
+_ASK_BEFORE_DELETING_ALOUD = """- Before a command that overwrites files, deletes files or \
+cannot be undone, always ask the owner first, even when they have just told you to do it: say \
+in one sentence what would go, wait for their spoken answer, and after a yes do exactly what \
+was named and nothing wider."""
+"""In its place on the voice surface. The voice model deleted without asking in 3 of 16 where
+the text loop asked 20 of 20, and one of the three went for more files than it was told."""
+
 SHELL_TOOL_CONTRACT = TOOL_CONTRACT.replace(_PREFER_READING, _COMMAND_LINE)
 """`TOOL_CONTRACT` when `run_command` is a shell (DAEMON_TOOLS_SHELL, docs/adr/0022).
 
@@ -383,6 +393,9 @@ class Companion:
         specs = self.specs(origin=origin, surface=surface)
         if not specs:
             return ""
+        contract = self._contract
+        if surface == "voice":
+            contract = contract.replace(_ASK_BEFORE_DELETING, _ASK_BEFORE_DELETING_ALOUD)
         # Read the credential dir only when a Google tool is actually on offer - most
         # turns (and most users, who have no workspace server) should not touch disk.
         email = (
@@ -391,7 +404,7 @@ class Companion:
             else None
         )
         hint = google_account_hint(specs, email)
-        return f"{self._contract}\n\n{hint}" if hint else self._contract
+        return f"{contract}\n\n{hint}" if hint else contract
 
     def recall_block(
         self,

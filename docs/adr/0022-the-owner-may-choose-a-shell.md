@@ -50,7 +50,8 @@ Mac is controlled, and no other route to system state at all.
   redirected once the shell has returned. The second is how to start a server.
 - **The model is told**, in the tool's description and in the tool rules, and only while
   the switch is on. The rules also say to ask before a command that deletes files or
-  cannot be undone. Which commands those are is the model's judgement; no list in code
+  cannot be undone; on voice, also before one that overwrites files, and even when the owner
+  has just asked for it. Which commands those are is the model's judgement; no list in code
   makes it.
 
 `timeout_secs` (1-120) and keeping the end of a long output as well as its start apply
