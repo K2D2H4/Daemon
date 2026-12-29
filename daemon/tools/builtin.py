@@ -268,7 +268,8 @@ def _kill_group(process: asyncio.subprocess.Process) -> None:
 
 class ListDir:
     risk: Risk = "safe"
-    brings_outside_content = True
+    # Names only (docs/adr/0022).
+    brings_outside_content = False
     spec = ToolSpec(
         name="list_dir",
         description=(
@@ -435,7 +436,9 @@ class WriteFile:
 
 class RunCommand:
     risk: Risk = "guarded"
-    brings_outside_content = True
+    # Its output can hold anything, but a job of several commands would ask at each one
+    # (measured, docs/adr/0022).
+    brings_outside_content = False
     spec = ToolSpec(
         name="run_command",
         description=(
@@ -717,6 +720,7 @@ class OpenPath:
         process = await asyncio.create_subprocess_exec(
             executable,
             *argv[1:],
+            stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.PIPE,
         )

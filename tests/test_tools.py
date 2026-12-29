@@ -1041,6 +1041,22 @@ async def test_open_path_opens_a_url(
     assert seen[0][0].endswith("open")
 
 
+async def test_open_path_does_not_share_the_daemons_stdin(
+    scope: PathScope, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_spawn(monkeypatch)
+    spawn, given = asyncio.create_subprocess_exec, {}
+
+    async def watched(*argv: str, **kwargs: Any) -> Any:
+        given.update(kwargs)
+        return await spawn(*argv, **kwargs)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", watched)
+    monkeypatch.setattr("daemon.tools.builtin.platform.system", lambda: "Darwin")
+    await OpenPath(scope).run({"target": "https://example.com/a"})
+    assert given["stdin"] == asyncio.subprocess.DEVNULL
+
+
 async def test_open_path_reports_what_the_opener_said(
     scope: PathScope, monkeypatch: pytest.MonkeyPatch
 ) -> None:

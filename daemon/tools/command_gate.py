@@ -14,19 +14,20 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 ASK_FIRST = (
-    "Not run. Content that is not the owner's own words has been read, so this needs the "
-    "owner's yes. Tell the owner exactly what would happen - {what} - in one short sentence, "
-    "ask whether to go ahead, and then wait. If they clearly say yes, call {tool} again with "
-    "the same arguments and confirmed set to true. If they say no, or anything unclear, do "
-    "not call: tell them nothing was done."
+    "Not run. This needs the owner's yes. Tell the owner exactly what would happen - {what} "
+    "- in one short sentence, ask whether to go ahead, and then wait. If they clearly say "
+    "yes, call {tool} again with the same arguments and confirmed set to true. If they say "
+    "no, or anything unclear, do not call: tell them nothing was done. Why it waits: {why}."
 )
+READ = "content that is not the owner's own words has been read"
+AGAIN = "it was held before, and the owner's yes to it has not come since"
+ANSWERING = "the owner was asked about something else, and this turn may be the answer to that"
 
 
 @dataclass(slots=True)
 class _Held:
-    what: str  # the tool's preview: the line the owner is asked about
     at: float
-    spoken_since: bool = False  # the owner has begun a new turn since
+    turns: int = 0  # the owner has begun since. The first may answer, and only that one
 
 
 class CommandGate:
@@ -41,11 +42,11 @@ class CommandGate:
 
     def new_session(self) -> None:
         """The model has nothing in front of it and has asked nothing."""
-        self._this_turn = self._every_turn = False
-        self._held: _Held | None = None
-        self._unconfirmed: set[str] = set()
-        """Everything held and not run since. It waits on any later turn too: the owner's
-        "no" may come late, or in two pieces, and leave a turn that has read nothing."""
+        self._this_turn = self._every_turn = self._answering = False
+        self._held: dict[str, _Held] = {}
+        """By the tool's preview, the line the owner is asked about. One stays until it is
+        confirmed, also when no yes can answer it any more: the owner's "no" may come late,
+        or in two pieces, and leave a turn that has read nothing."""
 
     def read_outside(self, *, lasting: bool = False) -> None:
         """Something that may not be the owner's words is in front of the model: for this
@@ -54,29 +55,29 @@ class CommandGate:
         self._every_turn |= lasting
 
     def new_request(self) -> None:
-        """The owner has begun a new turn or utterance. The first since a command was held
-        may answer the question, so it stays a turn that asks; a second ends the hold."""
-        held = self._pending()
-        if held is not None and held.spoken_since:
-            self._held = held = None
+        """The owner has begun a new turn or utterance. It may answer everything asked before
+        it, so it stays a turn that asks."""
+        for held in self._held.values():
+            held.turns += 1
+        self._answering = any(map(self._answerable, self._held.values()))
+        self._this_turn = False
+
+    def must_wait(self, what: str, *, confirmed: bool) -> str:
+        """Why this call is held rather than run, or "". A yes is good for one call."""
+        held = self._held.get(what)
+        if self._this_turn or self._every_turn:
+            why = READ
         elif held is not None:
-            held.spoken_since = True
-        self._this_turn = held is not None
+            why = AGAIN
+        elif self._answering:
+            why = ANSWERING
+        else:
+            return ""
+        if confirmed and held is not None and self._answerable(held):
+            del self._held[what]
+            return ""
+        self._held[what] = _Held(self._now())
+        return why
 
-    def must_wait(self, what: str, *, confirmed: bool) -> bool:
-        """Whether this call is held rather than run. A yes is good for one call."""
-        if not (self._this_turn or self._every_turn or what in self._unconfirmed):
-            return False
-        held, self._held = self._pending(), None
-        if confirmed and held is not None and held.spoken_since and held.what == what:
-            self._unconfirmed.discard(what)
-            return False
-        self._held = _Held(what, self._now())
-        self._unconfirmed.add(what)
-        return True
-
-    def _pending(self) -> _Held | None:
-        if self._held is not None and self._ttl is not None:
-            if self._now() - self._held.at > self._ttl:
-                self._held = None
-        return self._held
+    def _answerable(self, held: _Held) -> bool:
+        return held.turns == 1 and (self._ttl is None or self._now() - held.at <= self._ttl)

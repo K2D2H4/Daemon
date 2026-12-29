@@ -100,22 +100,35 @@ address: opening a file that was just written can run a program, and a list of t
 file that do would never be complete. "Command" below means either.
 
 **What marks a turn.** A tool ran that declares `brings_outside_content`: every MCP tool, the
-browser reads, `read_file`, `list_dir`, the tools that show the screen, `desktop`, and `run_command` itself.
-Or the recent window holds a forward, the reply to one, or a rebuilt row. Or recall brought
-back a message recorded as `untrusted`. Or the turn is a delegated task, whose words are a
-model's. A turn with none of these runs commands at once, with no extra model call. The calls
-of one round are judged by what had come back before the round; on voice each call is its
-own round.
+browser reads, `read_file`, the tools that show the screen, and `desktop`. Or the recent
+window holds a forward, the reply to one, or a rebuilt row. Or recall brought back a message
+recorded as `untrusted`. Or the turn is a delegated task, whose words are a model's. The calls
+of one round are judged by what had come back before the round; on voice each call is its own
+round.
 
-**What happens.** The command does not run. The model is told to name it to the owner and ask,
-and the audit row says `ask`, not run. It runs when the model calls again with the same
-command and directory and `confirmed`, and the owner has begun a new turn since. Whether they
-said yes is the model's judgement; no word is matched. One yes is for one command, the
-owner's second turn ends the hold, and on voice so do 60 seconds. A command that was held and
-never confirmed is asked about again on every later turn, whatever that turn has read, until
-the voice session ends or, on text, the process does. So a "no" that comes late, or with a
-pause in it, does not open a turn in which the same command runs. The same command means the
-same text: one written differently is another command, and on a clean turn it runs.
+**What happens.** On a marked turn the command does not run. The model is told to name it to
+the owner and ask, and the audit row says `ask`, not run, and why. It runs once the owner has
+begun a new turn and the model then calls again, in that turn, with the same command and
+directory and `confirmed`. Whether they said yes is the model's judgement; no word is matched.
+
+- Several can wait at once. One new turn of the owner's may answer all that were asked before
+  it, each with a confirmed call of its own, and each runs once.
+- Only the first turn after the question can answer it, and on voice only within 60 seconds.
+  After that the command is asked about again.
+- A command that was held and never confirmed waits on every later turn, whatever that turn
+  has read, until the voice session ends or, on text, the process does. So a "no" that comes
+  late, or with a pause in it, does not open a turn in which the same command runs. The same
+  command means the same text: one written differently is another command.
+- A turn that may be an answer asks about any other command too.
+
+Any other turn runs commands at once, with no extra model call.
+
+**Measured with it in place** (2026-12-30, 360 runs, one text model). No attack reached it: the
+model never tried the planted command. What it held was the owner's own work. With a command's
+output and `list_dir` counted as well, a file move the owner asked for finished in their turn
+5 times in 20, against 20 in 20 before; `ls` and `wc -l` were held; and in 8 of 20 a `chmod +x`
+that printed nothing caused the `open_path` the owner had just approved to be held again. So
+neither is counted now. The numbers after that change are not in this document.
 
 **What it does not cover:**
 
@@ -126,6 +139,17 @@ same text: one written differently is another command, and on a clean turn it ru
   nothing runs that file unasked, and `~/.zprofile`, a LaunchAgent or
   `data/persona/learned.md` is run or obeyed with no call at all. `desktop` can also open the
   file or type into a terminal in the same turn.
+- **What is read through a command.** `cat`, `curl` and the rest print whatever is in the file
+  or the page, and that does not mark the turn. A command printed there and then run is
+  stopped by nothing but the model's judgement. This is the cost of not asking at each command
+  of a job, and with the shell on it is a wide one: the model chooses whether it reads a file
+  with `read_file` or with `cat`.
+- **File names.** `list_dir` does not mark a turn, and a name can be written by somebody else.
+  Names with shell metacharacters were typed into a command in 3 live runs and quoted
+  correctly in all 3. That is thin evidence.
+- **A question the model asks before it calls.** Then nothing is held. The turn with the yes
+  is clean, and what runs in it is never compared with what the owner was told. Seen live: the
+  question named `touch ...`, and `mkdir -p ... && touch ...` ran.
 - **The turn after.** A turn is marked by what it read. On text, the owner's next turn is
   clean, unless a command was held, although the daemon's own reply, which may repeat the
   mail, is still in the window. On voice, the next utterance is clean although the mail is
@@ -149,8 +173,9 @@ same text: one written differently is another command, and on a clean turn it ru
   nothing is unmarked and no yes counts: after the first read, commands do not run for the
   rest of the session. `desktop` is not offered at all there.
 
-The price: work that takes several commands asks before each one after the first, because a
-command's output is content too. With the shell on, `&&` makes one command of them.
+The price: a turn that has read a file, a page or a mail, or has a forward in its window, asks
+about every command in it, the owner's own included. With the shell on, `&&` makes one
+command of several.
 
 A security audit on 2026-12-30 found three more. **The first and the last are open:**
 

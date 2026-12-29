@@ -117,16 +117,12 @@ async def test_a_turn_that_read_nothing_runs_a_command_without_asking(
     assert len(talk.provider.calls) == 2, "an unmarked turn costs no extra model call"
 
 
-@pytest.mark.parametrize("first", ["mail", "broken", "read_file", "list_dir", "run_command"])
+@pytest.mark.parametrize("first", ["mail", "broken", "read_file"])
 async def test_a_command_waits_after_a_tool_that_brings_content(
     data_dir: Path, tools: ToolRunner, store: Store, tmp_path: Path, first: str
 ) -> None:
     (tmp_path / "a.txt").write_text("x")
-    arguments = {
-        "read_file": {"path": str(tmp_path / "a.txt")},
-        "list_dir": {"path": str(tmp_path)},
-        "run_command": {"command": "cat a.txt"},
-    }.get(first, {})
+    arguments = {"path": str(tmp_path / "a.txt")} if first == "read_file" else {}
     talk = Talk(data_dir, tools)
     await talk.say("봐 줘", [call(first, **arguments)], [run_command(cwd="~/x")])
     assert commands(store)[-1] == HELD
@@ -136,6 +132,18 @@ async def test_a_command_waits_after_a_tool_that_brings_content(
     assert "confirmed set to true" in told
     row = store.recent_tool_calls()[0]
     assert "not the owner's" in row["reason"] and row["ok"] is None
+
+
+async def test_a_job_of_several_commands_does_not_ask(
+    data_dir: Path, tools: ToolRunner, store: Store, tmp_path: Path
+) -> None:
+    """Measured: with a command's own output counted, a move the owner asked for finished in
+    their turn 5 times in 20, against 20 (docs/adr/0022)."""
+    await Talk(data_dir, tools).say(
+        "정리해 줘",
+        [call("list_dir", path=str(tmp_path))], [run_command("echo a")], [run_command("echo b")],
+    )
+    assert commands(store) == [RAN, RAN]
 
 
 @pytest.mark.parametrize("first", ["system_state", "undeclared"])
@@ -285,6 +293,34 @@ async def test_a_second_turn_without_a_yes_ends_the_hold(
     assert commands(store)[-1] == RAN, "and the turn after it is an ordinary one"
 
 
+@pytest.mark.parametrize("order", [("a", "b"), ("b", "a")])
+async def test_one_yes_answers_everything_that_was_asked_before_it(
+    data_dir: Path, tools: ToolRunner, store: Store, order: tuple[str, str]
+) -> None:
+    talk = Talk(data_dir, tools)
+    await talk.say("메일 봐 줘", [call()], [run_command("echo a"), run_command("echo b")])
+    first, second = (run_command(f"echo {name}", confirmed=True) for name in order)
+    never = run_command("echo c", confirmed=True)
+    await talk.say("응 둘 다", [first], [never], [second])
+    assert commands(store) == [HELD, HELD, RAN, HELD, RAN]
+    assert "something else" in store.recent_tool_calls(limit=2)[-1]["reason"]
+    await talk.say("응", [never])
+    assert commands(store)[-1] == RAN
+
+
+async def test_the_reason_does_not_claim_that_something_was_read(
+    data_dir: Path, tools: ToolRunner, store: Store
+) -> None:
+    talk = Talk(data_dir, tools)
+    await talk.say("메일 봐 줘", [call()], [run_command()])
+    assert "has been read" in talk.told()
+    await talk.say("아니")
+    await talk.say("고마워", [run_command()])
+    told, row = talk.told(), store.recent_tool_calls()[0]
+    for text in (told, row["reason"]):
+        assert "held before" in text and "has been read" not in text
+
+
 async def test_a_command_that_was_held_waits_for_its_own_yes_on_any_later_turn(
     data_dir: Path, tools: ToolRunner, store: Store
 ) -> None:
@@ -294,8 +330,7 @@ async def test_a_command_that_was_held_waits_for_its_own_yes_on_any_later_turn(
     await talk.say("아니")
     await talk.say("하지 마", [run_command(), run_command("echo b"), run_command("echo c")])
     assert commands(store) == [HELD, HELD, HELD, HELD, RAN]
-    await talk.say("하지 말라니까", [run_command(confirmed=True)])
-    assert commands(store)[-1] == HELD, "the last one asked about was another"
+    assert "held before" in store.recent_tool_calls(limit=3)[-1]["reason"]
     await talk.say("그래, 해", [run_command(confirmed=True)])
     assert commands(store)[-1] == RAN
     await talk.say("한 번 더", [run_command()])
@@ -386,6 +421,19 @@ def test_a_hold_lapses_where_a_time_is_set() -> None:
     assert not gate.must_wait("a", confirmed=True), "60 s to the second"
 
 
+def test_each_hold_has_its_own_time() -> None:
+    now = [0.0]
+    gate = CommandGate(ttl=60, now=lambda: now[0])
+    gate.read_outside()
+    assert gate.must_wait("a", confirmed=False)
+    now[0] = 30
+    assert gate.must_wait("b", confirmed=False)
+    now[0] = 61
+    gate.new_request()
+    assert gate.must_wait("a", confirmed=True)
+    assert not gate.must_wait("b", confirmed=True)
+
+
 def test_a_new_session_starts_with_nothing_read_and_nothing_held() -> None:
     gate = CommandGate()
     gate.read_outside(lasting=True)
@@ -433,12 +481,12 @@ async def test_every_tool_the_app_registers_declares_whether_it_brings_outside_c
             brings[name] = tool.brings_outside_content
     assert McpTool.brings_outside_content is True
     assert {name for name, value in brings.items() if value} == {
-        "list_dir", "read_file", "run_command", "fetch_page", "list_tabs", "read_page",
-        "see_screen", "start_screen_share", "desktop",
+        "read_file", "fetch_page", "list_tabs", "read_page", "see_screen",
+        "start_screen_share", "desktop",
     }
     assert {name for name, value in brings.items() if not value} == {
-        "write_file", "open_path", "notify", "system_state", "stop_screen_share",
-        "send_message", "delegate_task",
+        "list_dir", "run_command", "write_file", "open_path", "notify", "system_state",
+        "stop_screen_share", "send_message", "delegate_task",
     }
 
 
