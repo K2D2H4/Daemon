@@ -1259,24 +1259,14 @@ def test_only_a_system_window_over_a_whole_display_hides_nothing(desk, bundle, s
     assert desk.names() == listed
 
 
-def test_a_control_says_where_around_its_centre_it_can_be_seen(desk):
+def test_a_control_says_what_can_be_seen_of_its_window(desk):
     """The row starts under the window in front; its number must not be drawn there."""
     desk.window(1, 10, (0, 0, 400, 400))
     row = button("보고서", at=(300, 100), size=(600, 30))
     desk.window(2, 20, (200, 0, 800, 400), row)
     (control,) = desk.look()
-    assert control.shown == (400, 0, 600, 400)
-    assert control == dataclasses.replace(control, shown=None)  # `press` compares
-
-
-def test_a_window_seen_on_both_sides_of_another_says_which_side(desk):
-    desk.window(1, 10, (400, 0, 200, 400))
-    left, right = button("왼쪽", at=(210, 50)), button("오른쪽", at=(700, 50))
-    desk.window(2, 20, (200, 0, 800, 400), left, right)
-    assert {control.name: control.shown for control in desk.look()} == {
-        "왼쪽": (200, 0, 200, 400),
-        "오른쪽": (600, 0, 400, 400),
-    }
+    assert control.shown == ((400, 0, 600, 400),)
+    assert control == dataclasses.replace(control, shown=())  # `press` compares
 
 
 def test_a_control_scrolled_half_out_is_seen_only_inside_its_scroll_area(desk):
@@ -1284,7 +1274,7 @@ def test_a_control_scrolled_half_out_is_seen_only_inside_its_scroll_area(desk):
     whole = button("아래", at=(20, 150))
     area = element("AXScrollArea", at=(10, 100), size=(300, 200), AXChildren=[half, whole])
     desk.window(1, 10, HERE, area)
-    assert [control.shown for control in desk.look()] == [(10, 100, 300, 200), HERE]
+    assert [control.shown for control in desk.look()] == [((10, 100, 300, 200),), (HERE,)]
 
 
 def test_an_application_that_fails_strangely_leaves_the_others_listed(desk):

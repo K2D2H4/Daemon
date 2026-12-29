@@ -122,7 +122,7 @@ def _draw_all(
 
 def _draw(picture: bytes, display: Display, marks: Sequence[Mark]) -> bytes:
     """The display's label in the top left corner and a yellow tag on every marked
-    control."""
+    control with room for one."""
     from PIL import Image, ImageDraw
 
     image = Image.open(io.BytesIO(picture)).convert("RGB")
@@ -140,7 +140,10 @@ def _draw(picture: bytes, display: Display, marks: Sequence[Mark]) -> bytes:
     for mark in marks:
         text = str(mark.number)
         width = round(draw.textlength(text, font=font)) + round(5 * size)
-        x, y = _spot(mark, display, scale, size, (width, height))
+        spot = _spot(mark, display, scale, size, (width, height))
+        if spot is None:
+            continue  # too little of it shows, and a number beside it would be another's
+        x, y = spot
         draw.rounded_rectangle(
             (x, y, x + width, y + height),
             radius=3 * size,
@@ -159,23 +162,50 @@ def _draw(picture: bytes, display: Display, marks: Sequence[Mark]) -> bytes:
 
 def _spot(
     mark: Mark, display: Display, scale: float, size: float, tag: tuple[int, int]
-) -> tuple[int, int]:
+) -> tuple[int, int] | None:
     """The top left of the tag, in pixels: its bottom left meets the control's top left, as
-    it was measured, unless part of the tag would then be outside `Control.shown`. Then it
-    is moved in, no further than it takes, and is still on the control."""
+    it was measured, unless part of the tag would then be outside `Control.shown`. Then the
+    nearest place against an edge that is inside and still on the control, if any."""
     control = mark.control
     x = max(0, round((control.x - display.x) * scale) - round(5 * size))
     y = max(0, round((control.y - display.y) * scale) - round(10 * size))
-    if control.shown is None:
+    # Pixels, and the drawn rectangle includes its last one.
+    across, down = tag[0] + 1, tag[1] + 1
+    whole = _in_pixels((control.x, control.y, control.w, control.h), display, scale)
+    parts = [_in_pixels(part, display, scale) for part in control.shown]
+
+    def on_it(x: int, y: int) -> float:
+        return _shared((x, y, across, down), whole)
+
+    def is_inside(x: int, y: int) -> bool:
+        shared = sum(_shared((x, y, across, down), part) for part in parts)
+        return shared > across * down - 0.01
+
+    if not parts or is_inside(x, y):
         return x, y
-    left, top, across, down = control.shown
-    left, top = left - display.x, top - display.y
+    # Level with where it was, or against an edge of what shows or of the control itself.
+    columns, rows = {x}, {y}
+    for left, top, w, h in (*parts, whole):
+        columns |= {math.ceil(left), math.floor(left + w) - across}
+        rows |= {math.ceil(top), math.floor(top + h) - down}
+    enough = on_it(x, y) / 2
+    places = sorted(
+        ((left, top) for left in columns for top in rows if on_it(left, top) >= enough),
+        key=lambda place: (place[0] - x) ** 2 + (place[1] - y) ** 2,
+    )
+    return next((place for place in places if is_inside(*place)), None)
 
-    def within(at: int, length: int, start: float, end: float) -> int:
-        # The drawn rectangle includes its last pixel. Too little room: from the start.
-        return max(min(at, math.floor(end * scale) - length - 1), math.ceil(start * scale))
 
-    return within(x, tag[0], left, left + across), within(y, tag[1], top, top + down)
+def _in_pixels(frame: Sequence[float], display: Display, scale: float) -> tuple[float, ...]:
+    x, y, w, h = frame
+    return (x - display.x) * scale, (y - display.y) * scale, w * scale, h * scale
+
+
+def _shared(one: Sequence[float], other: Sequence[float]) -> float:
+    """The area two rectangles have in common."""
+    across = min(one[0] + one[2], other[0] + other[2]) - max(one[0], other[0])
+    down = min(one[1] + one[3], other[1] + other[3]) - max(one[1], other[1])
+    return max(across, 0) * max(down, 0)
 
 
 def _font(size: float) -> Any:

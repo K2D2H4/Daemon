@@ -15,6 +15,7 @@ from PIL import Image
 
 from daemon.desktop.driver import Control, Display
 from daemon.desktop.look import Look, Looker
+from daemon.desktop.macos import shown_parts
 from daemon.desktop.marks import Marks, StaleMark
 
 YELLOW, GREY = (255, 221, 0), (90, 90, 90)
@@ -128,7 +129,7 @@ async def test_the_number_is_at_the_top_left_of_its_control_on_its_display(long_
 )
 async def test_a_number_is_drawn_only_where_its_own_control_can_be_seen(long_edge, at, shown):
     driver = FakeDriver()
-    driver.found = [Control(0, "row", "보고서", *at, pid=1, window=1, shown=shown)]
+    driver.found = [Control(0, "row", "보고서", *at, pid=1, window=1, shown=(shown,))]
     look = await looker(driver, long_edge=long_edge).look()
     scale = long_edge / MAIN.w
     left, top, right, bottom = yellow_box(pixels(look.pictures[0]))
@@ -143,10 +144,58 @@ async def test_a_number_is_drawn_only_where_its_own_control_can_be_seen(long_edg
 async def test_a_number_with_room_stays_where_it_was_measured():
     driver = FakeDriver()
     pictures = []
-    for shown in (None, (900, 600, 800, 300)):
+    for shown in ((), ((900, 600, 800, 300),)):
         driver.found = [Control(0, "button", "저장", 1000, 700, 80, 30, shown=shown)]
         pictures.append((await looker(driver).look()).pictures)
     assert pictures[0] == pictures[1]
+
+
+@pytest.mark.parametrize(
+    "at",
+    [
+        (40, 290, 200, 24),  # a row beside the cover's top edge, which cuts the area there
+        (40, 200, 300, 500),  # a tall one: its centre is in another piece than its corner
+        (40, 895, 200, 24),  # beside the cover's bottom edge
+        (780, 280, 300, 24),  # above the cover, its tag over the end of the cut
+    ],
+)
+async def test_a_number_nothing_covers_is_not_moved_by_a_cover_beside_it(at):
+    driver = FakeDriver()
+    parts = shown_parts((0, 0, 1200, 1000), [(0, 0, 2560, 1440)], [(800, 300, 600, 600)])
+    pictures = []
+    for shown in ((), tuple(parts)):
+        driver.found = [Control(0, "row", "보고서", *at, shown=shown)]
+        pictures.append((await looker(driver, long_edge=1536).look()).pictures)
+    assert pictures[0] == pictures[1]
+
+
+async def test_a_number_moves_only_as_far_as_the_cover_makes_it():
+    """At the left edge of its window it goes right, and not down onto the next row."""
+    driver = FakeDriver()
+    parts = shown_parts((100, 0, 1100, 1000), [(0, 0, 2560, 1440)], [(800, 300, 600, 600)])
+    driver.found = [Control(0, "row", "보고서", 100, 290, 200, 24, shown=tuple(parts))]
+    look = await looker(driver, long_edge=1536).look()
+    left, top, _, _ = yellow_box(pixels(look.pictures[0]))
+    assert left == pytest.approx(60, abs=2) and top == pytest.approx(159, abs=2)
+
+
+async def test_a_number_goes_a_little_down_rather_than_far_along():
+    """Going left it would hardly be on its control, unless it goes down as well."""
+    driver = FakeDriver()
+    row = (1000, 700, 300, 60)
+    parts = shown_parts((900, 600, 700, 400), [(0, 0, 2560, 1440)], [(1006, 600, 200, 400)])
+    driver.found = [Control(0, "row", "보고서", *row, shown=tuple(parts))]
+    look = await looker(driver, long_edge=1536).look()
+    _, top, right, _ = yellow_box(pixels(look.pictures[0]))
+    assert 600 < right <= 1006 * 0.6 + 1 and top < 700 * 0.6 + 2
+
+
+@pytest.mark.parametrize("shown", [(1000, 690, 12, 200), (900, 700, 400, 12)])
+async def test_a_control_with_no_room_for_a_number_gets_none_drawn(shown):
+    driver = FakeDriver()
+    driver.found = [Control(0, "row", "보고서", 1000, 700, 80, 30, shown=(shown,))]
+    look = await looker(driver).look()
+    assert yellow_box(pixels(look.pictures[0])) is None
 
 
 async def test_every_picture_carries_its_displays_label():

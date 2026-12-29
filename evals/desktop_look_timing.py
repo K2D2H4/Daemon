@@ -47,9 +47,14 @@ was not the same from one run to the next.
     (a) 0.35 s limit   204-217           286 controls, as with 1.0 s
     sums of medians    354, 344
     a whole look       421, 416 (364-953)
-    numbers wholly on their own window   2280 of 2280 in 19 looks; 542 of the 2400 drawn
-                       were moved from the place first measured, by 11 px in the median
-                       and 23 at most, of 1536. With every tag at that place: 461 of 593.
+    numbers wholly on their own window   2280 of 2280 in 19 looks. With every tag at the
+                       place first measured: 461 of 593.
+  With a tag moved only when part of that place is not its own window, later that day on
+  another arrangement of windows, two runs:
+    sums of medians    516, 615; a whole look 551, 470 (416-755)
+    numbers wholly on their own window   2400 of 2400; 961 moved, by 15 px in the median and
+                       23 at most, of 1536. In three more looks all 142 of 360 that moved
+                       had to: tabs and buttons at the very top of a window, mostly.
   With a notification banner on the screen: 240 of 240, and the main display kept its 153
   controls. When only the Dock's window was left out it had none.
 
@@ -188,14 +193,20 @@ async def consistency(driver: Counted, edge: int, looks: int) -> None:
     looker = looking.Looker(driver, Marks(), long_edge=edge, timeout=5.0)
     total, good, wrong = Counter(), Counter(), Counter()
     moves: list[int] = []  # picture pixels, the longer of across and down
-    skipped = 0
+    skipped = asked = undrawn = 0
     place = looking._spot
     for _ in range(looks):
         tags: list[tuple[Any, list[tuple[float, float]]]] = []
 
         def noted(mark, display, scale, size, tag, tags=tags):
-            x, y = place(mark, display, scale, size, tag)
-            bare = replace(mark, control=replace(mark.control, shown=None))
+            nonlocal asked, undrawn
+            asked += 1
+            spot = place(mark, display, scale, size, tag)
+            if spot is None:
+                undrawn += 1
+                return None
+            x, y = spot
+            bare = replace(mark, control=replace(mark.control, shown=()))
             was = place(bare, display, scale, size, tag)
             if (x, y) != was:
                 moves.append(max(abs(x - was[0]), abs(y - was[1])))
@@ -228,7 +239,8 @@ async def consistency(driver: Counted, edge: int, looks: int) -> None:
             wrong["a corner of the tag"] += not all(tag[:-1])
     per = {f"display {d}": f"{good[d]} of {total[d]}" for d in sorted(total)}
     print(f"numbers wholly on their own window: {good.total()} of {total.total()}  {per}  "
-          f"not on it: {dict(wrong)}  moved from the measured place {len(moves)}, by "
+          f"not on it: {dict(wrong)}  of {asked} no room for {undrawn}, moved from the "
+          f"measured place {len(moves)}, by "
           f"{statistics.median(moves or [0]):.0f} px, at most {max(moves, default=0)}  "
           f"looks {looks - skipped}, left out because the desktop changed or none came {skipped}")
 

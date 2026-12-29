@@ -267,20 +267,14 @@ def has_size(frame: Frame) -> bool:
     return frame[2] > 0 and frame[3] > 0
 
 
-def shown_around(frame: Frame, parts: Sequence[Frame], clip: Frame | None) -> Frame:
-    """Of the parts of a window that can be seen, the one with the frame's centre. Only what
-    is in `clip` of it when the frame's top left is scrolled out of that."""
-    x, y, w, h = frame
-    middle = (x + w / 2 - 0.5, y + h / 2 - 0.5, 1, 1)
-
-    def shared(part: Frame) -> float:
-        _, _, across, down = overlap(middle, part)
-        return across * down
-
-    part = max(parts, key=shared)
-    if clip is None or (clip[0] <= x and clip[1] <= y):
-        return part
-    return overlap(part, clip)
+def room_for_number(
+    frame: Frame, parts: Sequence[Frame], clip: Frame | None
+) -> tuple[Frame, ...]:
+    """The parts of its window that can be seen; only what is in `clip` of them when the
+    frame's top left is scrolled out of that."""
+    if clip is None or (clip[0] <= frame[0] and clip[1] <= frame[1]):
+        return tuple(parts)
+    return tuple(piece for part in parts if has_size(piece := overlap(part, clip)))
 
 
 def can_be_clicked(frame: Frame, screens: Sequence[Frame], clip: Frame | None) -> bool:
@@ -819,7 +813,7 @@ class MacDesktopDriver:
                     or (kind == "cell" and not control.pressable)
                 )
                 if control is not None and not part:
-                    control = replace(control, shown=shown_around(frame, screens, clip))
+                    control = replace(control, shown=room_for_number(frame, screens, clip))
                     found.append(_Held(element, control, node.typed))
                     inside = control
             if kind not in _HOLDS_MORE:

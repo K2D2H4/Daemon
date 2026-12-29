@@ -42,9 +42,9 @@ class Control:
     pressable: bool = True  # False: `press` cannot reach it, so it takes `click_control`
     pid: int = 0  # whose it is, and in which window; 0 = the front window's
     window: int = 0
-    # The rectangle around its centre (x, y, w, h, in points) that nothing covers and that
-    # is its own window's; a number drawn outside it may be on something else.
-    shown: tuple[float, float, float, float] | None = field(default=None, compare=False)
+    # What can be seen of its window, as rectangles (x, y, w, h, in points) that do not
+    # overlap: a number drawn outside them may be on something else. Empty = not known.
+    shown: tuple[tuple[float, float, float, float], ...] = field(default=(), compare=False)
 
     @property
     def centre(self) -> tuple[int, int]:
