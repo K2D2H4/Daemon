@@ -41,7 +41,9 @@ PENDING_PROVIDERS: dict[str, str] = {
 
 PENDING_TASKS = {
     Task.RECALL_ESCALATION: "M1b+ - Lane 2 is specified, Lane 1 ships first",
-    Task.PROACTIVE_WAKE: "M3 - proactivity Part 2 Task 8 wires the wake",
+    # `Task.PROACTIVE_WAKE` was here until Part 2's Task 7: `daemon/proactivity/wake.py`
+    # routes to it now. What is still unreachable is the class that does - `Wake`,
+    # in PENDING_CLASSES below.
 }
 
 PENDING_CLASSES: dict[str, str] = {
@@ -88,12 +90,14 @@ PENDING_CLASSES: dict[str, str] = {
     # The wake journal and the quiet hold: built ahead of the wake that reads them.
     "Journal":"M3 - proactivity Part 2 Task 8 wires the wake",
     "Quiet": "M3 - proactivity Part 2 Task 8 wires the wake",
-    # What a wake may read, and the session those tools share. `WakeSession` flips
-    # when Task 7's wake builds one. The four tools will be built by Task 5's
-    # `wake_registry` inside their own module, which `_constructed` skips - so these
-    # four cannot flip on their own, and what has to be tracked from Task 5 on is
-    # `wake_registry` in PENDING_WIRING. Remove them when Task 8 wires it.
-    "WakeSession": "M3 - proactivity Part 2 Task 7 builds one per wake",
+    # The wake itself: one bounded turn. It builds a `WakeSession` per wake (which
+    # is why that name moved to WIRED_CLASSES) and routes `Task.PROACTIVE_WAKE`,
+    # and nothing builds *it* until `app.build_wake`.
+    "Wake": "M3 - proactivity Part 2 Task 8 wires the wake",
+    # What a wake may read. The four tools are built by `wake_registry` inside
+    # their own module, which `_constructed` skips - so these four cannot flip on
+    # their own, and what has to be tracked is `wake_registry` in PENDING_WIRING.
+    # Remove them when Task 8 wires it.
     "RecallTool": "M3 - proactivity Part 2 Task 8 wires the wake",
     "CalendarRead": "M3 - proactivity Part 2 Task 8 wires the wake",
     "NotesRead": "M3 - proactivity Part 2 Task 8 wires the wake",
@@ -231,6 +235,9 @@ WIRED_CLASSES = (
     "Judge",
     "LocalSpeaker",
     "ProactiveDelivery",
+    # What one wake's tools share. `daemon/proactivity/wake.py` builds one per wake;
+    # the wake that does is still in PENDING_CLASSES.
+    "WakeSession",
     # M4: the weekly pass, and its one write path for persona/learned.md.
     # `app.build_persona_evolution` constructs the pass for both the Monday job
     # and `daemon persona evolve` - a scheduled pass nobody can run by hand is a

@@ -107,19 +107,22 @@ live-share pump's transport, which has no tool round in it.
 6. **`observations` is append-only.** No UPDATE, no DELETE. Only `consumed_by`
    may be set later.
 
-7. **Proactivity: silence is the default.** Candidate generation and the gate
-   make zero *LLM* calls - same distinction non-negotiable 2 draws, and the same
-   allowance: type E's `association_candidates` awaits the embedder every tick,
-   and type G's `calendar_candidates` awaits one read-only MCP call every tick
-   ([ADR 0021](adr/0021-the-calendar-read-happens-before-the-gate.md)), neither of
-   which is a call that thinks. Type G is the one that widens what "before the
-   gate" costs - 288 read-only calls a day rather than zero - and that ADR states
-   the number rather than leaving it to be discovered. Exactly one LLM call, and only for candidates
-   that already passed the gate. (This headline names the call *count*, not what
-   the one call answers when it runs - [ADR 0016](adr/0016-proactive-default-flips-to-speaking.md)
-   changed the judge's own default from declining to speaking without touching
-   this rule's shape: stages 1-2 are still zero calls, stage 3 is still exactly
-   one, only for a candidate the gate already passed.)
+7. **Proactivity: she decides, in one bounded turn per wake.** Proactive speech is
+   decided by one bounded agent turn per wake (`daemon/proactivity/wake.py`, at most
+   `MAX_TOOL_ROUNDS` model calls); code supplies the context, the nine tools and
+   the three rails, and refuses an ungrounded message; it does not decide whether
+   she speaks. The nine tools are the ones non-negotiable 10's exception names. The
+   three rails are the owner's quiet hold, no voice into a call or a meeting, and
+   the two daily fuses (30 messages, 100 wakes). Every `say` and `offer` cites
+   at least one ground code can resolve, and nothing the model writes outside those
+   two tools reaches the owner. Every wake, however it ends, writes one block to
+   `data/memory/proactive/YYYY-MM-DD.md` and names a next wake time
+   ([ADR 0024](adr/0024-she-wakes-and-decides.md)). The candidate/gate/judge pipeline
+   and the rule this one replaces - zero model calls before the gate, exactly one
+   after it ([ADR 0016](adr/0016-proactive-default-flips-to-speaking.md),
+   [ADR 0021](adr/0021-the-calendar-read-happens-before-the-gate.md)) - still
+   describe `DAEMON_PROACTIVE_MODE=pipeline`, the default, until the follow-up
+   that removes the pipeline.
 
 8. **Timestamps** are ISO-8601 UTC with `Z`, stored as TEXT. Use one helper,
    do not scatter `datetime.now()` calls.

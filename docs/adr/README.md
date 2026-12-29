@@ -27,7 +27,7 @@ says "measured" was checked against the real thing, and the number is in the fil
 | [0013](0013-split-the-presence-signals.md) | Split the presence signals | accepted, measured |
 | [0014](0014-provider-is-the-axis.md) | The provider is the axis; presets are gone | accepted |
 | [0015](0015-code-may-search-where-the-model-may-not.md) | Deterministic code may search on a proactive turn; the model still may not | accepted |
-| [0016](0016-proactive-default-flips-to-speaking.md) | The proactive default flips from silence to speaking | accepted, overturns 0008 in part |
+| [0016](0016-proactive-default-flips-to-speaking.md) | The proactive default flips from silence to speaking | accepted, overturns 0008 in part, superseded by 0024 in wake mode |
 | [0017](0017-the-neutral-moment-not-the-matched-pose.md) | The face waits for the neutral moment; pose matching covers the tail | accepted, measured |
 | [0018](0018-a-declared-expression-is-not-a-tool-call.md) | A declared expression is not a tool call; rule 12 splits rather than weakens | accepted, measured |
 | [0019](0019-the-seed-is-authored-not-unreachable.md) | The seed is authored by the owner, not unreachable by code | accepted, measured, refines 0003 |
@@ -35,7 +35,7 @@ says "measured" was checked against the real thing, and the number is in the fil
 | [0021](0021-the-calendar-read-happens-before-the-gate.md) | The calendar read happens before the gate, not after it | accepted, measured, extends 0015 |
 | [0022](0022-facts-carry-age-and-evidence.md) | Facts carry their age and evidence; a fact may leave without a successor | accepted, measured, changes schema.sql (v10), overrides 0010 in part |
 | [0023](0023-the-renderer-is-a-child-process.md) | The talking-head renderer is a child process | accepted, measured, scopes 0002 |
-| [0024](0024-she-wakes-and-decides.md) | She wakes and decides for herself | accepted, changes schema.sql (v11) and tasks.py; further sections to come |
+| [0024](0024-she-wakes-and-decides.md) | She wakes and decides for herself | accepted, changes schema.sql (v11) and tasks.py, replaces CONTRACTS non-negotiable 7, supersedes 0016 in wake mode; further sections to come |
 
 ## Format
 

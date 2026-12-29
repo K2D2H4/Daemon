@@ -1,6 +1,6 @@
 # 0016 — The proactive default flips from silence to speaking
 
-**Status:** accepted · 2026-08-26 · overturns ADR 0008 in part
+**Status:** accepted · 2026-08-26 · overturns ADR 0008 in part · superseded by [0024](0024-she-wakes-and-decides.md) in wake mode (`DAEMON_PROACTIVE_MODE=wake`); still describes `pipeline`
 
 ## Context
 
