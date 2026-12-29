@@ -1447,7 +1447,12 @@ function voiceField(provider,e,o,chosenTransport){
       +fieldStr('vertex_location',e.vertex_location,o.vertex_locations)
       +fieldStr('vertex_credentials_path',e.vertex_credentials_path)
     : '';
-  return `<div id="voice-field" style="display:contents">${head}${model}${vertexFields}<div class="field">${nameCell(name)}<select data-f="${name}">${os}</select>
+  // Gemini's voice is a combo, not a fixed select: gemini-live-1's library voices
+  // (ko-kr-commercial-6, ...) are 2,000+ and not in the list, and a saved one missing
+  // from a plain <select> would draw as the first option - blank - and Save would
+  // write that blank over it. The combo keeps it drawn and lets one be typed.
+  const voiceCtl=isO?`<select data-f="${name}">${os}</select>`:modelSelect(name,v,voiceOptsFor(v));
+  return `<div id="voice-field" style="display:contents">${head}${model}${vertexFields}<div class="field">${nameCell(name)}${voiceCtl}
     <div class="voice-preview"><button type="button" class="btn" id="voice-play">▶ preview</button>
     <span class="cap" id="voice-preview-msg"></span><audio id="voice-sample" preload="none"></audio></div></div>${sens}</div>`;
 }
@@ -1475,7 +1480,15 @@ const MODEL_CUSTOM='__custom__';
 // rebuilds a select from the field name alone and would otherwise redraw a
 // calendar account picker labelled "choose a model…".
 const COMBO_LABELS={calendar_email:{empty:'choose an account\u2026',
-  custom:'\u270e enter another address\u2026',placeholder:'name@gmail.com'}};
+  custom:'\u270e enter another address\u2026',placeholder:'name@gmail.com'},
+  gemini_live_voice:{empty:'(server default)',custom:'\u270e enter a library voice id\u2026',
+  placeholder:'ko-kr-commercial-6'}};
+// The thirty prebuilt names. The empty "(server default)" entry is kept only once a
+// voice is set - when none is, modelSelect's own head option already is that entry.
+function voiceOptsFor(cur){
+  const all=(SETTINGS.options||{}).gemini_live_voices||[''];
+  return cur?all:all.filter(x=>x);
+}
 function modelSelect(name,v,opts){
   const cur=v??'';
   // The head option carries `selected`, because a <select> with no selected option
@@ -1506,6 +1519,7 @@ function modelOptsFor(name){
   // above is: the `_model` suffix rule below cannot derive it, and the "↩ list"
   // handler rebuilds this select from the field name alone.
   if(name==='calendar_email')return o.calendar_accounts||[];
+  if(name==='gemini_live_voice')return voiceOptsFor(val(name,(SETTINGS.editable||{})[name]));
   const prov=name.replace(/_model$/,'');
   return (o.model_lists&&o.model_lists[prov])||(o.model_suggestions&&o.model_suggestions[prov])||[];
 }

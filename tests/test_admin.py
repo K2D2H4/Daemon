@@ -783,6 +783,24 @@ def test_patch_sets_the_gemini_live_voice(tmp_path: Path) -> None:
     )
 
 
+def test_patch_sets_a_voice_library_id_that_survives_the_restart(tmp_path: Path) -> None:
+    """A library id is not among the thirty the dropdown lists, so the round trip
+    matters: the restarted process must still report it as the running voice."""
+    env = tmp_path / ".env"
+    env.write_text("DAEMON_PROVIDER=ollama\n", encoding="utf-8")
+    app = create_app(_settings(tmp_path))
+    app.state.env_path = env
+    client = TestClient(app, base_url=LOOPBACK)
+
+    resp = client.patch("/admin/api/settings", json={"gemini_live_voice": "ko-kr-commercial-6"})
+    assert resp.status_code == 200
+    assert "DAEMON_GEMINI_LIVE_VOICE=ko-kr-commercial-6" in env.read_text(encoding="utf-8")
+
+    restarted = create_app(Settings(_env_file=str(env), data_dir=tmp_path))
+    got = TestClient(restarted, base_url=LOOPBACK).get("/admin/api/settings").json()
+    assert got["editable"]["gemini_live_voice"] == "ko-kr-commercial-6"
+
+
 def test_patch_sets_the_openai_voice_provider_and_voice(tmp_path: Path) -> None:
     env = tmp_path / ".env"
     env.write_text("DAEMON_PROVIDER=ollama\n", encoding="utf-8")
