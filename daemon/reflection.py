@@ -1093,9 +1093,23 @@ class Reflection:
         # known", and the artifact is rendered from the conclusion. A fact that
         # is about to be refused must not have a say in any of those.
         checked = _check_evidence(conclusion.facts, rows, problems)
-        verified = await self._verify(
-            checked, {int(row["id"]): row for row in rows}, problems
-        )
+        try:
+            verified = await self._verify(
+                checked, {int(row["id"]): row for row in rows}, problems
+            )
+        except ProviderError as exc:
+            # The same answer as the conversation call being unreachable, and it
+            # has to be returned from *here*: nothing has been written yet - no
+            # artifact, no fact, no note, no observation - so the day stays
+            # unmarked and tomorrow's catch-up does the whole night again. Past
+            # the artifact there is no such exit; the file is the marker.
+            logger.warning("reflection: verification unavailable for %s (%s)", date, exc)
+            return Result(
+                date=date,
+                status="unavailable",
+                messages_read=len(rows),
+                detail=f"could not verify the facts: {exc}",
+            )
         conclusion = replace(
             conclusion, facts=tuple(_one_per_key(list(verified), problems))
         )
@@ -1144,14 +1158,22 @@ class Reflection:
         ankommen…". Such a row passes every column check. Only reading it says it
         supports nothing, and this is where it is read.
 
-        **Fails closed, at every level.** The model unreachable, a reply that is
-        not JSON, no `verdicts` list: no fact is kept. One fact with no usable
-        ruling: that fact is not kept, the others stand on their own. The
-        refused facts are named in `problems`, which the artifact prints, so the
-        night reads as "these were proposed and not verified" rather than as a
-        night with nothing to say. The day is still marked done - entity notes
-        and observations were never this call's to rule on - and `daemon reflect
-        --force` is how a night lost to a broken verifier is redone.
+        **A reply that cannot be read fails closed, at every level.** Not JSON,
+        or no `verdicts` list: no fact is kept. One fact with no usable ruling:
+        that fact is not kept, the others stand on their own. The refused facts
+        are named in `problems`, which the artifact prints, so the night reads as
+        "these were proposed and not verified" rather than as a night with
+        nothing to say. The day is still marked done - the verifier answered,
+        entity notes and observations were never its to rule on - and `daemon
+        reflect --force` is how such a night is redone.
+
+        **A provider that cannot be reached is not a ruling, and raises.**
+        `ProviderError` is deliberately not caught here: `_reflect` turns it into
+        `unavailable`, which writes nothing and leaves the day pending. Swallowed
+        here as "no fact is kept", one night of the provider refusing - the
+        owner's text model was answering HTTP 403 when this was written - would
+        mark the day done and lose every fact stated on it to anything short of
+        `--force`.
 
         `plan_or_joke` is kept only as a dated plan: `kind='state'` with the
         `valid_until` the owner stated, never a trait. Undated, it is a wish or a
@@ -1185,17 +1207,13 @@ class Reflection:
                 for index, fact in enumerate(facts)
             ]
         }
-        try:
-            completion = await self._gateway.complete(
-                Task.REFLECTION,
-                [
-                    Message(role="system", content=VERIFY_SYSTEM),
-                    Message(role="user", content=json.dumps(request, ensure_ascii=False)),
-                ],
-            )
-        except ProviderError as exc:
-            logger.warning("reflection: verification unavailable (%s)", exc)
-            return refuse_all(f"could not verify the facts: {exc}")
+        completion = await self._gateway.complete(
+            Task.REFLECTION,
+            [
+                Message(role="system", content=VERIFY_SYSTEM),
+                Message(role="user", content=json.dumps(request, ensure_ascii=False)),
+            ],
+        )
         raw = extract_json(completion.text)
         if raw is None or not isinstance(raw.get("verdicts"), list):
             return refuse_all(f"{completion.model} did not return verdicts")

@@ -1643,24 +1643,96 @@ async def test_malformed_verify_reply_stores_nothing(
     assert "강아지 이름은 보리다" in artifact(data_dir).split("## 넣지 않은 것과 문제")[1]
     # Only the facts are held back: an observation was never the verifier's to rule on.
     assert result.status == "written" and result.observations == 1
+    # The verifier answered, so the night happened: the day is done, not retried.
+    assert DAY not in reflection.pending_days()
+    assert [row["status"] for row in store.recent_reflection_runs()] == ["written"]
 
 
-async def test_a_verifier_that_cannot_be_reached_stores_nothing(
+class VerifierDown(FakeProvider):
+    """Answers the conversation call and refuses the verification call - the
+    provider going down, or starting to answer 403, between the two."""
+
+    down = True
+
+    async def complete(self, messages: list[Message], **kwargs: Any) -> Any:
+        self.fail = self.down and messages[0].content == VERIFY_SYSTEM
+        return await super().complete(messages, **kwargs)
+
+
+FACT_NOTE_AND_OBSERVATION = {
+    "entities": [{"name": "보리", "kind": "pet", "note": "집에서 키우는 강아지"}],
+    "observations": [{"body": "아침에는 짧은 메시지가 낫다", "confidence": 0.7}],
+}
+
+
+async def test_a_verifier_that_cannot_be_reached_leaves_the_day_for_tomorrow(
     data_dir: Path, store: Store
 ) -> None:
+    """An outage is not a ruling. Marking the day done here would lose every fact
+    the owner stated that day to a provider blip - the artifact is the marker, so
+    nothing short of `--force` would ever look again. Same answer as the
+    conversation call being unreachable: write nothing, mark nothing, retry.
+
+    Nothing at all, entity notes and observations included. They were not the
+    verifier's to rule on, but writing them now and again on the retry would
+    append the note twice and record the observation twice."""
+    (data_dir / "memory" / "log").mkdir(parents=True, exist_ok=True)
+    (data_dir / "memory" / "log" / f"{DAY}.md").write_text(f"# {DAY}\n", encoding="utf-8")
     said = record(store, "보리는 우리 집 강아지야")
+    reply = json.dumps(
+        {
+            "facts": [{"body": "강아지 이름은 보리다", "importance": 8, "evidence": [said]}],
+            **FACT_NOTE_AND_OBSERVATION,
+        },
+        ensure_ascii=False,
+    )
 
-    class FailsSecond(FakeProvider):
-        async def complete(self, messages: list[Message], **kwargs: Any) -> Any:
-            self.fail = len(self.calls) >= 1
-            return await super().complete(messages, **kwargs)
+    provider = VerifierDown(reply)
+    reflection = Reflection(data_dir, store, gateway_for(provider))
+    result = await reflection.run(DAY)
 
-    provider = FailsSecond(cited("강아지 이름은 보리다", [said]))
-    result = await Reflection(data_dir, store, gateway_for(provider)).run(DAY)
-
+    assert result.status == "unavailable" and not result.ok
+    assert result.detail, "a failure that does not say why is not a readout"
+    assert (result.facts, result.entities, result.observations) == (0, 0, 0)
     assert stored(store) == []
-    assert any("강아지 이름은 보리다" in line for line in result.problems)
-    assert "강아지 이름은 보리다" in artifact(data_dir)
+    assert curated.read(data_dir) == []
+    assert store.count_observations() == 0
+    assert not entities.note_path(data_dir, "보리").exists()
+    assert not artifact_path(data_dir, DAY).exists()
+    assert reflection.pending_days() == [DAY]
+    assert [row["status"] for row in store.recent_reflection_runs()] == ["unavailable"]
+
+    # And the retry, with the provider back, is a whole night - once.
+    provider.down = False
+    provider._replies = [reply, verdicts("supported")]
+    again = await reflection.run(DAY)
+
+    assert again.status == "written"
+    assert (again.facts, again.entities, again.observations) == (1, 1, 1)
+    assert [row["body"] for row in stored(store)] == ["강아지 이름은 보리다"]
+    assert store.count_observations() == 1
+    assert reflection.pending_days() == []
+
+
+async def test_catch_up_retries_a_day_the_verifier_was_down_for(
+    data_dir: Path, store: Store
+) -> None:
+    """The path the 04:00 job actually takes: `catch_up` over `pending_days`."""
+    (data_dir / "memory" / "log").mkdir(parents=True, exist_ok=True)
+    (data_dir / "memory" / "log" / f"{DAY}.md").write_text(f"# {DAY}\n", encoding="utf-8")
+    said = record(store, "보리는 우리 집 강아지야")
+    reply = cited("강아지 이름은 보리다", [said])
+    tomorrow = NOW + timedelta(days=1)
+
+    provider = VerifierDown(reply)
+    reflection = Reflection(data_dir, store, gateway_for(provider))
+    first = await reflection.catch_up(now=tomorrow)
+    provider.down = False
+    provider._replies = [reply, verdicts("supported")]
+    second = await reflection.catch_up(now=tomorrow)
+
+    assert [(r.date, r.status) for r in first] == [(DAY, "unavailable")]
+    assert [(r.date, r.status, r.facts) for r in second] == [(DAY, "written", 1)]
 
 
 async def test_one_fact_missing_a_verdict_does_not_cost_the_others(
