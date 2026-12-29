@@ -6,15 +6,20 @@ A test that needs an API key is a broken test.
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import sqlite3
 import time
 from collections.abc import Iterator, Sequence
+from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from daemon.llm.base import Completion, Message, ProviderError, ToolCall, ToolSpec
+from daemon.reflection import SYSTEM, VERIFY_SYSTEM
 
 SCHEMA = Path(__file__).resolve().parents[1] / "daemon" / "memory" / "schema.sql"
 
@@ -191,6 +196,54 @@ class FakeProvider:
 
     async def health(self) -> bool:
         return not self.fail
+
+
+class HonestModel(FakeProvider):
+    """A model that does the two things "verified before stored" asks of it, so
+    the tests about everything else do not each have to.
+
+    Since design §3 a fact is stored only if it cites one of the owner's rows and
+    a second call supports it. Most of this file is about what happens *around*
+    that - clamping, keys, `updates`, triggers, the tool path - with replies
+    written before either existed. This stand-in adds to each scripted fact the
+    citation a careful model would have given (the first of the owner's lines in
+    the transcript it was shown, unless the reply already cites something) and
+    answers the verification call with `supported` for every candidate.
+
+    It is deliberately not what the §3 tests use: those script both calls by
+    hand, because what they check is a model that cites the wrong row or a
+    verifier that says no. And it cannot make a test pass that should not - a
+    day with no owner line gets no citation, so the fact is dropped as it would
+    be for real.
+
+    The verification call is recorded in `calls` and `models` like any other, so
+    a test that counts calls counts the real number; it is only not drawn from
+    `replies`, which stay the script for the conversation and tool calls.
+    """
+
+    async def complete(self, messages: list[Message], **kwargs: Any) -> Completion:
+        system = messages[0].content
+        if system == VERIFY_SYSTEM:
+            self.calls.append(list(messages))
+            self.models.append(kwargs["model"])
+            asked = json.loads(messages[-1].content)["facts"]
+            ruling = {"verdicts": [{"i": item["i"], "verdict": "supported"} for item in asked]}
+            return Completion(text=json.dumps(ruling), model=kwargs["model"])
+        completion = await super().complete(messages, **kwargs)
+        owner_line = re.search(r"^\[#(\d+)\] 나: ", messages[-1].content, re.MULTILINE)
+        if system != SYSTEM or owner_line is None:
+            return completion
+        try:
+            reply = json.loads(completion.text)
+        except ValueError:
+            return completion
+        facts = reply.get("facts") if isinstance(reply, dict) else None
+        if not isinstance(facts, list):
+            return completion
+        for fact in facts:
+            if isinstance(fact, dict):
+                fact.setdefault("evidence", [int(owner_line[1])])
+        return replace(completion, text=json.dumps(reply, ensure_ascii=False))
 
 
 @pytest.fixture

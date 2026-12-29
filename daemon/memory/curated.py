@@ -57,6 +57,7 @@ import asyncio
 import logging
 import re
 import sqlite3
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
@@ -281,6 +282,10 @@ class CuratedMemory:
         origin: str = "agent",
         session_kind: str = "reflection",
         modality: str = "text",
+        kind: Literal["trait", "state"] | None = None,
+        observed_at: datetime | None = None,
+        evidence: Sequence[int] = (),
+        valid_until: str | None = None,
         now: datetime | None = None,
     ) -> int:
         """Record one curated fact: markdown first, then the mirror. Returns the
@@ -301,6 +306,12 @@ class CuratedMemory:
         leaves the fact in the file and not in the mirror, which is the direction
         the contract prefers: `rebuild()` puts it back, whereas the reverse is
         unrecoverable.
+
+        `kind`, `observed_at`, `evidence` and `valid_until` go straight to the
+        columns (docs/adr/0022) and reach the file only as the display stamp.
+        They are arguments so that the caller - reflection, after its evidence
+        check and verification call - is the only thing that can set them; left
+        out, the row is what a rebuild restores: no kind, never observed.
         """
         body = _one_line(body)
         if not body:
@@ -317,6 +328,10 @@ class CuratedMemory:
             now=moment,
             supersession_key=supersession_key,
             supersedes=supersedes,
+            kind=kind,
+            observed_at=observed_at,
+            evidence=evidence,
+            valid_until=valid_until,
             commit=False,
         )
         await self._write_then_commit(moment)
