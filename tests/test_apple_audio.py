@@ -419,6 +419,25 @@ def audio(framework: FakeAVFoundation) -> VoiceProcessingAudio:
     return VoiceProcessingAudio(frameworks=AudioFrameworks(avfoundation=framework))
 
 
+@pytest.fixture
+def tap_installed(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Waits until `record()` has installed its tap. It does that on a thread, which one
+    turn of the loop does not wait for: under load the tap was read before it was there."""
+    done = threading.Event()
+    install = FakeNode.installTapOnBus_bufferSize_format_block_
+
+    def and_say_so(node: FakeNode, *args: Any) -> None:
+        install(node, *args)
+        done.set()
+
+    monkeypatch.setattr(FakeNode, "installTapOnBus_bufferSize_format_block_", and_say_so)
+
+    async def wait() -> None:
+        assert await asyncio.to_thread(done.wait, 5.0), "the tap was never installed"
+
+    return wait
+
+
 def tap_of(framework: FakeAVFoundation) -> Any:
     engine = framework.engines[-1]
     return engine.inputNode().taps[0][2]
@@ -512,11 +531,11 @@ async def test_one_channel_is_selected_rather_than_downmixed(
 
 
 async def test_recording_starts_the_engine_and_attaches_the_player(
-    audio: VoiceProcessingAudio, framework: FakeAVFoundation
+    audio: VoiceProcessingAudio, framework: FakeAVFoundation, tap_installed: Any
 ) -> None:
     stream = audio.record()
     task = asyncio.create_task(anext(stream))  # type: ignore[arg-type]
-    await asyncio.sleep(0)
+    await tap_installed()
     engine = framework.engines[-1]
     assert engine.started
     assert [node._name for node in engine.attached] == ["player"]
@@ -708,13 +727,13 @@ async def test_voice_processing_accepted_is_reported_too(
 
 
 async def test_a_tap_buffer_becomes_16k_mono_pcm(
-    audio: VoiceProcessingAudio, framework: FakeAVFoundation
+    audio: VoiceProcessingAudio, framework: FakeAVFoundation, tap_installed: Any
 ) -> None:
     """48 kHz five-channel float in, 16 kHz mono 16-bit out - a third as many
     frames, and two bytes each."""
     stream = audio.record()
     pending = asyncio.create_task(anext(stream))  # type: ignore[arg-type]
-    await asyncio.sleep(0)
+    await tap_installed()
 
     frames = 4800
     tone = (0.5 * np.sin(2 * np.pi * 440.0 * np.arange(frames) / INPUT_RATE)).astype("<f4")
@@ -729,25 +748,15 @@ async def test_a_tap_buffer_becomes_16k_mono_pcm(
 
 
 async def test_the_converter_status_comes_back_in_the_return_tuple(
-    audio: VoiceProcessingAudio, framework: FakeAVFoundation, monkeypatch: pytest.MonkeyPatch
+    audio: VoiceProcessingAudio, framework: FakeAVFoundation, tap_installed: Any
 ) -> None:
     """pyobjc hands the block None for the out-pointer, so the C-style usage cannot
     set a status at all - every conversion reported Error and produced silence. The
     fake returns 3 for a block that does not return a tuple, so this test is what
     stops that regression."""
-    # `record()` installs the tap on a thread, which one turn of the loop does not wait for.
-    installed = asyncio.Event()
-    loop = asyncio.get_running_loop()
-    install = FakeNode.installTapOnBus_bufferSize_format_block_
-
-    def and_say_so(node: FakeNode, *args: Any) -> None:
-        install(node, *args)
-        loop.call_soon_threadsafe(installed.set)
-
-    monkeypatch.setattr(FakeNode, "installTapOnBus_bufferSize_format_block_", and_say_so)
     stream = audio.record()
     pending = asyncio.create_task(anext(stream))  # type: ignore[arg-type]
-    await asyncio.wait_for(installed.wait(), timeout=5.0)
+    await tap_installed()
 
     tone = np.full(4800, 0.4, dtype="<f4")
     tap_of(framework)(input_buffer(framework, tone), None)
@@ -767,13 +776,16 @@ async def test_the_converter_status_comes_back_in_the_return_tuple(
 
 
 async def test_a_tap_that_raises_does_not_kill_the_stream(
-    audio: VoiceProcessingAudio, framework: FakeAVFoundation, caplog: pytest.LogCaptureFixture
+    audio: VoiceProcessingAudio,
+    framework: FakeAVFoundation,
+    caplog: pytest.LogCaptureFixture,
+    tap_installed: Any,
 ) -> None:
     """The tap runs on the real-time audio thread. An exception escaping it takes
     the tap with it, and then the microphone is silently dead."""
     stream = audio.record()
     pending = asyncio.create_task(anext(stream))  # type: ignore[arg-type]
-    await asyncio.sleep(0)
+    await tap_installed()
     tap = tap_of(framework)
 
     class Exploding:
@@ -806,14 +818,14 @@ async def test_the_microphone_is_released_when_the_stream_ends(
 
 
 async def test_the_oldest_block_goes_when_the_consumer_falls_behind(
-    audio: VoiceProcessingAudio, framework: FakeAVFoundation
+    audio: VoiceProcessingAudio, framework: FakeAVFoundation, tap_installed: Any
 ) -> None:
     """Same policy and same reason as daemon/voice/audio.py: dropping the newest
     keeps feeding the model audio from tens of seconds ago, which leaves the session
     alive and the conversation in the past."""
     stream = audio.record()
     task = asyncio.create_task(anext(stream))  # type: ignore[arg-type]
-    await asyncio.sleep(0)
+    await tap_installed()
     tap = tap_of(framework)
     tone = np.full(4800, 0.3, dtype="<f4")
 
