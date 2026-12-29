@@ -31,6 +31,9 @@ DELEGATE_TOOL_NAME = "delegate_task"
 """The one non-flat-work tool a voice session gets. Defined once; consumed by
 `Companion.specs(surface="voice")` and by the tool itself."""
 
+DESKTOP_TOOL_NAME = "desktop"
+"""The desktop-control tool: nested by design, so admitted to voice by name."""
+
 _PRIMITIVE_TYPES = frozenset({"string", "number", "integer", "boolean"})
 _COMPOSERS = ("$ref", "anyOf", "oneOf", "allOf")
 _UNIONS = ("anyOf", "oneOf")

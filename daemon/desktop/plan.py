@@ -1,0 +1,335 @@
+"""The `desktop` tool's contract: parse a batch of steps, refuse it whole, cut it
+where the model would be clicking blind, and say which step needs the owner's yes.
+
+Pure code, no macOS and no I/O. The rules are ported from Opensky's
+`app/commands.js`; docs/superpowers/specs/2026-12-29-desktop-control-design.md §2
+and §5 are the authority. `PlanError` messages are read by the model.
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+ACTIONS = (
+    "open",
+    "move",
+    "click",
+    "double_click",
+    "right_click",
+    "scroll",
+    "press",
+    "type",
+    "wait",
+)
+EFFECTS = ("none", "pay", "delete", "send", "move", "run", "agree")
+MAX_STEPS, MAX_TYPE_CHARS, SCROLL_LIMIT, GRID = 8, 5000, 3000, 1000
+
+_CLICKS = frozenset({"click", "double_click", "right_click"})
+_INPUTS = _CLICKS | {"type", "press", "scroll", "open"}
+"""What can change the screen, so that a later click needs a new picture."""
+
+_FIELDS: dict[str, frozenset[str]] = {
+    "open": frozenset({"name"}),
+    "move": frozenset({"x", "y"}),
+    "click": frozenset({"name", "x", "y"}),
+    "double_click": frozenset({"name", "x", "y"}),
+    "right_click": frozenset({"name", "x", "y"}),
+    "scroll": frozenset({"dy"}),
+    "press": frozenset({"text"}),
+    "type": frozenset({"text"}),
+    "wait": frozenset(),
+}
+
+_EXAMPLES = {
+    "open": '{"action": "open", "effect": "none", "name": "Safari"}',
+    "move": '{"action": "move", "effect": "none", "x": 500, "y": 20}',
+    "click": '{"action": "click", "effect": "none", "name": "Save", "x": 630, "y": 700}',
+    "double_click": '{"action": "double_click", "effect": "none", "x": 200, "y": 300}',
+    "right_click": '{"action": "right_click", "effect": "none", "name": "report.pdf"}',
+    "scroll": '{"action": "scroll", "effect": "none", "dy": 400}',
+    "press": '{"action": "press", "effect": "none", "text": "cmd+s"}',
+    "type": '{"action": "type", "effect": "none", "text": "hello"}',
+    "wait": '{"action": "wait", "effect": "none"}',
+}
+
+_MODIFIERS = ("primary", "ctrl", "alt", "shift", "meta")
+KEYS = frozenset(
+    (
+        *"abcdefghijklmnopqrstuvwxyz0123456789",
+        *("enter", "escape", "tab", "space", "backspace", "delete"),
+        *("up", "down", "left", "right", "home", "end", "pageup", "pagedown"),
+        *(f"f{number}" for number in range(1, 13)),
+    )
+)
+_ALIASES = {
+    "control": "ctrl",
+    "ctl": "ctrl",
+    "cmd": "primary",
+    "command": "primary",
+    "win": "meta",
+    "windows": "meta",
+    "super": "meta",
+    "os": "meta",
+    "gui": "meta",
+    "option": "alt",
+    "opt": "alt",
+    "return": "enter",
+    "cr": "enter",
+    "esc": "escape",
+    "del": "delete",
+    "bs": "backspace",
+    "spacebar": "space",
+    "space bar": "space",
+    "arrowup": "up",
+    "arrow_up": "up",
+    "arrow up": "up",
+    "arrowdown": "down",
+    "arrow_down": "down",
+    "arrow down": "down",
+    "arrowleft": "left",
+    "arrow_left": "left",
+    "arrow left": "left",
+    "arrowright": "right",
+    "arrow_right": "right",
+    "arrow right": "right",
+    "pgup": "pageup",
+    "page_up": "pageup",
+    "page up": "pageup",
+    "prior": "pageup",
+    "pgdn": "pagedown",
+    "page_down": "pagedown",
+    "page down": "pagedown",
+    "next": "pagedown",
+}
+
+_DELETING_CHORDS = frozenset(
+    (frozenset(modifiers), key)
+    for modifiers, key in (
+        (("primary",), "backspace"),
+        (("primary",), "delete"),
+        (("primary", "shift"), "backspace"),
+        (("primary", "alt"), "backspace"),
+        (("shift",), "delete"),
+    )
+)
+
+# One-sided on purpose: a false "ask" costs a question, a false "run" deletes
+# something - so "삭제 취소" asks. English matches whole words ("Payload" does not
+# ask); Korean matches the stem, which carries its endings ("결제하기").
+_PAY_OR_DELETE = re.compile(
+    r"(?<![a-z])(?:delete|remove|trash|erase|pay|payment|buy|purchase|order|checkout)s?(?![a-z])"
+    r"|삭제|지우|지워|휴지통|제거|결제|구매|주문",
+    re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class Step:
+    action: str
+    effect: str
+    name: str | None = None
+    x: int | None = None
+    y: int | None = None
+    dy: int | None = None
+    text: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Chord:
+    modifiers: tuple[str, ...]
+    key: str
+
+
+class PlanError(ValueError):
+    """A batch that must not be sent. The message is written for the model."""
+
+
+def desktop_parameters() -> dict[str, Any]:
+    """The JSON schema of the `desktop` tool."""
+    step = {
+        "type": "object",
+        "properties": {
+            "action": {
+                "type": "string",
+                "enum": list(ACTIONS),
+                "description": "What to do. wait pauses 400 ms.",
+            },
+            "effect": {
+                "type": "string",
+                "enum": list(EFFECTS),
+                "description": "What this step does to the owner's data: pay, delete, send, "
+                "move, run, agree, or none.",
+            },
+            "name": {
+                "type": "string",
+                "description": "open: the app or folder. Clicks: the control's visible label; "
+                "prefer this over x and y when the label is visible.",
+            },
+            "x": {
+                "type": "integer",
+                "description": "0-1000 across the latest picture, from the left. Always with y.",
+            },
+            "y": {
+                "type": "integer",
+                "description": "0-1000 down the latest picture, from the top. Always with x.",
+            },
+            "dy": {
+                "type": "integer",
+                "description": "scroll only: -3000 to 3000, positive scrolls down.",
+            },
+            "text": {
+                "type": "string",
+                "description": "type: the text, up to 5000 characters. press: one chord, "
+                "modifiers plus exactly one key, such as cmd+s or enter.",
+            },
+        },
+        "required": ["action", "effect"],
+    }
+    return {
+        "type": "object",
+        "properties": {
+            "steps": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": MAX_STEPS,
+                "items": step,
+                "description": "1 to 8 steps, in order. A click after an input waits for a new "
+                "picture, so end the batch before it.",
+            }
+        },
+        "required": ["steps"],
+    }
+
+
+def parse_batch(arguments: Mapping[str, Any]) -> tuple[Step, ...]:
+    """Every step, or `PlanError` - one bad step means nothing is sent."""
+    steps = arguments.get("steps")
+    if set(arguments) != {"steps"} or not isinstance(steps, list):
+        raise PlanError(f'send only "steps", a list such as [{_EXAMPLES["click"]}]')
+    if not 1 <= len(steps) <= MAX_STEPS:
+        raise PlanError(f"send 1 to {MAX_STEPS} steps, not {len(steps)}")
+    return tuple(_parse_step(raw, number) for number, raw in enumerate(steps, start=1))
+
+
+def _parse_step(raw: Any, number: int) -> Step:
+    action = raw.get("action") if isinstance(raw, Mapping) else None
+    if not isinstance(action, str) or action not in ACTIONS:
+        raise PlanError(
+            f"step {number}: unknown action {action!r}; use one of {', '.join(ACTIONS)}, "
+            f"such as {_EXAMPLES['scroll']}"
+        )
+
+    def refuse(problem: str) -> PlanError:
+        return PlanError(f"step {number}: {problem}; a valid step is {_EXAMPLES[action]}")
+
+    extra = set(raw) - _FIELDS[action] - {"action", "effect"}
+    if extra:
+        raise refuse(f"{action} does not take {', '.join(sorted(map(str, extra)))}")
+    effect = raw.get("effect")
+    if not isinstance(effect, str) or effect not in EFFECTS:
+        raise refuse(f"effect must be one of {', '.join(EFFECTS)}")
+
+    if "name" in raw and not (isinstance(raw["name"], str) and raw["name"].strip()):
+        raise refuse("name must be non-empty text")
+    for axis in ("x", "y"):
+        if axis in raw and not _is_int_within(raw[axis], 0, GRID):
+            raise refuse(f"{axis} must be an integer from 0 to {GRID}")
+    if ("x" in raw) != ("y" in raw):
+        raise refuse("x and y go together")
+
+    if action == "open" and "name" not in raw:
+        raise refuse("open needs the name of an app or folder")
+    if action == "move" and "x" not in raw:
+        raise refuse("move needs x and y")
+    if action in _CLICKS and "name" not in raw and "x" not in raw:
+        raise refuse(f"{action} needs a name, or x and y")
+    if action == "scroll" and not _is_int_within(raw.get("dy"), -SCROLL_LIMIT, SCROLL_LIMIT):
+        raise refuse(f"dy must be an integer from -{SCROLL_LIMIT} to {SCROLL_LIMIT}")
+    if action in ("type", "press"):
+        text = raw.get("text")
+        if not isinstance(text, str) or not 1 <= len(text) <= MAX_TYPE_CHARS:
+            raise refuse(f"text must be 1 to {MAX_TYPE_CHARS} characters")
+        if action == "press":
+            try:
+                parse_chord(text)
+            except PlanError as error:
+                raise refuse(str(error)) from error
+
+    return Step(**raw)
+
+
+def _is_int_within(value: Any, low: int, high: int) -> bool:
+    # `bool` is an `int` to Python and is not a coordinate.
+    return isinstance(value, int) and not isinstance(value, bool) and low <= value <= high
+
+
+def cut_for_fresh_look(steps: Sequence[Step]) -> tuple[tuple[Step, ...], int]:
+    """(steps to run, how many were dropped). A click that follows an input in the
+    same batch was aimed at a picture that input may have changed."""
+    changed = False
+    for index, step in enumerate(steps):
+        if changed and step.action in _CLICKS:
+            return tuple(steps[:index]), len(steps) - index
+        changed = changed or step.action in _INPUTS
+    return tuple(steps), 0
+
+
+def parse_chord(text: str) -> Chord:
+    """"cmd+shift+t" -> modifiers and exactly one key."""
+    parts = [" ".join(part.split()) for part in text.lower().split("+")]
+    *modifiers, key = [_ALIASES.get(part, part) for part in parts]
+    if (
+        key not in KEYS
+        or any(modifier not in _MODIFIERS for modifier in modifiers)
+        or len(set(modifiers)) != len(modifiers)
+    ):
+        raise PlanError(
+            f"{text!r} is not one chord: modifiers (cmd, ctrl, alt, shift, meta) plus exactly "
+            "one key (a letter, a digit, enter, escape, tab, space, backspace, delete, an "
+            "arrow, home, end, pageup, pagedown, f1-f12), such as cmd+shift+t"
+        )
+    return Chord(tuple(modifiers), key)
+
+
+def asks_first(step: Step, control_name: str | None) -> bool:
+    """Whether this step needs the owner's yes. The model's `effect` can add a
+    question and can never remove one.
+
+    `control_name` is the control the step resolved to; without one, the name the
+    model asked for is judged.
+    """
+    if step.effect in ("pay", "delete"):
+        return True
+    name = step.name if control_name is None else control_name
+    # macOS hands out decomposed Hangul (file names), which the stems would miss.
+    if name and _PAY_OR_DELETE.search(unicodedata.normalize("NFC", name)):
+        return True
+    if step.action == "press" and step.text is not None:
+        chord = parse_chord(step.text)
+        return (frozenset(chord.modifiers), chord.key) in _DELETING_CHORDS
+    return False
+
+
+def describe(step: Step) -> str:
+    """One line, for the audit preview and the tool result."""
+    parts = [step.action]
+    if step.name is not None:
+        parts.append(_quoted(step.name))
+    if step.text is not None:
+        parts.append(_quoted(step.text))
+    if step.x is not None:
+        parts.append(f"at ({step.x}, {step.y})")
+    if step.dy is not None:
+        parts.append(f"dy={step.dy}")
+    if step.effect != "none":
+        parts.append(f"[{step.effect}]")
+    return " ".join(parts)
+
+
+def _quoted(value: str) -> str:
+    # `splitlines` also breaks on U+2028 and friends, which would split the row.
+    return '"' + "\\n".join(value.splitlines()) + '"'

@@ -1,0 +1,316 @@
+"""The `desktop` batch contract: validated whole, cut at a stale click, asked before loss."""
+
+from __future__ import annotations
+
+import unicodedata
+
+import pytest
+
+from daemon.desktop.plan import (
+    ACTIONS,
+    EFFECTS,
+    Chord,
+    PlanError,
+    Step,
+    asks_first,
+    cut_for_fresh_look,
+    describe,
+    desktop_parameters,
+    parse_batch,
+    parse_chord,
+)
+from daemon.tools.schema import DESKTOP_TOOL_NAME, is_flat_schema
+
+
+def _one(**step: object) -> Step:
+    (parsed,) = parse_batch({"steps": [{"effect": "none", **step}]})
+    return parsed
+
+
+def _rejected(**step: object) -> str:
+    with pytest.raises(PlanError) as caught:
+        _one(**step)
+    return str(caught.value)
+
+
+def test_a_whole_batch_is_rejected_for_one_bad_step():
+    with pytest.raises(PlanError) as caught:
+        parse_batch(
+            {
+                "steps": [
+                    {"action": "scroll", "effect": "none", "dy": 200},
+                    {"action": "fly", "effect": "none"},
+                ]
+            }
+        )
+    message = str(caught.value)
+    assert "step 2" in message and "fly" in message and "scroll" in message
+
+
+@pytest.mark.parametrize("steps", [[], [{"action": "wait", "effect": "none"}] * 9])
+def test_one_to_eight_steps(steps):
+    with pytest.raises(PlanError):
+        parse_batch({"steps": steps})
+
+
+def test_eight_steps_are_allowed():
+    assert len(parse_batch({"steps": [{"action": "wait", "effect": "none"}] * 8})) == 8
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {},
+        {"steps": "wait"},
+        {"steps": ["wait"]},
+        {"steps": [{"action": "wait", "effect": "none"}], "force": True},
+    ],
+)
+def test_arguments_that_are_not_a_batch_are_rejected(arguments):
+    with pytest.raises(PlanError):
+        parse_batch(arguments)
+
+
+def test_effect_is_required_and_must_be_known():
+    with pytest.raises(PlanError):
+        parse_batch({"steps": [{"action": "wait"}]})
+    _rejected(action="wait", effect="nuke")
+
+
+@pytest.mark.parametrize("x", [1001, -1, 12.5, True, "630", None])
+def test_coordinates_are_integers_from_0_to_1000(x):
+    _rejected(action="click", x=x, y=10)
+    _rejected(action="move", x=10, y=x)
+
+
+def test_the_corners_are_inside_the_picture():
+    assert (_one(action="click", x=0, y=1000).x, _one(action="click", x=0, y=1000).y) == (0, 1000)
+
+
+def test_a_click_needs_a_name_or_a_point():
+    for action in ("click", "double_click", "right_click"):
+        _rejected(action=action)
+    _rejected(action="click", x=1)
+    _rejected(action="click", name="저장", y=1)
+    _rejected(action="click", name="  ")
+
+
+def test_a_click_may_carry_both_name_and_point():
+    step = _one(action="click", name="내보내기", x=630, y=700)
+    assert step == Step("click", "none", name="내보내기", x=630, y=700)
+
+
+def test_move_needs_a_point():
+    _rejected(action="move")
+    _rejected(action="move", x=5)
+    assert _one(action="move", x=5, y=6) == Step("move", "none", x=5, y=6)
+
+
+@pytest.mark.parametrize("dy", [3001, -3001, 0.5, False, None])
+def test_scroll_dy_is_an_integer_within_3000(dy):
+    _rejected(action="scroll", dy=dy)
+
+
+def test_scroll_takes_the_whole_range_and_needs_dy():
+    assert _one(action="scroll", dy=-3000).dy == -3000
+    assert _one(action="scroll", dy=3000).dy == 3000
+    _rejected(action="scroll")
+
+
+def test_type_text_is_1_to_5000_chars():
+    _rejected(action="type")
+    _rejected(action="type", text="")
+    _rejected(action="type", text="a" * 5001)
+    _rejected(action="type", text=7)
+    assert _one(action="type", text="가" * 5000).text == "가" * 5000
+    assert _one(action="type", text="  줄\n").text == "  줄\n"
+
+
+@pytest.mark.parametrize("action", ["label", "box", "line", "copy_region", "record"])
+def test_marks_and_capture_actions_are_unknown_in_phase_1(action):
+    assert "unknown action" in _rejected(action=action)
+
+
+def test_open_needs_a_name():
+    _rejected(action="open")
+    _rejected(action="open", name="")
+    assert _one(action="open", name="메모").name == "메모"
+
+
+def test_press_needs_a_chord_that_parses():
+    _rejected(action="press")
+    assert "step 1" in _rejected(action="press", text="cmd+a+b")
+    assert _one(action="press", text="cmd+s").text == "cmd+s"
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        {"action": "wait", "text": "x"},
+        {"action": "type", "text": "x", "name": "주소창"},
+        {"action": "scroll", "dy": 1, "x": 1, "y": 1},
+        {"action": "open", "name": "메모", "text": "메모"},
+        {"action": "click", "name": "저장", "button": "left"},
+    ],
+)
+def test_a_field_the_action_does_not_take_is_rejected(step):
+    _rejected(**step)
+
+
+def test_chord_aliases():
+    assert parse_chord("cmd+shift+t") == Chord(("primary", "shift"), "t")
+    assert parse_chord("Esc") == Chord((), "escape")
+    assert parse_chord("Option + Return") == Chord(("alt",), "enter")
+    assert parse_chord("command+Page Down") == Chord(("primary",), "pagedown")
+    assert parse_chord("ctrl+arrowleft") == Chord(("ctrl",), "left")
+    assert parse_chord("F12") == Chord((), "f12")
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["cmd+a+b", "cmd+", "", "+a", "cmd", "a+cmd", "cmd+primary+a", "f13", "hello", "primary+한"],
+)
+def test_chord_takes_exactly_one_key(text):
+    with pytest.raises(PlanError):
+        parse_chord(text)
+
+
+def _steps(*actions: str) -> tuple[Step, ...]:
+    return tuple(Step(action, "none") for action in actions)
+
+
+def test_a_click_after_an_input_waits_for_a_fresh_look():
+    steps = parse_batch(
+        {
+            "steps": [
+                {"action": "click", "effect": "none", "name": "파일"},
+                {"action": "click", "effect": "none", "name": "저장"},
+                {"action": "type", "effect": "none", "text": "x"},
+            ]
+        }
+    )
+    assert cut_for_fresh_look(steps) == (steps[:1], 2)
+
+
+@pytest.mark.parametrize(
+    "before", ["click", "double_click", "right_click", "type", "press", "scroll", "open"]
+)
+@pytest.mark.parametrize("click", ["click", "double_click", "right_click"])
+def test_every_input_makes_a_later_click_stale(before, click):
+    steps = _steps(before, "wait", click)
+    assert cut_for_fresh_look(steps) == (steps[:2], 1)
+
+
+def test_wait_and_move_do_not_force_a_fresh_look():
+    steps = _steps("move", "wait", "click")
+    assert cut_for_fresh_look(steps) == (steps, 0)
+
+
+def test_type_then_press_is_not_cut():
+    steps = _steps("click", "type", "press")
+    assert cut_for_fresh_look(steps) == (steps, 0)
+
+
+@pytest.mark.parametrize("effect", ["pay", "delete"])
+def test_pay_and_delete_ask_first(effect):
+    assert asks_first(Step("click", effect, name="x"), "확인") is True
+    assert asks_first(Step("press", effect, text="enter"), None) is True
+
+
+@pytest.mark.parametrize("effect", ["none", "send", "move", "run", "agree"])
+def test_other_effects_do_not_ask(effect):
+    assert asks_first(Step("click", effect, name="확인"), "확인") is False
+
+
+def test_the_effects_are_covered_by_the_two_lists():
+    assert set(EFFECTS) == {"pay", "delete", "none", "send", "move", "run", "agree"}
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "삭제",
+        "휴지통으로 이동",
+        "결제하기",
+        "Delete",
+        "Move to Trash",
+        "Buy now",
+        "지우기",
+        "바로 구매",
+        "주문 확정",
+        "항목 제거",
+        "Remove",
+        "Pay $12",
+        "Purchase",
+        "Place order",
+        "DELETE항목",
+        "삭제 취소",
+        unicodedata.normalize("NFD", "삭제"),
+    ],
+)
+def test_a_control_named_like_delete_or_pay_asks_whatever_the_effect(name):
+    assert asks_first(Step("click", "none", name="x"), name) is True
+
+
+def test_the_requested_name_is_judged_when_no_control_was_resolved():
+    assert asks_first(Step("click", "none", name="삭제"), None) is True
+    assert asks_first(Step("click", "none", x=1, y=1), None) is False
+
+
+@pytest.mark.parametrize(
+    "chord",
+    [
+        "cmd+backspace",
+        "cmd+delete",
+        "cmd+shift+backspace",
+        "shift+cmd+backspace",
+        "cmd+option+backspace",
+        "shift+delete",
+    ],
+)
+def test_a_deleting_chord_asks(chord):
+    assert asks_first(Step("press", "none", text=chord), None) is True
+
+
+@pytest.mark.parametrize("chord", ["backspace", "delete", "cmd+s", "shift+backspace", "enter"])
+def test_editing_chords_do_not_ask(chord):
+    assert asks_first(Step("press", "none", text=chord), None) is False
+
+
+@pytest.mark.parametrize(
+    "name", ["저장", "Export", "취소", "Display", "Border", "Payload", "Undelete"]
+)
+def test_ordinary_names_do_not_ask(name):
+    assert asks_first(Step("click", "none", name=name), name) is False
+
+
+def test_typed_words_are_not_a_control_name():
+    assert asks_first(Step("type", "none", text="삭제해 줘"), None) is False
+
+
+def test_describe_is_one_line_that_says_what_and_where():
+    assert describe(Step("click", "delete", name="삭제", x=630, y=700)) == (
+        'click "삭제" at (630, 700) [delete]'
+    )
+    assert describe(Step("scroll", "none", dy=-200)) == "scroll dy=-200"
+    assert describe(Step("wait", "none")) == "wait"
+    typed = describe(Step("type", "none", text="첫 줄\n둘째 줄\u2028끝"))
+    assert typed == 'type "첫 줄\\n둘째 줄\\n끝"'
+    assert len(typed.splitlines()) == 1
+
+
+def test_the_schema_says_what_the_parser_accepts():
+    schema = desktop_parameters()
+    assert schema["required"] == ["steps"]
+    steps = schema["properties"]["steps"]
+    assert (steps["type"], steps["minItems"], steps["maxItems"]) == ("array", 1, 8)
+    item = steps["items"]
+    assert item["required"] == ["action", "effect"]
+    assert item["properties"]["action"]["enum"] == list(ACTIONS)
+    assert item["properties"]["effect"]["enum"] == list(EFFECTS)
+    assert set(item["properties"]) == {"action", "effect", "name", "x", "y", "dy", "text"}
+    assert not is_flat_schema(schema), "nested: Task 6 admits it to voice by name"
+
+
+def test_the_tool_is_named_once():
+    assert DESKTOP_TOOL_NAME == "desktop"
