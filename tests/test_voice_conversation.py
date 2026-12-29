@@ -5198,8 +5198,13 @@ class _Mail(_HeldTool):
 class _Shell(_HeldTool):
     """`run_command` without a computer under it."""
 
-    asks_after_outside_content = True
     spec = ToolSpec(name="run_command", description="", parameters={"type": "object"})
+
+    def asks_after_outside_content(self, arguments: Any) -> bool:
+        return True
+
+    def preview(self, arguments: Any) -> str:
+        return f"run `{arguments['command']}`"
 
 
 @dataclass
@@ -5335,3 +5340,70 @@ async def test_a_forward_in_the_sessions_history_is_there_for_every_utterance(
         await it.ask()
         await it.call("run_command", command="a")
         assert it.commands() == ["ask"]
+
+
+@pytest.mark.parametrize("how", ["late", "in two pieces"])
+@pytest.mark.parametrize("confirmed", [False, True])
+async def test_a_no_that_comes_late_or_in_two_pieces_does_not_free_the_command(
+    db: Any, how: str, confirmed: bool
+) -> None:
+    it = _terminal(db)
+    gate, now = it.conv._companion.commands, [0.0]
+    gate._ttl, gate._now = 60, lambda: now[0]
+    flag = {"confirmed": True} if confirmed else {}
+    async with _talking(it.conv):
+        await it.ask()
+        await it.call("mail")
+        await it.call("run_command", command="a")
+        if how == "late":
+            now[0] = 61
+        else:
+            await it.ask()  # "아니..."
+        await it.ask()  # "...하지 마"
+        await it.call("run_command", command="a", **flag)
+        assert it.commands() == ["ask", "ask"]
+        await it.ask()
+        await it.call("run_command", command="a")
+        assert it.commands()[-1] == "ask", "nor does any later utterance"
+        await it.ask()
+        await it.call("run_command", command="a", confirmed=True)
+        assert it.commands()[-1] == "allow"
+
+
+@pytest.mark.parametrize("first", ["desktop", "run_command"])
+async def test_one_yes_with_two_things_waiting_runs_only_what_is_confirmed(
+    db: Any, first: str
+) -> None:
+    """One utterance may answer both. Each still needs a confirmed call of its own."""
+    it, mac = _mac_room(db, "삭제")
+    registry = it.conv._companion._tools._registry
+    mail, shell = _Mail(), _Shell()
+    for tool in (mail, shell):
+        tool.release.set()
+        registry.register(tool)
+    delete = {"name": "삭제"}
+
+    def ran() -> int:
+        rows = it.store.recent_tool_calls(limit=20)
+        return sum(row["ran"] for row in rows if row["tool"] == "run_command")
+
+    def command(call_id: str, **arguments: Any) -> ToolCall:
+        return ToolCall(id=call_id, name="run_command", arguments={"command": "a", **arguments})
+
+    async with _talking(it.conv):
+        await _hear(it.audio, *_TALK, *_HANGOVER)
+        await it.session.say(ToolCall(id="m", name="mail", arguments={}))
+        await it.session.say(_delete("d1", delete))
+        await it.session.say(command("c1"))
+        await _question(it)
+        await _hear(it.audio, *_TALK, *_HANGOVER)  # "응"
+        if first == "desktop":
+            await it.session.say(_delete("d2", delete, confirmed=True))
+            assert mac.driver.pressed == ["삭제"] and ran() == 0
+            await it.session.say(command("c2"))
+            assert ran() == 0, "the command was not confirmed by it"
+        else:
+            await it.session.say(command("c2", confirmed=True))
+            assert ran() == 1 and mac.driver.pressed == []
+            await it.session.say(_delete("d2", delete))
+            assert mac.driver.pressed == [], "the batch was not confirmed by it"

@@ -20,7 +20,8 @@ owner's: a filename or a line of a web page the model pastes into a command is r
 the shell. The origin gate (tools/policy.py) keeps a forwarded message's own turn away
 from it. It does not judge what the model has read, or whose voice the microphone heard.
 After something that is not the owner's has been read, `run_command` waits for their yes,
-with the shell or without (tools/command_gate.py).
+with the shell or without, and so does `open_path` on anything but a web address
+(tools/command_gate.py).
 
 **No data ever becomes code.** The one place that was tempting is `notify`, where
 the obvious `osascript -e 'display notification "TEXT"'` lets a title containing a
@@ -435,7 +436,6 @@ class WriteFile:
 class RunCommand:
     risk: Risk = "guarded"
     brings_outside_content = True
-    asks_after_outside_content = True
     spec = ToolSpec(
         name="run_command",
         description=(
@@ -507,6 +507,9 @@ class RunCommand:
                 ),
                 parameters={**self.spec.parameters, "properties": properties},
             )
+
+    def asks_after_outside_content(self, arguments: Mapping[str, Any]) -> bool:
+        return True
 
     def preview(self, arguments: Mapping[str, Any]) -> str:
         command = arguments.get("command", "?")
@@ -642,7 +645,14 @@ class OpenPath:
                         "A path, an http(s) URL, or an application by name ending in "
                         ".app - e.g. 'Google Chrome.app', 'Finder.app'."
                     ),
-                }
+                },
+                "confirmed": {
+                    "type": "boolean",
+                    "description": (
+                        "Only true when a result said this needs the owner's yes "
+                        "and they have since said yes. Leave it out otherwise."
+                    ),
+                },
             },
             "required": ["target"],
         },
@@ -658,6 +668,11 @@ class OpenPath:
     def __init__(self, scope: PathScope, *, timeout_secs: float = DEFAULT_TIMEOUT_SECS) -> None:
         self._scope = scope
         self._timeout = timeout_secs
+
+    def asks_after_outside_content(self, arguments: Mapping[str, Any]) -> bool:
+        """All but a web address. A file `write_file` has just written can run a program when
+        it is opened, and no list of the kinds that do is complete."""
+        return not self.URL_RE.match(str(arguments.get("target")).strip())
 
     def preview(self, arguments: Mapping[str, Any]) -> str:
         return f"open {arguments.get('target', '?')}"

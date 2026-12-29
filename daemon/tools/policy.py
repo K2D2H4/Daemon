@@ -218,7 +218,7 @@ class ToolPolicy:
         if enabled and mode == "full":
             logger.warning(
                 "tool policy mode=full: guarded tool calls run without approval. "
-                "The origin gate still holds, and run_command waits for a yes after "
+                "The origin gate still holds, and run_command and open_path wait for a yes after "
                 "content that is not the owner's; nothing else does."
             )
 

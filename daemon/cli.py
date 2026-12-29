@@ -1695,14 +1695,17 @@ def _tools_check(settings: Settings) -> Check:
         detail += f" runs-without-asking={allowed}"
     if extras:
         detail += " " + " ".join(extras)
-    # `full` is the default (config.py) and the one setting where nothing but the
-    # origin gate is left, so it passes - marking the default as a failed check
-    # would make every fresh install's doctor read as broken - but the detail names
-    # the posture plainly rather than letting it be skimmed past. Use `ask` or
-    # `allowlist` for a prompt before anything changes.
+    # `full` is the default (config.py) and the one setting where only the origin gate
+    # and the wait after a read (tools/command_gate.py) are left, so it passes -
+    # marking the default as a failed check would make every fresh install's doctor
+    # read as broken - but the detail names the posture plainly rather than letting it
+    # be skimmed past. Use `ask` or `allowlist` for a prompt before anything changes.
     if settings.tools_mode == "full":
         return Check(
-            "tools", True, detail + " - runs everything without asking; only the origin gate holds"
+            "tools",
+            True,
+            detail + " - runs without asking, except that a command, or opening something on "
+            "this computer, waits for a yes after content that is not yours was read",
         )
     return Check("tools", True, detail)
 

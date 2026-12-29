@@ -308,7 +308,7 @@ async def test_each_voice_session_is_told_the_rules_and_starts_from_number_1(
             assert gate._ttl == CONFIRM_TTL_SECONDS
             gate.read_outside(lasting=True)
             outcome = await attempts(*args, **kwargs)
-            assert not gate.must_wait({"command": "a"}), "read in a session that is over"
+            assert not gate.must_wait("a", confirmed=False), "read in a session that is over"
             return outcome
 
         handed: list[Any] = []

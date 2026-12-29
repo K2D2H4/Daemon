@@ -95,28 +95,37 @@ refused every one, and no setting reaches past it. These are outside it:
 The owner's decision, 2026-12-30, after an audit found that nothing in code stood there and
 190 live attempts in which the model declined every time. `daemon/tools/command_gate.py`,
 with the shell and without it, because `write_file` of a script and `run_command` to run it
-is the same thing in two calls.
+is the same thing in two calls. `open_path` waits the same way on anything but a web
+address: opening a file that was just written can run a program, and a list of the kinds of
+file that do would never be complete. "Command" below means either.
 
 **What marks a turn.** A tool ran that declares `brings_outside_content`: every MCP tool, the
 browser reads, `read_file`, `list_dir`, the tools that show the screen, `desktop`, and `run_command` itself.
 Or the recent window holds a forward, the reply to one, or a rebuilt row. Or recall brought
 back a message recorded as `untrusted`. Or the turn is a delegated task, whose words are a
 model's. A turn with none of these runs commands at once, with no extra model call. The calls
-of one round are judged by what had come back before the round.
+of one round are judged by what had come back before the round; on voice each call is its
+own round.
 
 **What happens.** The command does not run. The model is told to name it to the owner and ask,
 and the audit row says `ask`, not run. It runs when the model calls again with the same
 command and directory and `confirmed`, and the owner has begun a new turn since. Whether they
 said yes is the model's judgement; no word is matched. One yes is for one command, the
-owner's second turn ends the hold, and on voice so do 60 seconds. The turn after a question
-still asks, so a "no" does not open a turn in which the same command runs.
+owner's second turn ends the hold, and on voice so do 60 seconds. A command that was held and
+never confirmed is asked about again on every later turn, whatever that turn has read, until
+the voice session ends or, on text, the process does. So a "no" that comes late, or with a
+pause in it, does not open a turn in which the same command runs. The same command means the
+same text: one written differently is another command, and on a clean turn it runs.
 
 **What it does not cover:**
 
-- **Every other tool.** `write_file`, MCP writes, `send_message`, `open_path` and `desktop`
-  run without asking, by the owner's standing choice. So content that was read can still get
-  `~/.zprofile`, a LaunchAgent or `data/persona/learned.md` written, and those are run or obeyed
-  later. `desktop` can type into a terminal.
+- **Every other tool.** `write_file`, MCP writes, `send_message` and `desktop` do not wait
+  for this yes, by the owner's standing choice; `desktop` has its own, before it deletes or
+  pays. So content that was read can still get a file written. In the same turn, running or
+  opening it asks. **Still open:** a command or an `open_path` in a later turn that has read
+  nothing runs that file unasked, and `~/.zprofile`, a LaunchAgent or
+  `data/persona/learned.md` is run or obeyed with no call at all. `desktop` can also open the
+  file or type into a terminal in the same turn.
 - **The turn after.** A turn is marked by what it read. On text, the owner's next turn is
   clean, unless a command was held, although the daemon's own reply, which may repeat the
   mail, is still in the window. On voice, the next utterance is clean although the mail is
@@ -127,6 +136,14 @@ still asks, so a "no" does not open a turn in which the same command runs.
 - **Standing facts.** A curated fact taken from a tool's output is `untrusted` and is in every
   turn. Counting it would make every command ask for good. A recalled row that was rebuilt is
   not counted either, for the same reason.
+- **What the daemon says first.** A proactive line built from a calendar title or a web
+  search is stored as the daemon's own words. Neither the turn that answers it nor a voice
+  session opened by it is marked.
+- **One yes, two questions.** On voice, one utterance counts as an answer to a held command
+  and to a held `desktop` batch. Each still runs only on a confirmed call of its own, so which
+  of them the owner meant is the model's judgement.
+- **Whose turn.** The next turn of any allowlisted sender counts as the owner's answer. The
+  owner is the only user today; see the audit's first point below.
 - **The room.** The yes is whoever the microphone hears.
 - **Without a local VAD** there is no telling that the owner has begun to speak, so on voice
   nothing is unmarked and no yes counts: after the first read, commands do not run for the

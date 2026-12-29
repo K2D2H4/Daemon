@@ -258,9 +258,12 @@ class ToolRunner:
 
         if (
             context.commands is not None
-            and getattr(tool, "asks_after_outside_content", False)
+            and hasattr(tool, "asks_after_outside_content")
             and _would_start(tool, call.arguments)
-            and context.commands.must_wait(call.arguments)
+            and tool.asks_after_outside_content(call.arguments)
+            and context.commands.must_wait(
+                preview, confirmed=call.arguments.get("confirmed") is True
+            )
         ):
             self._audit.record_tool_call(
                 tool=call.name,
@@ -268,7 +271,7 @@ class ToolRunner:
                 preview=preview,
                 verdict="ask",
                 mode=self._policy.mode,
-                reason="held for a yes: this turn read content that is not the owner's",
+                reason="held for a yes: content that is not the owner's was read",
                 origin=context.origin,
                 channel=context.channel,
                 sender_id=context.sender_id,
@@ -276,7 +279,7 @@ class ToolRunner:
             return ToolResult(
                 call_id=call.id,
                 name=call.name,
-                content=ASK_FIRST.format(what=preview),
+                content=ASK_FIRST.format(what=preview, tool=call.name),
                 ok=False,
             )
 

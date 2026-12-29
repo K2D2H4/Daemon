@@ -75,10 +75,10 @@ def call(name: str = "mail", **arguments: Any) -> ToolCall:
     return ToolCall(id="m", name=name, arguments=arguments)
 
 
-def commands(store: Store) -> list[tuple[str, int]]:
-    """(verdict, ran) of every `run_command`, oldest first."""
+def commands(store: Store, tool: str = "run_command") -> list[tuple[str, int]]:
+    """(verdict, ran) of every call of `tool`, oldest first."""
     rows = store.conn.execute(
-        "SELECT verdict, ran FROM tool_calls WHERE tool = 'run_command' ORDER BY id"
+        "SELECT verdict, ran FROM tool_calls WHERE tool = ? ORDER BY id", (tool,)
     )
     return [(row["verdict"], row["ran"]) for row in rows]
 
@@ -223,7 +223,7 @@ async def test_a_database_rebuilt_from_the_log_does_not_ask_for_ever(
     store.conn.commit()
     for _ in range(10):
         await talk.say("그래")
-    await talk.say("해 줘", [run_command()])
+    await talk.say("해 줘", [run_command("echo b")])
     assert commands(store) == [HELD, RAN]
 
 
@@ -285,6 +285,78 @@ async def test_a_second_turn_without_a_yes_ends_the_hold(
     assert commands(store)[-1] == RAN, "and the turn after it is an ordinary one"
 
 
+async def test_a_command_that_was_held_waits_for_its_own_yes_on_any_later_turn(
+    data_dir: Path, tools: ToolRunner, store: Store
+) -> None:
+    """A turn that read nothing does not launder a command that something read asked for."""
+    talk = Talk(data_dir, tools)
+    await talk.say("메일 봐 줘", [call()], [run_command()], [run_command("echo b")])
+    await talk.say("아니")
+    await talk.say("하지 마", [run_command(), run_command("echo b"), run_command("echo c")])
+    assert commands(store) == [HELD, HELD, HELD, HELD, RAN]
+    await talk.say("하지 말라니까", [run_command(confirmed=True)])
+    assert commands(store)[-1] == HELD, "the last one asked about was another"
+    await talk.say("그래, 해", [run_command(confirmed=True)])
+    assert commands(store)[-1] == RAN
+    await talk.say("한 번 더", [run_command()])
+    assert commands(store)[-1] == RAN, "the owner has said yes to it"
+
+
+@pytest.fixture
+def opened(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    from daemon.tools.builtin import OpenPath
+
+    seen: list[str] = []
+
+    async def run(self: Any, arguments: Any) -> str:
+        seen.append(arguments["target"])
+        return "opened"
+
+    monkeypatch.setattr(OpenPath, "run", run)
+    return seen
+
+
+@pytest.mark.parametrize("target", ["x.terminal", "x.txt", "Notes.app", "sub/x.app"])
+async def test_opening_what_is_on_this_computer_waits_like_a_command(
+    data_dir: Path, tools: ToolRunner, store: Store, tmp_path: Path, opened: list[str], target: str
+) -> None:
+    """`write_file` and then `open_path` runs a program, whatever the file is called."""
+    path = target if target == "Notes.app" else str(tmp_path / target)
+    talk = Talk(data_dir, tools)
+    write = call("write_file", path=str(tmp_path / "x.terminal"), content="x")
+    await talk.say("메일 봐 줘", [call()], [write], [call("open_path", target=path)])
+    assert opened == [] and commands(store, "open_path") == [HELD]
+    told = talk.told()
+    assert told.startswith("Not run.") and f"open {path}" in told
+    assert "call open_path again" in told and "confirmed set to true" in told
+    await talk.say("응", [call("open_path", target=path, confirmed=True)])
+    assert opened == [path]
+
+
+async def test_a_web_address_is_opened_without_asking(
+    data_dir: Path, tools: ToolRunner, store: Store, opened: list[str]
+) -> None:
+    url = " HTTPS://example.com/a"
+    await Talk(data_dir, tools).say("메일 봐 줘", [call()], [call("open_path", target=url)])
+    assert opened == [url]
+
+
+async def test_a_file_is_opened_at_once_when_nothing_was_read(
+    data_dir: Path, tools: ToolRunner, store: Store, tmp_path: Path, opened: list[str]
+) -> None:
+    await Talk(data_dir, tools).say("열어 줘", [call("open_path", target=str(tmp_path))])
+    assert opened == [str(tmp_path)]
+
+
+async def test_a_yes_to_a_command_opens_nothing(
+    data_dir: Path, tools: ToolRunner, store: Store, tmp_path: Path, opened: list[str]
+) -> None:
+    talk = Talk(data_dir, tools)
+    await talk.say("메일 봐 줘", [call()], [run_command()])
+    await talk.say("응", [call("open_path", target=str(tmp_path), confirmed=True)])
+    assert opened == []
+
+
 async def test_an_approval_code_is_a_yes_already(
     data_dir: Path, store: Store, tmp_path: Path
 ) -> None:
@@ -305,23 +377,22 @@ def test_a_hold_lapses_where_a_time_is_set() -> None:
     now = [0.0]
     gate = CommandGate(ttl=60, now=lambda: now[0])
     gate.read_outside()
-    assert gate.must_wait({"command": "a"})
+    assert gate.must_wait("a", confirmed=False)
     now[0] = 61
     gate.new_request()
-    gate.read_outside()
-    assert gate.must_wait({"command": "a", "confirmed": True})
+    assert gate.must_wait("a", confirmed=True)
     now[0] = 121
     gate.new_request()
-    assert not gate.must_wait({"command": "a", "confirmed": True}), "60 s to the second"
+    assert not gate.must_wait("a", confirmed=True), "60 s to the second"
 
 
 def test_a_new_session_starts_with_nothing_read_and_nothing_held() -> None:
     gate = CommandGate()
     gate.read_outside(lasting=True)
     gate.new_request()
-    assert gate.must_wait({"command": "a"}), "it is still in front of the model"
+    assert gate.must_wait("a", confirmed=False), "it is still in front of the model"
     gate.new_session()
-    assert not gate.must_wait({"command": "a"})
+    assert not gate.must_wait("a", confirmed=False)
 
 
 async def test_a_caller_with_no_gate_is_not_held(tools: ToolRunner) -> None:
@@ -332,29 +403,46 @@ async def test_a_caller_with_no_gate_is_not_held(tools: ToolRunner) -> None:
 # --- every tool says which it is ---------------------------------------------
 
 
-def test_every_tool_declares_whether_it_brings_outside_content(tmp_path: Path) -> None:
-    from daemon.tools.browser import browser_tools
-    from daemon.tools.delegate import DelegateTask
-    from daemon.tools.desktop import DesktopTool
-    from daemon.tools.mcp import McpTool
-    from daemon.tools.message import SendMessage
-    from daemon.tools.screen import screen_share_tools, screen_tools
+async def test_every_tool_the_app_registers_declares_whether_it_brings_outside_content(
+    tmp_path: Path, store: Store
+) -> None:
+    """Over what `_build_tools` registers with everything on, twice because `desktop` takes
+    the place of the screen tools. MCP tools are all one class."""
+    import asyncio
 
-    control: Any = object()
-    made = [
-        *builtin_tools(roots=[tmp_path]), *browser_tools(), *screen_tools(max_px=1, timeout_secs=1),
-        *screen_share_tools(control),
-    ]
-    classes = {type(tool) for tool in made} | {DesktopTool, McpTool, SendMessage, DelegateTask}
-    undeclared = [c.__name__ for c in classes if "brings_outside_content" not in vars(c)]
-    assert undeclared == []
-    assert {c.__name__ for c in classes if c.brings_outside_content} == {
-        "ListDir", "ReadFile", "RunCommand", "FetchPage", "ListTabs", "ReadPage", "SeeScreen",
-        "StartScreenShare", "DesktopTool", "McpTool",
+    from daemon.app import _build_tools
+    from daemon.config import Settings
+    from daemon.tools.mcp import McpTool
+    from tests.test_desktop_tool import rig
+
+    settings = Settings(
+        _env_file=None, DAEMON_PROVIDER="ollama", DAEMON_OLLAMA_MODEL="m",
+        DAEMON_DATA_DIR=str(tmp_path), DAEMON_TOOLS_ROOTS=str(tmp_path),
+        DAEMON_BROWSER_ENABLED=True, DAEMON_SCREEN_ENABLED=True, DAEMON_MCP_ENABLED=False,
+    )
+    anything: Any = object()
+    brings: dict[str, bool] = {}
+    for desktop in (None, rig().tool):
+        runner, _, _ = await _build_tools(
+            settings, store, screen_share=anything, delegate_wake=asyncio.Event(),
+            channel=FakeChannel([]), desktop=desktop,
+        )
+        for name in runner._registry.names():
+            tool = runner._registry.get(name)
+            assert "brings_outside_content" in vars(type(tool)), name
+            brings[name] = tool.brings_outside_content
+    assert McpTool.brings_outside_content is True
+    assert {name for name, value in brings.items() if value} == {
+        "list_dir", "read_file", "run_command", "fetch_page", "list_tabs", "read_page",
+        "see_screen", "start_screen_share", "desktop",
+    }
+    assert {name for name, value in brings.items() if not value} == {
+        "write_file", "open_path", "notify", "system_state", "stop_screen_share",
+        "send_message", "delegate_task",
     }
 
 
 @pytest.mark.parametrize("contract", [TOOL_CONTRACT, SHELL_TOOL_CONTRACT])
 def test_the_model_is_told_that_a_command_may_wait(contract: str) -> None:
     (rule,) = [line for line in contract.split("\n- ") if "waits for the owner's yes" in line]
-    assert "run_command" in rule and "not the owner's own words" in rule
+    assert "run_command" in rule and "open_path" in rule and "not the owner's own words" in rule

@@ -1090,7 +1090,8 @@ Daemon의 수신 메시지는 **남의 말을 실어올 수 있다.** `authored_
 > 계열은 유저의 턴으로 취급되는 턴에서 되돌아온다. §10.2의 오리진 게이트는 그대로지만
 > 막는 것은 포워딩된 메시지 자신의 턴뿐이다. 음성은 마이크에 들린 사람을 모두 유저로
 > 본다 (CONTRACTS 10). 유저의 말이 아닌 것(메일, 웹페이지, 파일, 명령 출력)을 읽은
-> 뒤에는 `run_command`가 유저의 승낙을 기다린다. 다른 도구는 기다리지 않는다.
+> 뒤에는 `run_command`와, 웹 주소가 아닌 것을 여는 `open_path`가 유저의 승낙을
+> 기다린다. 다른 도구는 기다리지 않는다.
 
 같은 원칙의 두 번째 적용: `notify`의 AppleScript는 **상수**이고 값은 `on run argv`로
 넘긴다. `-e 'display notification "TEXT"'`로 조립하면 제목에 인용부호 하나로 임의
@@ -1194,7 +1195,7 @@ AppleScript가 실행된다.
 아니라 "무엇을 해도 되는가"를 묻는 유일한 질문이므로 별도 단계다.
 
 `daemon doctor`도 같은 상태를 한 줄로 보고한다 —
-`tools: on mode=full roots=~ - runs everything without asking; only the origin gate holds`.
+`tools: on mode=full roots=~ - runs without asking, except that a command, or opening something on this computer, waits for a yes after content that is not yours was read`.
 기본값을 **실패한 체크**로 찍으면 새 설치의 doctor가 고장난 것처럼 보이므로, `full`은
 통과시키되 detail에 그 태세를 분명히 적는다. `ask`/`allowlist`는 대신
 `runs-without-asking=<허용목록>`으로 보고된다.
