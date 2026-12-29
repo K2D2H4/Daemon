@@ -154,6 +154,50 @@ def test_a_first_run_with_no_allowlist_can_actually_start(tmp_path: Path) -> Non
         io.close()
 
 
+def test_a_fact_whose_date_passed_while_the_daemon_was_down_is_history_after_boot(
+    tmp_path: Path,
+) -> None:
+    """Review Focus 3, through the real assembly: the flight landed while the
+    process was not running, and no nightly pass has happened since. Boot itself
+    has to move the fact - out of what is injected, and from `## 지금` to `## 이력`
+    in the file - before a first turn can be built on it."""
+    from daemon.app import DB_FILENAME, _build_io
+    from daemon.memory import curated
+
+    settings = _settings(tmp_path)
+    seeded = Store.open(settings.data_dir / DB_FILENAME)
+    common: dict[str, Any] = dict(
+        importance=5,
+        trigger_phrases=(),
+        origin="agent",
+        session_kind="reflection",
+        modality="text",
+        now=datetime(2026, 8, 1, 3, 0, tzinfo=UTC),
+    )
+    flight = seeded.insert_entry(
+        body="8월 3일에 제주행 비행기를 탄다", valid_until="2026-08-03", **common
+    )
+    seeded.insert_entry(body="강아지 이름은 키위다", **common)
+    seeded.close()
+
+    io = _build_io(settings)
+    try:
+        store = Store.open(settings.data_dir / DB_FILENAME)
+        try:
+            assert [row["body"] for row in store.active_entries()] == ["강아지 이름은 키위다"]
+            row = store.conn.execute(
+                "SELECT status, status_by FROM memory_entries WHERE id = ?", (flight,)
+            ).fetchone()
+            assert (row["status"], row["status_by"]) == ("expired", "expiry")
+        finally:
+            store.close()
+        assert curated.read_core(settings.data_dir) == curated.ParsedCore(
+            active=["강아지 이름은 키위다"], history=["8월 3일에 제주행 비행기를 탄다"]
+        )
+    finally:
+        io.close()
+
+
 def test_the_lifespan_actually_starts_the_conversation_loop(tmp_path: Path) -> None:
     """/health reporting `conversation_loop: running` is the only external sign
     that the daemon is not a healthy-looking process with no inbound path.
@@ -969,9 +1013,9 @@ def test_the_default_install_has_tools_in_full_mode(tmp_path: Path) -> None:
         from daemon.app import _build_tools
 
         runner, bridge, status = asyncio.run(_build_tools(settings, store))
-        assert runner is not None and len(runner) == 7, "the built-ins, and not the browser"
+        assert runner is not None and len(runner) == 8, "built-ins + correct_memory, no browser"
         # MCP is on by default, so the bridge exists - but with no mcp.json it started
-        # no server, added no tool (the count is still 7) and recorded no failure.
+        # no server, added no tool (the count is still 8) and recorded no failure.
         assert bridge is not None and not bridge.failures, "mcp on, but empty"
         assert "mode=full" in status and "browser" not in status
     finally:
@@ -996,7 +1040,7 @@ def test_switching_tools_on_assembles_them(tmp_path: Path) -> None:
         from daemon.app import _build_tools
 
         runner, bridge, status = asyncio.run(_build_tools(settings, store))
-        assert runner is not None and len(runner) == 7
+        assert runner is not None and len(runner) == 8
         assert bridge is None, "mcp is off, so no bridge should have been built"
         assert "mode=full" in status
     finally:
@@ -1797,7 +1841,7 @@ def test_the_browser_is_off_unless_asked_for(tmp_path: Path) -> None:
         from daemon.app import _build_tools
 
         runner, _bridge, status = asyncio.run(_build_tools(settings, store))
-        assert runner is not None and len(runner) == 7, "only the built-ins"
+        assert runner is not None and len(runner) == 8, "only the built-ins and correct_memory"
         assert "browser" not in status
     finally:
         store.close()
@@ -1820,7 +1864,7 @@ def test_switching_the_browser_on_adds_three_tools(tmp_path: Path) -> None:
         from daemon.app import _build_tools
 
         runner, _bridge, status = asyncio.run(_build_tools(settings, store))
-        assert runner is not None and len(runner) == 10
+        assert runner is not None and len(runner) == 11
         assert {"fetch_page", "list_tabs", "read_page"} <= {s.name for s in runner.specs()}
         assert "browser=Brave Browser" in status
         asyncio.run(runner.aclose())
@@ -2436,7 +2480,7 @@ async def test_the_wake_round_hands_a_waiting_line_to_the_speaker(
     async def fake_build(settings: Any) -> tuple[Any, Any]:
         return StoodDownGate(), close_gate
 
-    async def fake_speak(settings: Any, taken: Any, shared: Any) -> None:
+    async def fake_speak(settings: Any, taken: Any, shared: Any, **_kw: Any) -> None:
         text, future = taken
         spoken.append(text)
         assert closed, "the gate must be closed before anything speaks"
@@ -2489,7 +2533,7 @@ async def test_a_round_that_ends_with_an_empty_mailbox_speaks_nothing(
 
         return EndedGate(), close_gate
 
-    async def fake_speak(settings: Any, taken: Any, shared: Any) -> None:
+    async def fake_speak(settings: Any, taken: Any, shared: Any, **_kw: Any) -> None:
         spoken.append(taken[0])
 
     import daemon.app as app_module

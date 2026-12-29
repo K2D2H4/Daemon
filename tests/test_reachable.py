@@ -207,6 +207,10 @@ WIRED_CLASSES = (
     # pass nobody can verify, the same reason `Reflection` is wired the same way.
     "PersonaEvolution",
     "LearnedRules",
+    # The weekly memory pass (design 2026-12-29 §4). `app.build_consolidation`
+    # constructs it for the Monday job and the boot catch-up; it is also the
+    # first thing in daemon/ to call `EntityNotes.merge` and `set_entity_kind`.
+    "Consolidation",
     # The wake gate, built by `app.wake_events` - which is also what
     # `daemon wake test` drives. Being *named* here is not enough on its own: this
     # file only asks whether something calls `WakeGate(...)`, and it was called with
@@ -653,6 +657,21 @@ def test_the_lipsync_path_is_reachable_from_settings() -> None:
     assert "pcm_sink" in app, "the ring is fed from SpeechClock through the voice path"
 
 
+def test_the_memory_review_is_reachable_from_the_command_line() -> None:
+    """`daemon/memory/review.py` is two functions, not a class, so neither class
+    list above can hold it - and a cleanup nobody can run is the defect this file
+    is for. Reachable means: the parser knows `daemon memory review`, the command
+    plans *and* applies through the module, and the gateway it plans with is the
+    one `app.py` assembles rather than one built beside it."""
+    cli = (DAEMON / "cli.py").read_text(encoding="utf-8")
+    app = (DAEMON / "app.py").read_text(encoding="utf-8")
+    for name in ("plan_review(", "apply_review(", "save_plan(", "load_plan("):
+        assert name in cli, f"daemon/cli.py no longer calls {name}...)"
+    assert "app.build_memory_review(settings)" in cli
+    assert "async def build_memory_review(" in app
+    assert '"memory"' in cli and '"review"' in cli
+
+
 def test_every_pending_entry_names_its_milestone() -> None:
     """A gap without an owner is just a gap."""
     wiring = {name: reason for name, (reason, _allowed) in PENDING_WIRING.items()}
@@ -833,3 +852,21 @@ def test_no_test_runs_where_a_developers_env_file_would_be_found() -> None:
         f"a {ENV_FILE!r} sits in the working directory, so Settings() reads it "
         "instead of what the test chose"
     )
+
+
+def test_every_path_that_speaks_is_told_who_the_owner_is() -> None:
+    """Three `Companion`s and one `Judge`, each built on its own line of app.py. The
+    arguments default to empty, so one forgotten call is a path that invents a name
+    again with every other test green - measured: "유노 님", "창근 님"."""
+    import ast
+
+    tree = ast.parse((DAEMON / "app.py").read_text(encoding="utf-8"))
+    wanted = {"Companion": {"owner_name", "owner_address_form"}, "Judge": {"owner_block"}}
+    seen: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and getattr(node.func, "id", None) in wanted:
+            name = node.func.id  # type: ignore[attr-defined]
+            seen.add(name)
+            missing = wanted[name] - {keyword.arg for keyword in node.keywords}
+            assert not missing, f"app.py:{node.lineno} builds {name} without {missing}"
+    assert seen == set(wanted)

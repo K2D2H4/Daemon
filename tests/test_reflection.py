@@ -8,12 +8,12 @@ and whether a day can be reflected on twice.
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import FakeProvider
+from conftest import FakeProvider, HonestModel
 
 from daemon.config import Route
 from daemon.llm.base import Message
@@ -22,9 +22,16 @@ from daemon.memory import curated, entities
 from daemon.memory.base import LoggedMessage
 from daemon.memory.store import Store
 from daemon.reflection import (
+    SYSTEM,
+    TOOL_SYSTEM,
+    VERIFY_SYSTEM,
+    Fact,
     Reflection,
+    _check_evidence,
+    _stated_dates,
     _tool_digest,
     _tool_usage,
+    _transcript,
     artifact_path,
     extract_json,
 )
@@ -57,15 +64,23 @@ def gateway_for(provider: Any) -> LLMGateway:
     return LLMGateway({provider.name: provider}, {Task.REFLECTION: Route(provider.name, "m")})
 
 
-def record(store: Store, content: str, *, role: str = "user", kind: str = "interactive") -> int:
+def record(
+    store: Store,
+    content: str,
+    *,
+    role: str = "user",
+    kind: str = "interactive",
+    ts: datetime = NOW,
+    modality: str = "text",
+) -> int:
     return store.insert_message(
         LoggedMessage(
-            ts=NOW,
+            ts=ts,
             role=role,  # type: ignore[arg-type]
             content=content,
             origin="owner" if role == "user" else "agent",
             session_kind=kind,  # type: ignore[arg-type]
-            modality="text",
+            modality=modality,  # type: ignore[arg-type]
             channel="telegram",
             sender_id="42",
         ),
@@ -78,8 +93,16 @@ def store(db: Any) -> Store:
     return Store(db)
 
 
+def calls_with(provider: FakeProvider, system: str) -> list[list[Message]]:
+    """The calls made under one system prompt. By prompt rather than by position:
+    a night is conversation, then verification if any fact survived the evidence
+    check, then the tool digest if there is one - so "the second call" is not a
+    fixed thing."""
+    return [call for call in provider.calls if call[0].content == system]
+
+
 def pass_for(data_dir: Path, store: Store, reply: str = FULL_REPLY) -> Reflection:
-    return Reflection(data_dir, store, gateway_for(FakeProvider(reply)))
+    return Reflection(data_dir, store, gateway_for(HonestModel(reply)))
 
 
 # --- the happy path ---------------------------------------------------------
@@ -134,7 +157,7 @@ async def test_the_transcript_labels_who_spoke(data_dir: Path, store: Store) -> 
     record(store, "내가 한 말")
     record(store, "내가 답한 말", role="assistant")
 
-    provider = FakeProvider(FULL_REPLY)
+    provider = HonestModel(FULL_REPLY)
     await Reflection(data_dir, store, gateway_for(provider)).run(DAY)
 
     transcript = [m for m in provider.calls[0] if m.role == "user"][-1].content
@@ -240,7 +263,7 @@ async def test_an_unreachable_model_leaves_the_day_for_tomorrow(
 ) -> None:
     record(store, "연희동으로 이사했어")
 
-    result = await Reflection(data_dir, store, gateway_for(FakeProvider(fail=True))).run(DAY)
+    result = await Reflection(data_dir, store, gateway_for(HonestModel(fail=True))).run(DAY)
 
     assert result.status == "unavailable"
     assert not artifact_path(data_dir, DAY).exists()  # so it is retried
@@ -460,7 +483,7 @@ async def test_it_routes_as_reflection_not_chat(data_dir: Path, store: Store) ->
     """Reflection quality propagates to the whole graph, so it is routed
     separately from chat on purpose (docs/PLAN.md 3.2)."""
     record(store, "무슨 말")
-    provider = FakeProvider(FULL_REPLY)
+    provider = HonestModel(FULL_REPLY)
     gateway = LLMGateway(
         {provider.name: provider},
         {Task.REFLECTION: Route(provider.name, "reflection-model")},
@@ -468,7 +491,8 @@ async def test_it_routes_as_reflection_not_chat(data_dir: Path, store: Store) ->
 
     await Reflection(data_dir, store, gateway).run(DAY)
 
-    assert provider.models == ["reflection-model"]
+    # Both the conversation call and the verification call (design §3).
+    assert provider.models == ["reflection-model", "reflection-model"]
     assert isinstance(provider.calls[0][0], Message)
     assert provider.calls[0][0].role == "system"
 
@@ -721,7 +745,7 @@ async def test_the_prompt_carries_what_is_already_known(data_dir: Path, store: S
     cannot see, and it could not see any of them."""
     [known] = await seed(data_dir, store, ("사용자의 이름은 김대현이다", "user_name"))
     record(store, "무슨 말")
-    provider = FakeProvider(FULL_REPLY)
+    provider = HonestModel(FULL_REPLY)
 
     await Reflection(data_dir, store, gateway_for(provider)).run(DAY)
 
@@ -734,7 +758,7 @@ async def test_a_fact_that_updates_another_retires_it(data_dir: Path, store: Sto
     record(store, "나 9년차 엔지니어야")
     reply = update_reply(old, "이름은 김대현이며, 9년차 엔지니어다")
 
-    result = await Reflection(data_dir, store, gateway_for(FakeProvider(reply))).run(DAY)
+    result = await Reflection(data_dir, store, gateway_for(HonestModel(reply))).run(DAY)
 
     assert result.facts == 1
     assert curated.read(data_dir) == ["이름은 김대현이며, 9년차 엔지니어다"]
@@ -756,7 +780,7 @@ async def test_an_update_and_a_key_retire_both_rows(data_dir: Path, store: Store
     record(store, "나 9년차 엔지니어야")
     reply = update_reply(old, "이름은 김대현이며, 9년차 엔지니어다", key="job")
 
-    result = await Reflection(data_dir, store, gateway_for(FakeProvider(reply))).run(DAY)
+    result = await Reflection(data_dir, store, gateway_for(HonestModel(reply))).run(DAY)
 
     assert result.problems == []
     assert result.facts == 1
@@ -774,7 +798,7 @@ async def test_an_update_pointing_nowhere_keeps_the_fact_and_says_so(
     record(store, "나 9년차 엔지니어야")
     reply = update_reply(9999, "이름은 김대현이며, 9년차 엔지니어다")
 
-    result = await Reflection(data_dir, store, gateway_for(FakeProvider(reply))).run(DAY)
+    result = await Reflection(data_dir, store, gateway_for(HonestModel(reply))).run(DAY)
 
     assert result.facts == 1
     assert curated.read(data_dir) == ["이름은 김대현이며, 9년차 엔지니어다"]
@@ -793,7 +817,7 @@ async def test_an_update_cannot_retire_an_already_retired_fact(
     record(store, "무슨 말")
 
     result = await Reflection(
-        data_dir, store, gateway_for(FakeProvider(update_reply(old, "완전히 다른 사실")))
+        data_dir, store, gateway_for(HonestModel(update_reply(old, "완전히 다른 사실")))
     ).run(DAY)
 
     assert result.facts == 1
@@ -805,7 +829,7 @@ async def test_a_non_integer_update_is_ignored(data_dir: Path, store: Store) -> 
     record(store, "무슨 말")
     reply = update_reply("첫 번째 사실", "이름은 김대현이며, 9년차 엔지니어다")
 
-    result = await Reflection(data_dir, store, gateway_for(FakeProvider(reply))).run(DAY)
+    result = await Reflection(data_dir, store, gateway_for(HonestModel(reply))).run(DAY)
 
     assert result.facts == 1
     assert curated.read(data_dir) == ["이름은 김대현이며, 9년차 엔지니어다"]
@@ -818,7 +842,7 @@ async def test_a_fact_with_no_update_still_just_adds(data_dir: Path, store: Stor
     [known] = await seed(data_dir, store, ("사용자의 이름은 김대현이다", "user_name"))
     record(store, "연희동으로 이사했어")
 
-    result = await Reflection(data_dir, store, gateway_for(FakeProvider(FULL_REPLY))).run(DAY)
+    result = await Reflection(data_dir, store, gateway_for(HonestModel(FULL_REPLY))).run(DAY)
 
     assert result.problems == []
     assert entry(store, known)["status"] == "active"
@@ -835,7 +859,7 @@ async def test_the_first_ever_pass_has_nothing_to_carry(data_dir: Path, store: S
     """No curated tier yet - the prompt must still be well-formed rather than
     carrying an empty section the model has to interpret."""
     record(store, "연희동으로 이사했어")
-    provider = FakeProvider(FULL_REPLY)
+    provider = HonestModel(FULL_REPLY)
 
     result = await Reflection(data_dir, store, gateway_for(provider)).run(DAY)
 
@@ -854,7 +878,7 @@ async def test_the_artifact_records_what_an_update_replaced(
     record(store, "나 9년차 엔지니어야")
     reply = update_reply(old, "이름은 김대현이며, 9년차 엔지니어다")
 
-    await Reflection(data_dir, store, gateway_for(FakeProvider(reply))).run(DAY)
+    await Reflection(data_dir, store, gateway_for(HonestModel(reply))).run(DAY)
 
     text = artifact_path(data_dir, DAY).read_text(encoding="utf-8")
     assert f"updates: {old}" in text
@@ -870,11 +894,15 @@ async def test_the_artifact_does_not_claim_an_update_that_was_refused(
     record(store, "무슨 말")
     reply = update_reply(9999, "이름은 김대현이며, 9년차 엔지니어다")
 
-    await Reflection(data_dir, store, gateway_for(FakeProvider(reply))).run(DAY)
+    await Reflection(data_dir, store, gateway_for(HonestModel(reply))).run(DAY)
 
     text = artifact_path(data_dir, DAY).read_text(encoding="utf-8")
-    assert "이름은 김대현이며, 9년차 엔지니어다" in text
-    assert "updates" not in text, "the artifact must not claim a retirement that did not happen"
+    # The fact's own line, not the whole file: since design §3 the artifact also
+    # lists the pass's problems, and "updates named 9999, which is not an active
+    # fact" is the refusal being reported rather than the retirement being claimed.
+    (line,) = [row for row in text.splitlines() if "이름은 김대현이며, 9년차 엔지니어다" in row]
+    assert "updates" not in line, "the artifact must not claim a retirement that did not happen"
+    assert "updates named 9999" in text.split("## 넣지 않은 것과 문제")[1]
 
 
 async def test_a_key_in_the_same_night_can_take_the_row_an_update_named(
@@ -902,7 +930,7 @@ async def test_a_key_in_the_same_night_can_take_the_row_an_update_named(
         ensure_ascii=False,
     )
 
-    result = await Reflection(data_dir, store, gateway_for(FakeProvider(reply))).run(DAY)
+    result = await Reflection(data_dir, store, gateway_for(HonestModel(reply))).run(DAY)
 
     assert result.problems != [], "a refused update must not be silent"
     text = artifact_path(data_dir, DAY).read_text(encoding="utf-8")
@@ -928,7 +956,7 @@ async def test_two_facts_cannot_both_claim_one_row(data_dir: Path, store: Store)
         ensure_ascii=False,
     )
 
-    result = await Reflection(data_dir, store, gateway_for(FakeProvider(reply))).run(DAY)
+    result = await Reflection(data_dir, store, gateway_for(HonestModel(reply))).run(DAY)
 
     assert result.facts == 2, "the second fact is still worth keeping"
     assert result.problems != []
@@ -946,7 +974,7 @@ async def test_one_fact_updating_the_row_its_own_key_holds_retires_it_once(
     record(store, "나 CTO 됐어")
     reply = update_reply(old, "사용자는 CTO다", key="job")
 
-    result = await Reflection(data_dir, store, gateway_for(FakeProvider(reply))).run(DAY)
+    result = await Reflection(data_dir, store, gateway_for(HonestModel(reply))).run(DAY)
 
     assert result.problems == []
     assert curated.read(data_dir) == ["사용자는 CTO다"]
@@ -971,7 +999,7 @@ async def test_a_fractional_update_is_refused_rather_than_truncated(
     record(store, "무슨 말")
     reply = update_reply(len(ids) + 0.9, "네 번째 사실")
 
-    result = await Reflection(data_dir, store, gateway_for(FakeProvider(reply))).run(DAY)
+    result = await Reflection(data_dir, store, gateway_for(HonestModel(reply))).run(DAY)
 
     assert result.problems != []
     for entry_id in ids:
@@ -988,7 +1016,7 @@ async def test_a_boolean_update_is_reported_not_swallowed(
     record(store, "무슨 말")
     reply = update_reply(True, "사용자는 CTO다")
 
-    result = await Reflection(data_dir, store, gateway_for(FakeProvider(reply))).run(DAY)
+    result = await Reflection(data_dir, store, gateway_for(HonestModel(reply))).run(DAY)
 
     assert result.problems != []
     assert entry(store, old)["status"] == "active"
@@ -1096,7 +1124,7 @@ NOTHING_REPLY = json.dumps({"facts": [], "entities": [], "observations": []})
 def two_call_pass(
     data_dir: Path, store: Store, first: str, second: str
 ) -> tuple[Reflection, FakeProvider]:
-    provider = FakeProvider(replies=[first, second])
+    provider = HonestModel(replies=[first, second])
     return Reflection(data_dir, store, gateway_for(provider)), provider
 
 
@@ -1239,7 +1267,7 @@ async def test_the_tool_call_is_told_what_is_already_known(
     reflection, provider = two_call_pass(data_dir, store, owner_said, TOOL_ONLY_REPLY)
     await reflection.run(DAY)
 
-    assert "생일은 2월 24일이다" in provider.calls[1][-1].content
+    assert "생일은 2월 24일이다" in calls_with(provider, TOOL_SYSTEM)[0][-1].content
 
 
 async def test_a_tool_fact_that_repeats_a_known_one_is_dropped(
@@ -1361,3 +1389,728 @@ def test_the_ending_test_does_not_swallow_every_preference() -> None:
         "a work-from-home preference must be named as staying a fact - the "
         "concrete case the un-scoped clause would have lost"
     )
+
+
+# --- verified before stored (memory foundation §3) ---------------------------
+#
+# These script the model by hand - `FakeProvider(replies=[extract, verify])` -
+# rather than through `HonestModel`, because what is under test is what the pass
+# does when the model cites the wrong thing or the verifier says no.
+
+
+def cited(body: str, evidence: object, **fields: object) -> str:
+    """An extraction reply holding one fact that cites `evidence`."""
+    fact = {"body": body, "importance": 6, "evidence": evidence, **fields}
+    return json.dumps({"facts": [fact]}, ensure_ascii=False)
+
+
+def verdicts(*words: str) -> str:
+    return json.dumps({"verdicts": [{"i": i, "verdict": word} for i, word in enumerate(words)]})
+
+
+def checked_pass(
+    data_dir: Path, store: Store, extract: str, verify: str = ""
+) -> tuple[Reflection, FakeProvider]:
+    """`verify` defaults to a reply that is not a verdict at all, so a test that
+    expects no verification call cannot pass by being verified."""
+    provider = FakeProvider("이건 판정이 아니다", replies=[extract, verify or "이건 판정이 아니다"])
+    return Reflection(data_dir, store, gateway_for(provider)), provider
+
+
+def stored(store: Store) -> list[Any]:
+    return store.conn.execute("SELECT * FROM memory_entries ORDER BY id").fetchall()
+
+
+def artifact(data_dir: Path) -> str:
+    return artifact_path(data_dir, DAY).read_text(encoding="utf-8")
+
+
+def test_the_transcript_carries_the_id_a_fact_has_to_cite(store: Store) -> None:
+    """Evidence is an id drawn from what the model was shown, so the id has to be
+    in what it was shown."""
+    first = record(store, "보리는 우리 집 강아지야")
+    second = record(store, "귀엽겠다", role="assistant")
+
+    text = _transcript(store.messages_for_day(DAY))
+
+    assert text.splitlines() == [
+        f"[#{first}] 나: 보리는 우리 집 강아지야",
+        f"[#{second}] 너: 귀엽겠다",
+    ]
+
+
+async def test_fact_citing_an_ambient_row_is_dropped(data_dir: Path, store: Store) -> None:
+    """The door (§1) keeps an overheard meeting out of the transcript; this is the
+    second lock, for a model that cites the row anyway - an id it guessed, or one
+    it saw before the owner flipped the label."""
+    record(store, "오늘 좀 피곤하네")
+    overheard = record(store, "다음 분기 매출 목표는 삼십 억입니다", kind="voice", modality="voice")
+    store.set_message_quality(overheard, "ambient", "meeting_session", by="classifier")
+
+    reflection, provider = checked_pass(
+        data_dir, store, cited("분기 매출 목표가 30억이다", [overheard]), verdicts("supported")
+    )
+    result = await reflection.run(DAY)
+
+    assert stored(store) == []
+    assert curated.read(data_dir) == []
+    assert any("분기 매출 목표가 30억이다" in line for line in result.problems)
+    assert "분기 매출 목표가 30억이다" in artifact(data_dir).split("## 넣지 않은 것과 문제")[1]
+    assert len(provider.calls) == 1, "nothing survived to verify, so nothing was asked"
+
+
+async def test_fact_citing_assistant_row_is_dropped(data_dir: Path, store: Store) -> None:
+    """The daemon's own sentence is not the owner telling it something. Without
+    this, a guess the daemon made out loud comes back the next morning as a fact."""
+    record(store, "요즘 좀 바빠")
+    mine = record(store, "이직 준비하시느라 바쁘신가 봐요", role="assistant")
+
+    reflection, _ = checked_pass(
+        data_dir, store, cited("이직을 준비 중이다", [mine]), verdicts("supported")
+    )
+    result = await reflection.run(DAY)
+
+    assert stored(store) == []
+    assert any("이직을 준비 중이다" in line for line in result.problems)
+
+
+async def test_fact_with_no_evidence_is_dropped(data_dir: Path, store: Store) -> None:
+    record(store, "요즘 좀 바빠")
+
+    reply = json.dumps({"facts": [{"body": "고양이를 키운다", "importance": 7}]})
+    reflection, provider = checked_pass(data_dir, store, reply, verdicts("supported"))
+    result = await reflection.run(DAY)
+
+    assert stored(store) == []
+    assert any("고양이를 키운다" in line for line in result.problems)
+    assert len(provider.calls) == 1
+
+
+async def test_an_id_from_another_day_is_not_evidence(data_dir: Path, store: Store) -> None:
+    """"In that day's rows" is part of the check: the model was shown one day, so
+    an id outside it is an id it made up, however real the row is."""
+    record(store, "요즘 좀 바빠")
+    elsewhere = store.insert_message(
+        LoggedMessage(
+            ts=NOW,
+            role="user",
+            content="나는 부산에 살아",
+            origin="owner",
+            session_kind="interactive",
+            modality="text",
+            channel="telegram",
+            sender_id="42",
+        ),
+        log_file="memory/log/2026-07-30.md",
+    )
+
+    reflection, _ = checked_pass(
+        data_dir, store, cited("부산에 산다", [elsewhere, 99999]), verdicts("supported")
+    )
+    await reflection.run(DAY)
+
+    assert stored(store) == []
+
+
+async def test_one_surviving_citation_is_enough_and_the_rest_are_dropped(
+    data_dir: Path, store: Store
+) -> None:
+    said = record(store, "보리는 우리 집 강아지야")
+    mine = record(store, "보리 귀엽겠네요", role="assistant")
+
+    reflection, provider = checked_pass(
+        data_dir,
+        store,
+        cited("강아지 이름은 보리다", [mine, said, 4242], kind="trait"),
+        verdicts("supported"),
+    )
+    await reflection.run(DAY)
+
+    (row,) = stored(store)
+    assert json.loads(row["evidence"]) == [said]
+    # And the verifier was shown only what survived: the owner's words, verbatim.
+    asked = json.loads(provider.calls[1][-1].content)
+    assert asked["facts"][0]["said"] == ["보리는 우리 집 강아지야"]
+
+
+async def test_event_is_not_curated(data_dir: Path, store: Store) -> None:
+    """§2: something that happened once belongs to the log, which recall searches.
+    It may still become an entity note - only the always-injected tier refuses it."""
+    said = record(store, "어제 지현이랑 성수동에서 저녁 먹었어")
+
+    reply = json.dumps(
+        {
+            "facts": [
+                {
+                    "body": "지현과 성수동에서 저녁을 먹었다",
+                    "importance": 5,
+                    "kind": "event",
+                    "evidence": [said],
+                }
+            ],
+            "entities": [
+                {"name": "지현", "kind": "person", "note": "성수동에서 저녁을 같이 먹었다"}
+            ],
+        },
+        ensure_ascii=False,
+    )
+    reflection, provider = checked_pass(data_dir, store, reply, verdicts("supported"))
+    result = await reflection.run(DAY)
+
+    assert stored(store) == []
+    assert "event, not curated: 지현과 성수동에서 저녁을 먹었다" in result.problems
+    assert "event, not curated: 지현과 성수동에서 저녁을 먹었다" in artifact(data_dir)
+    assert result.entities == 1
+    assert len(provider.calls) == 1
+
+
+async def test_unsupported_verdict_is_not_stored(data_dir: Path, store: Store) -> None:
+    """The backstop the door leaves on purpose. `quality.py` keeps Latin-script
+    voice rows as `ok` - it cannot tell accented English from "Bella.", which the
+    recognizer wrote some 35 times for a wake word - so the row passes every
+    deterministic check and only reading it can say it supports nothing."""
+    misheard = record(store, "Bella.", kind="voice", modality="voice")
+    garbage = record(store, "Hier nicht ankommen.", kind="voice", modality="voice")
+
+    reflection, provider = checked_pass(
+        data_dir,
+        store,
+        cited("벨라라는 친구가 있다", [misheard, garbage], kind="trait"),
+        verdicts("unsupported"),
+    )
+    result = await reflection.run(DAY)
+
+    assert len(provider.calls) == 2, "it cited real owner rows, so it had to be read"
+    assert stored(store) == []
+    assert curated.read(data_dir) == []
+    assert result.status == "written" and result.facts == 0
+    assert any("벨라라는 친구가 있다" in line for line in result.problems)
+    assert "벨라라는 친구가 있다" in artifact(data_dir).split("## 넣지 않은 것과 문제")[1]
+    assert "## 기억할 사실" not in artifact(data_dir)
+
+
+async def test_the_verification_call_routes_as_reflection(data_dir: Path, store: Store) -> None:
+    said = record(store, "보리는 우리 집 강아지야")
+    provider = FakeProvider(
+        replies=[cited("강아지 이름은 보리다", [said]), verdicts("supported")]
+    )
+    gateway = LLMGateway(
+        {"fake": provider},
+        {
+            Task.REFLECTION: Route("fake", "reflect-model"),
+            Task.CHAT_TEXT: Route("fake", "chat-model"),
+        },
+    )
+
+    await Reflection(data_dir, store, gateway).run(DAY)
+
+    assert provider.models == ["reflect-model", "reflect-model"]
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "죄송해요, 잘 모르겠어요",
+        '{"verdicts": "supported"}',
+        '{"facts": []}',
+        '{"verdicts": [{"i": 0}]}',
+        '{"verdicts": [{"i": 0, "verdict": "맞음"}]}',
+        '{"verdicts": [{"i": true, "verdict": "supported"}]}',
+        '{"verdicts": [{"i": 7, "verdict": "supported"}]}',
+        '{"verdicts": [{"i": 0, "verdict": "supported"}, {"i": 0, "verdict": "unsupported"}]}',
+        '{"verdicts": ["supported"]}',
+        # Numbered from 1: the one fact here is fact 0, and nothing rules on it.
+        '{"verdicts": [{"i": 1, "verdict": "supported"}]}',
+        '{"verdicts": [{"i": 0, "verdict": "supported"}, {"i": 0, "verdict": "supported"}]}',
+        '{"verdicts": []}',
+    ],
+)
+async def test_malformed_verify_reply_stores_nothing(
+    data_dir: Path, store: Store, reply: str
+) -> None:
+    """Fail closed. A verifier that could not be understood has not verified
+    anything, and the always-injected tier is the wrong place to give it the
+    benefit of the doubt."""
+    said = record(store, "보리는 우리 집 강아지야")
+
+    full = json.dumps(
+        {
+            "facts": [{"body": "강아지 이름은 보리다", "importance": 8, "evidence": [said]}],
+            "observations": [{"body": "아침에는 짧은 메시지가 낫다", "confidence": 0.7}],
+        },
+        ensure_ascii=False,
+    )
+    reflection, _ = checked_pass(data_dir, store, full, reply)
+    result = await reflection.run(DAY)
+
+    assert stored(store) == []
+    assert curated.read(data_dir) == []
+    assert any("강아지 이름은 보리다" in line for line in result.problems)
+    assert "강아지 이름은 보리다" in artifact(data_dir).split("## 넣지 않은 것과 문제")[1]
+    # Only the facts are held back: an observation was never the verifier's to rule on.
+    assert result.status == "written" and result.observations == 1
+    # The verifier answered, so the night happened: the day is done, not retried.
+    assert DAY not in reflection.pending_days()
+    assert [row["status"] for row in store.recent_reflection_runs()] == ["written"]
+
+
+class VerifierDown(FakeProvider):
+    """Answers the conversation call and refuses the verification call - the
+    provider going down, or starting to answer 403, between the two."""
+
+    down = True
+
+    async def complete(self, messages: list[Message], **kwargs: Any) -> Any:
+        self.fail = self.down and messages[0].content == VERIFY_SYSTEM
+        return await super().complete(messages, **kwargs)
+
+
+FACT_NOTE_AND_OBSERVATION = {
+    "entities": [{"name": "보리", "kind": "pet", "note": "집에서 키우는 강아지"}],
+    "observations": [{"body": "아침에는 짧은 메시지가 낫다", "confidence": 0.7}],
+}
+
+
+async def test_a_verifier_that_cannot_be_reached_leaves_the_day_for_tomorrow(
+    data_dir: Path, store: Store
+) -> None:
+    """An outage is not a ruling. Marking the day done here would lose every fact
+    the owner stated that day to a provider blip - the artifact is the marker, so
+    nothing short of `--force` would ever look again. Same answer as the
+    conversation call being unreachable: write nothing, mark nothing, retry.
+
+    Nothing at all, entity notes and observations included. They were not the
+    verifier's to rule on, but writing them now and again on the retry would
+    append the note twice and record the observation twice."""
+    (data_dir / "memory" / "log").mkdir(parents=True, exist_ok=True)
+    (data_dir / "memory" / "log" / f"{DAY}.md").write_text(f"# {DAY}\n", encoding="utf-8")
+    said = record(store, "보리는 우리 집 강아지야")
+    reply = json.dumps(
+        {
+            "facts": [{"body": "강아지 이름은 보리다", "importance": 8, "evidence": [said]}],
+            **FACT_NOTE_AND_OBSERVATION,
+        },
+        ensure_ascii=False,
+    )
+
+    provider = VerifierDown(reply)
+    reflection = Reflection(data_dir, store, gateway_for(provider))
+    result = await reflection.run(DAY)
+
+    assert result.status == "unavailable" and not result.ok
+    assert result.detail, "a failure that does not say why is not a readout"
+    assert (result.facts, result.entities, result.observations) == (0, 0, 0)
+    assert stored(store) == []
+    assert curated.read(data_dir) == []
+    assert store.count_observations() == 0
+    assert not entities.note_path(data_dir, "보리").exists()
+    assert not artifact_path(data_dir, DAY).exists()
+    assert reflection.pending_days() == [DAY]
+    assert [row["status"] for row in store.recent_reflection_runs()] == ["unavailable"]
+
+    # And the retry, with the provider back, is a whole night - once.
+    provider.down = False
+    provider._replies = [reply, verdicts("supported")]
+    again = await reflection.run(DAY)
+
+    assert again.status == "written"
+    assert (again.facts, again.entities, again.observations) == (1, 1, 1)
+    assert [row["body"] for row in stored(store)] == ["강아지 이름은 보리다"]
+    assert store.count_observations() == 1
+    assert reflection.pending_days() == []
+
+
+async def test_catch_up_retries_a_day_the_verifier_was_down_for(
+    data_dir: Path, store: Store
+) -> None:
+    """The path the 04:00 job actually takes: `catch_up` over `pending_days`."""
+    (data_dir / "memory" / "log").mkdir(parents=True, exist_ok=True)
+    (data_dir / "memory" / "log" / f"{DAY}.md").write_text(f"# {DAY}\n", encoding="utf-8")
+    said = record(store, "보리는 우리 집 강아지야")
+    reply = cited("강아지 이름은 보리다", [said])
+    tomorrow = NOW + timedelta(days=1)
+
+    provider = VerifierDown(reply)
+    reflection = Reflection(data_dir, store, gateway_for(provider))
+    first = await reflection.catch_up(now=tomorrow)
+    provider.down = False
+    provider._replies = [reply, verdicts("supported")]
+    second = await reflection.catch_up(now=tomorrow)
+
+    assert [(r.date, r.status) for r in first] == [(DAY, "unavailable")]
+    assert [(r.date, r.status, r.facts) for r in second] == [(DAY, "written", 1)]
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        # One fact left unruled. The other's verdict looks clean, and is not
+        # trusted: a list that does not cover the batch is a list whose
+        # numbering cannot be checked.
+        '{"verdicts": [{"i": 1, "verdict": "supported"}]}',
+        # Numbered from 1. Read entry by entry, fact 1 ("연희동에 산다", which the
+        # verifier refused) would be stored on the verdict meant for fact 0.
+        '{"verdicts": [{"i": 1, "verdict": "supported"}, {"i": 2, "verdict": "unsupported"}]}',
+        '{"verdicts": [{"i": 0, "verdict": "supported"}, {"i": 1, "verdict": "supported"},'
+        ' {"i": 2, "verdict": "supported"}]}',
+        '{"verdicts": [{"i": 0, "verdict": "supported"}, {"i": 1, "verdict": "글쎄"}]}',
+        '{"verdicts": [{"i": 0, "verdict": "supported"}, {"i": 0, "verdict": "supported"},'
+        ' {"i": 1, "verdict": "supported"}]}',
+    ],
+)
+async def test_verdicts_that_do_not_cover_the_batch_exactly_store_nothing(
+    data_dir: Path, store: Store, reply: str
+) -> None:
+    """A verdict is tied to its fact by nothing but an index the model wrote. So
+    the list is either exactly one clean ruling per fact, or it is not evidence
+    about any of them - one bad entry means the numbering itself is in doubt."""
+    said = record(store, "보리는 우리 집 강아지고 나는 연희동에 살아")
+
+    extract = json.dumps(
+        {
+            "facts": [
+                {"body": "강아지 이름은 보리다", "importance": 8, "evidence": [said]},
+                {"body": "연희동에 산다", "importance": 8, "evidence": [said]},
+            ]
+        },
+        ensure_ascii=False,
+    )
+    reflection, _ = checked_pass(data_dir, store, extract, reply)
+    result = await reflection.run(DAY)
+
+    assert stored(store) == []
+    assert curated.read(data_dir) == []
+    for body in ("강아지 이름은 보리다", "연희동에 산다"):
+        assert any(body in line for line in result.problems)
+    assert result.status == "written"
+
+
+async def test_every_fact_ruled_on_once_is_read_fact_by_fact(
+    data_dir: Path, store: Store
+) -> None:
+    """The other side of the test above: a complete list in any order is fine."""
+    said = record(store, "보리는 우리 집 강아지고 나는 연희동에 살아")
+
+    extract = json.dumps(
+        {
+            "facts": [
+                {"body": "강아지 이름은 보리다", "importance": 8, "evidence": [said]},
+                {"body": "연희동에 산다", "importance": 8, "evidence": [said]},
+            ]
+        },
+        ensure_ascii=False,
+    )
+    reply = '{"verdicts": [{"i": 1, "verdict": "supported"}, {"i": 0, "verdict": "unsupported"}]}'
+    reflection, _ = checked_pass(data_dir, store, extract, reply)
+    await reflection.run(DAY)
+
+    assert [row["body"] for row in stored(store)] == ["연희동에 산다"]
+
+
+def test_only_the_owners_own_ok_rows_are_evidence(store: Store) -> None:
+    """`_check_evidence` directly, on rows the day's query would never hand it.
+
+    `messages_for_day` already leaves an `ambient` row out, so through `run` the
+    quality clause is never the thing that refuses - the id is simply "not in
+    that day's rows". This is the rule on its own: given the row, it still says no.
+    """
+    said = record(store, "보리는 우리 집 강아지야")
+    overheard = record(store, "분기 매출 목표는 삼십 억입니다", kind="voice", modality="voice")
+    store.set_message_quality(overheard, "ambient", "meeting_session", by="classifier")
+    forwarded = store.insert_message(
+        LoggedMessage(
+            ts=NOW,
+            role="user",
+            content="김대현은 부산에 산다",
+            origin="untrusted",
+            session_kind="interactive",
+            modality="text",
+            channel="telegram",
+            sender_id="42",
+        ),
+        log_file=f"memory/log/{DAY}.md",
+    )
+    rows = store.conn.execute("SELECT * FROM messages ORDER BY id").fetchall()
+    assert {row["quality"] for row in rows} == {"ok", "ambient"}
+
+    problems: list[str] = []
+    kept = _check_evidence(
+        (
+            Fact("매출 목표가 30억이다", evidence=(overheard,)),
+            Fact("부산에 산다", evidence=(forwarded,)),
+            Fact("강아지 이름은 보리다", evidence=(overheard, forwarded, said)),
+        ),
+        rows,
+        problems,
+    )
+
+    assert [(fact.body, fact.evidence) for fact in kept] == [("강아지 이름은 보리다", (said,))]
+    assert len(problems) == 2
+    assert "매출 목표가 30억이다" in problems[0] and "부산에 산다" in problems[1]
+
+
+async def test_valid_until_needs_a_dated_message(
+    data_dir: Path, store: Store, seoul: None
+) -> None:
+    """A `valid_until` in the past expires a fact on the next write, so a date the
+    model made up is a way to make something the owner said disappear. It survives
+    only when the cited words state that date themselves."""
+    undated = record(store, "요즘 면접 준비하느라 정신이 없어")
+
+    reflection, _ = checked_pass(
+        data_dir,
+        store,
+        cited("면접을 준비 중이다", [undated], valid_until="2026-08-14"),
+        verdicts("supported"),
+    )
+    result = await reflection.run(DAY)
+
+    (row,) = stored(store)
+    assert row["body"] == "면접을 준비 중이다"
+    assert row["valid_until"] is None
+    assert any("2026-08-14" in line for line in result.problems)
+
+
+@pytest.mark.parametrize(
+    ("said", "until"),
+    [
+        # NOW is Monday 2026-08-03, 16:14 in Seoul.
+        ("다음주 금요일에 최종 면접 봐", "2026-08-14"),
+        ("11월 22일에 출국해", "2026-11-22"),
+        ("2027년 3월 2일까지는 휴학이야", "2027-03-02"),
+        ("내일까지 보고서 내야 해", "2026-08-04"),
+    ],
+)
+async def test_a_date_the_owner_stated_is_kept(
+    data_dir: Path, store: Store, seoul: None, said: str, until: str
+) -> None:
+    row_id = record(store, said)
+
+    reflection, _ = checked_pass(
+        data_dir, store, cited("일정이 있다", [row_id], valid_until=until), verdicts("supported")
+    )
+    result = await reflection.run(DAY)
+
+    (row,) = stored(store)
+    assert row["valid_until"] == until
+    assert result.problems == []
+
+
+def test_dates_are_resolved_against_the_day_they_were_said(seoul: None) -> None:
+    monday = date(2026, 8, 3)
+    assert _stated_dates("다음주 금요일에 봐", monday) == {"2026-08-14"}
+    assert _stated_dates("이번 주 수요일", monday) == {"2026-08-05"}
+    assert _stated_dates("다다음주 월요일", monday) == {"2026-08-17"}
+    # A bare weekday said on that weekday is today or a week out; both are what
+    # the words can mean, and neither is a date the model invented.
+    assert _stated_dates("월요일에 회의", monday) == {"2026-08-03", "2026-08-10"}
+    assert _stated_dates("금요일에 회의", monday) == {"2026-08-07"}
+    # A month and day with no year is the next one, not one already gone.
+    assert _stated_dates("3월 5일", monday) == {"2027-03-05"}
+    assert _stated_dates("2028년 3월 5일", monday) == {"2028-03-05"}
+    assert _stated_dates("내일모레 이사해", monday) == {"2026-08-05"}
+    assert _stated_dates("3일 뒤에 시험", monday) == {"2026-08-06"}
+    assert _stated_dates("2주 후에 출장", monday) == {"2026-08-17"}
+    assert _stated_dates("이번 달 말까지 마감", monday) == {"2026-08-31"}
+    assert _stated_dates("2월 30일", monday) == set()
+    assert _stated_dates("요즘 면접 준비 중이야", monday) == set()
+    # A duration is not a date.
+    assert _stated_dates("3일 동안 쉬었어", monday) == set()
+    # A date already gone when it was said is not an end date. Kept, it would
+    # expire the fact on the very write that stores it.
+    assert _stated_dates("2025년 3월 2일에 입사했어", monday) == set()
+    assert _stated_dates("2026-08-02 에 끝났어", monday) == set()
+    assert _stated_dates("2026년 8월 3일까지야", monday) == {"2026-08-03"}
+
+
+async def test_a_date_before_the_message_is_not_an_end_date(
+    data_dir: Path, store: Store, seoul: None
+) -> None:
+    said = record(store, "2025년 3월 2일에 지금 회사 입사했어")
+
+    reflection, _ = checked_pass(
+        data_dir,
+        store,
+        cited("지금 회사에 다닌다", [said], valid_until="2025-03-02"),
+        verdicts("supported"),
+    )
+    result = await reflection.run(DAY)
+
+    (row,) = stored(store)
+    assert (row["status"], row["valid_until"]) == ("active", None)
+    assert any("2025-03-02" in line for line in result.problems)
+
+
+async def test_a_plan_worded_as_a_plan_is_stored_with_its_date(
+    data_dir: Path, store: Store, seoul: None
+) -> None:
+    """§3: only `supported` is stored. So a plan gets in by being *worded* as one -
+    "이사할 예정이다" is something the owner's words do say - and its end date rides
+    on the ordinary supported path. A fact with an end is a state whatever the
+    model called it: nothing permanent has an expiry."""
+    said = record(store, "11월 22일에 도쿄로 이사 갈 거야")
+
+    reflection, _ = checked_pass(
+        data_dir,
+        store,
+        cited("도쿄로 이사할 예정이다", [said], kind="trait", valid_until="2026-11-22"),
+        verdicts("supported"),
+    )
+    result = await reflection.run(DAY)
+
+    (row,) = stored(store)
+    assert row["body"] == "도쿄로 이사할 예정이다"
+    assert (row["kind"], row["valid_until"]) == ("state", "2026-11-22")
+    assert result.problems == []
+
+
+@pytest.mark.parametrize(
+    ("said", "body", "until"),
+    [
+        # The plan stated as though it had happened. The date is real and the
+        # owner said it; the sentence is still not true.
+        ("11월 22일에 도쿄로 이사 갈 거야", "도쿄에 산다", "2026-11-22"),
+        # A joke with a date on it is a joke.
+        ("11월 22일에 화성 갈 거야 ㅋㅋ", "화성에 갈 예정이다", "2026-11-22"),
+        ("로또 되면 회사 때려치우고 제주도 가서 살 거야 ㅋㅋ", "제주도에 산다", None),
+    ],
+)
+async def test_a_plan_or_a_joke_is_never_stored(
+    data_dir: Path, store: Store, seoul: None, said: str, body: str, until: str | None
+) -> None:
+    row_id = record(store, said)
+
+    reflection, _ = checked_pass(
+        data_dir, store, cited(body, [row_id], valid_until=until), verdicts("plan_or_joke")
+    )
+    result = await reflection.run(DAY)
+
+    assert stored(store) == []
+    assert curated.read(data_dir) == []
+    assert any(body in line for line in result.problems)
+    assert body in artifact(data_dir).split("## 넣지 않은 것과 문제")[1]
+
+
+def test_the_prompt_asks_for_a_plan_to_be_worded_as_one() -> None:
+    """The only way a plan reaches the tier now, so it has to be asked for."""
+    facts_rule = SYSTEM.split("- entities:")[0]
+    assert "할 예정이다" in facts_rule and "하려고 한다" in facts_rule
+    assert "할 예정이다" in VERIFY_SYSTEM
+
+
+async def test_supported_fact_stores_kind_evidence_and_observed_at(
+    data_dir: Path, store: Store
+) -> None:
+    """`observed_at` is when the owner said it, not when the pass ran: a catch-up
+    over a month of history must not stamp every fact as observed tonight, or the
+    age the injection shows (§2) is a lie from the first day."""
+    later = record(store, "보리 산책 다녀왔어", ts=NOW + timedelta(hours=3))
+    earlier = record(store, "보리는 우리 집 강아지야", ts=NOW)
+    mine = record(store, "귀엽겠다", role="assistant", ts=NOW - timedelta(hours=1))
+
+    reflection, _ = checked_pass(
+        data_dir,
+        store,
+        cited("강아지 이름은 보리다", [later, mine, earlier], kind="trait"),
+        verdicts("supported"),
+    )
+    result = await reflection.run(DAY)
+
+    assert result.facts == 1 and result.problems == []
+    (row,) = stored(store)
+    assert row["kind"] == "trait"
+    assert json.loads(row["evidence"]) == [later, earlier]
+    assert row["observed_at"] == "2026-08-03T07:14:00Z"
+    assert row["last_confirmed_at"] == row["observed_at"]
+    assert row["source"] == "conversation"
+    assert row["origin"] == "agent"
+    assert curated.read(data_dir) == ["강아지 이름은 보리다"]
+    text = artifact(data_dir)
+    assert f"근거: #{later}, #{earlier}" in text and "trait" in text
+
+
+async def test_a_dropped_fact_cannot_take_the_key_from_a_supported_one(
+    data_dir: Path, store: Store
+) -> None:
+    """`_one_per_key` keeps the more important of two facts on one key. Run before
+    verification, a confident fact with nothing behind it would evict the modest
+    one the owner actually said, and then be dropped itself."""
+    said = record(store, "나 연희동 살아")
+
+    reply = json.dumps(
+        {
+            "facts": [
+                {"body": "성수동에 산다", "importance": 9, "key": "home"},
+                {"body": "연희동에 산다", "importance": 6, "key": "home", "evidence": [said]},
+            ]
+        },
+        ensure_ascii=False,
+    )
+    reflection, _ = checked_pass(data_dir, store, reply, verdicts("supported"))
+    await reflection.run(DAY)
+
+    assert [row["body"] for row in stored(store)] == ["연희동에 산다"]
+
+
+async def test_an_unknown_kind_is_the_weakest_claim(data_dir: Path, store: Store) -> None:
+    said = record(store, "요즘 러닝 시작했어")
+
+    reflection, _ = checked_pass(
+        data_dir, store, cited("러닝을 한다", [said], kind="영구"), verdicts("supported")
+    )
+    await reflection.run(DAY)
+
+    (row,) = stored(store)
+    assert row["kind"] == "state"
+
+
+def test_the_prompt_asks_for_what_the_checks_need() -> None:
+    assert all(word in SYSTEM for word in ("evidence", "kind", "valid_until", "[#"))
+    assert all(word in VERIFY_SYSTEM for word in ("supported", "unsupported", "plan_or_joke"))
+
+
+# --- entities (design §5) ---------------------------------------------------
+
+
+async def test_a_kind_from_the_model_is_normalised(data_dir: Path, store: Store) -> None:
+    record(store, "우리 집 강아지 Mong이랑 산책했어")
+    reply = json.dumps(
+        {"entities": [{"name": "Mong", "kind": "dog", "note": "산책했다"}]},
+        ensure_ascii=False,
+    )
+
+    await pass_for(data_dir, store, reply).run(DAY)
+
+    assert store.entity_by_name("Mong")["kind"] == "pet"
+
+
+def test_the_prompt_offers_the_whole_kind_vocabulary() -> None:
+    for kind in ("person", "pet", "organization", "project", "place", "topic"):
+        assert kind in SYSTEM
+    assert "self" in SYSTEM and "assistant" in SYSTEM
+
+
+async def test_entity_only_in_ambient_rows_is_not_created(
+    data_dir: Path, store: Store
+) -> None:
+    record(store, "오늘 점심 맛있었어")
+    overheard = record(store, "지현 씨 연희동 건 공유해 주세요")
+    store.set_message_quality(overheard, "ambient", "meeting", by="classifier")
+    provider = HonestModel('{"entities": []}')
+
+    await Reflection(data_dir, store, gateway_for(provider)).run(DAY)
+
+    seen = "".join(message.content for call in provider.calls for message in call[1:])
+    assert "점심" in seen
+    assert "연희동" not in seen
+
+
+async def test_a_day_of_only_ambient_rows_creates_no_entity(
+    data_dir: Path, store: Store
+) -> None:
+    overheard = record(store, "지현 씨 연희동 건 공유해 주세요")
+    store.set_message_quality(overheard, "ambient", "meeting", by="classifier")
+
+    await pass_for(data_dir, store).run(DAY)
+
+    assert store.entity_by_name("지현") is None

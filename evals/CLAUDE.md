@@ -9,6 +9,7 @@ automated. This is that one, plus the spike that needed a real key.
 |---|---|
 | `golden_set.py` | recall quality as a pass rate, repeatable |
 | `fixtures/` | four days of Korean fixture conversation, 79 messages, 50 questions |
+| `memory_personal.py` | what the daemon **says** about the owner's own life, per category: changed facts (`stale` scored apart from `wrong`), abstention, "언제…", should-not-mention, and a curated-fact audit against evidence. The item file is in the data dir, never here; every run is on a throwaway copy of it. Needs the configured provider's key and Ollama — `python3 -m evals.memory_personal --items <data>/evals/memory_personal.jsonl [--audit-facts 20] [--json]`, `--draft <data>/…` for candidates to hand-check, `--show-all` to read every answer. No baseline yet |
 | `m0_voice_spike.py` | the six things about Gemini Live only a live key could settle |
 | `m1c_voice_tools_spike.py` | whether answering a voice tool call costs the answer — it does not |
 | `voice_send_message_spike.py` | whether a spoken "텔레그램으로 보내줘" reaches the new `send_message` — 0/4 without the tool, 4/4 with it |

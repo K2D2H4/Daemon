@@ -94,6 +94,9 @@ STR_FIELDS: dict[str, str] = {
     # that is not yet, so the page offers a datalist and not a select. Empty is
     # a real value - it is how the kind is switched off.
     "calendar_email": "DAEMON_CALENDAR_EMAIL",
+    # Who the owner is, put in front of every path that speaks (config.py).
+    "owner_name": "DAEMON_OWNER_NAME",
+    "owner_address_form": "DAEMON_OWNER_ADDRESS_FORM",
 }
 BOOL_FIELDS: dict[str, str] = {
     "voice_enabled": "DAEMON_VOICE_ENABLED",

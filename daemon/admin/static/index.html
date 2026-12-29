@@ -289,6 +289,8 @@ section.on{animation:rise .3s ease both}
 .trow .d{font-size:11.5px;text-align:right;max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media(max-width:900px){.trow{grid-template-columns:70px 96px minmax(0,1fr);row-gap:4px}
  .trow .o,.trow .m,.trow .d{grid-column:1/-1;text-align:left}}
+/* A message the door set aside: still there, greyed, with why. */
+.trow.aside .x,.trow.aside .t{color:var(--tm)}
 .trow.col{display:flex;flex-direction:column;align-items:flex-start;gap:6px}
 /* A row whose whole line is the disclosure. `.trow`'s own grid has six tracks and
    pins `.x` to a fixed 110px one with `text-overflow:ellipsis` - right for the
@@ -308,6 +310,10 @@ section.on{animation:rise .3s ease both}
 .trow.det[open]>summary::before{content:'\25be'}
 .trow.det>pre.well{margin:0 16px 8px}
 .trow.det>.meta{margin:0 16px 12px;font-size:11.5px;color:var(--tf)}
+/* The fact actions live inside the disclosure, so a ruling is two deliberate
+   clicks and never a slip on a dense row. Exempt from the narrow-screen rule
+   below that hides a repeated `.meta`: these are controls, not a repeat. */
+.trow.det>.meta.acts{display:flex;gap:8px}
 @media(max-width:900px){.trow.det>summary{grid-template-columns:14px 70px minmax(0,1fr);row-gap:4px}
  .trow.det>summary .m,.trow.det>summary .t{grid-column:1/-1}
  /* A full-width row is not on its own enough to stop the clipping: `.trow .m`
@@ -532,14 +538,31 @@ textarea[disabled]{opacity:.5}
     <div><span class="lab">MEMORY</span>
       <p class="cap" id="memory-summary" style="margin:8px 0 0">—</p></div>
     <div class="card">
+      <div class="card-head"><span class="card-title">PROFILE</span>
+        <span class="right cap" id="profile-file"></span></div>
+      <p class="cap" style="margin:0 0 10px;max-width:640px">A generated, read-only view of what she holds as true. Editing the file changes nothing — to correct a fact use Wrong / Outdated under FACTS, or tell her in conversation.</p>
+      <div id="profile-view"><p class="empty">Loading…</p></div>
+      <div id="tidy-view" style="margin-top:10px"></div>
+    </div>
+    <div class="card">
       <div class="card-head"><span class="card-title">FACTS</span>
         <span class="right cap" id="fact-count"></span></div>
       <div id="fact-list"><p class="empty">Loading…</p></div>
     </div>
     <div class="card">
+      <div class="card-head"><span class="card-title">HISTORY</span>
+        <span class="right cap" id="history-count"></span></div>
+      <div id="history-list"><p class="empty">Loading…</p></div>
+    </div>
+    <div class="card">
       <div class="card-head"><span class="card-title">ENTITIES</span>
         <span class="right cap" id="entity-count"></span></div>
       <div id="entity-list"><p class="empty">Loading…</p></div>
+    </div>
+    <div class="card">
+      <div class="card-head"><span class="card-title">SET ASIDE</span>
+        <span class="right cap" id="label-count"></span></div>
+      <div id="label-list"><p class="empty">Loading…</p></div>
     </div>
     <div class="card">
       <div class="card-head"><span class="card-title">REFLECTION</span>
@@ -1100,7 +1123,9 @@ function disclose(label,body,file){
 // and `meta` only repeats when the caller says it can outgrow its 110px track -
 // a fact's trigger phrases can, an observation's `pending` cannot. Both arrive
 // raw and are escaped here, so no caller has to remember to.
-function detailRow({extra='',chipClass,chip,body,meta,metaClips=false,ts}){
+// `actions` is the one argument that is NOT escaped: it is markup the caller
+// built, and the only caller that passes it builds it from a numeric id.
+function detailRow({extra='',chipClass,chip,body,meta,metaClips=false,ts,actions='',more=''}){
   return `<details class="trow det${extra}"><summary>`
     +`<span class="chip ${chipClass}">${esc(chip)}</span>`
     +`<span class="x">${esc(body)}</span>`
@@ -1108,13 +1133,70 @@ function detailRow({extra='',chipClass,chip,body,meta,metaClips=false,ts}){
     +`<span class="t">${stamp(ts)}</span>`
     +`</summary><pre class="well">${esc(body)}</pre>`
     +(metaClips&&meta?`<p class="meta">${esc(meta)}</p>`:'')
+    +more
+    +(actions?`<p class="meta acts">${actions}</p>`:'')
     +`</details>`;
 }
+// A fact she holds as true. The two buttons are the two ways one stops being
+// true - it never was (`retired`) or it no longer is (`expired`) - and neither
+// deletes anything: the fact moves to HISTORY below, with a Restore.
+// What a fact is and what it rests on: its kind, when it was said and last
+// confirmed, and the words behind it - quoted, because a message id cannot be
+// read. `more` is markup, so everything in it is escaped here. The quotes go
+// in a `pre.well` like the body does: they are her owner's words, not copy.
+const FACT_KIND={trait:"trait (does not change)",state:"state (true for now)"};
+function day(iso){return iso?new Date(iso).toLocaleDateString():null;}
+function factProvenance(f){
+  const said=day(f.observed_at),confirmed=day(f.last_confirmed_at);
+  const age=[FACT_KIND[f.kind]||"not classified yet",
+    said?"said "+said:null,
+    confirmed?"last confirmed "+confirmed:"never confirmed by a message"]
+    .filter(Boolean).join(' · ');
+  const cited=(f.evidence||[]).map(e=>'#'+Number(e.id)+'  '
+    +(e.quote==null?"(message not found)":e.quote)).join('\n');
+  return `<p class="meta">${esc(age)}</p>`
+    +(cited?`<p class="meta">Evidence</p><pre class="well">${esc(cited)}</pre>`
+      :`<p class="meta">No evidence recorded</p>`);
+}
 function factRow(f){
-  const retired=f.status==='retired';
-  return detailRow({extra:retired?' muted':'',chipClass:retired?'k-refused':'k-reflect',
-    chip:f.importance,body:f.body,ts:f.updated_at,metaClips:true,
-    meta:(f.key||'')+(f.triggers.length?' · '+f.triggers.join(', '):'')});
+  const id=Number(f.id);
+  return detailRow({chipClass:'k-reflect',
+    chip:f.importance,body:f.body,ts:f.updated_at,metaClips:true,more:factProvenance(f),
+    // The id leads, because it is how a history row names its replacement.
+    meta:['#'+id,f.key,f.triggers.join(', ')].filter(Boolean).join(' · '),
+    actions:`<button class="btn" data-fact="${id}" data-to="retired">Wrong</button> `
+      +`<button class="btn" data-fact="${id}" data-to="expired">Outdated</button>`});
+}
+// A fact that ended, and why. `status_by` is who ended it: you on this page, a
+// correction you made in conversation, the nightly pass replacing it with a
+// newer fact, or its own end date passing.
+const FACT_BY={owner:"by you, here",correction:"by you, in conversation",
+  consolidation:"by the weekly tidy-up",expiry:"automatically",review:"by review"};
+const FACT_WHY={duplicate:"the same as another fact",stale:"not confirmed in a long while",
+  ended:"you said it was over",withdrawn:"you said otherwise",
+  owner_correction:"you said so",rebuilt:"restored from core.md, cause not kept",
+  superseded:"a newer fact took its place",valid_until:"its end date passed"};
+function historyRow(f){
+  const id=Number(f.id);
+  // The weekly pass writes `word: the model's reason`; the word is ours to
+  // translate, the rest is hers and is shown as she gave it.
+  const [word,...rest]=String(f.status_reason||'').split(': ');
+  const reason=FACT_WHY[word]?FACT_WHY[word]+(rest.length?' ('+rest.join(': ')+')':''):f.status_reason;
+  const why=['#'+id,reason,FACT_BY[f.status_by]||f.status_by,
+    f.superseded_by!=null?`replaced by #${f.superseded_by}`:null].filter(Boolean).join(' · ');
+  return detailRow({extra:' muted',chipClass:'k-refused',chip:f.status,body:f.body,
+    ts:f.updated_at,metaClips:true,meta:why,more:factProvenance(f),
+    actions:`<button class="btn" data-fact="${id}" data-to="active">Restore</button>`});
+}
+async function setFactStatus(id,status){
+  $("#memory-note").textContent="Saving…";
+  try{await api(`/admin/api/memory/${id}/status`,{method:"POST",
+        headers:{"content-type":"application/json"},body:JSON.stringify({status})});
+    $("#memory-note").textContent=status==="active"
+      ?`Fact ${id} restored: she holds it as true again.`
+      :`Fact ${id} moved to history as ${status==="retired"?"wrong":"outdated"}. Nothing was deleted; Restore brings it back.`;
+    await loadMemory();
+  }catch(e){$("#memory-note").textContent=e.message;}
 }
 function entityRow(e){
   const head=`${e.name}${e.kind?' · '+e.kind:''} · ${e.mentions} mention(s)`
@@ -1125,6 +1207,34 @@ function reflectRow(r){
   const counts=r.status==null?'artifact only'
     :`${r.status} · ${r.messages_read} msg → ${r.facts} fact(s), ${r.entities} entity(ies), ${r.observations} obs`;
   return `<div class="trow col">${disclose(`${r.date}  ${counts}`,r.body,r.file)}</div>`;
+}
+// A message the door labelled, or one the owner ruled on. Nothing here is
+// deleted and nothing is hidden: a set-aside row is still in the log, it is just
+// not read as something the owner told her. `Keep` and `Set aside` are the same
+// PATCH in two directions, and a ruling made here is never overridden by the
+// classifier (daemon/memory/quality.py).
+const LABEL_WHY={no_hangul:"not Korean, not an English sentence",too_short:"a hesitation, no words",
+  meeting_session:"a conversation she overheard",wake_mismatch:"the wake word fired mid-sentence",
+  owner:"set by you"};
+function labelRow(m){
+  const aside=m.quality!=="ok";
+  const why=(LABEL_WHY[m.reason]||m.reason||"")+(m.by==="owner"&&m.reason!=="owner"?" · by you":"");
+  return `<div class="trow${aside?" aside":""}"><span class="t">${stamp(m.ts)}</span>
+    <span class="chip ${aside?"k-refused":"k-tool"}">${esc(m.quality)}</span>
+    <span class="x" title="${esc(m.content)}">${esc(m.content)}</span>
+    <span class="o">${esc(m.role)}</span>
+    <span class="m" title="${esc(why)}">${esc(why)}</span>
+    <button class="btn" data-quality="${m.id}" data-to="${aside?"ok":"ambient"}">${aside?"Keep":"Set aside"}</button></div>`;
+}
+async function flipQuality(id,quality){
+  $("#memory-note").textContent="Saving…";
+  try{await api(`/admin/api/messages/${id}/quality`,{method:"PATCH",
+        headers:{"content-type":"application/json"},body:JSON.stringify({quality})});
+    $("#memory-note").textContent=quality==="ok"
+      ?`Message ${id} kept: she may read it as something you told her.`
+      :`Message ${id} set aside: still in the log, no longer read as yours.`;
+    await loadMemory();
+  }catch(e){$("#memory-note").textContent=e.message;}
 }
 async function loadMemory(){
   try{const m=await api('/admin/api/memory');
@@ -1138,21 +1248,49 @@ async function loadMemory(){
       +(m.pending_days.length?` · ${m.pending_days.length} day(s) waiting`
         +' (today is reflected after midnight; `daemon reflect --date` forces it)':'')
       +' · loads when you open this view';
-    $('#fact-count').textContent=`${m.facts_active} active · ${m.facts_retired} retired`
+    // USER.md and the weekly pass that writes it (daemon/memory/consolidation.py).
+    // The counts are what that pass ended and is still ended; its artifact, in
+    // the disclosure, is the full announcement - applied, deferred, refused.
+    const p=m.profile,c=m.consolidation;
+    $('#profile-file').textContent=p.file+(p.truncated?' · not loaded (too large)':'');
+    $('#profile-view').innerHTML=p.text!=null?`<pre class="well">${esc(p.text)}</pre>`
+      :'<p class="empty">No profile yet. The weekly tidy-up writes it on Monday morning.</p>';
+    const done=c?[[c.expired,'expired'],[c.merged,'merged'],[c.retired,'retired']]
+      .filter(x=>x[0]).map(x=>x[0]+' '+x[1]).join(', '):'';
+    $('#tidy-view').innerHTML=c
+      ?disclose(`Last weekly tidy-up: week of ${c.date} · ${done||'nothing ended'}`
+        +' · every change is in HISTORY with a Restore',c.body,c.file)
+      :'<p class="cap muted">The weekly tidy-up has not run yet.</p>';
+    const held=m.facts.filter(f=>f.status==='active'),ended=m.facts.filter(f=>f.status!=='active');
+    $('#fact-count').textContent=`${m.facts_active} active`
       +(m.facts_list_truncated?' · not all facts shown':'');
-    $('#fact-list').innerHTML=m.facts.length?m.facts.map(factRow).join('')
+    $('#fact-list').innerHTML=held.length?held.map(factRow).join('')
       :'<p class="empty">Nothing curated yet. Facts land here after a reflection pass.</p>';
+    $('#history-count').textContent=`${m.facts_retired} retired · ${m.facts_expired} expired`
+      +(m.facts_list_truncated?' · not all shown':'');
+    $('#history-list').innerHTML=ended.length?ended.map(historyRow).join('')
+      :'<p class="empty">Nothing has ended yet. A fact you mark wrong or outdated, or one a newer fact replaces, lands here.</p>';
+    $$('[data-fact]').forEach(b=>b.addEventListener('click',
+      ()=>setFactStatus(+b.dataset.fact,b.dataset.to)));
     $('#entity-count').textContent=`${m.entities_total}`
       +(m.entities_list_truncated?' · not all entities shown':'')
       +(m.entities_bodies_truncated?' · some notes not loaded':'');
     $('#entity-list').innerHTML=m.entities.length?m.entities.map(entityRow).join('')
       :'<p class="empty">No entity notes yet.</p>';
+    $('#label-count').textContent=`${m.labelled_ambient} overheard · ${m.labelled_noise} noise`
+      +(m.labelled_list_truncated?' · not all shown':'');
+    $('#label-list').innerHTML=m.labelled.length?m.labelled.map(labelRow).join('')
+      :'<p class="empty">Nothing set aside. Speech that is not you talking to her lands here.</p>';
+    $$('[data-quality]').forEach(b=>b.addEventListener('click',
+      ()=>flipQuality(+b.dataset.quality,b.dataset.to)));
     $('#reflect-list').innerHTML=m.reflections.length?m.reflections.map(reflectRow).join('')
       :'<p class="empty">No reflection has run yet.</p>';
     $('#c-memory').textContent=m.facts_active||'';
   }catch(e){
     const msg=`<p class="empty">${esc(e.message)}</p>`;
     $('#fact-list').innerHTML=msg;$('#entity-list').innerHTML=msg;$('#reflect-list').innerHTML=msg;
+    $('#label-list').innerHTML=msg;$('#history-list').innerHTML=msg;
+    $('#profile-view').innerHTML=msg;$('#tidy-view').innerHTML='';
   }
 }
 function ruleRow(r){
@@ -1560,6 +1698,10 @@ function renderSettings(){
   const toggles=names=>names.map(b=>fieldToggle(b,e[b])).join('');
   let h='';
   h+=card('MODEL','<div class="grid2">'+brainField(val('provider',e.provider),e,o)+'</div>');
+  h+=card('OWNER','<div class="grid2">'+fieldStr('owner_name',e.owner_name)
+    +fieldStr('owner_address_form',e.owner_address_form)+'</div>'
+    +'<p class="cap" style="margin:12px 0 0">Your name and what to call you, told to chat, voice and '
+    +'unprompted messages alike. An empty address form means your name followed by \u201c\ub2d8\u201d.</p>');
   h+=card('CAPABILITIES',toggles(['tools_enabled','browser_enabled','screen_enabled','mcp_enabled','proactive_enabled'])
     +'<div class="grid2" style="margin-top:16px">'+fieldStr('tools_mode',e.tools_mode,o.tool_modes)
     +fieldCombo('calendar_email',e.calendar_email,o.calendar_accounts)+'</div>'

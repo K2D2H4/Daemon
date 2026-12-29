@@ -33,7 +33,7 @@ from fastapi import FastAPI
 from daemon import __version__, mic_floor
 from daemon.channels.base import Channel
 from daemon.clock import now_iso
-from daemon.companion import Companion, ResolveId
+from daemon.companion import Companion, ResolveId, render_owner
 from daemon.config import (
     ANTHROPIC,
     ENV_FILE,
@@ -50,6 +50,7 @@ from daemon.llm.base import Provider, ToolSpec
 from daemon.llm.gateway import LLMGateway
 from daemon.loop import ConversationLoop
 from daemon.memory.base import MemoryWriter, Recall
+from daemon.memory.consolidation import Consolidation, ConsolidationResult
 from daemon.ollama_process import LocalOllama
 from daemon.persona.evolve import EvolutionResult, PersonaEvolution
 from daemon.proactivity.tick import ProactiveTick
@@ -61,6 +62,9 @@ if TYPE_CHECKING:  # the wake gate, used only in the signatures below
     from daemon.face_lipsync import Cache
     from daemon.face_lipsync.render import Driver, FrameClock, Renderer
     from daemon.face_lipsync.ring import PcmRing, Slot
+    from daemon.memory.curated import CuratedMemory
+    from daemon.memory.entities import EntityNotes
+    from daemon.memory.store import Store
     from daemon.voice.base import AudioIO, SpeechRecognizer
     from daemon.voice.wake import WakeGate
 
@@ -162,6 +166,13 @@ PERSONA_HOUR = 5
 """Weekly persona-evolution pass: Monday, 05:00 local - one hour after reflection
 so a week's worth of observations has already had its last night's reflection
 land before evolution reads them."""
+
+CONSOLIDATION_MINUTE = 30
+"""Weekly memory consolidation: the same Monday, half an hour after persona
+evolution starts. Beside it rather than on top of it only so the two logs read
+in order - both take `catchup_lock`, so the minute decides nothing about safety,
+and the order between them does not matter: one reads observations, the other
+the curated tier."""
 
 
 def create_app(
@@ -349,6 +360,23 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         coalesce=True,
         misfire_grace_time=None,
     )
+    scheduler.add_job(
+        _consolidation_tick,
+        "cron",
+        day_of_week=PERSONA_DAY,
+        hour=PERSONA_HOUR,
+        minute=CONSOLIDATION_MINUTE,
+        timezone=None,
+        args=[settings, catchup_lock],
+        id="memory-consolidation",
+        # Same guards again. `Consolidation.run`'s weekly artifact makes a late
+        # or repeated fire a no-op at zero model cost, and a week the model
+        # could not be reached writes no artifact, so the next fire - or the
+        # next boot - is the retry.
+        max_instances=1,
+        coalesce=True,
+        misfire_grace_time=None,
+    )
     if settings.proactive_enabled:
         # Registered only when the user asked for it. A job that wakes every five
         # minutes to decide against speaking is cheap but not free, and its absence
@@ -413,7 +441,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
             # depend on this `if`.
             app.state.delegate_wake = asyncio.Event()
             tools, app.state.mcp, app.state.tools_status = await _build_tools(
-                settings, io.store, face=app.state.face
+                settings, io.store, face=app.state.face, catchup_lock=catchup_lock
             )
             app.state.tools = tools
             if settings.voice_enabled and settings.wake_enabled:
@@ -430,6 +458,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
                         delegate_wake=app.state.delegate_wake,
                         channel=channel,
                         face=app.state.face,
+                        catchup_lock=catchup_lock,
                     )
                 except Exception as exc:
                     # The wake round falls back to building its own per call -
@@ -453,6 +482,8 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
             Companion(
                 memory,
                 data_dir=settings.data_dir,
+                owner_name=settings.owner_name,
+                owner_address_form=settings.owner_address_form,
                 recall=recall,
                 recall_limit=settings.recall_limit,
                 resolve_id=resolve_id,
@@ -487,6 +518,8 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
                 return Companion(
                     memory,
                     data_dir=settings.data_dir,
+                    owner_name=settings.owner_name,
+                    owner_address_form=settings.owner_address_form,
                     recall=recall,
                     recall_limit=settings.recall_limit,
                     resolve_id=resolve_id,
@@ -783,7 +816,9 @@ def _build_io(settings: Settings) -> _IO:
     TelegramChannel raises on an empty token or an empty allowlist, so those
     checks are deliberately not repeated here.
     """
+    from daemon.clock import now as clock_now
     from daemon.fs import harden_existing
+    from daemon.memory.curated import expire_due
     from daemon.memory.reindex import reindex
     from daemon.memory.store import Store
     from daemon.memory.writer import FileMemoryWriter
@@ -804,6 +839,18 @@ def _build_io(settings: Settings) -> _IO:
         # crash between the two writes, or a deleted database. Without this the
         # markdown being the source of truth is a claim nothing acts on.
         reindex(settings.data_dir, store)
+        # A fact whose hard end passed while the process was down - a flight, a
+        # deadline - moves to history before the first turn, in core.md and then
+        # the mirror. Not fatal: `Store.active_entries` applies the same date
+        # comparison on every read, so a failure here (a full disk, a locked
+        # mirror) costs the bookkeeping, never a stale fact in a prompt.
+        try:
+            expired = expire_due(settings.data_dir, store, clock_now())
+        except Exception:
+            logger.exception("could not expire curated facts past their valid_until")
+        else:
+            if expired:
+                logger.info("expired %d curated fact(s) past their valid_until", len(expired))
         # Pairing by default: on a first run the env allowlist is empty, and in
         # `allowlist` mode that refuses to start - correct as a policy, useless as an
         # onboarding step. The owner's id is captured from their first message
@@ -1096,7 +1143,12 @@ async def build_proactive_tick(
         gateway = LLMGateway(
             providers, settings.routing_table(), fallback=settings.fallback_route()
         )
-        judge = Judge(gateway, data_dir=settings.data_dir, bridge=tick_bridge)
+        judge = Judge(
+            gateway,
+            data_dir=settings.data_dir,
+            bridge=tick_bridge,
+            owner_block=render_owner(settings.owner_name, settings.owner_address_form),
+        )
 
         channel = None
         try:
@@ -1186,6 +1238,84 @@ async def build_reflection(settings: Settings) -> tuple[Reflection, Callable[[],
                     await closer()
 
     return Reflection(settings.data_dir, store, gateway), close
+
+
+async def build_consolidation(
+    settings: Settings,
+) -> tuple[Consolidation, Callable[[], Awaitable[None]]]:
+    """A `Consolidation` and the coroutine that releases what it holds.
+
+    `build_reflection` again, and its own `Store` for the reason that one has
+    one: the pass rewrites `core.md` with a transaction held open across an
+    fsync, and doing that on the connection the conversation loop writes through
+    would put a turn's insert inside it.
+    """
+    from daemon.fs import harden_existing
+    from daemon.memory.curated import CuratedMemory
+    from daemon.memory.entities import EntityNotes
+    from daemon.memory.store import Store
+
+    harden_existing(settings.data_dir)
+    store = Store.open(settings.data_dir / DB_FILENAME)
+    providers = _build_providers(settings)
+    gateway = LLMGateway(providers, settings.routing_table(), fallback=settings.fallback_route())
+
+    async def close() -> None:
+        store.close()
+        for provider in providers.values():
+            closer = getattr(provider, "aclose", None)
+            if closer is not None:
+                with suppress(Exception):
+                    await closer()
+
+    return (
+        Consolidation(
+            settings.data_dir,
+            store,
+            gateway,
+            CuratedMemory(settings.data_dir, store),
+            EntityNotes(settings.data_dir, store),
+        ),
+        close,
+    )
+
+
+async def build_memory_review(
+    settings: Settings,
+) -> tuple[tuple[Store, LLMGateway, CuratedMemory, EntityNotes], Callable[[], Awaitable[None]]]:
+    """What `daemon memory review` needs, and the coroutine that releases it.
+
+    `build_consolidation` again - its own `Store`, the same gateway - but handed
+    back as parts, because the review is two functions (`memory/review.py`:
+    one that plans and writes nothing, one that applies a plan and calls no
+    model) rather than a pass object. `harden_existing` is left out on purpose:
+    the plain command promises to change nothing, permissions included.
+    """
+    from daemon.memory.curated import CuratedMemory
+    from daemon.memory.entities import EntityNotes
+    from daemon.memory.store import Store
+
+    store = Store.open(settings.data_dir / DB_FILENAME)
+    providers = _build_providers(settings)
+    gateway = LLMGateway(providers, settings.routing_table(), fallback=settings.fallback_route())
+
+    async def close() -> None:
+        store.close()
+        for provider in providers.values():
+            closer = getattr(provider, "aclose", None)
+            if closer is not None:
+                with suppress(Exception):
+                    await closer()
+
+    return (
+        (
+            store,
+            gateway,
+            CuratedMemory(settings.data_dir, store),
+            EntityNotes(settings.data_dir, store),
+        ),
+        close,
+    )
 
 
 async def build_persona_evolution(
@@ -2171,6 +2301,54 @@ async def run_persona_evolution_now(
             await close()
 
 
+async def run_consolidation_now(
+    settings: Settings, lock: asyncio.Lock | None, *, force: bool = False
+) -> ConsolidationResult:
+    """Run the weekly memory pass now, and raise if it could not. Same split as
+    `run_reflection_now`.
+
+    `lock` is `app.state.catchup_lock`, held for the whole run, the model call
+    included: the pass rules on the sheet it read, and `correct_memory` - which
+    takes this lock with a three-second wait - changing a fact between the read
+    and the write is the race the lock is for. The cost is a correction made
+    while the call is out being told to try again in a moment.
+    """
+    from daemon.clock import now as clock_now
+
+    consolidation, close = await build_consolidation(settings)
+    try:
+        async with lock if lock is not None else nullcontext():
+            return await consolidation.run(clock_now(), force=force)
+    finally:
+        with suppress(Exception):
+            await close()
+
+
+async def _consolidation_tick(settings: Settings, lock: asyncio.Lock | None = None) -> None:
+    """The weekly memory pass. Catches everything, same reason as the others.
+
+    Logged at INFO whatever happened: `skipped` and `unavailable` are the two
+    outcomes that write nothing, and they have to be tellable apart from a pass
+    that never fired.
+    """
+    try:
+        result = await run_consolidation_now(settings, lock)
+    except Exception as exc:  # noqa: BLE001 - the tick must survive a bad config
+        logger.error("memory consolidation tick failed: %s", exc)
+        return
+    logger.info(
+        "memory consolidation: %s (%d applied, %d deferred, %d rejected; entities "
+        "%d applied, %d rejected)%s",
+        result.status,
+        len(result.applied),
+        len(result.deferred),
+        len(result.rejected),
+        len(result.entities_applied),
+        len(result.entities_rejected),
+        f" {result.detail}" if result.detail else "",
+    )
+
+
 async def _reflect_tick(settings: Settings, lock: asyncio.Lock | None = None) -> None:
     """The scheduled pass. Catches everything: a job that raises inside
     APScheduler is logged once and then the schedule carries on, which reads as a
@@ -2247,6 +2425,10 @@ async def _boot_catchup(settings: Settings, lock: asyncio.Lock) -> None:
     try:
         await _reflect_tick(settings, lock)
         await _persona_tick(settings, lock)
+        # Last, and for the same machine-was-off reason. Its weekly artifact is
+        # the "already ran" guard; a week the model was unreachable left none,
+        # which is exactly the week this retries.
+        await _consolidation_tick(settings, lock)
     except Exception:
         logger.exception("boot catch-up failed")
 
@@ -2284,6 +2466,7 @@ async def _build_voice_runtime(
     delegate_wake: asyncio.Event | None = None,
     channel: Any = None,
     face: FaceBus | None = None,
+    catchup_lock: asyncio.Lock | None = None,
 ) -> VoiceRuntime:
     """The voice half of the tool layer, built once at startup.
 
@@ -2323,6 +2506,7 @@ async def _build_voice_runtime(
         delegate_wake=delegate_wake,
         channel=channel,
         face=face,
+        catchup_lock=catchup_lock,
     )
     return VoiceRuntime(
         store=store, writer=writer, recall=recall, tools=tools, mcp=mcp, screen_share=screen_share
@@ -2370,6 +2554,7 @@ async def run_voice(
     opening_already_logged: bool = False,
     pcm_sink: Callable[[bytes, float], None] | None = None,
     woke_at: float | None = None,
+    catchup_lock: asyncio.Lock | None = None,
 ) -> int:
     """One spoken conversation at this machine, then exit.
 
@@ -2395,6 +2580,7 @@ async def run_voice(
     Returns a shell exit code, because the caller is a CLI command.
     """
     from daemon.fs import harden_existing
+    from daemon.memory.quality import QualityDoor, QualitySidecar
     from daemon.memory.reindex import reindex
     from daemon.memory.store import Store
     from daemon.memory.writer import FileMemoryWriter
@@ -2505,7 +2691,15 @@ async def run_voice(
             # `DAEMON_TOOLS_ENABLED` is false, exactly like text.
             voice_mode = "allowlist" if settings.tools_mode == "ask" else settings.tools_mode
             tools, mcp_bridge, _tools_status = await _build_tools(
-                settings, store, mode=voice_mode, screen_share=screen_share, face=face
+                settings,
+                store,
+                mode=voice_mode,
+                screen_share=screen_share,
+                face=face,
+                # The resident's wake rounds pass `app.state.catchup_lock` even
+                # here, on the fallback where no runtime was prebuilt: this
+                # conversation still shares a process with the 04:00 pass.
+                catchup_lock=catchup_lock,
             )
         else:
             screen_share = shared.screen_share
@@ -2549,6 +2743,8 @@ async def run_voice(
         companion = Companion(
             writer,
             data_dir=settings.data_dir,
+            owner_name=settings.owner_name,
+            owner_address_form=settings.owner_address_form,
             recall=recall,
             recall_limit=settings.recall_limit,
             # The half the voice path never had. Without a resolver `record` cannot
@@ -2557,6 +2753,13 @@ async def run_voice(
             # the words the owner was most likely to ask about later.
             resolve_id=_id_resolver(writer),
             tools=tools,
+            # The door (daemon/memory/quality.py): voice is the one surface where
+            # what was recorded may not be the owner talking to the daemon - a
+            # transcript of room sound, a meeting the microphone sat through. Wired
+            # here and not for the text loop because typed text is what was typed.
+            labels=QualityDoor(
+                store, QualitySidecar(settings.data_dir), wake_aliases=settings.wake_aliases
+            ),
         )
         # Seed and learned rules both, same as the text path, and through the same
         # `Companion.persona` -> `load_persona`: a conversation surface is a
@@ -3170,7 +3373,9 @@ async def _wake_round(
         # reason to spin either; the caller's own guard handles the pacing.
         taken = mic_floor.take()
         if taken is not None:
-            await _speak_unprompted(settings, taken, shared)
+            await _speak_unprompted(
+                settings, taken, shared, catchup_lock=getattr(state, "catchup_lock", None)
+            )
         # Whether the microphone was *working* is the frame count, which is the one
         # number that separates a quiet room from a dead capture stream
         # (daemon/voice/wake.py:WakeCounters). A gate without counters - a test's
@@ -3206,6 +3411,10 @@ async def _wake_round(
         # over made the daemon puzzle over a word nobody said.
         opening_text=CALLED_BY_NAME if name_only else "",
         shared=shared,
+        # Only read on the fallback where `shared` is None and `run_voice` builds
+        # its own tool layer: `correct_memory` must wait behind the nightly pass
+        # there too (`_build_tools`).
+        catchup_lock=getattr(state, "catchup_lock", None),
         # `state` is `app.state` when this round is the resident's own (the
         # injected-round tests pass none) - the same bus the text loop publishes
         # to, so the face reflects a spoken turn exactly as it does a typed one.
@@ -3224,7 +3433,11 @@ async def _wake_round(
 
 
 async def _speak_unprompted(
-    settings: Settings, taken: tuple[str, asyncio.Future[bool]], shared: VoiceRuntime | None
+    settings: Settings,
+    taken: tuple[str, asyncio.Future[bool]],
+    shared: VoiceRuntime | None,
+    *,
+    catchup_lock: asyncio.Lock | None = None,
 ) -> None:
     """Say a proactive line at this machine, then listen for the answer.
 
@@ -3319,6 +3532,7 @@ async def _speak_unprompted(
                 # the daemon speaking resets its own silence clock
                 # (daemon/memory/store.py).
                 opening_already_logged=True,
+                catchup_lock=catchup_lock,
             )
         except Exception:
             # Never raises into the wake loop. A round is the microphone, so a
@@ -3654,6 +3868,7 @@ async def _build_tools(
     delegate_wake: asyncio.Event | None = None,
     channel: Any = None,
     face: FaceBus | None = None,
+    catchup_lock: asyncio.Lock | None = None,
 ) -> tuple[Any, Any, str]:
     """Assemble the tool layer. Returns (runner, mcp bridge, status).
 
@@ -3688,6 +3903,16 @@ async def _build_tools(
     channel that failed to build - means the tool is not registered at all, because
     a tool that cannot deliver is worse than a missing one: the audio model reports
     the send either way.
+
+    `catchup_lock` is `app.state.catchup_lock`, handed to `correct_memory` so a
+    correction and the 04:00 pass never rewrite `core.md` at once. Every tool
+    layer built inside the resident passes it: the text path, the boot-once voice
+    runtime, and the per-wake fallback (`_wake_round` -> `run_voice`) when that
+    runtime could not be prebuilt. `None` means the caller has no such lock to
+    give - a standalone `daemon voice` or `daemon proactive`, which are their own
+    processes, and the resident's proactive tick, whose turns are never the
+    owner's and so never reach the tool. A separate process is NOT thereby safe
+    from the resident's pass; it is only that an asyncio lock cannot cross one.
     """
     if not settings.tools_enabled:
         return None, None, "off (DAEMON_TOOLS_ENABLED)"
@@ -3719,6 +3944,30 @@ async def _build_tools(
         # tools at all rather than tools with no idea where they may look.
         logger.error("built-in tools could not be built, continuing without them: %s", exc)
         return None, None, f"unavailable: {exc}"
+
+    # Every surface, text and voice alike: "그거 이제 아니야" is said out loud at
+    # least as often as it is typed, and the schema is flat so a voice session is
+    # offered it (`Companion.specs`). Guarded like the optional tools below -
+    # losing the correction path should not cost the rest of the tool layer.
+    try:
+        from daemon.memory.curated import CuratedMemory
+        from daemon.memory.store import Store
+        from daemon.tools.memory_tool import CorrectMemory
+
+        # Its own connection, the way the admin route and the nightly pass each
+        # have one. `set_status` leaves the status change uncommitted across the
+        # await that fsyncs core.md, and on the resident's shared connection any
+        # other coroutine's commit in that window - a message being recorded, an
+        # audit row - would make it durable before the markdown exists. The tool
+        # closes it (`aclose`, walked by the runner at shutdown).
+        own = Store.open(settings.data_dir / DB_FILENAME)
+        registry.register(
+            CorrectMemory(
+                CuratedMemory(settings.data_dir, own), own, lock=catchup_lock, owns_store=True
+            )
+        )
+    except Exception as exc:
+        logger.error("correct_memory could not be built, continuing without it: %s", exc)
 
     if delegate_wake is not None:
         # Voice-only: a spoken turn has no direct path to a nested-schema tool

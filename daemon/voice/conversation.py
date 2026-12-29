@@ -60,6 +60,7 @@ import re
 import time
 from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, get_args
 
 from daemon import clock
@@ -690,6 +691,9 @@ class VoiceConversation:
         if not preopened:
             # The pre-open marks its own, at the moment it actually starts.
             self._timeline.mark("handshake started")
+        # The wall clock, unlike the line above: this is compared with the
+        # timestamps `_record` stamps rows with. See `_settle_record`.
+        opened_at = clock.now()
         try:
             async with self._session as session:
                 if not preopened:
@@ -786,7 +790,7 @@ class VoiceConversation:
                     # cancellation - a shutdown that does not wait - cannot lose it
                     # either.
                     with contextlib.suppress(asyncio.CancelledError):
-                        await asyncio.shield(self._record_pending(session))
+                        await asyncio.shield(self._settle_record(session, opened_at))
         finally:
             # `==`, not `is`: a bound method is a fresh object on every attribute
             # access, so an identity check here is always False and the hook would
@@ -1434,6 +1438,17 @@ class VoiceConversation:
         # protect: the transcript arrives in the same server event as the answer's
         # first audio chunk, so the model is already talking.
         await self._companion.index_recorded()
+
+    async def _settle_record(self, session: VoiceSession, opened_at: datetime) -> None:
+        """The last two things a conversation does to its own record, in order:
+        write down what was said and never released, then let the door judge the
+        session as a whole (`Companion.label_voice_session`,
+        daemon/memory/quality.py) - was the daemon spoken to, or did it sit in on
+        somebody's meeting? One coroutine so the shield in `run` covers both and
+        the judgement cannot run ahead of the rows it is judging.
+        """
+        await self._record_pending(session)
+        await self._companion.label_voice_session(opened_at)
 
     async def _record_pending(self, session: VoiceSession) -> None:
         """Record what was said but never released.

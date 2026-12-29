@@ -41,6 +41,7 @@ from daemon.config import Settings
 from daemon.memory.store import Store
 
 MAX_FACTS = 200
+MAX_LABELLED = 200
 MAX_ENTITIES = 500
 MAX_OBSERVATIONS = 300
 MAX_RULES = 100
@@ -134,10 +135,31 @@ def _rel(data_dir: Path, path: Path) -> str:
 def memory_payload(store: Store, data_dir: Path) -> dict[str, Any]:
     """Curated facts, entity notes and the reflection history."""
     from daemon import reflection as reflection_mod
+    from daemon.memory import consolidation as consolidation_mod
 
     budget = BodyBudget(MAX_BODY_BYTES)
 
+    # First in line for the budget because it is first on the page: `USER.md`,
+    # the generated view of the active facts (daemon/memory/consolidation.py).
+    # Read-only here as everywhere - there is no route that writes it.
+    profile = _file_view(data_dir, consolidation_mod.PROFILE_FILE.as_posix(), budget)
+
     fact_rows = store.recent_entries(MAX_FACTS)
+    # What each fact rests on, as words. The ids alone were all this page had,
+    # and an id cannot be read: the weekly pass is allowed to act unapproved
+    # because it is announced (docs/adr/0022), and "rests on #412" announces
+    # nothing to someone who cannot see that #412 is about lunch. Quoted
+    # whatever the row's label is now - a row since set aside is still what the
+    # fact was learned from, and that is the thing to be able to see.
+    cited = {
+        int(row["id"]): [
+            item
+            for item in json.loads(row["evidence"] or "[]")
+            if isinstance(item, int) and not isinstance(item, bool)
+        ]
+        for row in fact_rows
+    }
+    said = store.messages_by_ids(sorted({item for ids in cited.values() for item in ids}))
     facts = [
         {
             "id": int(row["id"]),
@@ -146,7 +168,24 @@ def memory_payload(store: Store, data_dir: Path) -> dict[str, Any]:
             "triggers": _triggers(row["trigger_phrases"]),
             "key": row["supersession_key"],
             "status": row["status"],
+            # Why and by what a fact left 'active' (docs/adr/0022), and what
+            # replaced it if anything did - the history section's whole content.
+            "status_reason": row["status_reason"],
+            "status_by": row["status_by"],
+            "superseded_by": row["superseded_by"],
             "updated_at": row["updated_at"],
+            # Age and provenance: `kind` is None for a fact nobody has
+            # classified, and both dates are None for one no message ever dated.
+            "kind": row["kind"],
+            "observed_at": row["observed_at"],
+            "last_confirmed_at": row["last_confirmed_at"],
+            "evidence": [
+                {
+                    "id": item,
+                    "quote": consolidation_mod.quote(said[item]) if item in said else None,
+                }
+                for item in cited[int(row["id"])]
+            ],
         }
         for row in fact_rows
     ]
@@ -155,7 +194,8 @@ def memory_payload(store: Store, data_dir: Path) -> dict[str, Any]:
     # the real corpus grows past it.
     facts_active = store.count_entries()
     facts_retired = store.count_retired_entries()
-    facts_list_truncated = len(fact_rows) < facts_active + facts_retired
+    facts_expired = store.count_expired_entries()
+    facts_list_truncated = len(fact_rows) < facts_active + facts_retired + facts_expired
 
     entity_rows = store.entities(MAX_ENTITIES)
     entity_paths = [
@@ -212,10 +252,37 @@ def memory_payload(store: Store, data_dir: Path) -> dict[str, Any]:
             }
         )
 
+    # The door (daemon/memory/quality.py): what was set aside as not the owner
+    # talking to the daemon, with the reason, so every label can be seen and
+    # flipped. Counts are COUNT(*)-backed for the same reason the fact counts are.
+    labelled_rows = store.labelled_messages(MAX_LABELLED + 1)
+    labelled_cut = len(labelled_rows) > MAX_LABELLED
+    labelled_rows = labelled_rows[:MAX_LABELLED]
+    labelled = [
+        {
+            "id": int(row["id"]),
+            "ts": row["ts"],
+            "role": row["role"],
+            "content": row["content"],
+            "quality": row["quality"],
+            "reason": row["quality_reason"],
+            "by": row["quality_by"],
+        }
+        for row in labelled_rows
+    ]
+    quality_counts = store.count_messages_by_quality()
+
     return {
+        "profile": profile,
+        "consolidation": _last_consolidation(data_dir, fact_rows, budget),
+        "labelled": labelled,
+        "labelled_ambient": quality_counts["ambient"],
+        "labelled_noise": quality_counts["noise"],
+        "labelled_list_truncated": labelled_cut,
         "facts": facts,
         "facts_active": facts_active,
         "facts_retired": facts_retired,
+        "facts_expired": facts_expired,
         "facts_list_truncated": facts_list_truncated,
         "entities": entities,
         "entities_total": entities_total,
@@ -229,6 +296,51 @@ def memory_payload(store: Store, data_dir: Path) -> dict[str, Any]:
         "reflections_bodies_truncated": reflect_cut,
         "pending_days": reflection_mod.pending_days(data_dir),
     }
+
+
+def _last_consolidation(
+    data_dir: Path, fact_rows: list[Any], budget: BodyBudget
+) -> dict[str, Any] | None:
+    """The newest weekly pass: its artifact, and what it ended that is still
+    ended. None when the pass has never written one.
+
+    The counts are read off the columns (`status_by='consolidation'`, ended on
+    or after that week's Monday), not parsed out of the artifact's prose: the
+    file is for a person, and a number scraped from it would be a second place
+    the same fact could be wrong. So a fact the owner has since restored is not
+    counted - the line says what is in effect, and the artifact below it says
+    what was done. A merge is told from a replacement by the word the pass
+    wrote in `status_reason` (`duplicate`), not by `superseded_by`: a fact
+    retired because a different one took its place points at a successor too.
+    """
+    from daemon.clock import parse_iso
+    from daemon.memory import consolidation as consolidation_mod
+    from daemon.memory.log import local_date
+
+    path = consolidation_mod.latest_artifact(data_dir)
+    if path is None:
+        return None
+    week = path.stem
+    ended = [
+        row
+        for row in fact_rows
+        if row["status_by"] == "consolidation"
+        and row["status"] != "active"
+        and local_date(parse_iso(row["updated_at"])) >= week
+    ]
+    text = _read(path)
+    return {
+        "date": week,
+        "expired": sum(1 for row in ended if row["status"] == "expired"),
+        "merged": sum(1 for row in ended if row["status"] == "retired" and _merged(row)),
+        "retired": sum(1 for row in ended if row["status"] == "retired" and not _merged(row)),
+        "body": None if text is None else budget.take(text),
+        "file": _rel(data_dir, path),
+    }
+
+
+def _merged(row: Any) -> bool:
+    return str(row["status_reason"] or "").startswith("duplicate")
 
 
 # --- Persona ----------------------------------------------------------------

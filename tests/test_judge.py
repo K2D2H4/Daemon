@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 from conftest import FakeProvider
 
+from daemon.companion import render_owner
 from daemon.config import Route
 from daemon.llm.gateway import LLMGateway
 from daemon.proactivity.base import Candidate
@@ -153,6 +154,7 @@ def judge_for(
     *,
     fail: bool = False,
     seed: str | None = SEED,
+    owner_block: str = "",
 ) -> tuple[Judge, FakeProvider]:
     if seed is not None:
         (data_dir / "persona" / "seed.md").write_text(seed, encoding="utf-8")
@@ -162,7 +164,7 @@ def judge_for(
     gateway = LLMGateway(
         {provider.name: provider}, {Task.PROACTIVE_JUDGE: Route(provider.name, "gemma3:4b")}
     )
-    return Judge(gateway, data_dir), provider
+    return Judge(gateway, data_dir, owner_block=owner_block), provider
 
 
 def system_text(provider: FakeProvider) -> str:
@@ -1027,3 +1029,23 @@ async def test_the_judge_is_still_offered_no_tools_for_a_calendar_candidate(
     await judge.decide(CALENDAR)
 
     assert provider.offered_tools[0] == ()
+
+
+# --- who the owner is -------------------------------------------------------
+
+
+async def test_judge_prompt_carries_owner_address(data_dir: Path) -> None:
+    """The path that invented a name: unprompted, and built without a Companion."""
+    judge, provider = judge_for(data_dir, owner_block=render_owner("김민수", ""))
+
+    await judge.decide(OPEN_LOOP)
+
+    assert "주인: 김민수. 부를 때는 '김민수 님'." in system_text(provider)
+
+
+async def test_an_owner_name_is_not_a_persona(data_dir: Path) -> None:
+    """The seed is still what lets it speak first at all."""
+    judge, provider = judge_for(data_dir, seed=None, owner_block=render_owner("김민수", ""))
+
+    assert not await judge.decide(OPEN_LOOP)
+    assert provider.calls == []

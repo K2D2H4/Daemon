@@ -943,6 +943,40 @@ async def test_a_wake_round_hands_the_residents_own_bus_to_the_conversation(
     )
 
 
+async def test_a_wake_round_hands_the_catchup_lock_to_the_conversation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The fallback path - no prebuilt voice runtime, so `run_voice` builds its own
+    tool layer - still runs inside the resident, beside the 04:00 pass. Without
+    this argument `correct_memory` there rewrote `core.md` with no lock at all.
+    Asserted on the call for the reason the face test above gives; the far end
+    (`_build_tools` handing the lock to the tool) is in tests/test_memory_tool.py.
+    """
+    import asyncio
+
+    fake_machine(monkeypatch)
+    settings = voice_settings(DAEMON_WAKE_ENABLED="true", DAEMON_WAKE_ALIASES="루시")
+    app = app_module()
+    seen: dict[str, Any] = {}
+
+    async def fake_run_voice(_settings: Any, **kwargs: Any) -> int:
+        seen.update(kwargs)
+        return 0
+
+    monkeypatch.setattr(app, "run_voice", fake_run_voice)
+    monkeypatch.setattr(app, "WAKE_REARM_SETTLE_SECONDS", 0.0)
+
+    class State:
+        face: Any = None
+        wake_gate: Any = None
+        catchup_lock = asyncio.Lock()
+
+    state = State()
+    await app._wake_round(settings, state=state)
+
+    assert seen.get("catchup_lock") is state.catchup_lock
+
+
 async def test_a_wake_round_lets_the_microphone_go_before_the_session_opens(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1095,7 +1129,7 @@ async def test_a_proactive_line_also_waits_for_the_microphone(
     settings = voice_settings(DAEMON_WAKE_ENABLED="true", DAEMON_WAKE_ALIASES="루시")
     app = app_module()
 
-    async def fake_speak(_settings: Any, taken: Any, _shared: Any) -> None:
+    async def fake_speak(_settings: Any, taken: Any, _shared: Any, **_kw: Any) -> None:
         microphone.log.append("proactive line spoken")
         mic_floor.answer(taken[1], True)
 

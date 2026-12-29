@@ -61,7 +61,23 @@ CREATE TABLE IF NOT EXISTS messages (
     -- when the message arrived. The markdown deliberately carries no provenance
     -- (it lives in columns so a model cannot forge it), so a rebuild has to
     -- guess, and reflection must be able to tell a guess from a fact.
-    reindexed     INTEGER NOT NULL DEFAULT 0
+    reindexed     INTEGER NOT NULL DEFAULT 0,
+
+    -- v10 (docs/adr/0022): the door. `origin` says whose turn this claims to be;
+    -- `quality` says whether it is fit to become evidence. Voice rows are stamped
+    -- origin='owner' whatever the microphone heard - measured on the live log,
+    -- 126 of 731 voice user rows hold no Hangul, and two business meetings are
+    -- stored as the owner speaking. 'ambient' = speech the daemon overheard,
+    -- 'noise' = not speech addressed to anyone. A label, never a deletion: the
+    -- row and its markdown stay (non-negotiable 1), readers filter on it.
+    -- `quality_by` makes an owner's flip sticky - the classifier never overrides
+    -- a row the owner labelled.
+    --
+    -- These three are last in the table, and must stay last: an existing file
+    -- gains them through ALTER TABLE ADD COLUMN, which appends.
+    quality        TEXT   NOT NULL DEFAULT 'ok' CHECK (quality IN ('ok', 'ambient', 'noise')),
+    quality_reason TEXT,              -- short machine reason: 'no_hangul', 'meeting_session'
+    quality_by     TEXT   NOT NULL DEFAULT 'classifier' CHECK (quality_by IN ('classifier', 'owner'))
 ) STRICT;
 
 CREATE INDEX IF NOT EXISTS idx_messages_ts ON messages (ts);
@@ -187,11 +203,34 @@ CREATE TABLE IF NOT EXISTS memory_entries (
     -- New facts with the same key retire the old row instead of piling up a
     -- contradiction ("has a girlfriend" / "does not"). docs/PLAN.md 4.4.
     supersession_key  TEXT,
-    status            TEXT    NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'retired')),
+    -- 'retired' = replaced or withdrawn, 'expired' = aged out (v10). Neither is
+    -- ever injected; neither is ever deleted. Since docs/adr/0022 a row may leave
+    -- 'active' with no successor, so `superseded_by` can be NULL on a retired row.
+    status            TEXT    NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'retired', 'expired')),
     superseded_by     INTEGER REFERENCES memory_entries (id),
 
     source_file       TEXT,
-    source_anchor     TEXT
+    source_anchor     TEXT,
+
+    -- v10 (docs/adr/0022): facts that know their age and cite their source.
+    -- Columns only, like importance and supersession_key above: core.md shows a
+    -- stamp for a human to read, and `rebuild` strips it and never reads it back,
+    -- so a hand-edited date cannot expire a fact (non-negotiable 3). A rebuild
+    -- therefore restores a body with kind NULL - treated as an unconfirmed state.
+    --
+    -- 'event' is deliberately not a kind: something that happened once belongs
+    -- to the episodic log, not to the tier injected into every turn.
+    kind              TEXT    CHECK (kind IS NULL OR kind IN ('trait', 'state')),
+    observed_at       TEXT,   -- when the supporting message was said
+    last_confirmed_at TEXT,   -- last time a message re-supported it
+    valid_until       TEXT,   -- optional hard end, a LOCAL date 'YYYY-MM-DD' (a flight, a deadline)
+    evidence          TEXT    NOT NULL DEFAULT '[]' CHECK (json_valid(evidence)),
+                      -- messages.id that support it: owner-origin, quality='ok'
+    source            TEXT    NOT NULL DEFAULT 'conversation' CHECK (source IN (
+                          'conversation', 'gmail', 'slack', 'calendar', 'owner_correction'
+                      )),
+    status_reason     TEXT,   -- why it left 'active', for the history view
+    status_by         TEXT    -- what moved it: reflection, consolidation, the owner
 ) STRICT;
 
 CREATE INDEX IF NOT EXISTS idx_memory_active ON memory_entries (status, updated_at);
@@ -225,11 +264,19 @@ END;
 CREATE TABLE IF NOT EXISTS entities (
     id           INTEGER PRIMARY KEY,
     name         TEXT    NOT NULL UNIQUE,
-    kind         TEXT,                -- person / place / project / topic / ...
+    kind         TEXT,                -- person / pet / organization / project / place /
+                                      -- topic, and the reserved self / assistant
     file         TEXT    NOT NULL,
     created_at   TEXT    NOT NULL,
     updated_at   TEXT    NOT NULL,
-    mention_count INTEGER NOT NULL DEFAULT 0
+    mention_count INTEGER NOT NULL DEFAULT 0,
+
+    -- v10 (docs/adr/0022). A merged duplicate is not deleted: the loser row
+    -- stays, points at the winner, and its name becomes one of the winner's
+    -- aliases ('UJET.cx' -> 'UJET'). Last in the table for the same reason as
+    -- messages.quality: an existing file gains them by ALTER TABLE ADD COLUMN.
+    merged_into  INTEGER REFERENCES entities (id),
+    aliases      TEXT    NOT NULL DEFAULT '[]' CHECK (json_valid(aliases))
 ) STRICT;
 
 CREATE TABLE IF NOT EXISTS entity_links (

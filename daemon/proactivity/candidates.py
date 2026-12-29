@@ -617,7 +617,11 @@ async def association_candidates(
     recent = [
         str(row["content"])
         for row in reader.conversation_between(moment - timedelta(days=1), moment)
-        if _is_owner_utterance(row)
+        # `quality`: a meeting the microphone overheard is not "the current
+        # conversation", and a memory it happens to brush against is not one the
+        # owner was reminded of (daemon/memory/quality.py). The other half - the
+        # memory itself - is filtered where `associate` scores it.
+        if _is_owner_utterance(row) and row["quality"] == "ok"
     ][-ASSOCIATION_LOOKBACK:]
     if not recent:
         # Nothing said recently means nothing to associate *from* - a query built

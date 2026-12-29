@@ -597,6 +597,18 @@ class Settings(BaseSettings):
     proactive_silence_hours: float = Field(default=12.0, alias="DAEMON_PROACTIVE_SILENCE_HOURS")
     """Hours without conversation before the `silence` kind becomes a candidate."""
 
+    owner_name: str = Field(default="", alias="DAEMON_OWNER_NAME")
+    """The owner's name, as they want it known. Empty = unsaid.
+
+    A setting because it was a fact only the curated memory tier held, and the path
+    that speaks unprompted does not read that tier: with a seed saying "이름 + 님"
+    and no name anywhere in front of the model, it invented one (measured, design
+    2026-12-29 §6). Not written into `seed.md` - the seed stays the owner's own
+    text (ADR 0019)."""
+
+    owner_address_form: str = Field(default="", alias="DAEMON_OWNER_ADDRESS_FORM")
+    """What to call them ("민수 님"). Empty falls back to `owner_name` + " 님"."""
+
     calendar_email: str = Field(default="", alias="DAEMON_CALENDAR_EMAIL")
     """The Google account whose calendar the `calendar` kind reads. Empty = off.
 

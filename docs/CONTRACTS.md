@@ -29,6 +29,9 @@ daemon/
     base.py           Tool + Executable protocols, Registry, ToolResult
     policy.py         ToolPolicy: the origin gate, modes, approvals. Read this first.
     builtin.py        the seven built-in tools
+    memory_tool.py    correct_memory: the one model-reachable change to a curated
+                      fact's status outside reflection (adr/0022). Ends a fact,
+                      never creates or edits one.
     browser.py        fetch_page, list_tabs, read_page. Read the module docstring.
                       `system_state` delegates to proactivity/presence.py - one
                       implementation of the machine probes, not two.

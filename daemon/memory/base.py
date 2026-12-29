@@ -63,6 +63,16 @@ class RecalledItem:
     a different id space from `messages`, and stamping a `memory_entries` id in
     here would let two unrelated memories collide on the same dedup key. Defaults
     to `None` so existing constructors keep working."""
+    entry_id: int | None = None
+    """`memory_entries.id`, set for the curated tier only - the other id space,
+    kept apart from `message_id` for the reason above. It is rendered as `[#id]`
+    so a correction can name the fact it means."""
+    kind: str | None = None
+    """`memory_entries.kind`: 'trait', 'state', or `None` for a row a rebuild (or
+    the v10 migration) left unclassified, which is treated as a state."""
+    last_confirmed_at: datetime | None = None
+    """When a message last supported a curated fact. `None` when nothing recorded
+    it, and for every searched message."""
 
 
 @runtime_checkable
