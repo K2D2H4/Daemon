@@ -67,7 +67,7 @@ class Report:
     - "owner_spoke": `should_stop` said so.
     - "owner_took_over": the owner typed or held a mouse button.
     - "target_changed": another window came in front, or the named control was no
-      longer that control.
+      longer that control, or something else was over it.
     - "not_sent": a step could not be sent (no one control by that name, no window
       in front, a password field, nothing by that name to open), or, part-way through
       long typing, the rest was withheld from a password field.
@@ -232,8 +232,12 @@ class BatchRunner:
                     if stopped:
                         break
                     continue
-                if answer is False:  # only `press` answers: it is not that control now
-                    note = f"'{_shown(step.name or '')}' changed before it could be pressed"
+                if answer is False:  # only `press` and `click_control` answer
+                    name = _shown(step.name or "")
+                    if how == "accessibility":
+                        note = f"'{name}' changed before it could be pressed"
+                    else:
+                        note = f"'{name}' changed or was covered before it could be clicked"
                     outcomes.append(StepOutcome(step, False, "", note))
                     stopped = "target_changed"
                     break
@@ -302,10 +306,9 @@ class BatchRunner:
                     return "accessibility", send(driver.press, control), note
                 # Not a plain click, or not pressable: the pointer, on whichever
                 # display the control is.
-                x, y = control.x + control.w // 2, control.y + control.h // 2
-                if not await self._call(driver.on_a_display, x, y):
+                if not await self._call(driver.on_a_display, *control.centre):
                     return "", None, "that control is not on any display"
-                act_on = send(driver.click, x, y, count=count, button=button)
+                act_on = send(driver.click_control, control, count=count, button=button)
                 return "pointer", act_on, f"{done} '{_shown(control.name)}'"
             if matches:
                 why_not = (

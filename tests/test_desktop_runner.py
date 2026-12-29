@@ -18,7 +18,7 @@ from daemon.desktop.driver import Control, Front, OwnerInput, UnknownApp
 from daemon.desktop.plan import Chord, Step
 from daemon.desktop.runner import BatchRunner, Report
 
-_ACTS = ("press", "move", "click", "scroll", "chord", "type_text", "open")
+_ACTS = ("press", "click_control", "move", "click", "scroll", "chord", "type_text", "open")
 
 
 class FakeDriver:
@@ -29,10 +29,12 @@ class FakeDriver:
         self.calls: list[tuple[str, tuple[Any, ...]]] = []
         self.pressed: list[str] = []
         self.clicks: list[tuple[int, int, int, str]] = []
+        self.clicked: list[tuple[Control, int, str]] = []  # by name
         self.found = [Control(i, "button", name, 0, 0, 10, 10) for i, name in enumerate(names)]
         self.window = Front(pid=1, app="Finder", window=7)
         self.fronts: list[Front] = []  # consumed first, one per reading
         self.press_result = True
+        self.click_result = True
         self.displays = [(0, 0, 1512, 982)]  # x, y, w, h; the main one first
         self.secure = False
         self.keys = 0
@@ -64,6 +66,11 @@ class FakeDriver:
         self._record("press", control)
         self.pressed.append(control.name)
         return self.press_result
+
+    def click_control(self, control: Control, *, count: int, button: str) -> bool:
+        self._record("click_control", control, count, button)
+        self.clicked.append((control, count, button))
+        return self.click_result
 
     def focus_is_secure(self) -> bool:
         self._record("focus_is_secure")
@@ -187,7 +194,8 @@ async def test_a_named_double_or_right_click_uses_the_pointer_on_the_control(act
     driver.found = [Control(0, "button", "report.pdf", 100, 200, 41, 21)]
     report = await run(driver, step(action, name="report.pdf", x=1, y=1))
     expected = (2, "left") if action == "double_click" else (1, "right")
-    assert driver.pressed == [] and driver.clicks == [(120, 210, *expected)]
+    assert driver.clicked == [(driver.found[0], *expected)]
+    assert driver.acts() == ["click_control"]
     assert report.outcomes[0].how == "pointer"
     assert "'report.pdf'" in report.outcomes[0].note
 
@@ -198,7 +206,8 @@ async def test_a_control_on_another_display_is_clicked_where_it_is(x, y):
     driver.displays += [(-2056, 0, 2056, 1329), (1512, 0, 2560, 1440), (0, -900, 1512, 900)]
     driver.found = [Control(0, "button", "저장", x, y, 20, 20)]
     report = await run(driver, step("right_click", name="저장"))
-    assert driver.clicks == [(x + 10, y + 10, 1, "right")]
+    assert driver.clicked == [(driver.found[0], 1, "right")]
+    assert ("on_a_display", (x + 10, y + 10)) in driver.calls
     assert report.stopped == ""
 
 
@@ -230,12 +239,13 @@ async def test_one_match_in_a_partial_list_is_pressed_when_a_point_was_given():
     assert driver.pressed == ["저장"] and driver.clicks == [] and report.stopped == ""
 
 
-async def test_a_control_that_cannot_be_pressed_is_clicked_at_its_centre():
+async def test_a_control_that_cannot_be_pressed_is_clicked_as_that_control():
     driver = FakeDriver()
     driver.displays.append((-2056, 0, 2056, 1329))
     driver.found = [Control(0, "button", "저장", -1000, 200, 40, 20, pressable=False)]
     report = await run(driver, step("click", name="저장", x=5, y=5))
-    assert driver.pressed == [] and driver.clicks == [(-980, 210, 1, "left")]
+    assert driver.clicked == [(driver.found[0], 1, "left")]
+    assert driver.acts() == ["click_control"]
     assert report.outcomes[0].how == "pointer"
     assert report.text() == "Sent: clicked '저장'."
 
@@ -361,6 +371,19 @@ async def test_a_control_that_is_no_longer_that_control_is_not_pressed_twice():
     assert driver.count("press") == 1 and driver.clicks == []
     assert report.stopped == "target_changed" and report.unsent == 1
     assert driver.count("chord") == 0
+
+
+@pytest.mark.parametrize("action", ["click", "double_click", "right_click"])
+async def test_a_control_that_moved_or_is_covered_is_not_clicked_and_not_tried_again(action):
+    driver = FakeDriver()
+    driver.found = [Control(0, "row", "저장", 10, 10, 40, 20, pressable=False)]
+    driver.click_result = False
+    report = await run(driver, step(action, name="저장", x=5, y=5), step("press", text="a"))
+    assert driver.acts() == ["click_control"]
+    assert report.stopped == "target_changed" and report.unsent == 1
+    assert report.text().splitlines()[0] == (
+        "Not sent: '저장' changed or was covered before it could be clicked."
+    )
 
 
 @pytest.mark.parametrize(

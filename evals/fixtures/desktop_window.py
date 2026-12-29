@@ -1,5 +1,6 @@
-"""The window `evals/desktop_driver_live.py` drives: four buttons, a text field and a
-password field, and a log of what really reached them.
+"""The window `evals/desktop_driver_live.py` drives: four buttons, one more that offers
+accessibility no press, a text field and a password field, and a log of what really
+reached them.
 
     python3 evals/fixtures/desktop_window.py --log /tmp/fixture.jsonl
 
@@ -26,9 +27,11 @@ from AppKit import (
     NSMakeRect,
     NSMenu,
     NSMenuItem,
+    NSRectFill,
     NSScreen,
     NSSecureTextField,
     NSTextField,
+    NSView,
     NSWindow,
     NSWindowStyleMaskTitled,
 )
@@ -41,7 +44,26 @@ BUTTONS = (  # the labels and colours of evals/voice_desktop_control_spike.py
     ("내보내기", (37, 99, 235)),
     ("공유", (234, 120, 20)),
 )
+POINTER_ONLY = "미리보기"  # a button to accessibility, but only the pointer works on it
 SECRET = "fixture-secret"  # already in the password field, so a leak would show
+
+
+class PointerOnly(NSView):
+    def isAccessibilityElement(self):
+        return True
+
+    def accessibilityRole(self):
+        return "AXButton"
+
+    def accessibilityLabel(self):
+        return POINTER_ONLY
+
+    def drawRect_(self, rect):
+        NSColor.systemPurpleColor().setFill()
+        NSRectFill(rect)
+
+    def mouseDown_(self, _event):
+        self.log.write(event="press", name=POINTER_ONLY)
 
 
 class Fixture(NSObject):
@@ -70,6 +92,9 @@ class Fixture(NSObject):
                 NSColor.colorWithSRGBRed_green_blue_alpha_(red, green, blue, 1.0)
             )
             content.addSubview_(button)
+        pointer_only = PointerOnly.alloc().initWithFrame_(NSMakeRect(20, 166, 112, 26))
+        pointer_only.log = self
+        content.addSubview_(pointer_only)
         self.text = NSTextField.alloc().initWithFrame_(NSMakeRect(20, 130, 480, 28))
         self.secure = NSSecureTextField.alloc().initWithFrame_(NSMakeRect(20, 80, 480, 28))
         self.secure.setStringValue_(SECRET)

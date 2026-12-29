@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import contextlib
 import subprocess
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -12,7 +13,7 @@ from typing import Any
 import pytest
 
 from daemon.desktop import macos
-from daemon.desktop.driver import Control, Front, UnknownApp
+from daemon.desktop.driver import Control, Front, OwnerInput, UnknownApp
 from daemon.desktop.macos import (
     MacDesktopDriver,
     control_from,
@@ -22,7 +23,8 @@ from daemon.desktop.macos import (
     layout_key_code,
     typing_chunks,
 )
-from daemon.desktop.plan import KEYS, Chord
+from daemon.desktop.plan import KEYS, Chord, Step
+from daemon.desktop.runner import BatchRunner, Report
 
 
 def _units(text: str) -> int:
@@ -150,6 +152,7 @@ def test_a_name_taken_from_text_is_one_short_line():
 def test_only_electron_and_chromium_are_switched_on():
     assert macos.tree_switch("com.tinyspeck.slackmacgap", True) == "AXManualAccessibility"
     assert macos.tree_switch("com.google.Chrome", False) == "AXEnhancedUserInterface"
+    assert macos.tree_switch("com.naver.Whale", False) == "AXEnhancedUserInterface"
     assert macos.tree_switch("com.apple.finder", False) is None
     assert macos.tree_switch("com.apple.Safari", False) is None
 
@@ -173,11 +176,16 @@ class FakeCG:
     kCGEventFlagMaskShift = 0x20000
     kCGEventFlagMaskSecondaryFn = 0x800000
     kCGEventFlagMaskNumericPad = 0x200000
+    kCGWindowListOptionOnScreenOnly, kCGWindowListExcludeDesktopElements = 1, 16
 
     def __init__(self) -> None:
         self.posted: list[dict[str, Any]] = []
         self.warps: list[tuple[float, float]] = []
         self.fail_on: Any = None  # raises after posting an event of this kind
+        self.windows: list[dict[str, int]] = []  # front to back
+
+    def CGWindowListCopyWindowInfo(self, options, relative_to):
+        return self.windows
 
     def CGGetActiveDisplayList(self, most, ids, count):
         return 0, (1, 2), 2
@@ -301,6 +309,21 @@ def test_a_positive_scroll_turns_the_wheel_down(driver):
     assert [event["amount"] for event in driver._cg.posted] == [-400]
 
 
+@pytest.mark.parametrize(
+    ("point", "shown"),
+    [
+        ((0, 0), True),
+        ((1511, 981), True),
+        ((-2056, 0), True),
+        ((1512, 0), False),
+        ((0, 982), False),
+        ((-2057, 5), False),
+    ],
+)
+def test_a_point_is_on_a_display_up_to_its_edge(driver, point, shown):
+    assert driver.on_a_display(*point) is shown
+
+
 # --- open -----------------------------------------------------------------------
 
 
@@ -343,7 +366,8 @@ def test_open_of_nothing_by_that_name_is_unknown(driver, ran):
 
 
 class FakeAX:
-    """An element is a dict of attributes. "silent" is how many of its reads time out."""
+    """An element is a dict of attributes. "silent" is how many of its reads time out,
+    "broken" the error its reads answer, "pid" its process when not the application's."""
 
     AXValueRef = type("AXValueRef", (), {})
     kAXValueCGPointType, kAXValueCGSizeType = "point", "size"
@@ -356,6 +380,7 @@ class FakeAX:
         self.asked: list[str] = []  # every attribute read, of any element
         self.reads = 0
         self.valued: list[Any] = []  # the role of everything asked for its AXValue
+        self.over: Any = None  # what covers every point; the tree decides when None
 
     def AXUIElementCreateApplication(self, pid):
         return self.app
@@ -364,17 +389,57 @@ class FakeAX:
         return 0
 
     def AXUIElementCopyAttributeValue(self, element, name, _):
+        if element.get("silent"):
+            element["silent"] -= 1
+            return -25204, None
         value = element.get(name)
         return (0, value) if value is not None else (-25212, None)
+
+    def AXUIElementCreateSystemWide(self):
+        return {}
+
+    def CFEqual(self, one, other):
+        return one is other
+
+    def AXUIElementGetPid(self, element, _):
+        return 0, element.get("pid", 1)
+
+    def AXUIElementCopyElementAtPosition(self, system, x, y, _):
+        """The deepest element with the point in it, the last of siblings on top."""
+        if self.over is not None:
+            return 0, self.over
+
+        def under(element):
+            for child in reversed(element.get("AXChildren", ())):
+                if (found := under(child)) is not None:
+                    return found
+            (left, top), (width, height) = element["AXPosition"], element["AXSize"]
+            here = left <= x < left + width and top <= y < top + height
+            return element if here else None
+
+        found = under(self.app["AXFocusedWindow"])
+        return (0, found) if found is not None else (-25200, None)
+
+    def parent(self, child):
+        queue = [self.app["AXFocusedWindow"]]
+        for each in queue:
+            if any(child is one for one in each.get("AXChildren", ())):
+                return each
+            queue += each.get("AXChildren", ())
+        return None
 
     def AXUIElementCopyMultipleAttributeValues(self, element, names, options, _):
         self.reads += 1
         if element.get("silent"):
             element["silent"] -= 1
             return -25204, None
+        if element.get("broken"):
+            return element["broken"], None
         self.asked += names
         if "AXValue" in names:
             self.valued.append(element["AXRole"])
+        if names == ("AXParent",):
+            return 0, [self.parent(element)]
         return 0, [element.get(name) for name in names]
 
     def AXUIElementCopyActionNames(self, element, _):
@@ -409,7 +474,7 @@ def button(name: str, **more: Any) -> dict[str, Any]:
 
 
 def look(driver, *children, menu_bar=None, node_budget=100, control_budget=100) -> list[Control]:
-    window = element("AXWindow", at=(-1100, 0), size=(800, 600), AXChildren=list(children))
+    window = element("AXWindow", at=(-1100, 0), size=(1900, 600), AXChildren=list(children))
     driver._ax = FakeAX(window, menu_bar)
     driver._node_budget, driver._control_budget = node_budget, control_budget
     driver._press_timeout = 0.25
@@ -460,6 +525,32 @@ def test_an_element_that_never_answers_leaves_the_list_partial(driver):
     assert driver.controls_truncated is True
 
 
+@pytest.mark.parametrize("error", [-25200, -25202])
+def test_an_element_that_cannot_be_read_leaves_the_list_partial(driver, error):
+    assert walk(driver, button("취소", broken=error), button("저장")) == ["저장"]
+    assert driver.controls_truncated is True
+
+
+def test_a_single_read_is_tried_twice_and_then_is_a_timeout(driver):
+    driver._ax = FakeAX(None)
+    driver._ax.app["silent"] = 1
+    assert driver._read(driver._ax.app, "AXFocusedWindow") is None
+    driver._ax.app["silent"] = 2
+    with pytest.raises(TimeoutError):
+        driver._read(driver._ax.app, "AXFocusedWindow")
+
+
+def test_an_app_that_does_not_name_its_window_has_its_topmost_one_in_front(driver):
+    driver._ax = FakeAX(None)
+    driver._cg.windows = [
+        {"kCGWindowOwnerPID": pid, "kCGWindowLayer": layer, "kCGWindowNumber": number}
+        for pid, layer, number in ((2, 0, 10), (1, 25, 11), (1, 0, 12), (1, 0, 13))
+    ]
+    driver._ax.app["silent"] = FOREVER
+    assert driver._focused_window_number(1) == 12
+    assert driver._focused_window_number(3) == 0
+
+
 def test_a_window_that_only_times_out_is_not_an_empty_one(driver):
     with pytest.raises(TimeoutError):
         walk(driver, button("취소", silent=FOREVER))
@@ -506,11 +597,61 @@ def test_a_row_is_named_by_the_first_label_in_it(driver):
 
 @pytest.mark.parametrize("role", ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"])
 def test_what_is_typed_in_a_row_never_names_it(driver, role):
-    typed = element(role, AXValue="비밀", editable=True)
+    inner = element("AXStaticText", AXValue="비밀")  # as some applications expose the content
+    typed = element(role, AXValue="비밀", editable=True, AXChildren=[inner])
     secret = element("AXTextField", AXSubrole="AXSecureTextField", AXFilename="비밀")
     label = element("AXStaticText", AXValue="비밀", editable=True)
     assert walk(driver, element("AXRow", AXChildren=[typed, secret, label])) == []
     assert driver._ax.valued == []
+
+
+def test_what_is_typed_in_a_combo_box_never_names_a_control_in_it(driver):
+    typed = element("AXStaticText", AXValue="비밀", actions=("AXPress",))
+    label = element("AXStaticText", AXValue="비밀")
+    row = element("AXRow", actions=("AXPress",), AXChildren=[label])
+    wrapped = element("AXGroup", AXChildren=[typed, row])
+    box = element("AXComboBox", AXTitle="받는 사람", actions=("AXPress",), AXChildren=[wrapped])
+    assert walk(driver, box) == ["받는 사람"]
+    assert driver._ax.valued == []
+    typed["AXTitle"] = "민지"  # a choice with a title of its own
+    assert walk(driver, box) == ["받는 사람", "민지"]
+
+
+def test_a_label_that_may_be_editable_is_not_read(driver, monkeypatch):
+    monkeypatch.setattr(
+        FakeAX, "AXUIElementIsAttributeSettable", lambda ax, element, name, _: (-25200, None)
+    )
+    row = element("AXRow", AXChildren=[element("AXStaticText", AXValue="비밀")])
+    assert walk(driver, row) == []
+    assert driver._ax.valued == []
+
+
+def test_a_row_does_not_take_the_name_of_a_link_in_it(driver):
+    text = element("AXStaticText", AXValue="보고서", at=(-1000, 5), size=(60, 10))
+    link = element(
+        "AXLink", size=(60, 10), AXTitle="보고서", actions=("AXPress",), AXChildren=[text]
+    )
+    (found,) = look(driver, element("AXRow", size=(800, 20), AXChildren=[link]))
+    assert (found.role, found.pressable, found.w) == ("link", True, 60)
+
+
+def test_a_row_does_not_take_the_name_of_text_that_can_be_pressed_itself(driver):
+    text = element("AXStaticText", AXValue="보고서", actions=("AXPress",))
+    (found,) = look(driver, element("AXRow", size=(800, 20), AXChildren=[text]))
+    assert (found.role, found.pressable) == ("text", True)
+
+
+def test_a_control_that_can_be_pressed_is_not_hidden_by_a_row_that_cannot(driver):
+    link = element("AXLink", AXTitle="보고서", actions=("AXPress",))
+    row = element("AXRow", AXTitle="보고서", AXChildren=[link])
+    assert [(c.role, c.pressable) for c in look(driver, row)] == [("row", False), ("link", True)]
+    row["actions"] = ("AXPress",)
+    assert [c.role for c in look(driver, row)] == ["row"]
+
+
+def test_a_close_button_in_a_tab_is_a_control_of_its_own(driver):
+    tab = element("AXTab", AXTitle="메일", actions=("AXPress",), AXChildren=[button("닫기")])
+    assert walk(driver, tab) == ["메일", "닫기"]
 
 
 def test_a_label_that_can_be_pressed_is_named_by_its_text(driver):
@@ -542,6 +683,13 @@ def test_what_is_scrolled_out_of_view_is_not_listed(driver):
         AXChildren=[button("저장", at=(10, 50)), button("취소", at=(10, 400))],
     )
     assert walk(driver, area) == ["저장"]
+
+
+def test_what_lies_outside_the_window_is_not_listed_but_its_popover_is(driver):
+    outside = button("삭제", at=(-1000, 700))
+    popover = element("AXPopover", at=(-1000, 650), size=(200, 200), AXChildren=[outside])
+    assert walk(driver, button("저장"), outside) == ["저장"]
+    assert walk(driver, button("저장"), popover) == ["저장", "삭제"]
 
 
 def test_a_wrapper_without_a_size_is_looked_into_but_a_closed_menu_is_not(driver):
@@ -594,6 +742,149 @@ def test_pressing_a_button_presses_it_and_a_changed_one_is_left_alone(driver):
     assert driver._ax.performed == ["AXPress"]
 
 
+# --- a named click by pointer ---------------------------------------------------
+
+
+def named_click(driver, control: Control) -> bool:
+    return driver.click_control(control, count=1, button="left")
+
+
+def pointer_only(name: str, **more: Any) -> dict[str, Any]:
+    return button(name, actions=(), **more)
+
+
+async def run_click(driver, name: str) -> Report:
+    """Through the real runner, which is what decides what to say about it."""
+    driver.front = lambda: FRONT
+    driver.owner_input = lambda: OwnerInput(0, False)
+    runner = BatchRunner(driver)
+    try:
+        return await runner.run([Step("click", "none", name=name)], should_stop=lambda: False)
+    finally:
+        runner.close()
+
+
+async def test_a_control_that_moved_after_it_was_listed_is_not_clicked(driver):
+    saved = pointer_only("저장")
+    look(driver, saved)
+    listed = driver.controls
+
+    def then_moves(front):
+        found = listed(front)
+        saved["AXPosition"] = (-900, 300)
+        return found
+
+    driver.controls = then_moves
+    report = await run_click(driver, "저장")
+    assert driver._cg.posted == [] and driver._cg.warps == []
+    assert report.stopped == "target_changed" and not report.outcomes[0].sent
+
+
+async def test_a_control_under_something_else_is_not_clicked(driver):
+    look(driver, pointer_only("저장"), element("AXGroup", size=(500, 500)))
+    report = await run_click(driver, "저장")
+    assert driver._cg.posted == [] and report.stopped == "target_changed"
+
+
+async def test_a_control_with_nothing_over_it_is_clicked_at_its_centre(driver):
+    look(driver, pointer_only("저장"))
+    report = await run_click(driver, "저장")
+    assert {event["at"] for event in driver._cg.posted} == {(-990, 10)}
+    assert len(driver._cg.posted) == 2
+    assert report.text() == "Sent: clicked '저장'."
+
+
+def test_a_named_click_keeps_its_count_and_button(driver):
+    (control,) = look(driver, pointer_only("저장"))
+    assert driver.click_control(control, count=2, button="left") is True
+    assert driver.click_control(control, count=1, button="right") is True
+    kinds = ["kCGEventLeftMouseDown", "kCGEventLeftMouseUp"] * 2
+    assert driver._cg.kinds() == [*kinds, "kCGEventRightMouseDown", "kCGEventRightMouseUp"]
+
+
+def test_what_is_in_a_control_or_holds_it_counts_as_that_control(driver):
+    wrapped = element("AXGroup", AXChildren=[element("AXImage")])
+    (inner,) = look(driver, pointer_only("저장", AXChildren=[wrapped]))
+    assert named_click(driver, inner) is True  # the hit is the image
+    group = element("AXGroup", AXChildren=[pointer_only("저장")])
+    (outer,) = look(driver, group)
+    driver._ax.over = group
+    assert named_click(driver, outer) is True
+
+
+@pytest.mark.parametrize("change", [{"AXTitle": "삭제"}, {"AXEnabled": False}, {"broken": -25202}])
+def test_a_control_that_is_not_what_it_was_is_not_clicked(driver, change):
+    saved = pointer_only("저장")
+    (control,) = look(driver, saved)
+    saved.update(change)
+    assert named_click(driver, control) is False
+    assert driver._cg.posted == []
+
+
+def test_another_process_over_the_control_gets_no_click(driver):
+    saved = pointer_only("저장")
+    (control,) = look(driver, saved)
+    driver._ax.over = element("AXGroup", pid=2)
+    assert named_click(driver, control) is False
+    # Even one that claims to be around it.
+    around = element("AXGroup", pid=2, AXChildren=[saved])
+    driver._ax.app["AXFocusedWindow"]["AXChildren"] = [around]
+    driver._ax.over = around
+    assert named_click(driver, control) is False
+    assert driver._cg.posted == []
+
+
+@pytest.mark.parametrize(("error", "raises"), [(-25200, False), (-25204, True)])
+def test_a_hit_test_that_fails_sends_nothing(driver, monkeypatch, error, raises):
+    (control,) = look(driver, pointer_only("저장"))
+    monkeypatch.setattr(FakeAX, "AXUIElementCopyElementAtPosition", lambda *args: (error, None))
+    with pytest.raises(TimeoutError) if raises else contextlib.nullcontext():
+        assert named_click(driver, control) is False
+    assert driver._cg.posted == []
+
+
+@pytest.mark.parametrize("act", [MacDesktopDriver.press, named_click])
+def test_an_act_whose_checks_take_too_long_is_never_sent(driver, monkeypatch, act):
+    """Reviewer's probe 6: every read takes 0.1 s, and the row is named by its 12th
+    element, so the checks end long after the runner has given up."""
+    empty = [element("AXStaticText", AXValue="") for _ in range(11)]
+    label = element("AXStaticText", AXValue="보고서")
+    row = element("AXRow", actions=("AXPress",), AXChildren=[*empty, label])
+    (control,) = look(driver, row)
+    now = [0.0]
+    monkeypatch.setattr(macos.time, "monotonic", lambda: now[0])
+    get = FakeAX.AXUIElementCopyMultipleAttributeValues
+
+    def slow(ax, element, *args):
+        now[0] += 0.1
+        return get(ax, element, *args)
+
+    monkeypatch.setattr(FakeAX, "AXUIElementCopyMultipleAttributeValues", slow)
+    with pytest.raises(TimeoutError):
+        act(driver, control)
+    assert driver._ax.performed == [] and driver._cg.posted == []
+    assert now[0] < 1.5
+    assert driver._deadline == float("inf")
+
+
+@pytest.mark.parametrize("last", ["AXUIElementCopyActionNames", "AXUIElementCopyElementAtPosition"])
+def test_the_clock_is_read_again_after_the_last_check(driver, monkeypatch, last):
+    (control,) = look(driver, button("저장"))
+    now = [0.0]
+    monkeypatch.setattr(macos.time, "monotonic", lambda: now[0])
+    ask = getattr(FakeAX, last)
+
+    def slow(ax, *args):
+        now[0] += 1.5
+        return ask(ax, *args)
+
+    monkeypatch.setattr(FakeAX, last, slow)
+    act = driver.press if last == "AXUIElementCopyActionNames" else partial(named_click, driver)
+    with pytest.raises(TimeoutError):
+        act(control)
+    assert driver._ax.performed == [] and driver._cg.posted == []
+
+
 def test_a_control_that_does_not_answer_the_press_is_not_a_changed_control(driver):
     saved = button("저장")
     (control,) = look(driver, saved)
@@ -635,13 +926,15 @@ def test_an_app_too_busy_to_be_switched_on_is_asked_again(driver, electron):
     assert 1 in driver._seen
 
 
-def test_an_empty_list_is_partial_only_while_the_tree_is_being_built(
+def test_any_list_is_partial_while_the_tree_is_being_built(
     driver, electron, monkeypatch
 ):
     now = [100.0]
     monkeypatch.setattr(macos.time, "monotonic", lambda: now[0])
     driver._ax = FakeAX(None)
     driver._ask_for_tree(1, electron)
-    assert walk(driver) == [] and driver.controls_truncated is True
+    item = element("AXMenuBarItem", AXTitle="파일", actions=("AXPress",))
+    bar = element("AXMenuBar", AXChildren=[item])  # there before the page is
+    assert walk(driver, menu_bar=bar) == ["파일"] and driver.controls_truncated is True
     now[0] += 60
-    assert walk(driver) == [] and driver.controls_truncated is False
+    assert walk(driver, menu_bar=bar) == ["파일"] and driver.controls_truncated is False

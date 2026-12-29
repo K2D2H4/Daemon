@@ -13,7 +13,7 @@ application. One small native window says nothing about a browser, an Electron a
 long accessibility tree. `scroll`, `move`, right clicks and an `open` that succeeds are
 not driven here.
 
-Checks 1-9 run on the main display. Then, on every active display in turn, a window of
+Checks 1-10 run on the main display. Then, on every active display in turn, a window of
 its own gets a named press and a named double click - which is how the pointer reaches a
 display the 0-1000 grid cannot - with the pointer parked beforehand on another display.
 
@@ -42,7 +42,7 @@ from daemon.desktop.access import accessibility_trusted
 from daemon.desktop.driver import UnknownApp
 from daemon.desktop.plan import Chord, parse_batch
 from daemon.desktop.runner import BatchRunner, Report
-from evals.fixtures.desktop_window import BUTTONS, SECRET
+from evals.fixtures.desktop_window import BUTTONS, POINTER_ONLY, SECRET
 
 TYPED = "안녕하세요 👍🏽 abc"
 Frame = tuple[float, float, float, float]
@@ -139,7 +139,8 @@ class Live:
         return found.x, found.y, found.w, found.h
 
     def field(self, *, secure: bool) -> Frame:
-        """`controls()` leaves text fields out, so the frame is asked for here."""
+        """`controls()` lists a field only by its name, and these have none, so the
+        frame is asked for here."""
         app = self.ax.AXUIElementCreateApplication(self.fixture.pid)
         window = self.attribute(app, "AXFocusedWindow")
         for element in self.attribute(window, "AXChildren"):
@@ -287,6 +288,24 @@ async def list_of_controls(live: Live) -> tuple[bool, str]:
     return ok, f"{among}, inside the window {inside}, {took * 1000:.0f} ms, {front}"
 
 
+async def named_click_by_pointer(live: Live) -> tuple[bool, str]:
+    """The control offers no press, so the driver checks what is under its centre and
+    then clicks there."""
+    already = len(live.fixture.presses())
+    before = live.pointer()
+    real = live.driver.click_control
+    with mock.patch.object(live.driver, "click_control", wraps=real) as checked:
+        report = await live.run({"action": "click", "name": POINTER_ONLY})
+    clicked = await until(lambda: live.fixture.presses()[already:] == [POINTER_ONLY])
+    after = live.pointer()
+    home = all(abs(a - b) <= 2 for a, b in zip(before, after, strict=True))
+    log = live.fixture.presses()[already:]
+    return clicked and home and checked.call_count == 1, (
+        f"log {log}, click_control called {checked.call_count}, "
+        f"pointer {before} -> {after}, {_said(report)}"
+    )
+
+
 async def open_refuses(live: Live) -> tuple[bool, str]:
     """The one name goes to the real `open`, which finds nothing; the path must not get
     that far."""
@@ -335,6 +354,7 @@ CHECKS = (
     (7, "the driver's own input is not the owner's", own_input_is_not_the_owners),
     (8, "controls() has the four buttons and no password, quickly", list_of_controls),
     (9, "open refuses a path and a name that is nothing", open_refuses),
+    (10, "a named control that offers no press is clicked", named_click_by_pointer),
     (6, "a stopped application is 'not answering' within 3 s", not_answering),
 )
 

@@ -27,7 +27,11 @@ class Control:
     y: int
     w: int
     h: int
-    pressable: bool = True  # False: `press` cannot reach it, so it takes a click at its centre
+    pressable: bool = True  # False: `press` cannot reach it, so it takes `click_control`
+
+    @property
+    def centre(self) -> tuple[int, int]:
+        return self.x + self.w // 2, self.y + self.h // 2
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,7 +61,18 @@ class DesktopDriver(Protocol):
         ...
 
     def press(self, control: Control) -> bool:
-        """False: it is no longer that control. Pressing a field gives it the keyboard."""
+        """False: it is no longer that control, and nothing was sent. Pressing a field
+        gives it the keyboard.
+
+        Never sends late: when checking the control takes more than about a second it
+        raises `TimeoutError` with nothing sent. So does `click_control`."""
+        ...
+
+    def click_control(self, control: Control, *, count: int, button: str) -> bool:
+        """`click` at the control's centre, once it is certain that the control is what
+        gets it. False, with nothing sent: its role, name or frame is no longer what
+        `controls()` said, or the topmost thing at its centre, of any application, is
+        neither the control nor something in it or around it."""
         ...
 
     def focus_is_secure(self) -> bool: ...
