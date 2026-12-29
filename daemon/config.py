@@ -16,7 +16,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -815,6 +815,19 @@ class Settings(BaseSettings):
     on inside one conversation. `/face/manifest` answers with it so the page follows
     the switch rather than guessing, and turning it off leaves the pre-rendered clips
     of face v1 - they are not a fallback, they are still the other half of the face."""
+
+    face_lipsync_engine: Literal["musetalk", "talkinghead"] = Field(
+        default="musetalk", alias="DAEMON_FACE_LIPSYNC_ENGINE"
+    )
+    """Which engine draws the mouth, when `face_lipsync_enabled` is on.
+
+    `musetalk` repaints the mouth region of each clip frame (`daemon/face_lipsync`)
+    and is the default because it is the one that has shipped. `talkinghead`
+    re-renders the face crop from the clip and takes only the expression from the
+    audio (`daemon/face_talkinghead`); it needs its own clip caches, built with
+    `evals/face_talkinghead_prepare.py` under `<data_dir>/face/talkinghead/`, and it
+    holds the start of every spoken answer back by `daemon/app.py:
+    TALKINGHEAD_PLAYBACK_DELAY` so the mouth can be ready when the sound is."""
 
     data_dir: Path = Field(default=Path("./data"), alias="DAEMON_DATA_DIR")
 

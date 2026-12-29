@@ -265,6 +265,12 @@ WIRED_CLASSES = (
     "Slot",
     "Renderer",
     "FrameClock",
+    # The second face engine (`daemon/face_talkinghead`), assembled by
+    # `daemon/app.py:_build_talkinghead` behind `DAEMON_FACE_LIPSYNC_ENGINE`. The two
+    # halves that hold a model: `Motion` (ONNX, in process) and `RenderWorker` (the
+    # handle on the Core ML child process, docs/adr/0023).
+    "Motion",
+    "RenderWorker",
     # The local Ollama the daemon starts at boot when nothing else already answers
     # (`daemon/ollama_process.py`). `create_app` only ever takes one by injection -
     # on purpose, so every test that does not pass one stays off the network - so

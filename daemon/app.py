@@ -222,6 +222,7 @@ def create_app(
     # or not a lifespan ever ran (tests build the app without one).
     app.state.face_frames = None
     app.state.face_pcm_sink = None
+    app.state.face_playback_delay = 0.0
     # Serialises the admin's persist-then-(dis)connect MCP routes so two of them
     # cannot interleave the `mcp.json` read-modify-write and lose an update
     # (daemon/admin/routes.py, finding #6). Constructed here, not in the lifespan,
@@ -614,10 +615,15 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     # honest where paying it on the first spoken word would land inside the reply the
     # owner is waiting for. Independent of the channel and the writer - the face is
     # served whether or not Telegram built.
-    lipsync = _build_lipsync(settings, app.state.face)
+    lipsync = (
+        _build_talkinghead(settings, app.state.face)
+        if settings.face_lipsync_engine == "talkinghead"
+        else _build_lipsync(settings, app.state.face)
+    )
     if lipsync is not None:
         app.state.face_frames = lipsync.frames
         app.state.face_pcm_sink = lipsync.sink
+        app.state.face_playback_delay = lipsync.playback_delay
         app.state.lipsync_task = asyncio.create_task(lipsync.run(), name="face-lipsync")
 
     # The always-on gate. This is what makes "it hears me when I call it" a property
@@ -1461,6 +1467,10 @@ class Lipsync:
     run: Callable[[], Awaitable[None]]
     """The render loop, as a coroutine the lifespan turns into one task."""
 
+    playback_delay: float = 0.0
+    """Seconds the voice path holds the start of an answer back for this engine
+    (`VoiceConversation(playback_delay=...)`). Zero for MuseTalk, which needs none."""
+
 
 @dataclass
 class _Driving:
@@ -2201,6 +2211,506 @@ def release_lipsync_memory() -> None:
     mx.clear_cache()
 
 
+# The second engine (`DAEMON_FACE_LIPSYNC_ENGINE=talkinghead`). Assembly, for the same
+# reason the block above is: `daemon/face_talkinghead/` imports nothing from `daemon/`.
+
+TALKINGHEAD_PLAYBACK_DELAY = 0.3
+"""Seconds the start of a spoken answer is held back while this engine is driving.
+
+A mouth needs the audio 0.56s past it before it can be on screen - a 0.20s chunk, 0.08s
+of lookahead, ~0.06s to compute and `TALKINGHEAD_LEAD` to render - and gemini-live-1
+hands over less than that at the start of a turn: measured on a real answer, 0.06s of
+audio at first arrival, 0.44s a tenth of a second later, and only 0.04s ahead of the
+speaker half a second in. Played at once, the mouth trailed the voice by up to 12 frames
+through the first second; with 0.3s it is at most 4 for under half a second, and with
+0.5s nothing - the owner looked at all three and took 0.3."""
+
+TALKINGHEAD_LEAD = 0.22
+"""How far ahead of the screen a frame is rendered. A batch of four takes ~140ms and its
+paste and JPEG another ~10; less than this and a batch that runs long is a frame the
+page never gets."""
+
+TALKINGHEAD_BATCH = 4
+"""Frames per render call - upstream's figure, and the Core ML decoder's batch."""
+
+TALKINGHEAD_RELEASE = 6
+"""Frames over which the mouth eases from wherever speech left it to rest, after which
+the pre-rendered idle frames take over. They were rendered at rest, so the hand-over
+has nothing to show."""
+
+TALKINGHEAD_WARM_EVERY = 0.4
+"""Seconds between throwaway renders while a conversation is open and nothing is being
+said. Core ML left alone for a few seconds takes 51-65ms a frame on its next batch
+against 34 warm, and that batch is the first mouth of the answer."""
+
+TALKINGHEAD_QUIET = 0.6
+"""Seconds with no new audio after which what has arrived is taken to be all of it.
+
+The last few frames of an answer cannot be computed while more audio might follow -
+the model reads ahead - so something has to say the answer is over before the speaker
+gets there. The model sends in bursts up to 0.55s apart (measured over 71 arrivals of
+one answer) and the last burst lands more than a second before it is heard, so this
+fits between the two. Wrong only on a stall longer than this mid-answer, where a few
+frames get a mouth computed from silence."""
+
+
+@dataclass
+class _Speaking:
+    """One stretch of speech on the talking-head face."""
+
+    utterance: Any
+    frame0: int
+    """The published frame the first sample is heard on."""
+    end: float
+    """When the last sample fed so far stops being heard, on `loop.time()`."""
+    arrived: float
+    """When the last chunk came in."""
+    motions: list[dict[str, Any]]
+    shown: int = 0
+    """The motion frame last put on a face. Never goes back, and gains at most two a
+    frame: a mouth that is behind catches up, it does not jump."""
+    behind: int = 0
+    """The most frames `shown` has trailed the audio by. For the log."""
+
+
+class _TalkingheadFrames:
+    """`face_routes.LipsyncFrames` for the talking-head engine."""
+
+    def __init__(self, slot: Any, clip: str) -> None:
+        self._slot = slot
+        self.failed = False
+        self.clip = clip
+        self.seconds = 0.0
+
+    def get(self) -> bytes | None:
+        return self._slot.get()
+
+    def position(self) -> float:
+        """Where in its own mp4 the frame on screen is, for a page that falls back."""
+        return self.seconds
+
+
+def _build_talkinghead(settings: Settings, face: FaceBus) -> Lipsync | None:
+    """`_build_lipsync` for the talking-head engine: assembled, or `None` and one log
+    line saying what is absent. A failure to load costs the mouth and nothing else."""
+    if not settings.face_lipsync_enabled:
+        return None
+    root = Path(settings.data_dir) / "face" / "talkinghead"
+    models = root / "models"
+    started = time.perf_counter()
+    try:
+        # Inside the try, like every import in `_build_lipsync`: onnxruntime, Core ML
+        # and OpenCV all come from the optional `face` extra.
+        from daemon.face_lipsync.audio import resample_to_whisper
+        from daemon.face_lipsync.ring import Slot
+        from daemon.face_talkinghead import cache as clip_cache
+        from daemon.face_talkinghead import motion as motion_module
+        from daemon.face_talkinghead import worker
+        from daemon.voice.audio import OUTPUT_SAMPLE_RATE
+
+        missing = [
+            rel for rel in (*motion_module.MODELS, *worker.MODELS) if not (models / rel).exists()
+        ]
+        prepared = sorted(
+            entry.name
+            for entry in (root.iterdir() if root.is_dir() else [])
+            if all((entry / name).is_file() for name in clip_cache.ARTEFACTS)
+            and (root.parent / f"{entry.name}.mp4").is_file()
+        )
+        if missing or not prepared:
+            logger.info(
+                "face: the talking-head engine is selected but not assembled - %s. The "
+                "face will play its pre-rendered clips. Both are written by `python -m "
+                "evals.face_talkinghead_prepare <clip>.mp4 --out %s/<clip>`.",
+                f"{models / missing[0]} is missing"
+                if missing
+                else f"no prepared clip under {root}",
+                root,
+            )
+            return None
+        clips = {name: clip_cache.load(root / name) for name in prepared}
+        motion = motion_module.Motion(
+            models, resample=partial(resample_to_whisper, rate=OUTPUT_SAMPLE_RATE)
+        )
+        stitchers = {
+            name: motion.stitcher(clip.source[0], clip.rest) for name, clip in clips.items()
+        }
+        renderer = worker.RenderWorker(models)
+    except Exception:
+        logger.exception(
+            "face: the talking-head engine failed to load; the face will play its clips"
+        )
+        return None
+    try:
+        for clip in clips.values():
+            renderer.add(clip.name, clip.volumes)
+        # One step of each half now, so the first spoken word is not what pays for
+        # onnxruntime's first run and Core ML's.
+        first = LIPSYNC_FIRST_CLIP if LIPSYNC_FIRST_CLIP in clips else prepared[0]
+        motion.utterance(sample_rate=OUTPUT_SAMPLE_RATE).step()
+        pair = stitchers[first](clips[first].source[0], clips[first].rest)
+        renderer.render([(first, 0)], pair[0], pair[1])
+    except Exception:
+        renderer.close()
+        logger.exception(
+            "face: the talking-head engine failed to load; the face will play its clips"
+        )
+        return None
+    logger.info(
+        "face: talking-head ready - %d clips (%s), starting on %s, decoder on %s, "
+        "loaded in %.0fms",
+        len(prepared),
+        ", ".join(prepared),
+        first,
+        renderer.units,
+        (time.perf_counter() - started) * 1000.0,
+    )
+    queued: deque[tuple[bytes, float]] = deque()
+    heard = asyncio.Event()
+    frames = _TalkingheadFrames(Slot(), first)
+
+    def sink(chunk: bytes, audible_at: float) -> None:
+        # Called from `SpeechClock.fed`, on the event loop.
+        queued.append((chunk, audible_at))
+        heard.set()
+
+    async def run() -> None:
+        try:
+            await _talkinghead_loop(
+                face,
+                frames,
+                queued,
+                heard,
+                clips,
+                motion,
+                stitchers,
+                renderer,
+                first=first,
+                sample_rate=OUTPUT_SAMPLE_RATE,
+            )
+        finally:
+            renderer.close()
+
+    return Lipsync(
+        frames=frames, sink=sink, run=run, playback_delay=TALKINGHEAD_PLAYBACK_DELAY
+    )
+
+
+async def _talkinghead_loop(
+    face: FaceBus,
+    frames: _TalkingheadFrames,
+    queued: deque[tuple[bytes, float]],
+    heard: asyncio.Event,
+    clips: dict[str, Any],
+    motion: Any,
+    stitchers: dict[str, Any],
+    renderer: Any,
+    *,
+    first: str,
+    sample_rate: int,
+) -> None:
+    """Every frame the face shows, on one 25fps grid, `TALKINGHEAD_LEAD` ahead of it.
+
+    **The clip never waits for the mouth.** Frame `i` is due at `epoch + i / 25` and is
+    drawn from the clip frame that belongs there whether or not its mouth has been
+    computed; a mouth that is late shows the newest one there is and catches up two
+    frames at a time. Every arrangement that made the picture wait for the audio
+    instead - skip ahead to it, or render just in time - stuttered at the start of each
+    answer, and the owner saw each one.
+
+    Three tasks. `think` turns arriving audio into motion (ONNX, its own thread);
+    this one plans each frame and sends the ones that need a mouth to the render
+    worker (a child process, called from its own thread); `publish` puts one finished
+    frame in the slot per frame period. Idle frames need no model at all - they were
+    rendered when the clip was prepared.
+
+    `loop.time()` throughout, because it is what the audio is stamped with.
+    """
+    import math
+
+    import cv2
+    import numpy as np
+
+    from daemon.face_lipsync.render import JPEG_QUALITY
+    from daemon.face_talkinghead import FPS
+    from daemon.face_talkinghead.paste import paste
+
+    loop = asyncio.get_running_loop()
+    interval = 1.0 / FPS
+    epoch = loop.time() + TALKINGHEAD_LEAD
+
+    def due(index: int) -> float:
+        return epoch + index * interval
+
+    ready: dict[int, tuple[bytes, str, float]] = {}
+    speech: _Speaking | None = None
+    missed = 0
+    """Frames that were not ready when they were due, while speaking. For the log."""
+    costs: list[float] = []
+    """Milliseconds a frame each render call took, since the last utterance ended.
+    Also for the log: a mouth that fell behind and a render that ran over 40ms are
+    the same report, and without this number they read as two different faults."""
+    shots: deque[str] = deque()
+
+    async def watch_shots() -> None:
+        async for event in face.subscribe():
+            clip = getattr(event, "clip", None)
+            if clip is not None:
+                shots.append(clip)
+
+    def drain() -> None:
+        """Audio off the sink and into the utterance it belongs to."""
+        nonlocal speech
+        while queued:
+            chunk, at = queued.popleft()
+            pcm = np.frombuffer(chunk, dtype=np.int16).astype(np.float32) / 32768.0
+            now = loop.time()
+            # A chunk that does not follow the audio already held - earlier than its
+            # end (a barge-in rebuilt the clock) or long after it - starts over.
+            if speech is None or at < speech.end - 0.005 or at > speech.end + TALKINGHEAD_QUIET:
+                frame0 = math.floor((at - epoch) / interval)
+                utterance = motion.utterance(sample_rate=sample_rate)
+                # The sample heard exactly on `frame0`, so frames and audio share an origin.
+                utterance.feed(np.zeros(round((at - due(frame0)) * sample_rate), dtype=np.float32))
+                speech = _Speaking(
+                    utterance=utterance, frame0=frame0, end=at, arrived=now, motions=[]
+                )
+            elif at > speech.end + 0.001:
+                gap = round((at - speech.end) * sample_rate)
+                speech.utterance.feed(np.zeros(gap, dtype=np.float32))
+            speech.utterance.feed(pcm)
+            speech.end = max(speech.end, at) + len(pcm) / sample_rate
+            speech.arrived = now
+
+    def finished(talk: _Speaking) -> bool:
+        """Whether no more audio is coming for `talk`: it has all been heard, or the
+        model has gone quiet for longer than it ever does mid-answer."""
+        now = loop.time()
+        return now >= talk.end or now - talk.arrived >= TALKINGHEAD_QUIET
+
+    async def think(pool: ThreadPoolExecutor) -> None:
+        while True:
+            drain()
+            talk = speech
+            if talk is None:
+                heard.clear()
+                await heard.wait()
+                continue
+            if talk.utterance.ready() or (finished(talk) and not talk.utterance.covered()):
+                talk.motions.extend(await loop.run_in_executor(pool, talk.utterance.step))
+                continue
+            heard.clear()
+            with suppress(TimeoutError):
+                await asyncio.wait_for(heard.wait(), timeout=interval / 2)
+
+    async def publish() -> None:
+        nonlocal missed
+        index = 0
+        shown = -1
+        """The newest frame put in the slot. One that finishes after a later frame has
+        been shown is dropped, not shown: the picture never steps backwards."""
+        while True:
+            delay = due(index) - loop.time()
+            if delay > 0:
+                await asyncio.sleep(delay)
+            # Woken late, the frame that is due now is the one to look for.
+            while due(index + 1) <= loop.time():
+                index += 1
+            # The newest frame that is due, which is normally this one. A frame that
+            # was finished late is still shown - a mouth a frame behind, rather than
+            # a mouth that stopped.
+            arrived = [at for at in ready if at <= index]
+            if arrived and max(arrived) > shown:
+                shown = max(arrived)
+                jpeg, frames.clip, frames.seconds = ready[shown]
+                frames._slot.put(jpeg)
+            for at in arrived:
+                del ready[at]
+            if index not in arrived and speech is not None:
+                missed += 1
+            index += 1
+
+    def encode(clip: Any, k: int, crop: Any) -> bytes:
+        pasted = paste(clip.frames[k], np.ascontiguousarray(crop[..., ::-1]), clip.affine[k])
+        ok, jpeg = cv2.imencode(".jpg", pasted, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])
+        if not ok:
+            raise RuntimeError("a rendered frame did not encode")
+        return jpeg.tobytes()
+
+    def collect(index: int, clip: Any, k: int, encoded: asyncio.Future[bytes]) -> None:
+        if encoded.cancelled():
+            return
+        if encoded.exception() is not None:
+            frames.failed = True
+            logger.error(
+                "face: a talking-head frame failed to encode", exc_info=encoded.exception()
+            )
+            return
+        ready[index] = (encoded.result(), clip.name, k / clip.fps)
+
+    def render(items: list[tuple[int, Any, int, dict[str, Any]]]) -> Any:
+        pairs = [stitchers[clip.name](clip.source[k], mouth) for _, clip, k, mouth in items]
+        return renderer.render(
+            [(clip.name, k) for _, clip, k, _ in items],
+            np.concatenate([pair[0] for pair in pairs]).astype(np.float32),
+            np.concatenate([pair[1] for pair in pairs]).astype(np.float32),
+        )
+
+    held: dict[str, Any] | None = None
+    """The last mouth spoken, while it eases back to rest."""
+    fade = 0
+
+    def mouth(index: int, clip: Any) -> dict[str, Any] | None:
+        """The expression frame `index` is drawn with, or `None` for the idle frame."""
+        nonlocal speech, held, fade, missed
+        talk = speech
+        if talk is not None:
+            wanted_frame = index - talk.frame0
+            have = len(talk.motions)
+            done = (
+                talk.utterance.covered()
+                and finished(talk)
+                and talk.shown >= have - 1
+                and wanted_frame >= have
+            )
+            if done or due(index) > talk.end + 1.0:
+                logger.info(
+                    "face: spoke %.1fs - mouth at most %d frames behind, %d frames not "
+                    "ready in time, render %.1fms a frame (worst %.1f)",
+                    talk.utterance.seconds,
+                    talk.behind,
+                    missed,
+                    sorted(costs)[len(costs) // 2] if costs else 0.0,
+                    max(costs, default=0.0),
+                )
+                missed = 0
+                costs.clear()
+                speech = None
+            elif wanted_frame < 0 or have == 0:
+                # About to speak. The same picture as the idle frame, but through the
+                # model, so the first real mouth is not also its first call in a while.
+                return clip.rest
+            elif face.state.activity != "speaking" and loop.time() < talk.end - 0.15:
+                # Cut off: the audio this was computed from will never be heard.
+                talk.shown = min(wanted_frame, have - 1)
+            else:
+                talk.shown = max(talk.shown, min(wanted_frame, have - 1, talk.shown + 2))
+                talk.behind = max(talk.behind, wanted_frame - talk.shown)
+                held, fade = talk.motions[talk.shown], 0
+                return held
+        if held is not None:
+            fade += 1
+            if fade <= TALKINGHEAD_RELEASE:
+                weight = fade / (TALKINGHEAD_RELEASE + 1)
+                return {**held, "exp": held["exp"] * (1 - weight) + clip.rest["exp"] * weight}
+            held = None
+        return None
+
+    def warm() -> None:
+        # Once through each clip's frames, so a paste never waits on the disk - the
+        # same reason `_load_lipsync_cache` gives.
+        for clip in clips.values():
+            clip.frames.sum(dtype=np.uint64)
+
+    try:
+        with (
+            ThreadPoolExecutor(max_workers=1, thread_name_prefix="face-th-motion") as motion_pool,
+            ThreadPoolExecutor(max_workers=1, thread_name_prefix="face-th-render") as render_pool,
+            ThreadPoolExecutor(max_workers=2, thread_name_prefix="face-th-cpu") as cpu,
+        ):
+            helpers = [
+                asyncio.create_task(think(motion_pool), name="face-th-think"),
+                asyncio.create_task(publish(), name="face-th-publish"),
+                asyncio.create_task(watch_shots(), name="face-th-shots"),
+            ]
+            cpu.submit(warm)
+            try:
+                clip = clips[first]
+                origin = 0
+                """The published frame the clip on screen started at."""
+                available = frozenset(clips)
+                clip_queue = ClipQueue(
+                    current=first,
+                    ends_at=due(len(clip)),
+                    lengths={name: len(each) / FPS for name, each in clips.items()},
+                )
+                index = 0
+                warmed = loop.time()
+                while not frames.failed:
+                    for helper in helpers:
+                        if helper.done():
+                            helper.result()  # a helper that died takes the loop with it
+                    wait = due(index) - TALKINGHEAD_LEAD - loop.time()
+                    if wait > 0:
+                        await asyncio.sleep(wait)
+                        continue
+                    if due(index) < loop.time() + 0.06:
+                        # Out of lead: a batch stalled, and the frames being drawn
+                        # are already due. Rendering is only ~15% faster than the
+                        # clock, so winning that back frame by frame is seconds of
+                        # late mouths. Start again a full lead ahead instead - the
+                        # screen holds one frame for a fifth of a second, once.
+                        # Resuming on a thinner lead was tried (0.18s) and tripped
+                        # again on the next slow batch: 52 gaps in one answer.
+                        index = math.ceil((loop.time() + TALKINGHEAD_LEAD - epoch) / interval)
+                    speaking = speech is not None or held is not None
+                    drawn: list[tuple[int, Any, int, dict[str, Any]]] = []
+                    for at in range(index, index + (TALKINGHEAD_BATCH if speaking else 1)):
+                        while shots:
+                            clip_queue.want(shots.popleft(), one_shot=True)
+                        clip_queue.want(
+                            wanted(
+                                face.state.activity,
+                                pending_shot=clip_queue.pending_shot,
+                                current=clip_queue.current,
+                                available=available,
+                                pick=random.choice,
+                            )
+                        )
+                        # A hair past the frame's own instant, so a clip of n frames
+                        # ends on frame n and not, by one rounding, on n + 1.
+                        boundary = clip_queue.due(at=due(at) + 1e-6)
+                        if boundary is not None:
+                            clip, origin = clips[boundary], at
+                            logger.info("face: driving %s (%d frames)", boundary, len(clip))
+                        k = (at - origin) % len(clip)
+                        expression = mouth(at, clip)
+                        if expression is None:
+                            ready[at] = (clip.idle_jpeg(k), clip.name, k / clip.fps)
+                        else:
+                            drawn.append((at, clip, k, expression))
+                    index = at + 1
+                    if (
+                        not drawn
+                        and face.state.activity != "idle"
+                        and loop.time() - warmed >= TALKINGHEAD_WARM_EVERY
+                    ):
+                        # Nothing to draw, but a conversation is open: keep the
+                        # renderer warm for the answer. Not awaited - the result is
+                        # thrown away, and a real batch simply queues behind it.
+                        warmed = loop.time()
+                        render_pool.submit(render, [(at, clip, k, clip.rest)])
+                    if drawn:
+                        warmed = loop.time()
+                        began = loop.time()
+                        crops = await loop.run_in_executor(render_pool, render, drawn)
+                        costs.append((loop.time() - began) * 1000.0 / len(drawn))
+                        for (at, each, k, _), crop in zip(drawn, crops, strict=True):
+                            loop.run_in_executor(cpu, encode, each, k, crop).add_done_callback(
+                                partial(collect, at, each, k)
+                            )
+            finally:
+                for helper in helpers:
+                    helper.cancel()
+                await asyncio.gather(*helpers, return_exceptions=True)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logger.exception("face: the talking-head render loop failed")
+    frames.failed = True
+    logger.warning("face: the talking-head render loop has stopped; the face is back on its clips")
+
+
 async def _proactive_tick(
     settings: Settings, get_bridge: Callable[[], Any] | None = None
 ) -> None:
@@ -2555,6 +3065,7 @@ async def run_voice(
     pcm_sink: Callable[[bytes, float], None] | None = None,
     woke_at: float | None = None,
     catchup_lock: asyncio.Lock | None = None,
+    playback_delay: float = 0.0,
 ) -> int:
     """One spoken conversation at this machine, then exit.
 
@@ -2911,6 +3422,7 @@ async def run_voice(
                 first_session=first_session,
                 cue=cue,
                 timeline=timeline,
+                playback_delay=playback_delay,
             )
         finally:
             # A no-op when the first attempt's conversation claimed it, which is
@@ -3075,6 +3587,7 @@ async def _voice_attempts(
     first_session: Any = None,
     cue: asyncio.Future[float] | None = None,
     timeline: Any = None,
+    playback_delay: float = 0.0,
 ) -> int:
     """Hold a conversation, and pick it back up if the session is cut.
 
@@ -3171,6 +3684,7 @@ async def _voice_attempts(
             # sink is the process's one ring, and it re-anchors on the discontinuity
             # the new turn's timestamps make (daemon/face_lipsync/ring.py).
             pcm_sink=pcm_sink,
+            playback_delay=playback_delay,
             vad=speech_vad,
             cue=cue if first else None,
             timeline=timeline,
@@ -3425,6 +3939,7 @@ async def _wake_round(
         # gate came up.
         pcm_sink=getattr(state, "face_pcm_sink", None),
         woke_at=woke_at,
+        playback_delay=getattr(state, "face_playback_delay", 0.0),
     )
     # Let the conversation's Voice-Processing unit finish releasing the microphone
     # before the next round opens a fresh capture on it - see WAKE_REARM_SETTLE_SECONDS.
