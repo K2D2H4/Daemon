@@ -5425,6 +5425,27 @@ async def test_the_next_utterance_starts_with_nothing_read(db: Any) -> None:
         assert it.commands() == ["allow"]
 
 
+@pytest.mark.parametrize("frames", [6, 8, 20])
+async def test_a_sound_that_opened_by_the_shorter_rule_leaves_the_turn_as_read(
+    db: Any, frames: int
+) -> None:
+    """It may be a noise, and then nobody asked for `b`. It still answers for `a`."""
+    it = _terminal(db)
+    async with _talking(it.conv):
+        await it.ask()
+        await it.call("mail")
+        await it.call("run_command", command="a")
+        await _hear(it.audio, _ROOM, *[_SPEECH_FRAME] * frames, *_HANGOVER)
+        await it.call("run_command", command="b")
+        assert it.commands() == ["ask", "ask"]
+        await it.call("run_command", command="a", confirmed=True)
+        assert it.commands() == ["ask", "ask", "allow"]
+        await it.ask()  # by the ordinary rule once `b`'s own answer has been had
+        await it.ask()
+        await it.call("run_command", command="c")
+        assert it.commands()[-1] == "allow"
+
+
 async def test_a_spoken_yes_runs_the_command_and_the_model_cannot_say_it(db: Any) -> None:
     it = _terminal(db)
     async with _talking(it.conv):

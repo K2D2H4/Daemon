@@ -122,6 +122,12 @@ class SpeechGate:
         `open` for 800 ms after the last word."""
         return self.open and self._silence_run == 0
 
+    @property
+    def for_answer(self) -> bool:
+        """Whether the shorter rule of `await_answer` is in force, or was for the frames just
+        fed. What it lets in may be a noise."""
+        return self._for_answer
+
     def await_answer(self, waiting: bool) -> None:
         """Before each `feed`: whether what comes next may be the answer to a question, which
         opens the gate on `ANSWER_OPEN_FRAMES`. It begins between words, never in the middle

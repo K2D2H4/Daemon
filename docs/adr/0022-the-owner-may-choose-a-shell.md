@@ -137,7 +137,10 @@ directory and `confirmed`. Whether they said yes is the model's judgement; no wo
   late, or with a pause in it, does not open a turn in which the same command runs. The same
   command means the same text: one written differently is another command.
 - The turn with the answer is otherwise an ordinary one: unless it reads something itself,
-  a command that was not held before runs in it at once.
+  a command that was not held before runs in it at once. Not so on voice when the microphone
+  opened by the shorter rule for an answer
+  ([spec](../superpowers/specs/2026-12-29-desktop-control-design.md) §5): that may have been a
+  noise, so it can answer what was asked but leaves the turn marked, and any other command waits.
 
 Any other turn runs commands at once, with no extra model call.
 

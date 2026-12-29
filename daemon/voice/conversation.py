@@ -1781,7 +1781,7 @@ class VoiceConversation:
         assert self._speech_gate is not None
         onset = self._speech_gate.onset
         if onset is None or onset > self._result_out_at:
-            self._companion.commands.new_request()
+            self._companion.commands.new_request(maybe_noise=self._speech_gate.for_answer)
         if self._desktop is None:
             return
         if onset is not None and onset <= self._batch_out_at:

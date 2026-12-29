@@ -53,12 +53,14 @@ class CommandGate:
         self._this_turn = True
         self._every_turn |= lasting
 
-    def new_request(self) -> None:
+    def new_request(self, *, maybe_noise: bool = False) -> None:
         """The owner has begun a new turn or utterance. It has read nothing yet, and it may
-        answer everything asked before it."""
+        answer everything asked before it. With `maybe_noise` it is only the answer: a sound
+        too short to be sure of asks for nothing, so what was read stays in front of the model."""
         for held in self._held.values():
             held.turns += 1
-        self._this_turn = False
+        if not maybe_noise:
+            self._this_turn = False
 
     def must_wait(self, what: str, *, confirmed: bool) -> str:
         """Why this call is held rather than run, or "". In a marked turn each yes is good for one
