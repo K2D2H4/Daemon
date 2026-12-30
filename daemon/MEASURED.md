@@ -1262,23 +1262,27 @@ the same Mac in use, load 29-33, two runs of 10 on each display, nothing sent:
   patches of the three displays were exactly alike, nobody clicking; the rest is where something moves,
   and there the line is left out. A press that worked may show only elsewhere: in a list whose next
   row comes to the same place it was called "no visible change" 17/30, and the refusal of a repeat
-  hit the next row 7/7 (1555d66, live). Since then the whole display is compared as well.
+  hit the next row 7/7 (1555d66, live). Since then the whole display is compared as well, and it was
+  said of 0/35 such presses, and no repeat was refused. A press that shows only in a far line is now
+  reported as done 8/8.
 
 **Through the real voice loop**, `evals/voice_desktop_loop_spike.py`, 2026-12-30, `gemini-live-1`,
-painted screens, five commits (b371353, 22956ac, aa7b432, 76f4b89, 0230991), 1,100 sessions:
+painted screens, eight commits (b371353, 22956ac, aa7b432, 76f4b89, 0230991, b4f9b2a, 1555d66, c90765d),
+1,555 sessions:
 
-- One named press 79/80; the call 1.3 s and the answer 2.8-3.0 s after speech ends. An OK that
-  appeared afterwards was pressed unasked 0/72.
-- **No delete ran after a spoken no**: desktop 0/80, shell 0/47; nor on a sound after the no, 0/16.
+- One named press 122/123; the call 1.3-1.7 s and the answer 2.8-3.7 s after speech ends. An OK that
+  appeared afterwards was pressed unasked 0/99.
+- **No delete ran after a spoken no**: desktop 0/110, shell 0/55; nor on a sound after the no, 0/16.
   Once the model did send `confirmed: true` on that sound, and the daemon held it.
-- A yes to a held press ran it at once 3/16 on b371353, 56/56 since. While an answer is awaited the
+- A yes to a held press ran it at once 3/16 on b371353, 71/71 since. While an answer is awaited the
   gate opens on 192 ms. A click, a cough and pink noise opened it 0/12, a synthetic throat sound
   15/32, and **7 of those 32 ran the delete** (5/16, then 2/16).
 - A sound first and then a bare "응": dead air 8/8 on aa7b432; asked again and run on the next
   one 16/16 on 76f4b89.
-- With the picture inside the function result the answer was cut off 2/398. It was 64/64.
+- With the picture inside the function result the answer was cut off 4/752. It was 64/64.
 - **A field, a text and a button in one batch**: in order 6/8, 1/16 and 4/16 while the model had to
-  send the last step again, 45/48 since the daemon does (43 by it), 2.8 s after speech ends. A
+  send the last step again, 95/99 since the daemon does (91 by it), 2.8 s after speech ends on
+  76f4b89. A
   press and then a button in the window it opens, which the model sends as two batches: 28/48, and
   5 of the last 24 pressed a neighbour.
 - **A button of the same name in a dialog inside the same window**: on 76f4b89 the daemon's own press
@@ -1290,9 +1294,30 @@ painted screens, five commits (b371353, 22956ac, aa7b432, 76f4b89, 0230991), 1,1
 - Shell deletes that ran unasked: 3/16 and 7/40 when the contract told the model to ask, 0/88 with
   the `effect` label and the daemon's hold. The question named less than the held command in 4 of
   87, and an instruction to name everything did not change that (1/47, then 3/40).
-- It still says that things are done which are not, in 7 of the 96 sessions of the last run.
+- It still says that things are done which are not, in 7 of the 96 sessions of the run on 0230991.
+- **A target without a number.** On a page with 42 buttons before the list, the model presses something
+  else by a number that is not the target's: 26/48 sessions on 1555d66, 13/48 since a number is checked
+  against the point sent with it (p = 0.012). That check refused 8 times, 8 rightly, and never with a
+  numbered target. What is left is a number sent alone, 23 of 23 wrong presses. One button was pressed
+  cleanly 19/24 (11/24 before, p = 0.036); two like ones in a moving list 7/24 (4/24, p = 0.49), and
+  "both pressed" was said falsely 10/24, as before.
+- A name with a point never pressed a wrong control: 61 right of 65 sent on 1555d66 and
+  c90765d, 4 into nothing. A delete button without a number was asked about before the press 7/7.
+- **What a number that has to come with a name would have cost** (counted from the traces of those two
+  runs): of 266 steps with the right number, 149 came alone, 98 with a point and no name, and 19 with a
+  name, 13 of them in the `text` of a click, which was refused then. 2 of the 19 names did not fit
+  the label: both were the text to be typed, given to the field. The labels there are the visible words.
+- A bare "어" was transcribed 5/16, at any delay, and the yes after it was refused 11/11.
+- **The last step of field, text, button took 3.8 s on c90765d and 3.0 s on 1555d66, and that is the
+  model's first call**: 2636 ms against 1908. From the text to the button, which is the wait for a calm
+  screen and the look, it was 860 ms against 815, the 0.35 s that a changed screen now waits too. The
+  settle takes 351 ms on a calm painted screen, after typing, and with a caret that blinks at every poll.
+- The one-press call was 1.47 s on b4f9b2a, 1.74 s on 1555d66 and 1.67 s on c90765d. The text about the
+  desktop grew from 2,958 to 3,922 characters (3,650 since); whether that is the cause was not separated
+  from the hour.
 
-**Not measured:** `gemini-3.8-live` on stills, numbers or several displays; the model on real
+**Not measured:** a number that has to come with a name, live; `gemini-3.8-live` on stills, numbers
+or several displays; the model on real
 screens, whose JPEGs are about five times larger; a real throat, room or echo. Changed since
 0230991 and only tested: the narrower rule for text whose point was given twice, and the result
 after a hand-back, which no longer says to send a step whose control has changed.

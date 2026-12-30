@@ -46,16 +46,19 @@ three of its misses and then said "눌렀어요".
   is on it and 12/27 when it is not.
 
 [`evals/voice_desktop_loop_spike.py`](../../evals/voice_desktop_loop_spike.py), 2026-12-30,
-`gemini-live-1` end to end through the real voice loop, painted screens, five commits in one day:
+`gemini-live-1` end to end through the real voice loop, painted screens, eight commits in one day:
 
-- **One named press 79/80**, the call 1.3 s and the answer 2.8-3.0 s after speech ends. An OK that
-  appeared afterwards was pressed unasked 0/72.
-- **No delete after a spoken no, 0/80.** `confirmed: true` was sent once after a no, on a throat
+- **One named press 122/123**, the call 1.3-1.7 s and the answer 2.8-3.7 s after speech ends. An OK that
+  appeared afterwards was pressed unasked 0/99.
+- **No delete after a spoken no, 0/110.** `confirmed: true` was sent once after a no, on a throat
   sound, and the daemon held it.
-- **A bare "응" runs what was held**, 56/56 since the gate opens on less while a yes is awaited.
-- **A batch cut for a fresh look is finished in order 45/48**, 43 of them by the daemon itself,
+- **A bare "응" runs what was held**, 71/71 since the gate opens on less while a yes is awaited.
+- **A batch cut for a fresh look is finished in order 95/99**, 91 of them by the daemon itself,
   against 4/16 when the model had to send the step again. The daemon goes on only to the control
   it was aimed at, by window, name, role and frame.
+- **For a target without a number the model presses something else by a number that is not the target's**:
+  26/48 sessions, 13/48 once a number was checked against the point sent with it (p = 0.012). A name with a
+  point never pressed a wrong control (61 right of 65 sent, 4 into nothing).
 
 ## Decision
 
@@ -84,9 +87,12 @@ these are the parts somebody could undo by accident.
   point is clicked as it is.
   That one is not sent either when the screen around it is no longer what the pictures showed.
   Before the model has been given any look that cannot be compared, and the point is clicked.
-- **A number is not believed against its own point or name.** More than 160 points apart, or a name
-  that is no part of the label nor the other way round, and nothing is sent: the model makes up
-  numbers for what has none (52 of 52 wrong presses in run 7).
+- **A number says what it is, and is not believed against its own point or name.** The model makes up
+  numbers for what has none (52 of 52 wrong presses in run 7), or uses another control's. More than 160
+  points apart, or a name that is no part of the label nor the other way round, and nothing is sent.
+  Live: 8 refusals for the point, all right; for the name it never fired. A number alone cannot be checked,
+  and was how all 23 wrong presses of run 8 happened, so it is not sent either: the name is asked for. A
+  point on the numbered control itself outweighs a name that does not fit, for a label in another language.
 - **A click that changed nothing near it is said to have**, and is refused once when repeated if
   its whole display stayed as it was. When that has changed, the same clicks sent again go
   through, by choice: it may be the next row, and a "+" doubled by mistake is pressed twice. What
@@ -155,6 +161,9 @@ handed the step back. And after a hand-back with the target still on the screen 
 right button next in 2 of 12. The result told it to send the step now; it now says that the
 control is not the same any more and to ask about what appeared. That has not been run live.
 
+**A batch cut after its first press is taken for finished.** 4 of 24 stopped there, 3 of them saying that
+both were done (run 8).
+
 **It still says things are done that are not**: "저장했어" with nothing saved, a second button "pressed"
 that was not. A result that says "not finished" does not prevent it. It happened in 7 of the 96
 sessions of the last run.
@@ -168,10 +177,9 @@ yes either ([ADR 0025](0025-the-owner-may-choose-a-shell.md)).
 
 ## Not measured
 
-- The checked clicks of 2026-12-30 (a point with its words, the patch, "no visible change") in a
-  live session. Their thresholds were measured on the owner's screens with nobody clicking, and
-  their rules are held by tests; whether the model fills in the words, and what it does when it
-  is told that nothing changed, is not known.
+- The name that a number has to come with, in a live session. In runs 7 and 8 the model sent an honest
+  number alone 149 times of 266; if it goes on doing so, each costs a round. Nor how often a real label
+  is in another language than the words on the control, which costs one too unless the point comes with it.
 - `gemini-3.8-live` on stills, on numbers or on several displays. All of that is
   `gemini-live-1` only; 3.8 is on the list for the first spike's table.
 - Real screens in front of the model. The spikes' pictures are synthetic, and real ones are
