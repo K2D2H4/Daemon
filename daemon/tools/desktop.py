@@ -142,6 +142,7 @@ class DesktopTool:
         # Of this spoken request.
         self._batches = 0
         self._last_sent: tuple[Step, ...] | None = None
+        self._held_on = 0  # `runner.changes` of the look the held batch was decided on
         self._old_numbers = 0
         self._shown_numbers = False  # in this session
         self.spec = ToolSpec(
@@ -199,6 +200,7 @@ class DesktopTool:
         except PlanError as error:
             raise ToolError(str(error)) from error
         steps, waiting = cut_for_fresh_look(batch)
+        decided_on = self._runner.changes  # a look that began earlier may still come
 
         yes = held is not None and held.spoken_since and _acts(held.steps) == _acts(steps)
         held_front = held.front if held is not None and yes else None
@@ -208,6 +210,7 @@ class DesktopTool:
             front = await self._runner.front()
             if front != held_front:
                 return ToolOutput(_FRONT_UNREAD if front is None else _FRONT_CHANGED)
+            decided_on = self._held_on
         else:
             if batch == self._last_sent:
                 self._last_sent = None
@@ -230,10 +233,11 @@ class DesktopTool:
                     return ToolOutput(_FRONT_UNREAD)
                 what = _what(steps, names)
                 self._confirmations.hold(steps, what, front)
+                self._held_on = decided_on
                 ask = _ASK_FIRST.format(what=what)
                 return ToolOutput(f"{ask} {ASK_AGAIN}" if confirmed else ask)
         try:
-            return await self._send(batch, steps, held_front)
+            return await self._send(batch, steps, held_front, decided_on)
         except asyncio.CancelledError as error:
             # For the audit row: input that has gone out is not taken back.
             raise asyncio.CancelledError(self._runner.so_far().text()) from error
@@ -243,18 +247,26 @@ class DesktopTool:
         batch: tuple[Step, ...],
         steps: tuple[Step, ...],
         front: tuple[int, int] | None,
+        decided_on: int,
     ) -> ToolOutput:
-        """`steps` are the first of `batch`. The rest waits for a fresh look, and is sent
-        from here as long as each click is on a control the model has seen and that is
-        surely the same one: asked to choose it again on the new pictures, the model said
-        it was done, or pressed the button beside it (12 of 16 runs)."""
+        """`steps` are the first of `batch`, decided on the look `runner.changes` had come to
+        by then, and with a `front` the owner has said yes to them. The rest waits for a fresh
+        look, and is sent from here as long as each click is on a control the model has seen
+        and that is surely the same one: asked to choose it again on the new pictures, the
+        model said it was done, or pressed the button beside it (12 of 16 runs)."""
         seen = self._runner.seen()  # what the model decided the batch on
         done: tuple[StepOutcome, ...] = ()
+        asked = front is not None
         rest = batch[len(steps) :]
         changed: Control | None = None  # what the next click was aimed at, if not the same now
         while True:
             report = await self._runner.run(
-                steps, should_stop=lambda: self._owner_spoke, front=front, before=done
+                steps,
+                should_stop=lambda: self._owner_spoke,
+                front=front,
+                before=done,
+                changes=decided_on,
+                asked=asked,
             )
             # With `how`, a step that was not confirmed may have arrived all the same.
             touched = any(outcome.sent or outcome.how for outcome in report.outcomes)
@@ -265,6 +277,7 @@ class DesktopTool:
             show = touched or report.stopped == "picture_changed"
             if show:
                 look, rested = await self._look_after(report)
+                decided_on, asked = self._runner.changes, False
                 if look is not None:
                     report = await self._runner.judged(report)
             if not rest or look is None or report.stopped or self._owner_spoke:

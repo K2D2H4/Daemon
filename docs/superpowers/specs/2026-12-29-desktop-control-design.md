@@ -374,6 +374,12 @@ owner's decision: the model sees every connected display, at the least delay.*
   request; the third time the click goes and the result says that that part keeps changing. It
   costs about 30 ms. A click on a control is checked by what the control is, as before, and a
   screen that cannot be captured stops nothing.
+- **A point belongs to one look.** The look that began as the owner spoke can end in the middle
+  of a call. A click on a point is not sent then, with or without a name: what it is on, and
+  whether that needs a yes (§5), was judged on the look before. The same after a yes, when a
+  look has come since the question. And what a click is on is judged once more as it is sent.
+  *Not covered:* a voice session can take a look and hold it back, while an answer is being
+  composed. The patch above is then compared with a picture the model never got.
 - **Nothing is sent when nothing changed**: a look whose pixels equal the last one
   sent is dropped. (A 64×36 thumbnail misses a changed label; compare the pictures.)
   One exception, `controls_coming`: for up to 5 s after an Electron or Chromium

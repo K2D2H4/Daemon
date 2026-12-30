@@ -115,7 +115,8 @@ class Report:
     - "misaimed": the pictures show something else where a named point is, or more than
       one control that it could mean.
     - "picture_changed": where a bare point is, the screen is not what the newest look
-      showed any more.
+      showed any more; or there was a newer look before a click on a point went out, or what
+      a click is on by now needs a yes that was not asked for.
     - "repeated": the step is a click that has just been sent and changed nothing.
     - "not_answering": a driver call missed its deadline, or an earlier one that did
       has still not returned.
@@ -170,6 +171,7 @@ class BatchRunner:
         self._abandoned: Future[Any] | None = None  # a call that overran
         self._changed = 0  # points in a row not sent because the screen there had changed
         self._aim: _Aim | None = None  # of the step being sent
+        self._asked = False  # whether the owner has said yes to what is being sent
         # Clicks that changed nothing: those the model has been told of, and the latest
         # batch's, which may well press one button twice.
         self._idle: list[_Aim] = []
@@ -329,6 +331,11 @@ class BatchRunner:
             if _within(point, (display.x, display.y, display.w, display.h)):
                 self._aim = _Aim(step.action, point, area, display, picture)
 
+    @property
+    def changes(self) -> int:
+        """How many looks there have been: another number, and `seen` is another one."""
+        return 0 if self._marks is None else self._marks.changes
+
     def seen(self) -> Seen:
         """What the newest look found, for `aim_again` after a newer one."""
         return Seen() if self._marks is None else self._marks.seen
@@ -453,10 +460,16 @@ class BatchRunner:
         should_stop: Callable[[], bool],
         front: tuple[int, int] | None = None,
         before: Sequence[StepOutcome] = (),
+        changes: int | None = None,
+        asked: bool = False,
     ) -> Report:
         """`front`: the (pid, window) the batch is meant for; by default, whichever is in
         front when it begins. `before`: these steps go on with the latest batch, which
-        came this far; the report is then of all of it."""
+        came this far; the report is then of all of it. `changes`: the look the steps were
+        decided on, by default the newest; a point means nothing on another. `asked`: the
+        owner has said yes to these steps. Without it none is sent that `asks_first`."""
+        self._asked = asked
+        changes = self.changes if changes is None else changes
         outcomes = self._outcomes = list(before)
         self._was_front = None
         if not before:
@@ -484,6 +497,7 @@ class BatchRunner:
 
                 # What the step is aimed at.
                 front = None
+                self._on_its_look(step, changes)
                 marked = self._decided(step)
                 looked_up = self._looked_up(step)
                 if step.action == "type" or marked or looked_up:
@@ -517,9 +531,7 @@ class BatchRunner:
                         note = f"{_CLICKS[step.action][2]} '{_shown(marked.name)}' "
                         note += f"(moved from {_where(step)})"
                 else:
-                    # A point whose name is on nothing near it is only a point.
-                    bare = step if looked_up else replace(step, name=None)
-                    how, act, note = await self._prepare(bare, front)
+                    how, act, note = await self._prepare(step, front, looked_up)
 
                 # The last look: all of the above took time.
                 if act is not None and step.action in _NEEDS_SAME_FRONT:
@@ -538,6 +550,7 @@ class BatchRunner:
                 stopped = await self._interrupted(keys, should_stop)
                 if stopped:
                     break
+                self._on_its_look(step, changes)
 
                 # Nothing may be awaited between that answer and this send.
                 sending = how
@@ -597,12 +610,13 @@ class BatchRunner:
         return Report(tuple(outcomes), stopped, len(before) + len(steps) - len(outcomes))
 
     async def _prepare(
-        self, step: Step, front: Front | None
+        self, step: Step, front: Front | None, looked_up: bool
     ) -> tuple[str, Callable[[], Any] | None, str]:
         """(how, the one call that sends this step, what to say), for every action but
         `type` and a click on a control the look has settled. With no call, the step is not
         to be sent and the text says why.
-        `front` is given for a named click."""
+        `front` is given for a click whose name is to be `looked_up`. The name of another is on
+        nothing near its point, which is then only a point."""
         driver = self._driver
 
         def send(method: Callable[..., Any], *args: Any, **kwargs: Any) -> Callable[[], Any]:
@@ -628,8 +642,8 @@ class BatchRunner:
             return "pointer", send(driver.move, *point), f"moved the pointer to {where}"
 
         why_not = ""
-        if step.name is not None:
-            assert front is not None
+        if looked_up:
+            assert front is not None and step.name is not None
             if not front.window:
                 return "", None, "no window in front"
             controls = await self._call(driver.controls, front)
@@ -658,6 +672,7 @@ class BatchRunner:
         point, where = await self._point(step)
         if point is None:
             return "", None, where
+        self._needs_no_yes(step, _judged_at(step, self.seen()))
         self._aimed(step, point)
         count, button, done = _CLICKS[step.action]
         act_on = send(driver.click, *point, count=count, button=button)
@@ -665,6 +680,23 @@ class BatchRunner:
         still = " (that part of the screen keeps changing)" if moving else ""
         missed = _MISSED if _on_nothing(point, self.seen()) else ""
         return "pointer", act_on, f"{done} at {where}{still}{missed}"
+
+    def _on_its_look(self, step: Step, changes: int) -> None:
+        """`_Refused` for a click on a point when there has been a look since: one that began
+        as the owner spoke can end in the middle of a call. (A number is then an old one.)"""
+        a_point = step.action in _CLICKS and step.mark is None and step.x is not None
+        if a_point and self.changes != changes:
+            raise _Refused(
+                "picture_changed", "newer pictures of the screens were taken before this could be"
+            )
+
+    def _needs_no_yes(self, step: Step, name: str | None) -> None:
+        """What was judged before the batch may be something else by the time it is sent."""
+        if not self._asked and asks_first(step, name):
+            what = f"'{_shown(name or step.name or '')}'"
+            raise _Refused(
+                "picture_changed", f"this would press {what}, and the owner has not been asked"
+            )
 
     async def _keeps_changing(self, step: Step, point: tuple[int, int]) -> bool:
         """Compares what is around a bare point now with the newest look. Another picture is
@@ -706,6 +738,7 @@ class BatchRunner:
         """As `_prepare`, for a click on a control that has been found."""
         driver = self._driver
         name = _shown(control.name)
+        self._needs_no_yes(step, control.name)
         self._aimed(step, control.centre, control)
         if step.action == "click" and control.pressable:
             return "accessibility", partial(self._call, driver.press, control), f"pressed '{name}'"

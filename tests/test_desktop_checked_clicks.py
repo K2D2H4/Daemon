@@ -13,6 +13,7 @@ import pytest
 from PIL import Image, ImageDraw
 
 from daemon.desktop.driver import Control, Display, Front
+from daemon.desktop.plan import Step
 from daemon.desktop.stills import PATCH_SHARE, difference, patch
 from tests.test_desktop_runner import FakeDriver
 from tests.test_desktop_tool import NOTE, Rig, confirmed, fill_in, keys, mark, rig
@@ -269,6 +270,55 @@ async def test_without_a_look_a_name_is_looked_up_in_front_as_before():
     it.driver.window = Front(1, "Finder", 7)
     await it.tool.run(at(720, 480, "건너뛰기"))
     assert it.driver.pressed == ["건너뛰기"]
+
+
+def looked(it: Rig, *controls: Control, turn: int = 1) -> Callable[[], None]:
+    """A look that began when the owner spoke is only finished at the `turn`th call of this."""
+    turns = iter(range(1, 100))
+
+    def land() -> None:
+        if next(turns) == turn:
+            it.driver.found = list(controls)
+            it.looker._marks.issue(controls, (Display(1, *PAGE),))
+
+    return land
+
+
+@pytest.mark.parametrize("name", ["영구", "영구 보관하기", None])
+@pytest.mark.parametrize("turn", [1, 2], ids=["before it is aimed", "just before it is sent"])
+async def test_a_look_that_lands_in_the_middle_of_a_call_settles_nothing(name, turn):
+    """보관하기 was what the call was judged on, and 삭제하기 is there by the new look."""
+    it = await shown(on_page("영구 보관하기", 700, 470))
+    it.driver.on["owner_input"] = looked(it, on_page("영구 삭제하기", 700, 470), turn=turn)
+    out = await it.tool.run(at(720, 480, name))
+    assert it.driver.acts() == []
+    assert out.content == (
+        "Not sent: newer pictures of the screens were taken before this could be.\n"
+        "Stopped: step 1 was not sent. 0 of 1 steps were sent; 0 were not tried."
+        f"\n{NOTE}\nChoose again from these pictures."
+    )
+    assert out.images
+
+
+async def test_a_yes_is_not_for_what_a_later_look_found_at_the_point():
+    it = await shown(on_page("영구 삭제하기", 700, 470))
+    call = at(720, 480, "영구 삭제하기")
+    assert "Ask the owner" in (await it.tool.run(call)).content
+    looked(it, on_page("모두 영구 삭제하기", 700, 470))()
+    it.tool.new_request()
+    out = await it.tool.run(confirmed(call))
+    assert it.driver.acts() == [] and "newer pictures of the screens" in out.content
+
+
+@pytest.mark.parametrize("name", ["삭제하기", "삭제"])
+async def test_what_a_click_is_on_is_judged_once_more_as_it_is_sent(name):
+    it = await shown(on_page("삭제하기", 700, 470))
+    step = Step("click", "none", name=name, x=476, y=489)
+    report = await it.runner.run([step], should_stop=lambda: False)
+    assert it.driver.acts() == [] and report.stopped == "picture_changed"
+    assert "'삭제하기'" in report.text() and "has not been asked" in report.text()
+    await it.runner.run([step], should_stop=lambda: False, asked=True)
+    assert len(it.driver.acts()) == 1
 
 
 # --- C. a bare point on a picture that has changed ------------------------------
