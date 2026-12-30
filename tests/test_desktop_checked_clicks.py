@@ -399,8 +399,8 @@ NOT_CALLED = (
     "number. Choose again from the pictures."
 )
 NOT_THAT = (
-    " If the target has no number on the pictures, send the point with its name and no number. "
-    "Choose again from the pictures."
+    " If you mean number 1, send it alone. If the target has no number on the pictures, "
+    "send the point with its name and no number. Choose again from the pictures."
 )
 
 

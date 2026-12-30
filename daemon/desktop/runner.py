@@ -1081,7 +1081,8 @@ def _not_that(step: Step, control: Control, seen: Seen) -> str:
     label, name = _label(control.name), _label(step.name or "")
     its = f"number {step.mark} is '{_shown(control.name)}' ({control.role})"
     wrong, instead = "", (
-        "If the target has no number on the pictures, send the point with its name and no number"
+        f"If you mean number {step.mark}, send it alone. If the target has no number on the "
+        "pictures, send the point with its name and no number"
     )
     if label and name and label not in name and name not in label:
         wrong = f"not '{_shown(step.name or '')}'"
