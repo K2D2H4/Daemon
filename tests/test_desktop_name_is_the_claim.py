@@ -267,6 +267,27 @@ async def test_a_picture_inside_a_button_that_asks_is_held_and_told_as_that_butt
     assert out.content.startswith("Sent: clicked '삭제'")
 
 
+LONG = "분기별 실적 보고서와 첨부 자료를 모두 내려받을 수 있는 공유 폴더 링크 " * 3  # 120 long
+
+
+async def test_the_label_as_the_refusal_showed_it_is_the_name_of_a_long_one():
+    """The refusal quotes 80 characters of it, and the model can send no more than it was told."""
+    it = await shown(on_page(LONG, 700, 470, role="link"))
+    told = " ".join(LONG.split())[:80]
+    out = await it.tool.run(numbered(1, name="신고"))
+    assert f"send number 1 with the name '{told}'." in out.content and it.driver.pressed == []
+    await it.tool.run(numbered(1, name=told))
+    assert it.driver.pressed == [LONG]
+
+
+async def test_a_long_label_that_asks_only_after_the_cut_is_still_held_and_named():
+    label = LONG + "영구 삭제"
+    it = await shown(on_page(label, 700, 470, role="link"))
+    out = await it.tool.run(numbered(1, name=" ".join(label.split())[:80]))
+    assert it.driver.acts() == [] and it.tool.confirmation_pending()
+    assert 'This would click #1 "분기별 실적 보고서와' in out.content  # by its label, cut
+
+
 async def test_a_picture_inside_a_button_that_does_not_ask_is_clicked_as_itself():
     icon = on_page("xmark", 900, 215, role="image", w=30, h=30, pressable=False)
     it = await shown(on_page("닫기", 880, 210, w=80), icon)

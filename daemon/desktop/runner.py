@@ -1169,7 +1169,7 @@ def _same(one: str, other: str) -> bool:
 def _is_called(control: Control, name: str, seen: Seen) -> bool:
     """Whether `name` is the label of the control with the number. A sign apart it is not,
     when another listed control has exactly that name: "A+" beside an "A-", "1" beside "-1"."""
-    if _label(control.name) == _label(name):
+    if _label(name) in (_label(control.name), _label(_shown(control.name))):  # as it was told
         return True
     return _same(control.name, name) and not any(
         _label(each.name) == _label(name) for each in seen.controls
