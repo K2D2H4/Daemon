@@ -90,6 +90,8 @@ _REPEATED = (
 # Seconds at most that a look waits for the screen to come to rest, by what was sent last.
 _REST_CEILING = {"click": 1.2, "double_click": 1.2, "right_click": 1.2, "open": 2.0}
 _KEYS_CEILING = 1.0
+# A batch of nothing else may be sent twice in a row, when the screen has changed.
+_CLICKS_ONLY = frozenset({"click", "double_click", "right_click", "wait"})
 # A click that these stopped is still to be made, and "do nothing more" would end the request.
 _CHOOSES_AGAIN = frozenset({"misaimed", "picture_changed", "repeated"})
 
@@ -221,9 +223,10 @@ class DesktopTool:
             if batch == self._last_sent:
                 self._last_sent = None
                 self._runner.allow_again()
-                # On a screen that has changed it is the next press: of the row, say, that has
-                # come to where the last one was.
-                if await self._runner.is_as_it_was(*self._sent_on):
+                # On a screen that has changed a click is the next one: of the row, say, that has
+                # come to where the last one was. A text would only be typed twice.
+                clicks = all(step.action in _CLICKS_ONLY for step in batch)
+                if not clicks or await self._runner.is_as_it_was(*self._sent_on):
                     return ToolOutput(_REPEATED)
             names = await self._runner.names(steps)
             asks = any(map(asks_first, steps, names))

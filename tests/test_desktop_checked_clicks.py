@@ -893,6 +893,31 @@ async def test_the_very_same_batch_is_sent_when_the_display_has_changed_since(la
     assert it.driver.pressed == ["더하기"] * 2
 
 
+@pytest.mark.parametrize(
+    ("step", "again"),
+    [
+        ({"action": "wait"}, True),
+        ({"action": "type", "text": "회의록"}, False),
+        ({"action": "press", "text": "enter"}, False),
+        ({"action": "scroll", "dy": 300}, False),
+        ({"action": "open", "text": "Safari"}, False),
+        ({"action": "move", "x": 5, "y": 5}, False),
+    ],
+)
+async def test_only_clicks_are_sent_again_because_the_display_has_changed(step, again):
+    """A text that was typed has changed it as well, and is not to be typed twice."""
+    it = await painted(on_page("더하기", 700, 470))
+    changes(it, "press", (1300, 800, 100, 100))
+    call = {"steps": [*click("더하기")["steps"], {"effect": "none", **step}]}
+    await it.tool.run(call)
+    acts = len(it.driver.acts())
+    out = await it.tool.run(call)
+    assert ("Sent: " in out.content) is again
+    assert again or ("that was just sent" in out.content and len(it.driver.acts()) == acts)
+    if not again:
+        assert "Sent: " in (await it.tool.run(call)).content, "refused once"
+
+
 async def test_a_change_on_another_display_does_not_let_the_same_batch_through():
     it = rig(driver=Painted())
     it.driver.screens.append((1512, 0, 1000, 800))
