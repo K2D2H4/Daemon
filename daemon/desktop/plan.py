@@ -331,8 +331,8 @@ def _parse_step(raw: Any, number: int) -> Step:
         mark = raw["mark"]
         if not isinstance(mark, int) or isinstance(mark, bool) or mark < 1:
             raise refuse("mark must be a number drawn on the newest pictures")
-        # The mark says it all, and is only checked against what came with it. A name that did
-        # still counts for `asks_first`.
+        # The mark is the target. What came with it says what it is on, which the runner checks and
+        # insists on; so what is unusable of that is dropped here and not refused.
         name = raw.get("name")
         named = isinstance(name, str) and name.strip()
         x, y = raw.get("x"), raw.get("y")

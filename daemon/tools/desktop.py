@@ -224,6 +224,17 @@ class DesktopTool:
             front = await self._runner.front()
             if front != held_front:
                 return ToolOutput(_FRONT_UNREAD if front is None else _FRONT_CHANGED)
+            # What came with a number this time may say that it is on something else. The name
+            # that was asked about is not judged again without the point it may have needed.
+            said = [
+                step
+                for step, asked in zip(steps, held.steps, strict=True)
+                if step.mark is not None
+                and (step.beside is not None or step.name not in (None, asked.name))
+            ]
+            if why_not := self._runner.misaimed(said):
+                self._last_sent = None
+                return ToolOutput(f"Not sent: {why_not}.")
             steps, decided_on = held.steps, self._held_on  # as asked, with every name
         else:
             if batch == self._last_sent:

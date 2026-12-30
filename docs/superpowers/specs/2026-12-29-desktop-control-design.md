@@ -195,15 +195,19 @@ Three departures from Opensky, all the author's call:
   - when its name and the label have nothing in common: neither is part of the other, white space and
     signs aside. Where one of them is only a sign ("×" and 닫기) there is no telling, and it passes. So
     it does when its point is on the numbered control and on no other inside it: the label may be in
-    another language, or a description;
+    another language, or a description. Not for a row, a cell, a text or a picture, where the control
+    with that name may be inside and not listed;
   - when its point is more than 160 points from that control;
   - when the point is on another control with that very name and the name is not the numbered control's
     whole label. A text or a picture on the numbered control is no other control.
 
-  The result says what the number is on, with its label, and to send the point with its name and no
-  number. A number that waited for a fresh look is not offered again: it is an old one by then. None of
+  Except for a number alone, the result says what the number is on, with its label, and to send the
+  point with its name and no number. Where the result brings new pictures - the number waited for a fresh
+  look, or a step before it was sent - it is not offered again: it is an old one by then. None of
   this is asked about first, whatever it would pay or delete, and `type` with a target is checked the
-  same way. The owner's yes is to the number, whatever name comes with it then: what was held is sent. A point without `display` is read on the display of the number
+  same way. The owner's yes is to the number: it may come back without its name or with another that fits,
+  and what was held is sent. When the name or the point that comes with it then says that it is
+  something else, nothing is sent, and the yes is used up. A point without `display` is read on the display of the number
   it came with: the two honest ones that were further off were such. Without a number it is on
   the main display, as ever.
 
