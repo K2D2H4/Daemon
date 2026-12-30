@@ -41,6 +41,14 @@ class FakeLooker:
         self.answers = True
         self.on_look: Callable[[], None] = lambda: None
         self.resets = self.closes = 0
+        self.settling = 0.0  # seconds
+        self.rests = True
+        self.settled: list[tuple[int | None, float]] = []
+
+    async def settle(self, display: int | None, ceiling: float) -> bool:
+        self.settled.append((display, ceiling))
+        await asyncio.sleep(self.settling)
+        return self.rests
 
     async def look(self, *, force: bool = False) -> Look | None:
         self.looks.append(force)
@@ -48,7 +56,9 @@ class FakeLooker:
         if not self.answers:
             return None
         self._marks.issue(
-            self._driver.found, (Display(1, 0, 0, 1512, 982),), self._driver.windows_unread
+            self._driver.found,
+            tuple(Display(i, *each) for i, each in enumerate(self._driver.screens, start=1)),
+            self._driver.windows_unread,
         )
         return Look((b"one", b"two"), NOTE)
 
@@ -68,17 +78,18 @@ class Rig:
     tool: DesktopTool
 
 
-def rig(*names: str, now: Callable[[], float] | None = None, **settings: Any) -> Rig:
+def rig(
+    *names: str, now: Callable[[], float] | None = None, settling: float = 0, **settings: Any
+) -> Rig:
     driver, marks = FakeDriver(), Marks()
     driver.found = [
         Control(i, "button", name, 0, 0, 10, 10, pid=1, window=7) for i, name in enumerate(names)
     ]
     looker = FakeLooker(driver, marks)
+    looker.settling = settling
     runner = BatchRunner(driver, settle=0, wait_seconds=0, marks=marks)
     held = Confirmations(now=now) if now else Confirmations()
-    tool = DesktopTool(
-        runner, looker=looker, confirmations=held, **{"settle_seconds": 0, **settings}
-    )
+    tool = DesktopTool(runner, looker=looker, confirmations=held, **settings)
     return Rig(driver, looker, runner, tool)
 
 
@@ -142,10 +153,43 @@ async def test_a_click_that_met_no_control_is_told_beside_the_one_usual_ending()
 
 
 async def test_the_look_waits_for_the_screen_to_settle():
-    it = rig("내보내기", settle_seconds=0.05)
+    it = rig("내보내기", settling=0.05)
     started = asyncio.get_running_loop().time()
     await it.tool.run(click("내보내기"))
     assert asyncio.get_running_loop().time() - started >= 0.045
+    assert it.looker.looks == [True]
+
+
+@pytest.mark.parametrize(
+    ("steps", "display", "ceiling"),
+    [
+        ([{"action": "click", "x": 5, "y": 5}], 1, 1.2),
+        ([{"action": "double_click", "x": 5, "y": 5, "display": 2}], 2, 1.2),
+        ([{"action": "click", "mark": 2}], 2, 1.2),
+        ([{"action": "click", "mark": 1}, {"action": "press", "text": "enter"}], 1, 1.0),
+        ([{"action": "press", "text": "enter"}, {"action": "wait"}], 1, 1.0),
+        ([{"action": "open", "text": "Mail"}], None, 2.0),
+    ],
+)
+async def test_what_was_sent_last_says_which_display_is_watched_and_how_long(
+    steps, display, ceiling
+):
+    it = rig("저장", "공유")
+    it.driver.screens.append((1512, 0, 1512, 982))
+    it.driver.found[1] = replace(it.driver.found[1], x=1600, window=8)
+    await it.tool.look_for_speech()
+    out = await it.tool.run({"steps": [{"effect": "none", **step} for step in steps]})
+    assert "Stopped" not in out.content and it.looker.settled == [(display, ceiling)]
+
+
+@pytest.mark.parametrize("rests", [True, False])
+async def test_pictures_of_a_screen_that_was_still_changing_are_said_to_be(rests):
+    it = rig("내보내기")
+    it.looker.rests = rests
+    out = await it.tool.run(click("내보내기"))
+    moving = "\nThe screen was still changing when these pictures were taken.\n"
+    assert (moving in out.content) is not rests
+    assert out.content.count("These are the owner's screens now") == 1
 
 
 async def test_a_batch_without_a_look_still_says_what_was_sent():
@@ -192,7 +236,7 @@ async def test_a_cut_batch_that_stopped_early_is_not_told_to_go_on():
 @pytest.mark.parametrize("when", ["the last step", "the settle", "the look"])
 async def test_words_after_the_last_step_keep_a_cut_batch_from_being_told_to_go_on(when):
     """No step is left to stop there, so the report does not say the owner spoke."""
-    it = rig("내보내기", "저장", settle_seconds=0.05)
+    it = rig("내보내기", "저장", settling=0.05)
     if when == "the last step":
         it.driver.on["press"] = it.tool.owner_spoke
     elif when == "the settle":
@@ -1257,7 +1301,7 @@ async def test_a_batch_cancelled_part_way_leaves_one_row_saying_what_was_sent(
     else:
         it.driver.on["chord"] = reached
     if when == "waiting for the screen":
-        it.tool._settle_seconds = 30
+        it.looker.settling = 30
     if when == "between steps":
         it.runner._settle = 30
         steps = steps * 2
@@ -1297,7 +1341,7 @@ async def test_a_batch_cancelled_after_a_waiting_click_says_all_that_was_sent(tm
 
     def press() -> None:
         if it.driver.pressed == ["제목"]:
-            it.tool._settle_seconds = 30
+            it.looker.settling = 30
             loop.call_soon_threadsafe(pressed.set)
 
     it.driver.on["press"] = press

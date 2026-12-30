@@ -181,7 +181,8 @@ have it.
    that waited, and what follows it up to the next cut, without asking the model again. It
    does so only if `BatchRunner.aim_again` finds the very control the click was aimed at, in
    the same place in the same window, and nothing in those steps needs a yes. Otherwise the
-   rest goes back to the model. Each round costs a settle and a look.
+   rest goes back to the model. Each round costs a settle (`Looker.settle`: until two pictures
+   in a row are alike, `daemon/desktop/stills.py`) and a look.
 6. **The result**, as text, with a new look inside it, or after it on a model not measured
    reading it there.
 

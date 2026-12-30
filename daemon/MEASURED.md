@@ -1243,6 +1243,16 @@ Apple M4 Max: 415-591 ms for a whole look over four runs, most of it listing the
 Capturing all three through ScreenCaptureKit took 103-126 ms in the spike, against 657-849 ms
 for the `screencapture` and `sips` path `see_screen` uses.
 
+**Checked clicks: when a screen is at rest**, `evals/desktop_look_timing.py --rest`, 2026-12-30,
+the same Mac in use, load 29-33, two runs of 10 on each display, nothing sent:
+
+- One display alone is captured in 28-32 ms, all three in 59.
+- A calm display gives the very same bytes. A spinner in a terminal is 0.01-0.02 % of its display
+  from one poll to the next, and the busiest of the three was 0.050 % (0.084 at most). Hence 0.1 %.
+- The wait before a look was 350 ms, always. It is now 351 ms (350-360) on a display where
+  nothing has changed and 317-318 ms (307-624) on one that has: at rest 60 of 60. The wait is
+  longer only where something moves.
+
 **Through the real voice loop**, `evals/voice_desktop_loop_spike.py`, 2026-12-30, `gemini-live-1`,
 painted screens, five commits (b371353, 22956ac, aa7b432, 76f4b89, 0230991), 1,100 sessions:
 

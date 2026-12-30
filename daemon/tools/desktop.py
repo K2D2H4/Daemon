@@ -69,6 +69,7 @@ _NOT_THE_SAME = (
     "the owner what appeared and ask what to do. Press only if they plainly show what the owner "
     "asked for."
 )
+_STILL_CHANGING = "The screen was still changing when these pictures were taken."
 _NO_PICTURE = "No picture of the screens could be taken, so you cannot see what they show now."
 _FRONT_CHANGED = "Not done: the window in front changed while waiting. Nothing was sent."
 _FRONT_UNREAD = "Not sent: the Mac did not say which window is in front. Tell the owner."
@@ -77,6 +78,11 @@ _REPEATED = (
     "Not sent: this is the batch that was just sent, with the same steps. If the newest "
     "pictures show it is needed once more, call again."
 )
+
+
+# Seconds at most that a look waits for the screen to come to rest, by what was sent last.
+_REST_CEILING = {"click": 1.2, "double_click": 1.2, "right_click": 1.2, "open": 2.0}
+_KEYS_CEILING = 1.0
 
 
 class DesktopControl(Protocol):
@@ -114,13 +120,11 @@ class DesktopTool:
         *,
         looker: Looker,
         confirmations: Confirmations,
-        settle_seconds: float = 0.35,
         max_batches: int = 20,
     ) -> None:
         self._runner = runner
         self._looker = looker
         self._confirmations = confirmations
-        self._settle_seconds = settle_seconds
         self._max_batches = max_batches
         self._running = False
         self._owner_spoke = False
@@ -248,10 +252,9 @@ class DesktopTool:
             self._last_sent = batch if touched else None
             if report.stopped == "stale_picture":
                 return await self._old_number(report)
-            look = None
+            look, rested = None, True
             if touched:
-                await asyncio.sleep(self._settle_seconds)
-                look = await self._looker.look(force=True)
+                look, rested = await self._look_after(report)
             if not rest or look is None or report.stopped or self._owner_spoke:
                 break
             steps, _ = cut_for_fresh_look(rest)
@@ -279,6 +282,8 @@ class DesktopTool:
             )
         if not touched:
             return ToolOutput(text)
+        if look is not None and not rested:
+            text += f"\n{_STILL_CHANGING}"
         shown = self._shown(text, look)
         if not shown.images:
             return shown
@@ -311,11 +316,16 @@ class DesktopTool:
             return ToolOutput("\n".join([*before, _NOT_FOUND]))
         if not sent and self._shown_numbers and self._old_numbers != 2:
             return ToolOutput(f"{_OLD_NUMBER} {_HAVE_PICTURES}")
-        if sent:
-            await asyncio.sleep(self._settle_seconds)
-        look = await self._looker.look(force=True)
+        look, _ = await self._look_after(report) if sent else (
+            await self._looker.look(force=True), True)
         text = _OLD_NUMBER if look is None else f"{_OLD_NUMBER} {_NEW_PICTURES}"
         return self._shown("\n".join([*before, text]), look)
+
+    async def _look_after(self, report: Report) -> tuple[Look | None, bool]:
+        """A look once the screen is at rest, and whether it came to that."""
+        action, display = self._runner.acted_on(report.outcomes)
+        rested = await self._looker.settle(display, _REST_CEILING.get(action, _KEYS_CEILING))
+        return await self._looker.look(force=True), rested
 
     def _shown(self, text: str, look: Look | None) -> ToolOutput:
         if look is None:

@@ -299,6 +299,31 @@ class BatchRunner:
             click = replace(click, mark=numbers[0], name=aimed.name)
         return (click, *steps[1:]), front
 
+    def acted_on(self, outcomes: Sequence[StepOutcome]) -> tuple[str, int | None]:
+        """(action, display) of the last of these that did something: the display it was on,
+        or None when that is not known."""
+        acted = [each.step for each in outcomes if (each.sent or each.how) and each.how != "wait"]
+        if not acted:
+            return "wait", None
+        step, seen = acted[-1], self.seen()
+        if step.action == "open":
+            return step.action, None
+        if step.action in (*_CLICKS, "move") and step.mark is None and step.x is not None:
+            return step.action, step.display or 1  # one it was moved to is near it
+        try:
+            aimed = self._decided(step)
+        except (StaleMark, UnknownMark, _Refused):
+            aimed = None
+        here = [aimed] if aimed is not None else [
+            control for control in seen.controls
+            if (control.pid, control.window) == self._was_front
+        ]
+        for display in seen.displays:
+            frame = (display.x, display.y, display.w, display.h)
+            if here and _within(here[0].centre, frame):
+                return step.action, display.index
+        return step.action, None
+
     def so_far(self) -> Report:
         """What the latest batch has done, for one that was cancelled."""
         return Report(tuple(self._outcomes), "", 0)

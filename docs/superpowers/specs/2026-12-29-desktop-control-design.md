@@ -341,6 +341,14 @@ owner's decision: the model sees every connected display, at the least delay.*
   there on the pictures". It is sent all the same, and nothing is moved to a neighbour. Said
   only when the newest look listed the window at that point to the end; a canvas or an
   unlabelled part of a page reads as a miss too, so the new pictures decide.
+- **The look after a batch waits for the screen to come to rest** (2026-12-30: it was taken a
+  fixed 0.35 s after the last input, and showed a list that was still moving). The display the
+  last input went to is captured every 100 ms from 0.15 s on, until two pictures in a row differ
+  in no more than 0.1 % of their pixels; after `open`, or where the display is not known, all
+  of them are. A screen that has changed and is calm gets its look at about 0.3 s. One on
+  which nothing has changed gets it at 0.35 s, as before: the answer may only be late. At most
+  1.2 s after a click, 1.0 s after a key and 2.0 s after `open` the look is taken all the same,
+  and the result says "The screen was still changing when these pictures were taken."
 - **Nothing is sent when nothing changed**: a look whose pixels equal the last one
   sent is dropped. (A 64×36 thumbnail misses a changed label; compare the pictures.)
   One exception, `controls_coming`: for up to 5 s after an Electron or Chromium
@@ -580,7 +588,7 @@ counts and a p-value where two arms are compared:
 
 File layout inside `daemon/desktop/`; `pyobjc` versus `ctypes` for accessibility; the
 exact budgets and timeouts (start from Opensky's: 256 nodes, 64 controls, 160–240 ms);
-the settle delay before the post-action capture; the wording of results and of the
+the wording of results and of the
 spoken pause/confirm lines; the contents of the pay/delete word list; where the held batch
 lives while it waits for the owner's answer; how much audio the speech gate keeps to
 forward after a mid-batch stop.

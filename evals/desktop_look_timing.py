@@ -1,6 +1,7 @@
 """How long does one look at this Mac's real desktop take, and does the listing finish?
 
     python3 -m evals.desktop_look_timing
+    python3 -m evals.desktop_look_timing --rest   # only: how soon is the screen at rest?
 
 Needs a Mac with Accessibility and Screen Recording granted to whatever launches it. It
 only reads: no input, no focus change, no window raised. (Listing an Electron or Chromium
@@ -83,6 +84,7 @@ from daemon.desktop import look as looking
 from daemon.desktop.driver import Control, Display
 from daemon.desktop.macos import MacDesktopDriver, _is_content, shown_parts
 from daemon.desktop.marks import MAX_MARKS_PER_DISPLAY, Marks
+from daemon.desktop.stills import REST_SHARE, difference
 
 WARM_UPS = 2
 
@@ -274,9 +276,36 @@ def spread(display: Display) -> list[Control]:
     return [Control(0, "button", "", display.x + x, display.y + y, 80, 30) for x, y in places]
 
 
+async def rest(driver: Counted, edge: int, repeats: int) -> None:
+    """What `Looker.settle` costs on each display as it is, with nothing sent, and how much of
+    a display differs from one poll to the next."""
+    looker = looking.Looker(driver, Marks(), long_edge=edge)
+    await looker.look(force=True)
+    for display in driver.displays():
+        number = display.index
+        timed(f"one picture, display {number}", lambda n=number: driver.capture_one(n, edge),
+              repeats)
+        shares, times, calm = [], [], 0
+        last = driver.capture_one(number, edge)
+        for _ in range(repeats * 2):
+            await asyncio.sleep(0.1)
+            now = driver.capture_one(number, edge)
+            shares.append(difference(last, now) * 100)
+            last = now
+        for _ in range(repeats):
+            began = time.perf_counter()
+            calm += await looker.settle(number, 1.2)
+            times.append((time.perf_counter() - began) * 1000)
+        print(f"    differs from the poll before by {statistics.median(shares):.3f} % "
+              f"(at most {max(shares):.3f}, rest is {REST_SHARE * 100} or less); settled in "
+              f"{statistics.median(times):.0f} ms ({min(times):.0f}-{max(times):.0f}), "
+              f"at rest {calm} of {repeats}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--repeats", type=int, default=10)
+    parser.add_argument("--rest", action="store_true", help="only how soon it is at rest")
     args = parser.parse_args()
     edge = Settings.model_fields["screen_max_px"].default
     driver = Counted()
@@ -284,6 +313,9 @@ def main() -> None:
     print(f"displays {[(d.w, d.h) for d in displays]}  pictures {edge} px  "
           f"load {os.getloadavg()[0]:.0f}  windows (on screen, seen) {driver.seen_windows()}")
 
+    if args.rest:
+        asyncio.run(rest(driver, edge, args.repeats))
+        return
     short, few = listing(driver, 0.35, args.repeats)
     _, many = listing(driver, 1.0, args.repeats)
     page_numbers(driver)

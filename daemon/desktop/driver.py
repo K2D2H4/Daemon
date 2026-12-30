@@ -122,7 +122,11 @@ class DesktopDriver(Protocol):
     def capture(self, long_edge: int) -> tuple[bytes, ...]:
         """One picture per display, in `displays()` order, taken together, each at most
         `long_edge` pixels on its longer side. An image file that loses nothing, so equal
-        screens give equal bytes; the caller makes the JPEG."""
+        screens give equal bytes; the caller makes the JPEG.
+
+        A driver may also have `capture_one(display: int, long_edge: int) -> bytes`, the
+        picture of the display with that index alone; one without it is asked for all.
+        `BatchRunner` calls either, too, for what is around a point."""
         ...
 
     def on_a_display(self, x: int, y: int) -> bool:

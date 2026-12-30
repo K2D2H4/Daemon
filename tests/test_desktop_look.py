@@ -359,3 +359,128 @@ async def test_a_closed_looker_ends_the_drivers_threads_too_and_gives_no_look():
     look.close()
     assert driver.closed == 1
     assert await look.look() is None
+
+
+# --- waiting for the screen to come to rest -----------------------------------
+
+
+class Moving(FakeDriver):
+    """Display `where` shows `frames` one after the other, one a capture, and then stays."""
+
+    def __init__(self, *frames: tuple[int, int, int], where: int = 1) -> None:
+        super().__init__()
+        self.frames, self.where = list(frames), where
+        self.now = GREY
+        self.asked: list[int] = []
+
+    def capture(self, long_edge: int) -> tuple[bytes, ...]:
+        self._record("capture")
+        return tuple(self._shot(display.index, long_edge) for display in self.screens)
+
+    def capture_one(self, display: int, long_edge: int) -> bytes:
+        self.asked.append(display)
+        return self._shot(display, long_edge)
+
+    def _shot(self, display: int, long_edge: int) -> bytes:
+        colour = GREY
+        if display == self.where:
+            if self.frames:
+                self.now = self.frames.pop(0)
+            colour = self.now
+        return picture(self.screens[display - 1], long_edge, colour)
+
+
+def reds(count: int) -> list[tuple[int, int, int]]:
+    return [(20 + i * 10, 0, 0) for i in range(count)]
+
+
+async def settled(driver: Any, display: int | None = 1, ceiling: float = 1.2, **more: Any):
+    """(did it come to rest, how long that took), after a look."""
+    it = looker(driver, long_edge=256, **more)
+    await it.look()
+    began = asyncio.get_running_loop().time()
+    rest = await it.settle(display, ceiling)
+    return rest, asyncio.get_running_loop().time() - began
+
+
+async def test_a_screen_that_changed_and_is_calm_gets_its_look_early():
+    driver = Moving(GREY, (200, 0, 0))
+    rest, took = await settled(driver)
+    assert rest and 0.24 <= took < 0.34
+    assert driver.asked == [1, 1]
+
+
+async def test_a_screen_on_which_nothing_has_changed_yet_gets_the_wait_it_always_had():
+    """An answer that is late would otherwise be missed more often than before."""
+    rest, took = await settled(Moving())
+    assert rest and 0.34 <= took < 0.42
+
+
+async def test_the_look_waits_until_two_pictures_in_a_row_are_alike():
+    driver = Moving(GREY, *reds(4))
+    rest, took = await settled(driver)
+    assert rest and len(driver.asked) == 5 and 0.54 <= took < 0.75
+
+
+async def test_a_screen_that_never_rests_is_looked_at_when_the_time_is_up():
+    rest, took = await settled(Moving(GREY, *reds(20)), ceiling=0.6)
+    assert not rest and 0.45 <= took < 0.72
+
+
+async def test_a_video_on_another_display_does_not_hold_the_look_back():
+    driver = Moving(*reds(20), where=3)
+    rest, took = await settled(driver, display=1)
+    assert rest and took < 0.42 and set(driver.asked) == {1}
+
+
+async def test_with_no_one_display_to_watch_all_are():
+    rest, _ = await settled(Moving(*reds(20), where=3), display=None, ceiling=0.5)
+    assert not rest
+
+
+async def test_a_driver_that_captures_only_all_of_them_is_enough():
+    rest, took = await settled(FakeDriver())
+    assert rest and took < 0.45
+
+
+async def test_a_spinner_is_rest():
+    """It never stops, and is a few hundred of a display's pixels."""
+
+    class Spinner(FakeDriver):
+        turn = 0
+
+        def capture(self, long_edge: int) -> tuple[bytes, ...]:
+            self.turn += 1
+            image = Image.new("RGB", (1536, 864), GREY)
+            image.paste((255, 255, 255 * (self.turn % 2)), (700, 400, 716, 416))
+            out = io.BytesIO()
+            image.save(out, format="BMP")
+            return (out.getvalue(),) * len(self.screens)
+
+    rest, took = await settled(Spinner())
+    assert rest and took < 0.5
+
+
+async def test_screens_that_cannot_be_captured_get_the_plain_wait_and_no_claim():
+    driver = FakeDriver()
+    it = looker(driver)
+
+    def fail() -> None:
+        raise OSError("gone")
+
+    driver.on["capture"] = fail
+    began = asyncio.get_running_loop().time()
+    assert await it.settle(1, 1.2)
+    assert 0.34 <= asyncio.get_running_loop().time() - began < 0.6
+
+
+async def test_the_pictures_of_the_newest_look_are_kept_without_their_numbers():
+    marks, driver = Marks(), FakeDriver()
+    it = looker(driver, marks)
+    await it.look()
+    assert marks.seen.pictures == driver.capture(1024)
+    driver.colour = (1, 2, 3)
+    await it.look()
+    assert marks.seen.pictures == driver.capture(1024), "one look, not all of them"
+    it.reset()
+    assert marks.seen.pictures == ()

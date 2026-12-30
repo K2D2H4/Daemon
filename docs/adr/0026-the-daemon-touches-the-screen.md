@@ -73,7 +73,7 @@ these are the parts somebody could undo by accident.
   `Companion.specs`. The filter stays for every other tool.
 - **It sees by numbered stills and nothing else.** One still of every connected display,
   with a number on up to 40 controls of each, goes out when the owner starts to speak and
-  after each batch. The front window's controls come first, and in each window what is in a
+  after each batch, once the screen is at rest. The front window's controls come first, and in each window what is in a
   web page comes before the browser around it: in tree order the browser's tabs took every
   number, and the model clicked the page by coordinates. A voice session that has `desktop`
   has no screen share and no `see_screen`: any different picture earlier in the session costs

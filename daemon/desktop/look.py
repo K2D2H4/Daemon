@@ -15,6 +15,7 @@ from typing import Any
 
 from daemon.desktop.driver import DesktopDriver, Display
 from daemon.desktop.marks import Mark, Marks
+from daemon.desktop.stills import REST_SHARE, difference, one_picture
 
 log = logging.getLogger(__name__)
 
@@ -23,6 +24,8 @@ _JPEG_QUALITY = 85
 # In pixels of a picture whose long edge is `_MEASURED_PX`, and larger with a larger one.
 _MEASURED_PX = 1024
 _MARK_FONT, _MARK_HEIGHT, _LABEL_FONT = 13, 14, 26
+_FIRST_POLL, _BETWEEN_POLLS = 0.15, 0.1  # seconds after the last input, and from one to the next
+_UNCHANGED = 0.35  # what a screen gets on which nothing has changed: the answer may be late
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,6 +78,38 @@ class Looker:
             log.warning("desktop: the look failed", exc_info=True)
         return None
 
+    async def settle(self, display: int | None, ceiling: float) -> bool:
+        """Waits, from the last input on, until two pictures in a row of that display (None:
+        of all of them) are alike; at most `ceiling` seconds. False when they never were."""
+        clock = asyncio.get_running_loop().time
+        began = clock()
+        try:
+            async with asyncio.timeout(ceiling + self._timeout), self._one_at_a_time:
+                seen = self._marks.seen.pictures
+                before = seen if display is None else seen[display - 1 : display]
+                await asyncio.sleep(_FIRST_POLL)
+                last, polled = None, began
+                while True:
+                    await asyncio.sleep(polled + _BETWEEN_POLLS - clock())
+                    polled = clock()
+                    if polled - began > ceiling:
+                        return False
+                    now = await self._call(self._shots, display)
+                    if last is not None and await self._call(_at_rest, last, now):
+                        break
+                    last = now
+                if before and not await self._call(_at_rest, before, now):
+                    return True
+        except Exception:  # nothing is known of the screen, so nothing is said of it
+            log.warning("desktop: could not watch the screen settle", exc_info=True)
+        await asyncio.sleep(began + _UNCHANGED - clock())
+        return True
+
+    def _shots(self, display: int | None) -> tuple[bytes, ...]:
+        if display is None:
+            return self._driver.capture(self._long_edge)
+        return (one_picture(self._driver, display, self._long_edge),)
+
     async def _look(self, force: bool) -> Look | None:
         before = self._marks.changes
         displays = await self._call(self._driver.displays)
@@ -93,7 +128,7 @@ class Looker:
         if self._marks.changes != before:
             return None  # a new session began meanwhile, and 1 is for its own first look
         # Here and not on the thread: a call given up on must not issue numbers later.
-        marks = self._marks.issue(controls, displays, unread)
+        marks = self._marks.issue(controls, displays, unread, pictures)
         changes = self._marks.changes
         drawn = await self._call(_draw_all, pictures, displays, marks)
         if not coming:  # or the controls on their way would wait for the screen to change
@@ -111,6 +146,12 @@ class Looker:
         finally:
             if not job.done() and not job.cancel():
                 self._abandoned = job
+
+
+def _at_rest(one: Sequence[bytes], other: Sequence[bytes]) -> bool:
+    return len(one) == len(other) and all(
+        difference(*each) <= REST_SHARE for each in zip(one, other, strict=True)
+    )
 
 
 def _note(displays: Sequence[Display]) -> str:
