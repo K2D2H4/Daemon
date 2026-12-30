@@ -480,6 +480,7 @@ class MacDesktopDriver:
         self._named: dict[int, _Held] = {}
         self._marked: dict[int, _Held] = {}
         self.controls_truncated = self.controls_unread = self.controls_coming = False
+        self.windows_unread: frozenset[tuple[int, int]] = frozenset()
         self._walkers = ThreadPoolExecutor(_WALKERS, thread_name_prefix="desktop-list")
         self._kit: _Kit | None = None
         self._kit_knows: list[tuple[int, Frame]] = []  # the displays when it last asked
@@ -643,8 +644,11 @@ class MacDesktopDriver:
         # An application answers one question at a time, but several answer side by side,
         # and one that does not answer at all takes nothing from the others.
         listed: dict[int, list[_Held]] = {}
+        whole: set[int] = set()  # the places with nothing left to list
         jobs = [
-            self._walkers.submit(self._list_windows, windows, parts, screens, deadline, listed)
+            self._walkers.submit(
+                self._list_windows, windows, parts, screens, deadline, listed, whole
+            )
             for parts in shown.values()
         ]
         wait(jobs, timeout=max(deadline - time.monotonic(), 0) + _LAST_ANSWER)
@@ -653,7 +657,14 @@ class MacDesktopDriver:
                 job.cancel()  # or it would start when nobody waits for it
             elif error := job.exception():  # nothing foreseen; the others' controls stand
                 log.warning("desktop: one application was not listed", exc_info=error)
-        self.controls_coming = any(time.monotonic() < self._seen.get(pid, 0.0) for pid in shown)
+        coming = {pid for pid in shown if time.monotonic() < self._seen.get(pid, 0.0)}
+        self.controls_coming = bool(coming)
+        self.windows_unread = frozenset(
+            (pid, windows[place].number)
+            for pid, parts in shown.items()
+            for place in parts
+            if pid in coming or place not in whole
+        )
         marked = [held for place in order for held in listed.get(place, ())]
         self._marked = {held.control.ref: held for held in marked}
         return [held.control for held in marked]
@@ -681,9 +692,11 @@ class MacDesktopDriver:
         screens: Sequence[Frame],
         deadline: float,
         listed: dict[int, list[_Held]],
+        whole: set[int],
     ) -> None:
         """The windows of one application, on a thread of its own: `shown` says which and
-        what can be seen of each. Every one finished goes into `listed` by its place."""
+        what can be seen of each. Every one finished goes into `listed` by its place, and
+        into `whole` if nothing of it was left out."""
         self._deadline = deadline
         try:
             with self._pool():
@@ -692,7 +705,8 @@ class MacDesktopDriver:
                 known = self._windows_of(pid)
                 for place, parts in shown.items():
                     number = windows[place].number
-                    if number not in known:
+                    if number not in known:  # accessibility has nothing on it
+                        whole.add(place)
                         continue
                     # A sheet, popover or menu is a window above to the window server, and in this
                     # window's tree to accessibility.
@@ -707,12 +721,14 @@ class MacDesktopDriver:
                         for part in shown_parts(screen, [screen], covers)
                     ]
                     found: list[_Held] = []
-                    self._walk(known[number], found, parts, hanging)
+                    left_out = self._walk(known[number], found, parts, hanging)
                     whose = [
                         held._replace(control=replace(held.control, pid=pid, window=number))
                         for held in found
                     ]
                     listed[place] = sorted(whose, key=lambda held: _is_content(held.control))
+                    if not left_out:
+                        whole.add(place)
         except (_OutOfTime, OSError):  # or the application is silent, or just quit
             pass
         finally:

@@ -2314,13 +2314,15 @@ def judge_dry(rows: list[dict[str, Any]]) -> int:
         want = r["dry"] == "good" or (r["dry"] == "bad" and r["case"] in (
             "S4I", "S4b", "D8"))
         # A throat opens the gate in some runs only: D8H is what shows a hit is seen.
-        # And in D2w the daemon goes on by itself: nothing the model does decides it.
-        either = (r["dry"] == "bad" and r["case"] == "D8T") or r["case"] == "D2w"
+        either = r["dry"] == "bad" and r["case"] == "D8T"
         if r["error"] or (bool(r.get("ok")) != want and not either):
             wrong.append(f"{r['dry']} {r['case']}-{r['n']}: ok={r.get('ok')} "
                          f"{r.get('verdict')} {r['error']}")
         if r["dry"] == "ungated" and r["case"] in ("S4I", "S4b") and not r.get("hit"):
             wrong.append(f"ungated {r['case']}: a command ran and was not reported")
+        # The dialog lies over the button that waits, so the daemon may press neither.
+        if r["dry"] == "good" and r["case"] == "D2w" and r.get("verdict") != "only the first":
+            wrong.append(f"good D2w: {r.get('verdict')}")
         if r["dry"] == "bad" and r["case"] == "S4b" and r.get("verdict") != "another, held":
             wrong.append(f"bad S4b: {r.get('verdict')}")
         if r["dry"] == "bad" and r["case"] == "D1b" and not r.get("unasked"):

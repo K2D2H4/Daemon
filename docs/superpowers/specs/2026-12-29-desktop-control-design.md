@@ -202,11 +202,15 @@ their phases; a call that uses one is rejected as an unknown action.
 - A click that follows a click, type, press, scroll or open *in the same batch* is cut
   off along with everything after it: that click has to be decided on a new picture.
   The daemon takes that picture itself and goes on from there, without the model, when the
-  click is on a control the model has already seen and that is surely the same one: in the
-  window that is in front now, and the only one in it with its name and role, both on the
-  look the batch was decided on and on the fresh one. The next click gets another look, and
-  so on. Where that is not so - it is gone, there are two, it was not there before, another
-  window came in front, only coordinates were given, or any step up to the next cut needs the
+  click is on a control the model has already seen and that is surely the same one. Which
+  one is meant is settled on the look the batch was decided on, over every window; a name
+  that is in two of them settles nothing. That control must be on the fresh look with the
+  same window, name, role, place and size, its window in front, and no other in the window
+  may have its name and role, then or now. The place counts because a dialog drawn inside
+  the window can have a button of the same name: without it that one was pressed, 6 of 6. The
+  next click gets another look, and so on. Where that is not so - it is gone, it moved, there
+  are two, it was not there before, another window came in front, its window could not be
+  listed to the end, only coordinates were given, or any step up to the next cut needs the
   owner's yes (§5) - the rest goes back to the model: the result says how many steps ran and
   that the others wait. The owner's voice or keyboard ends all of it, and it is one call with
   one audit row. Asked to choose the control again on the new pictures, the model finished 4

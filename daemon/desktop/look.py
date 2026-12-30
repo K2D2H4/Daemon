@@ -89,10 +89,11 @@ class Looker:
             self._driver.visible_controls, limit_seconds=self._list_seconds
         )
         coming = getattr(self._driver, "controls_coming", False)
+        unread = getattr(self._driver, "windows_unread", frozenset())
         if self._marks.changes != before:
             return None  # a new session began meanwhile, and 1 is for its own first look
         # Here and not on the thread: a call given up on must not issue numbers later.
-        marks = self._marks.issue(controls, displays)
+        marks = self._marks.issue(controls, displays, unread)
         changes = self._marks.changes
         drawn = await self._call(_draw_all, pictures, displays, marks)
         if not coming:  # or the controls on their way would wait for the screen to change

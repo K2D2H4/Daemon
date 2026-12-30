@@ -266,6 +266,16 @@ async def test_controls_still_on_their_way_are_looked_for_again():
     assert await look.look() is None
 
 
+async def test_the_windows_that_were_not_all_listed_are_kept_with_what_was_seen():
+    driver, marks = FakeDriver(), Marks()
+    look = looker(driver, marks)
+    await look.look()
+    assert marks.seen.unread == frozenset()
+    driver.windows_unread = frozenset({(1, 7)})
+    await look.look(force=True)
+    assert marks.seen.unread == {(1, 7)}
+
+
 async def test_the_listing_gets_the_time_it_was_given():
     driver = FakeDriver()
     await looker(driver, list_seconds=0.2).look()
