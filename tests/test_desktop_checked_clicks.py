@@ -103,7 +103,7 @@ async def test_a_card_that_lacks_its_own_button_does_not_lend_the_one_of_the_nex
     it = await shown(card, on_page("수락", 900, 380))
     out = await it.tool.run(at(920, 280, "수락"))
     assert it.driver.acts() == []
-    assert "'수락' (button), '김철수 요청 수락' (row)" in out.content
+    assert "'수락' at (628, 407) on display 1, '김철수 요청 수락' at (496, 265)" in out.content
 
 
 async def test_white_space_and_case_do_not_matter():
@@ -198,12 +198,39 @@ async def test_what_a_window_above_covers_is_not_under_the_point():
 
 async def test_two_that_fit_are_both_named_and_neither_is_pressed():
     it = await shown(on_page("건너뛰기", 600, 470), on_page("건너뛰기", 800, 470, role="link"))
+    text = on_page("건너뛰기", 810, 480, role="text", w=60, h=20, pressable=False)
+    it.driver.found.append(text)  # of the link, and no third one
+    it.tool.look_given(await it.tool.look_for_speech())
     out = await it.tool.run(at(750, 490, "건너뛰기"))
     assert it.driver.acts() == []
     assert out.content.startswith(
-        "Not sent: near (496, 499) more than one control fits '건너뛰기': '건너뛰기' (button), "
-        "'건너뛰기' (link). Choose again from the pictures.\n"
+        "Not sent: near (496, 499) more than one control fits '건너뛰기': '건너뛰기' at (430, 499) "
+        "on display 1 and at (562, 499) on display 1. Send the point of the one you mean, with "
+        "its name.\n"
     )
+    # And that is what it takes.
+    await it.tool.run(at(0, 0, "건너뛰기") | {"steps": [
+        {"action": "click", "effect": "none", "name": "건너뛰기", "x": 562, "y": 499}]})
+    assert [args[0].role for name, args in it.driver.calls if name == "press"] == ["link"]
+
+
+@pytest.mark.parametrize(
+    ("y", "pressed"),
+    [
+        (500, 470),  # on the first
+        (529, 470),  # 20 below it, and 50 above the second
+        (534, None),  # 25 and 45: no telling
+        (545, None),
+        (561, 580),
+        (590, 580),
+    ],
+)
+async def test_of_two_alike_the_one_that_is_twice_as_near_is_meant(y, pressed):
+    """The two of a list, 110 apart, with the point between them: 0 of 3 got out of that live."""
+    it = await shown(on_page("건너뛰기", 700, 470), on_page("건너뛰기", 700, 580))
+    await it.tool.run(at(750, y, "건너뛰기"))
+    where = [args[0].y for name, args in it.driver.calls if name == "press"]
+    assert where == ([] if pressed is None else [pressed])
 
 
 async def test_the_label_itself_goes_before_one_that_only_holds_it():
@@ -216,7 +243,8 @@ async def test_a_point_on_a_longer_label_beside_the_very_label_is_not_guessed():
     """The point says 저장 안 함 and the name says 저장: one of them throws the work away."""
     it = await shown(on_page("저장", 700, 470), on_page("저장 안 함", 820, 470))
     out = await it.tool.run(at(830, 480, "저장"))
-    assert it.driver.acts() == [] and "'저장' (button), '저장 안 함' (button)" in out.content
+    assert it.driver.acts() == [] and "'저장' at (496, 499)" in out.content
+    assert "'저장 안 함' at (575, 499)" in out.content
 
 
 async def test_the_text_of_a_control_inside_it_is_that_control():

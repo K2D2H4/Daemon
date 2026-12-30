@@ -1056,17 +1056,23 @@ def _meant(step: Step, seen: Seen) -> Control | None:
     carriers = [each for each in under if each not in near and _fits(wanted, each.name)]
     if near:
         # The point may be on another whose label has the name in it, with the one meant inside.
-        found = _the_one(near)
+        found = _the_nearest(near, point)
         rivals = [each for each in carriers if found is None or not _shows_at(each, found.centre)]
         if found is not None and not rivals:
             return found
+        alike = [each for group in _apart(near) if (each := _the_one(group)) is not None]
+        alike.sort(key=lambda each: (each.y, each.x))
+        places: dict[str, list[str]] = {}
+        for each in [*alike, *rivals][:_NAMES_LISTED]:
+            where = _place(each, seen) or "the edge of a display"
+            places.setdefault(f"'{_shown(each.name)}'", []).append(where)
         all_of_them = ", ".join(
-            f"'{_shown(each.name)}' ({each.role})" for each in [*near, *rivals][:_NAMES_LISTED]
+            f"{name} at {' and at '.join(each)}" for name, each in places.items()
         )
         raise _Refused(
             "misaimed",
             f"near {_where(step)} more than one control fits '{_shown(wanted)}': {all_of_them}. "
-            "Choose again from the pictures",
+            "Send the point of the one you mean, with its name",
         )
     there = next((each for each in under if each.role not in _HOLDERS), None)
     if there is not None and not any(_area(each) <= _area(there) for each in carriers):
@@ -1184,14 +1190,22 @@ def _elsewhere(step: Step, point: tuple[int, int], seen: Seen) -> str:
     named = [each for each in seen.controls if _label(each.name) == _label(step.name or "")]
     if len(named) != 1 or _away(named[0], point) <= _NEAR:
         return ""
-    where = [f"number {mark.number}" for mark in seen.numbered if mark.control == named[0]]
-    x, y = named[0].centre
+    where = next(
+        (f"number {mark.number}" for mark in seen.numbered if mark.control == named[0]),
+        _place(named[0], seen),
+    )
+    return f"; '{_shown(named[0].name)}' is at {where}" if where else ""
+
+
+def _place(control: Control, seen: Seen) -> str:
+    """Its middle, as the model gives a point, or "" when that is on no display."""
+    x, y = control.centre
     for display in seen.displays:
-        if not where and _within((x, y), (display.x, display.y, display.w, display.h)):
+        if _within((x, y), (display.x, display.y, display.w, display.h)):
             across = round((x - display.x) * GRID / display.w)
             down = round((y - display.y) * GRID / display.h)
-            where = [f"({across}, {down}) on display {display.index}"]
-    return f"; '{_shown(named[0].name)}' is at {where[0]}" if where else ""
+            return f"({across}, {down}) on display {display.index}"
+    return ""
 
 
 def _asks(name: str) -> bool:
@@ -1207,6 +1221,29 @@ def _the_one(controls: Sequence[Control]) -> Control | None:
     if not all(_within(centre, (each.x, each.y, each.w, each.h)) for each in controls):
         return None
     return min(controls, key=lambda each: (not each.pressable, _area(each)))
+
+
+def _apart(controls: Sequence[Control]) -> list[list[Control]]:
+    """The same, each with those it lies in or that lie in it."""
+    groups: list[list[Control]] = []
+    for control in sorted(controls, key=_area):
+        mine = next((each for each in groups if _the_one([*each, control]) is not None), None)
+        if mine is None:
+            groups.append([control])
+        else:
+            mine.append(control)
+    return groups
+
+
+def _the_nearest(controls: Sequence[Control], point: tuple[int, int]) -> Control | None:
+    """The one there is, or the one at most half as far from the point as every other."""
+    groups = _apart(controls)
+    away = [min(_away(each, point) for each in group) for group in groups]
+    nearest = min(range(len(groups)), key=away.__getitem__)
+    others = [far for index, far in enumerate(away) if index != nearest]
+    if any(far == 0 or far < 2 * away[nearest] for far in others):
+        return None
+    return _the_one(groups[nearest])
 
 
 def _area(control: Control) -> int:
