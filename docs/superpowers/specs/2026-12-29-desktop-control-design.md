@@ -111,6 +111,8 @@ Drag is not in Opensky either.
 - **Full Opensky parity is the target**, delivered in the five phases above.
 - **The daemon's structure may change** to get there.
 - **Model: `gemini-live-1`**, API-key transport.
+- **No protection for password fields** (2026-12-30): `type` goes to whatever has the
+  keyboard. The two checks that refused it are gone.
 - **Confirmation: only before paying and deleting.** Everything else — sending,
   moving, running — just runs. Opensky asks before all of those; the owner chose not
   to:

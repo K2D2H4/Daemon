@@ -40,7 +40,6 @@ class FakeDriver:
         self.click_result = True
         self.raise_result = True
         self.screens = [(0, 0, 1512, 982)]  # x, y, w, h; the main one first
-        self.secure = False
         self.keys = 0
         self.button_down = False
         self.on: dict[str, Callable[[], None]] = {}
@@ -85,10 +84,6 @@ class FakeDriver:
         self._record("click_control", control, count, button)
         self.clicked.append((control, count, button))
         return self.click_result
-
-    def focus_is_secure(self) -> bool:
-        self._record("focus_is_secure")
-        return self.secure
 
     def displays(self) -> tuple[Display, ...]:
         self._record("displays")
@@ -699,23 +694,12 @@ async def test_what_changes_while_a_step_is_resolved_stops_it(change, last):
 
 @pytest.mark.parametrize(
     ("method", "last"),
-    [("displays", step("click", x=1, y=1)), ("focus_is_secure", step("type", text="a"))],
+    [("displays", step("click", x=1, y=1)), ("front", step("type", text="a"))],
 )
 async def test_the_owner_speaking_while_a_step_is_resolved_stops_it(method, last):
     driver = FakeDriver()
     report = await run(driver, last, should_stop=lambda: driver.count(method) > 0)
     assert report.stopped == "owner_spoke" and driver.acts() == []
-
-
-async def test_a_front_that_changes_during_the_password_check_is_not_typed_into():
-    driver = FakeDriver()
-
-    def another_window() -> None:
-        driver.window = Front(1, "Finder", 9)
-
-    driver.on["focus_is_secure"] = another_window
-    report = await run(driver, step("type", text="a"))
-    assert report.stopped == "target_changed" and driver.acts() == []
 
 
 async def test_should_stop_is_asked_after_the_last_driver_call_before_the_send():
@@ -810,24 +794,6 @@ async def test_a_front_that_changes_mid_text_gets_no_more_of_it():
     assert report.outcomes[0].note == "typed 200 of 500 characters"
 
 
-async def test_a_password_field_reached_mid_text_is_not_typed_into():
-    driver = FakeDriver()
-
-    def focus_moves() -> None:
-        driver.secure = True
-
-    driver.on["type_text"] = focus_moves
-    report = await run(driver, step("type", text="word " * 100), step("press", text="enter"))
-    assert report.stopped == "not_sent" and report.unsent == 1
-    assert driver.acts() == ["type_text"]
-    assert report.outcomes[0].sent
-    assert report.text().splitlines() == [
-        "Sent: typed 200 of 500 characters; the rest was withheld because a password "
-        "field took the keyboard.",
-        "Stopped: step 1 was only partly sent. 1 of 2 steps were sent; 1 was not tried.",
-    ]
-
-
 async def test_each_later_segment_is_asked_about_last():
     driver = FakeDriver()
     asked_after: list[str] = []
@@ -841,7 +807,7 @@ async def test_each_later_segment_is_asked_about_last():
     assert asked_after == ["owner_input"] * 3  # before each of the three segments
     names = [name for name, _ in driver.calls]
     second = [i for i, name in enumerate(names) if name == "type_text"][1]
-    assert names[second - 3 : second] == ["focus_is_secure", "front", "owner_input"]
+    assert names[second - 2 : second] == ["front", "owner_input"]
 
 
 async def test_a_later_segment_that_hangs_says_how_far_it_got(stuck):
@@ -1035,17 +1001,6 @@ async def test_a_driver_that_raises_stops_the_batch_without_raising():
     assert not report.outcomes[0].sent
     assert "event tap is gone" in report.outcomes[0].note
     assert driver.count("chord") == 0
-
-
-async def test_type_is_refused_into_a_secure_field():
-    driver = FakeDriver()
-    driver.secure = True
-    report = await run(driver, step("type", text="hunter2"))
-    assert not report.outcomes[0].sent
-    assert "password" in report.outcomes[0].note
-    assert driver.acts() == []
-    assert report.stopped == "not_sent"
-    assert "hunter2" not in report.text()
 
 
 async def test_open_of_an_unknown_app_is_reported_not_raised():

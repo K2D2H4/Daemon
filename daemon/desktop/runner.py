@@ -75,8 +75,7 @@ class Report:
       sent for that step.
     - "not_sent": a step could not be sent (no one control by that name, no window
       in front, a window that would not come to the front, a display that is not
-      connected, a password field, nothing by that name to open), or, part-way through
-      long typing, the rest was withheld from a password field.
+      connected, nothing by that name to open).
     - "not_answering": a driver call missed its deadline, or an earlier one that did
       has still not returned.
     - "failed": the driver or `should_stop` raised something it should not have.
@@ -102,8 +101,7 @@ class Report:
             sent = sum(outcome.sent for outcome in self.outcomes)
             total = len(self.outcomes) + self.unsent
             if self.stopped == "not_sent":  # it is the last outcome
-                how_much = "only partly" if self.outcomes[-1].sent else "not"
-                reason = f"step {len(self.outcomes)} was {how_much} sent"
+                reason = f"step {len(self.outcomes)} was not sent"
             else:
                 reason = _REASONS[self.stopped]
             lines.append(
@@ -327,9 +325,6 @@ class BatchRunner:
                 if step.action == "type":
                     how, note = "keyboard", ""
                     act = partial(self._type, step, target, keys, should_stop)
-                    if await self._call(self._driver.focus_is_secure):
-                        act = None
-                        note = "a password field has the keyboard, and it is not typed into"
                 elif marked is not None:
                     how, act, note = await self._on_control(step, marked)
                 else:
@@ -502,14 +497,10 @@ class BatchRunner:
         try:
             for segment in _segments(text):
                 if typed:
-                    secure = await self._call(self._driver.focus_is_secure)
                     front = await self._call(self._driver.front)
                     note = f"typed {typed} of {len(text)} characters"
                     if target != (front.pid, front.window):
                         stopped = "target_changed"
-                    elif secure:
-                        stopped = "not_sent"
-                        note += "; the rest was withheld because a password field took the keyboard"
                     else:
                         stopped = await self._interrupted(keys, should_stop)
                     if stopped:

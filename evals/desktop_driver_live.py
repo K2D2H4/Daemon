@@ -15,9 +15,9 @@ not driven here. The numbers are the driver's own listing of every window, but o
 fixture's controls are given one, so that none can lead to another application; nothing
 is drawn.
 
-Checks 1-13 run on the main display. Then, on every active display in turn, a window of
-its own gets a named press and a named double click, with the pointer parked beforehand on
-another display, and a click by x, y and `display`.
+Checks 1-13 (there is no 4) run on the main display. Then, on every active display in
+turn, a window of its own gets a named press and a named double click, with the pointer
+parked beforehand on another display, and a click by x, y and `display`.
 
 It touches only its own window. Before every batch the window must be in front (one
 attempt to bring it back), and before every click by coordinates it must be the topmost
@@ -153,14 +153,14 @@ class Live:
         (found,) = [control for control in controls if control.name == name]
         return found.x, found.y, found.w, found.h
 
-    def field(self, *, secure: bool) -> Frame:
+    def field(self) -> Frame:
         """`controls()` lists a field only by its name, and these have none, so the
         frame is asked for here."""
         app = self.ax.AXUIElementCreateApplication(self.fixture.pid)
         window = self.attribute(app, "AXFocusedWindow")
         for element in self.attribute(window, "AXChildren"):
-            if self.attribute(element, "AXRole") == "AXTextField" and secure == (
-                self.attribute(element, "AXSubrole") == "AXSecureTextField"
+            if self.attribute(element, "AXRole") == "AXTextField" and (
+                self.attribute(element, "AXSubrole") != "AXSecureTextField"
             ):
                 return self.frame(element)
         raise NotSafe("the fixture has no such field")
@@ -222,24 +222,14 @@ async def coordinate_click(live: Live) -> tuple[bool, str]:
 
 
 async def typing(live: Live) -> tuple[bool, str]:
-    step = live.click_at(live.field(secure=False))
+    step = live.click_at(live.field())
     report = await live.run(step, {"action": "type", "text": TYPED})
     ok = await until(lambda: live.fixture.text() == TYPED)
     return ok and not report.stopped, f"field {live.fixture.text()!r}, {_said(report)}"
 
 
-async def password_field(live: Live) -> tuple[bool, str]:
-    step = live.click_at(live.field(secure=True))
-    report = await live.run(step, {"action": "type", "text": "x"})
-    await asyncio.sleep(0.5)  # long enough for a character that was sent to show
-    arrived = live.fixture.events("secure")
-    clicked = bool(report.outcomes) and report.outcomes[0].sent
-    ok = clicked and report.stopped == "not_sent" and not report.outcomes[-1].sent and not arrived
-    return ok, f"password field changes {len(arrived)}, {_said(report)}"
-
-
 async def select_all(live: Live) -> tuple[bool, str]:
-    focus = await live.run(live.click_at(live.field(secure=False)))
+    focus = await live.run(live.click_at(live.field()))
     if focus.stopped or live.fixture.text() == "z":
         return False, f"could not set up, {_said(focus)}"
     report = await live.run({"action": "press", "text": "cmd+a"}, {"action": "type", "text": "z"})
@@ -249,7 +239,7 @@ async def select_all(live: Live) -> tuple[bool, str]:
 
 async def own_input_is_not_the_owners(live: Live) -> tuple[bool, str]:
     driver = live.driver
-    x, y = live.centre(live.field(secure=False))
+    x, y = live.centre(live.field())
     live.require_front()
     typed_before = len(live.fixture.events("text"))
     before = driver.owner_input()
@@ -442,7 +432,6 @@ CHECKS = (
     (1, "a named click presses the button and leaves the pointer", named_click),
     (2, "a coordinate click lands and the pointer returns", coordinate_click),
     (3, "Korean, an emoji and Latin arrive as typed", typing),
-    (4, "nothing is typed into a password field", password_field),
     (5, "cmd+a then a letter replaces the text", select_all),
     (7, "the driver's own input is not the owner's", own_input_is_not_the_owners),
     (8, "controls() has the four buttons and no password, quickly", list_of_controls),

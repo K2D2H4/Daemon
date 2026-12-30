@@ -939,14 +939,6 @@ class MacDesktopDriver:
             raise TimeoutError(f"the application did not answer for {attribute}")
         return bool(settable) if not error else None
 
-    def focus_is_secure(self) -> bool:
-        with self._pool():
-            app = self._ax.AXUIElementCreateApplication(self._front_pid())
-            focused = self._read(app, "AXFocusedUIElement")
-            if focused is None:
-                return False
-            return _SECURE in (self._read(focused, "AXRole"), self._read(focused, "AXSubrole"))
-
     def displays(self) -> tuple[Display, ...]:
         return tuple(
             Display(index, *map(round, frame))

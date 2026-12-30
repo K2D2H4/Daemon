@@ -30,7 +30,7 @@
 2. **Hangul and emoji in `type`.** `"안녕하세요 👍🏽"` must arrive whole: chunks never split a grapheme cluster or a surrogate pair. (Task 5 test `test_typing_chunks_never_split_a_grapheme`.)
 3. **A scaled (Retina) display.** 0–1000 maps to *points* of the main display, the unit CGEvent takes — not to the pixels of the JPEG the model saw. (Task 4 test `test_grid_maps_to_points_not_pixels`.)
 4. **Nothing in front.** No focused window (Finder desktop, a full-screen video, the login window). Expected: a named click is "not sent, no window in front"; `open` and `press` still work. (Task 4 test `test_a_named_click_with_no_front_window_is_not_sent`.)
-5. **A password field has the keyboard.** `type` into a secure text field is refused with a reason, whatever the model intended. (Task 4 test `test_type_is_refused_into_a_secure_field`.)
+5. **A password field has the keyboard.** It is typed into like any other field: the refusal planned here was built and then removed, by the owner's decision (2026-12-30).
 
 ---
 
@@ -319,7 +319,6 @@ class DesktopDriver(Protocol):      # every method is synchronous and may block
     def front(self) -> Front: ...
     def controls(self, front: Front) -> list[Control]: ...
     def press(self, control: Control) -> bool: ...        # False: it is no longer that control
-    def focus_is_secure(self) -> bool: ...
     def screen(self) -> tuple[int, int]: ...              # main display, points
     def move(self, x: int, y: int) -> None: ...
     def click(self, x: int, y: int, *, count: int, button: str) -> None: ...   # borrows the pointer and returns it
@@ -379,7 +378,6 @@ async def test_the_daemons_own_typing_is_not_read_as_the_owner():
 async def test_a_driver_call_that_hangs_costs_one_step():
     # front() blocks on a threading.Event; call_timeout=0.05 -> stopped == "not_answering", run() returns
 async def test_a_named_click_with_no_front_window_is_not_sent():      # Front(window=0); open and press still sent
-async def test_type_is_refused_into_a_secure_field():                 # focus_is_secure() True -> sent False
 async def test_open_of_an_unknown_app_is_reported_not_raised():       # LookupError -> sent False, note names it
 async def test_wait_sleeps_and_sends_nothing():
 async def test_nothing_is_ever_retried():                             # every driver method called at most once per step
@@ -426,7 +424,6 @@ def test_an_unknown_key_is_a_lookup_error(): ...
   - `front`: `NSWorkspace.frontmostApplication` for pid/name; the app's `AXFocusedWindow` → its window number (0 if none).
   - `controls`: breadth-first from the focused window, `AXUIElementSetMessagingTimeout(read_timeout)`, stop at `node_budget` nodes / `control_budget` controls. Keep roles AXButton, AXLink, AXCheckBox, AXTab/AXTabButton, AXRadioButton, AXMenuItem, AXSwitch that have a name (title, else description) and an `AXPress` action. Never read `AXValue`; skip `AXSecureTextField` entirely. Hold the elements in a list on the driver; `Control.ref` is the index.
   - `press`: re-read role, name and frame of the held element; if any differ return `False`; else `AXUIElementPerformAction(AXPress)` under `press_timeout`.
-  - `focus_is_secure`: system-wide `AXFocusedUIElement` role is `AXSecureTextField`.
   - `click`: remember `CGEventGetLocation`; warp, 15 ms, mouse down/up (click count set via `kCGMouseEventClickState`), 30 ms, warp back.
   - `chord`: virtual key code down/up with flags; `primary` is Command. Letters are looked up against the active layout (`TISCopyCurrentKeyboardInputSource` + `UCKeyTranslate`) so `cmd+c` is the key that types "c".
   - `type_text`: for each of `typing_chunks(text)`, a keyboard event with key code 0 and `CGEventKeyboardSetUnicodeString`, down then up.
@@ -441,13 +438,12 @@ def test_an_unknown_key_is_a_lookup_error(): ...
   1. named click "내보내기" → log shows 내보내기 pressed; pointer location unchanged before/after.
   2. coordinate click at the centre of 저장 → 저장 pressed; pointer returned to within 2 points.
   3. click into the text field, `type "안녕하세요 👍🏽 abc"` → field content equal.
-  4. focus the secure field, `type "x"` → not sent.
-  5. `chord cmd+a` then `type "z"` → field content "z".
-  6. `SIGSTOP` the fixture, named click → `stopped == "not_answering"` within 3 s; `SIGCONT`, kill.
+  4. `chord cmd+a` then `type "z"` → field content "z".
+  5. `SIGSTOP` the fixture, named click → `stopped == "not_answering"` within 3 s; `SIGCONT`, kill.
   Prints PASS/FAIL per line and exits non-zero on any FAIL.
 
 Run: `python3 -m evals.desktop_driver_live` (needs Accessibility for whatever launches it — say so in the docstring).
-Expected: six PASS. **A FAIL on 6 is a FAIL on Review Focus 1 — fix before going on.**
+Expected: five PASS. **A FAIL on 5 is a FAIL on Review Focus 1 — fix before going on.**
 
 - [ ] **Step 7:** `evals/CLAUDE.md` row; lint; **Commit** — `desktop: the macOS driver, checked against a real window`
 

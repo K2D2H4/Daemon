@@ -15,7 +15,7 @@ import pytest
 
 from daemon.companion import Companion
 from daemon.desktop.confirm import Confirmations
-from daemon.desktop.driver import Control, Display, Front
+from daemon.desktop.driver import Control, Display, Front, UnknownApp
 from daemon.desktop.look import Look
 from daemon.desktop.marks import Marks
 from daemon.desktop.runner import BatchRunner
@@ -549,9 +549,14 @@ async def test_the_owner_typing_during_the_look_stops_the_waiting_click():
 async def test_nothing_waiting_is_sent_after_a_step_that_was_not():
     it = form("저장")
     await it.tool.look_for_speech()
-    it.driver.secure = True
-    out = await it.tool.run(fill_in(*mark(2)["steps"]))
-    assert it.driver.pressed == ["제목"] and "password" in out.content
+
+    def unknown() -> None:
+        raise UnknownApp("없는앱")
+
+    it.driver.on["open"] = unknown
+    opened = {"action": "open", "effect": "none", "text": "없는앱"}
+    out = await it.tool.run({"steps": [*mark(1)["steps"], opened, *mark(2)["steps"]]})
+    assert it.driver.pressed == ["제목"] and "Not sent: nothing called" in out.content
 
 
 async def test_nothing_is_looked_at_when_nothing_was_sent():
