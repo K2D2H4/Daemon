@@ -549,7 +549,7 @@ async def test_every_tool_the_app_registers_declares_whether_it_brings_outside_c
     }
 
 
-def test_a_held_command_waits_for_an_answer_until_the_owner_speaks_or_it_lapses() -> None:
+def test_a_held_command_waits_for_an_answer_until_a_second_utterance_or_it_lapses() -> None:
     now = [0.0]
     gate = CommandGate(ttl=60, now=lambda: now[0])
     assert not gate.awaiting_answer()
@@ -557,7 +557,9 @@ def test_a_held_command_waits_for_an_answer_until_the_owner_speaks_or_it_lapses(
     gate.must_wait("a", confirmed=False)
     assert gate.awaiting_answer()
     gate.new_request()
-    assert not gate.awaiting_answer(), "one utterance is the answer"
+    assert gate.awaiting_answer(), "that may have been a noise"
+    gate.new_request()
+    assert not gate.awaiting_answer(), "after a second no yes counts"
     gate.read_outside()
     gate.must_wait("a", confirmed=False)
     assert gate.awaiting_answer()

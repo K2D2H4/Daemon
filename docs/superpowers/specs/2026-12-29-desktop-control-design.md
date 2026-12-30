@@ -389,15 +389,19 @@ exactly what will be deleted or paid. Then:
   32 ms in a row; it comes to 7-12). So while a hold, this one or a command's, waits for its
   answer, 6 in a row open the gate. That begins 100 ms, the length of one microphone block,
   after the question has been heard to its end
-  and nobody is in the middle of a word, and it is over with the first utterance or with the
-  hold's minute. It never applies while the daemon speaks, generates or runs a tool: its own
-  voice leaks into the microphone in runs of up to 8. The price: a noise of a fifth of a
-  second that the VAD takes for speech is then the owner's one utterance. It satisfies (c),
-  and what comes after it is under the ordinary rule again. A real answer of 12 frames or
-  more is then the second utterance, which ends the hold, so they are asked again. A bare "응"
-  is not heard at all: the hold waits until something longer is said or its minute is over.
-  It is the same after a first answer the model found unclear. What (c) proves is therefore that somebody or something was heard after the question,
-  not that it was a yes: that is for the model to judge from what it hears.
+  and nobody is in the middle of a word, and it lasts as long as the hold can still be
+  answered: until the confirmed call, a second utterance or the hold's minute. It never
+  applies while the daemon speaks, generates or runs a tool: its own voice leaks into the
+  microphone in runs of up to 8. It used to end with the first utterance. When that was a
+  noise, the "응" after it was not heard and the session ended in silence (8 of 8 live). Now
+  the "응" reaches the model as the second utterance. That ends the hold, so a `confirmed`
+  call is held afresh and the owner is asked once more. The present rule has not been run live.
+- **What the shorter rule costs.** For up to a minute after a question, a sound of a fifth of
+  a second that the VAD takes for speech reaches the model, twice at most, and may be
+  answered. The first satisfies (c): what (c) proves is that somebody or something was heard
+  after the question, not that it was a yes, which the model judges from what it hears. One
+  that follows a good "응" before the model has called takes that yes back, and the owner is
+  asked again. After two noises a bare "응" is not heard, as before.
 - **The shorter rule needs a hold.** When the model asks before it calls, nothing is held, the
   daemon does not know that a question is open, and a bare "응" may not be heard. The owner has
   to say a few more syllables ("응, 지워 줘"). So the rules for a shell command that deletes have

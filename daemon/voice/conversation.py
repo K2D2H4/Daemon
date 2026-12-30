@@ -558,9 +558,6 @@ class VoiceConversation:
         self._batch_out_at = 0
         """`SpeechGate.heard` when the last `desktop` batch's result and pictures had gone
         out. An utterance that began by then is not an answer to what that result asks."""
-        self._batch_asked = False
-        """Whether the last batch was held for the owner's yes and they have not begun to
-        answer. After that the hold is still there, and a second utterance would end it."""
         self._result_out_at = 0
         """The same for any tool's result, which may ask about a command."""
 
@@ -1147,12 +1144,11 @@ class VoiceConversation:
             logger.exception("voice: stopped feeding the session")
 
     def _awaiting_yes(self) -> bool:
-        """Whether the owner has been asked to confirm something, heard the question to its
-        end, and not begun to answer. Which of the two kinds of hold makes no difference."""
+        """Whether the owner has been asked to confirm something and heard the question to its
+        end. The first utterance after it may have been a noise, so it ends nothing here.
+        Which of the two kinds of hold makes no difference."""
         asked = self._companion.commands.awaiting_answer() or (
-            self._batch_asked
-            and self._desktop is not None
-            and self._desktop.confirmation_pending()
+            self._desktop is not None and self._desktop.confirmation_pending()
         )
         return (
             asked
@@ -1793,8 +1789,6 @@ class VoiceConversation:
             # The gate was shut in the middle of these words - by a batch, a tool that had
             # the floor, the daemon speaking - and this is the rest of them.
             self._desktop.owner_spoke()
-        else:
-            self._batch_asked = False
         self._desktop.new_request()
         self._look_until = 0.0
         if self._look is None or self._look.done():
@@ -1859,7 +1853,6 @@ class VoiceConversation:
                 await session.send_audio(said)
         finally:
             self._batch_running = False
-            self._batch_asked = self._desktop.confirmation_pending()
             self._stop_speech.clear()
             if gate is not None:
                 self._batch_out_at = gate.heard

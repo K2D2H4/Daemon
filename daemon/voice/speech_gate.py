@@ -131,8 +131,8 @@ class SpeechGate:
     def await_answer(self, waiting: bool) -> None:
         """Before each `feed`: whether what comes next may be the answer to a question, which
         opens the gate on `ANSWER_OPEN_FRAMES`. It begins between words, never in the middle
-        of some, and clears the VAD: after other speech it scores a bare "응" as low as no
-        speech at all."""
+        of some, and clears the VAD, then and after each utterance: after other speech it
+        scores a bare "응" as low as no speech at all."""
         if not waiting:
             self._for_answer = False
             self._open_after = self._usual_open_after
@@ -187,6 +187,8 @@ class SpeechGate:
                 self.onset = None
                 self._heard_run = 0
                 self._heard_recent.clear()
+                if self._for_answer:
+                    self.vad.reset()
             return speech
         self._heard_run = self._heard_run + 1 if speech else 0
         self._heard_recent.append(speech)

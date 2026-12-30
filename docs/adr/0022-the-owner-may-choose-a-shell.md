@@ -140,11 +140,10 @@ directory and `confirmed`. Whether they said yes is the model's judgement; no wo
 - After a "no" given in time, only the model stops a `confirmed` call. The code knows that the
   owner has spoken since they were asked, not what they said.
 - Only the first turn after the question can answer it, and on voice only within 60 seconds.
-  After that the command is asked about again. On voice a noise can be that first turn. The
-  microphone then opens by the ordinary rule, so a bare "응" after it is not heard and
-  nothing is asked until something longer is said. The confirmed call that follows is held
-  afresh, and the model is told that the yes did not count, that nothing is broken, and to ask
-  once more.
+  After that the command is asked about again. On voice a noise can be that first turn. A bare
+  "응" after it is still heard, as the second. The confirmed call that follows is held afresh,
+  and the model is told that the yes did not count, that nothing is broken, and to ask once
+  more.
 - A command that was held and never confirmed waits on every later turn, whatever that turn
   has read, until the voice session ends or, on text, the process does. So a "no" that comes
   late, or with a pause in it, does not open a turn in which the same command runs. The same

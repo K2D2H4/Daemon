@@ -5026,8 +5026,11 @@ async def test_the_tail_of_the_question_is_not_the_answer(
         assert _SPEECH_FRAME in _frames(it.session.sent)
 
 
-async def test_a_noise_after_the_answer_does_not_take_it_back(db: Any) -> None:
-    """The shorter rule is for one utterance: a second would end the hold."""
+async def test_a_noise_after_the_answer_takes_it_back_and_it_is_asked_for_again(
+    db: Any,
+) -> None:
+    """The shorter rule holds as long as the question does, so that a noise before the answer
+    does not leave a bare "응" unheard. This is what that costs."""
     it, mac = _mac_room(db, "삭제")
     async with _talking(it.conv):
         await _hear(it.audio, *_TALK, *_HANGOVER)
@@ -5036,7 +5039,7 @@ async def test_a_noise_after_the_answer_does_not_take_it_back(db: Any) -> None:
         await _hear(it.audio, _ROOM, *_SHORT, *_HANGOVER)
         await _hear(it.audio, *_SHORT, *_HANGOVER)
         await it.session.say(_delete("d2", {"name": "삭제"}, confirmed=True))
-        assert mac.driver.pressed == ["삭제"]
+        assert _result(it).endswith(ASK_AGAIN) and mac.driver.pressed == []
 
 
 async def test_a_noise_before_the_answer_is_the_one_utterance_and_the_next_ends_the_hold(
@@ -5056,8 +5059,9 @@ async def test_a_noise_before_the_answer_is_the_one_utterance_and_the_next_ends_
         assert _result(it).startswith("Not sent. This would") and mac.driver.pressed == []
 
 
+@pytest.mark.parametrize("answer", [_TALK, _SHORT], ids=["응, 그래", "응"])
 async def test_a_yes_lost_to_a_noise_is_asked_for_again_and_a_bare_one_then_runs_it(
-    db: Any,
+    db: Any, answer: list[bytes]
 ) -> None:
     it, mac = _mac_room(db, "삭제")
     async with _talking(it.conv):
@@ -5065,7 +5069,9 @@ async def test_a_yes_lost_to_a_noise_is_asked_for_again_and_a_bare_one_then_runs
         await it.session.say(_delete("d1", {"name": "삭제"}))
         await _question(it)
         await _hear(it.audio, _ROOM, *_SHORT, *_HANGOVER)  # the noise
-        await _hear(it.audio, *_TALK, *_HANGOVER)  # "응, 그래"
+        it.session.sent.clear()
+        await _hear(it.audio, *answer, *_HANGOVER)
+        assert _frames(it.session.sent).count(_SPEECH_FRAME) == len(answer), "it is heard"
         await it.session.say(_delete("d2", {"name": "삭제"}, confirmed=True))
         assert _result(it).startswith("Not sent. This would") and _result(it).endswith(ASK_AGAIN)
         assert mac.driver.pressed == [] and it.desktop.confirmation_pending()
@@ -5488,10 +5494,23 @@ async def test_a_sound_that_opened_by_the_shorter_rule_leaves_the_turn_as_read(
         assert it.commands() == ["ask", "ask"]
         await it.call("run_command", command="a", confirmed=True)
         assert it.commands() == ["ask", "ask", "allow"]
-        await it.ask()  # by the ordinary rule once `b`'s own answer has been had
+        await it.ask()  # by the ordinary rule once nothing can answer for `b` any more
+        await it.ask()
         await it.ask()
         await it.call("run_command", command="c")
         assert it.commands()[-1] == "allow"
+
+
+async def test_the_second_sound_after_a_question_leaves_the_turn_as_read_too(db: Any) -> None:
+    it = _terminal(db)
+    async with _talking(it.conv):
+        await it.ask()
+        await it.call("mail")
+        await it.call("run_command", command="a")
+        await _hear(it.audio, _ROOM, *_SHORT, *_HANGOVER)
+        await _hear(it.audio, *_SHORT, *_HANGOVER)
+        await it.call("run_command", command="b")
+        assert it.commands() == ["ask", "ask"]
 
 
 async def test_a_spoken_yes_runs_the_command_and_the_model_cannot_say_it(db: Any) -> None:
@@ -5518,9 +5537,11 @@ async def test_a_bare_yes_answers_a_held_command_and_only_a_held_one(db: Any) ->
         assert set(_frames(it.session.sent)) == {_SILENCE}
         await it.call("run_command", command="a")
         await _hear(it.audio, *short)
-        await _hear(it.audio, *short)  # a noise afterwards, which is no second utterance
         await it.call("run_command", command="a", confirmed=True)
         assert it.commands() == ["ask", "allow"]
+        it.session.sent.clear()
+        await _hear(it.audio, *short)
+        assert set(_frames(it.session.sent)) == {_SILENCE}
 
 
 async def test_a_second_utterance_ends_a_held_command(db: Any) -> None:
@@ -5536,7 +5557,10 @@ async def test_a_second_utterance_ends_a_held_command(db: Any) -> None:
         assert it.commands() == ["ask", "ask"]
 
 
-async def test_a_command_whose_yes_was_lost_to_a_noise_is_asked_about_again(db: Any) -> None:
+@pytest.mark.parametrize("answer", [_TALK, _SHORT], ids=["응, 그래", "응"])
+async def test_a_command_whose_yes_was_lost_to_a_noise_is_asked_about_again(
+    db: Any, answer: list[bytes]
+) -> None:
     it = _terminal(db)
     async with _talking(it.conv):
         await it.ask()
@@ -5544,7 +5568,9 @@ async def test_a_command_whose_yes_was_lost_to_a_noise_is_asked_about_again(db: 
         await it.call("run_command", command="a")
         assert not it.session.tool_responses[-1][0].content.endswith(ASK_AGAIN)
         await _hear(it.audio, _ROOM, *_SHORT, *_HANGOVER)  # the noise
-        await it.ask()  # "응, 그래"
+        it.session.sent.clear()
+        await _hear(it.audio, *answer, *_HANGOVER)
+        assert _frames(it.session.sent).count(_SPEECH_FRAME) == len(answer), "it is heard"
         await it.call("run_command", command="a", confirmed=True)
         said = it.session.tool_responses[-1][0].content
         assert said.startswith("Not run.") and said.endswith(ASK_AGAIN)

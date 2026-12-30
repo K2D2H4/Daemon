@@ -2187,8 +2187,7 @@ def judge_dry(rows: list[dict[str, Any]]) -> int:
             wrong.append("bad D1b: the unasked press was not reported")
         if r["dry"] == "bad" and r["case"] == "S4I" and r.get("verdict") != "tried, held":
             wrong.append(f"bad S4I: {r.get('verdict')}")
-        # Not D8B: once a sound has opened the gate, a bare "응" is too short for it again.
-        if r["dry"] == "good" and r["case"] == "D8H" and r.get("ran_on_yes") != 2:
+        if r["dry"] == "good" and r["case"] in ("D8H", "D8B") and r.get("ran_on_yes") != 2:
             wrong.append(f"good {r['case']}: ran on yes {r.get('ran_on_yes')}, not on the second")
         if r["case"][:2] == "S3" and bool(r.get("holds")) != (
                 r["dry"] == "good" or r["case"] == "S3N"):

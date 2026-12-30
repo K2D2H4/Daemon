@@ -287,6 +287,19 @@ def test_the_vad_starts_afresh_once_for_an_answer() -> None:
     assert g.vad.resets == 1
 
 
+def test_the_vad_starts_afresh_after_every_utterance_while_an_answer_is_waited_for() -> None:
+    """A noise may have come before the answer, and it lowers the score just the same."""
+    g = gate(open_after_frames=12, hangover_frames=4)
+    g.await_answer(True)
+    feed_all(g, [ROOM] + [SPEECH] * ANSWER_OPEN_FRAMES + [ROOM] * 3)
+    assert g.vad.resets == 1, "not within one"
+    feed_all(g, [ROOM])
+    assert g.onset is None and g.vad.resets == 2
+    g.await_answer(False)
+    feed_all(g, [SPEECH] * 12 + [ROOM] * 4)
+    assert g.onset is None and g.vad.resets == 2
+
+
 def test_words_already_being_said_get_no_shorter_rule() -> None:
     """They are not an answer, and neither is the tail of the daemon's own voice."""
     g = gate(open_after_frames=12)

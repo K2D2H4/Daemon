@@ -90,8 +90,9 @@ class CommandGate:
         return why
 
     def awaiting_answer(self) -> bool:
-        """Whether the owner has been asked about something and has not begun to answer."""
-        return any(held.turns == 0 and self._in_time(held) for held in self._held.values())
+        """Whether the owner has been asked about something and may still be answering. One
+        utterance since may have been a noise; after a second no yes counts any more."""
+        return any(held.turns < 2 and self._in_time(held) for held in self._held.values())
 
     def _answerable(self, held: _Held) -> bool:
         return held.turns == 1 and self._in_time(held)
