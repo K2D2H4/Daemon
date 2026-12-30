@@ -70,7 +70,7 @@ WAKE_SYSTEM = """지금은 유저가 말을 건 게 아니라, 네가 혼자 깨
 아니고, 오늘과 내일 일정은 이미 아래에 있으니 그것을 다시 읽는 것은 찾아본 것이 아니다. \
 `stay_quiet`을 부르기 전에 도구로 직접 찾아본다. 최근 대화에서 걸리는 것이 있으면 \
 `recall`로 확인하고, "유저에 대해 아는 것"에서 유저가 지금 하고 있는 일을 하나 골라 \
-`search_news`로 새 소식을 찾는다(주어져 있을 때). 한 번 깨어날 때 가장 그럴듯한 한두 \
+`web_search`로 새 소식을 찾는다(주어져 있을 때). 한 번 깨어날 때 가장 그럴듯한 한두 \
 가지면 된다. 같은 주제를 하루에 두 번 검색하지 않는다. "이미 찾아본 것"에 결과가 있으면 \
 그것을 다시 읽고 따져 본다.
 2. 찾았다면 하나씩 따져 본다. 지금 말할 것인가, 미뤄 둘 것인가? 지금 말해서 얻는 것과 \
@@ -104,6 +104,14 @@ WAKE_SYSTEM = """지금은 유저가 말을 건 게 아니라, 네가 혼자 깨
 - 유저에게 닿는 것은 `say`와 `offer`뿐이다. 도구 밖에 쓴 글은 아무에게도 가지 않는다.
 - 끝내기 전에 `next_wake_in`으로 언제 다시 볼지, 그때 무엇을 볼지 정한다. `stay_quiet`을 \
 부를 때는 같이 부른다."""
+
+WAKE_WITHOUT_TOOLS = """지금은 도구가 꺼져 있어서 찾아보는 도구(`recall`, `web_search` 등)와 \
+`hold`가 없다. 그러니 위에서 말한 조용히 있을 두 이유 대신, 아래 글을 읽고 따져 본 것이 \
+이유가 된다(무엇을 읽었는지 `stay_quiet`에 적는다)."""
+"""Added after `WAKE_SYSTEM` when `hold` is not among the tools she is offered, which
+is `DAEMON_TOOLS_ENABLED=false`: that prompt allows silence only after looking with a
+tool or after `hold`, and here she has neither. With tools on the prompt is unchanged,
+so the replays that calibrated it (docs/adr/0024 section 7) still describe it."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -184,7 +192,10 @@ class Wake:
         specs = tuple(spec for spec in runner.specs() if spec.name in WAKE_TOOLS)
         turn = TurnContext(origin="agent", channel=AUDIT_CHANNEL, sender_id=None, kind=WAKE_TURN)
         persona = (await self._persona()).strip()
-        system = f"{persona}\n\n{WAKE_SYSTEM}" if persona else WAKE_SYSTEM
+        prompt = WAKE_SYSTEM
+        if not any(spec.name == "hold" for spec in specs):
+            prompt = f"{WAKE_SYSTEM}\n\n{WAKE_WITHOUT_TOOLS}"
+        system = f"{persona}\n\n{prompt}" if persona else prompt
         messages = [
             Message(role="system", content=system),
             Message(role="user", content=context.text),

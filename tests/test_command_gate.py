@@ -527,7 +527,7 @@ async def test_every_tool_the_app_registers_declares_whether_it_brings_outside_c
         _env_file=None, DAEMON_PROVIDER="ollama", DAEMON_OLLAMA_MODEL="m",
         DAEMON_DATA_DIR=str(tmp_path), DAEMON_TOOLS_ROOTS=str(tmp_path),
         DAEMON_BROWSER_ENABLED=True, DAEMON_SCREEN_ENABLED=True, DAEMON_MCP_ENABLED=False,
-        DAEMON_PROACTIVE_MODE="wake",
+        DAEMON_PROACTIVE_MODE="wake", GEMINI_API_KEY="k",
     )
     anything: Any = object()
     brings: dict[str, bool] = {}
@@ -543,7 +543,7 @@ async def test_every_tool_the_app_registers_declares_whether_it_brings_outside_c
     assert McpTool.brings_outside_content is True
     assert {name for name, value in brings.items() if value} == {
         "read_file", "fetch_page", "list_tabs", "read_page", "see_screen",
-        "start_screen_share",
+        "start_screen_share", "web_search",
     }
     assert {name for name, value in brings.items() if not value} == {
         "list_dir", "run_command", "write_file", "open_path", "notify", "system_state",
@@ -563,7 +563,7 @@ def wake_tools(tmp_path: Path, store: Store) -> Registry:
     return wake_registry(
         WakeSession(now=now(), reading=Reading(at=now()), journal=Journal(tmp_path)),
         store=store, delivery=anything, quiet=Quiet(tmp_path), recall=anything,
-        bridge=anything, calendar_email="o@example.com", notes_dir=tmp_path,
+        bridge=anything, searcher=anything, calendar_email="o@example.com", notes_dir=tmp_path,
         voice_enabled=True, tools_enabled=True,
     )
 
@@ -576,7 +576,7 @@ def test_every_wake_tool_declares_it_too_and_none_starts_a_command(
     tools = [registry.get(name) for name in registry.names()]
     assert all("brings_outside_content" in vars(type(tool)) for tool in tools)
     assert {tool.spec.name for tool in tools if tool.brings_outside_content} == {
-        "recall", "calendar_read", "notes_read", "search_news",
+        "recall", "calendar_read", "notes_read", "web_search",
     }
     # A wake's turn carries no command gate, so nothing on it may need one.
     assert not any(hasattr(tool, "asks_after_outside_content") for tool in tools)

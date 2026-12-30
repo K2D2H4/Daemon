@@ -334,6 +334,30 @@ def test_the_prompt_says_what_a_proactive_rule_is() -> None:
     assert "먼저 말" in SYSTEM
 
 
+@pytest.mark.parametrize("scoped", [True, False])
+async def test_the_prompt_asks_for_a_scope_only_where_one_is_kept(
+    data_dir: Path, store: Store, scoped: bool
+) -> None:
+    """In pipeline mode every proposal becomes a persona rule, so asking the model
+    to sort them is asking for a label that is thrown away."""
+    from daemon.persona.evolve import SYSTEM
+
+    add_observations(store, 10)
+    provider = FakeProvider(FULL_REPLY)
+    evolution = PersonaEvolution(
+        data_dir, store, gateway_for(provider), min_observations=5, proactive_scope=scoped
+    )
+
+    await evolution.run(now=NOW)
+
+    system = provider.calls[0][0].content
+    assert (system == SYSTEM) is scoped
+    assert ("scope" in system) is scoped
+    assert ("proactive" in system) is scoped
+    assert "같은 key 는 이전 규칙을 대체한다." in system
+    assert '"key": null' in system
+
+
 async def test_an_owner_rule_is_not_retired_by_a_proposal_with_its_key(
     data_dir: Path, store: Store
 ) -> None:

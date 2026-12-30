@@ -29,7 +29,7 @@ Endpoints (docs/design/2026-08-07-m5-admin-web-design.md, "JSON API"):
     GET    /admin/api/mcp/servers          configured servers + connection state
     POST   /admin/api/mcp/connect          {name, secret?} -> persist then connect
     DELETE /admin/api/mcp/servers/{name}   unregister + disconnect (idempotent)
-    POST   /admin/api/mcp/oauth/start      {name} -> {authorize_url}
+    POST   /admin/api/mcp/oauth/start      {name, client_id?, client_secret?} -> {authorize_url}
     GET    /admin/api/mcp/oauth/callback   code+state -> finish connect, persist token
     POST   /admin/api/calendar/check       {email} -> {calendars: [...]}; read-only probe
 
@@ -49,6 +49,7 @@ adds here can run on a turn that is not the owner's (CONTRACTS 10, 12).
 from __future__ import annotations
 
 import asyncio
+import html
 import json
 import logging
 import os
@@ -72,7 +73,16 @@ from daemon.admin.activity import (
     tool_log_payload,
     wakes_payload,
 )
-from daemon.admin.mcp_oauth import OAuthError, complete_oauth_flow, start_oauth_flow
+from daemon.admin.mcp_oauth import (
+    OAuthError,
+    abandon_pending_flows,
+    complete_oauth_flow,
+    forget_authorization,
+    load_client_credentials,
+    oauth_redirect_uri,
+    start_oauth_flow,
+    update_client_credentials,
+)
 from daemon.admin.mind import memory_payload, persona_payload
 from daemon.admin.restart import is_supervised, schedule_exit
 from daemon.admin.seed_io import (
@@ -101,7 +111,7 @@ from daemon.config import (
     VOICE_PROVIDERS,
 )
 from daemon.llm.base import Message, ProviderError
-from daemon.mcp_catalog import CATALOG, lookup
+from daemon.mcp_catalog import CATALOG, CatalogEntry, lookup
 from daemon.memory.curated import CuratedMemory
 from daemon.memory.quality import OWNER_REASON, QUALITIES, QualityDoor, QualitySidecar
 from daemon.persona.rules import LearnedFileDiverged, LearnedRules
@@ -899,8 +909,29 @@ async def mcp_catalog(request: Request) -> JSONResponse:
     description, and enough about auth to draw the right button (a password field, a
     "Connect with OAuth" button, or a plain Connect). The command a server runs is a
     code constant (CONTRACTS 13) and nothing the browser needs to see."""
-    if not request.app.state.settings.mcp_enabled:
+    settings = request.app.state.settings
+    if not settings.mcp_enabled:
         return _mcp_off()
+
+    def client_of(entry: CatalogEntry) -> dict[str, Any]:
+        # For a server whose OAuth client the owner registers themselves: the exact
+        # redirect URL to register, the saved client id, and *whether* a secret is
+        # saved. The secret itself never travels back to the page.
+        name = entry.name
+        saved = load_client_credentials(settings.data_dir, name)
+        origin = urlsplit(entry.url)
+        return {
+            "redirect_uri": oauth_redirect_uri(name, settings.host, settings.port),
+            # The flow asks for every scope the server advertises, so the owner's app
+            # has to hold them all. A link to the server's own list (RFC 9728) rather
+            # than a copy here that goes stale the day the server adds one.
+            "scopes_url": (
+                f"{origin.scheme}://{origin.netloc}/.well-known/oauth-protected-resource"
+            ),
+            "client_id": saved[0] if saved else "",
+            "secret_saved": saved is not None,
+        }
+
     return JSONResponse(
         {
             "catalog": [
@@ -909,6 +940,11 @@ async def mcp_catalog(request: Request) -> JSONResponse:
                     "description": entry.description,
                     "auth": entry.auth,
                     "oauth_verified": entry.oauth_verified,
+                    "client": (
+                        client_of(entry)
+                        if entry.oauth_client == "preregistered"
+                        else None
+                    ),
                     "needs_key": entry.key_env is not None,
                     # The credentials this server runs its *own* auth with (google's
                     # Google OAuth client). Names and set/unset only, never values -
@@ -1232,10 +1268,22 @@ async def mcp_disconnect(request: Request, name: str) -> JSONResponse:
     # The same lock the connect route takes (finding #6), so persist+disconnect cannot
     # interleave with a concurrent persist+connect and lose an `mcp.json` update.
     async with request.app.state.mcp_persist_lock:
+        # An authorization still waiting on the owner holds this server's connect
+        # lock; without ending it first, the disconnect below would queue behind a
+        # consent screen for up to five minutes, with this lock held.
+        await abandon_pending_flows(name)
         removed = remove_server(request.app.state.settings.data_dir, name)
         bridge = request.app.state.mcp
         if bridge is not None:
             await bridge.disconnect_server(name)
+        # Removed means the daemon can no longer act there: the user token and the
+        # owner's client secret go too. After the disconnect, so a session that was
+        # mid-refresh cannot write the token back. Only for a name the catalog knows
+        # as OAuth - `name` is a path segment from the request, and a catalog name
+        # is the only one trusted to become a filename (CONTRACTS 13).
+        entry = lookup(name)
+        if entry is not None and entry.auth == "oauth":
+            forget_authorization(request.app.state.settings.data_dir, name)
     return JSONResponse({"removed": removed})
 
 
@@ -1273,14 +1321,26 @@ async def mcp_oauth_start(request: Request) -> JSONResponse:
             {"detail": "the MCP bridge is not running"}, status_code=409
         )
     settings = request.app.state.settings
-    redirect_uri = (
-        f"http://{settings.host}:{settings.port}/admin/api/mcp/oauth/callback"
-    )
+    redirect_uri = oauth_redirect_uri(name, settings.host, settings.port)
     # `start_oauth_flow` writes the server to mcp.json before connecting, so it takes
     # the same lock the key connect/disconnect routes do (finding #6) - two starts, or
     # a start racing a disconnect, must not interleave the read-modify-write.
     try:
         async with request.app.state.mcp_persist_lock:
+            if entry.oauth_client == "preregistered":
+                # Whether a server takes a client at all is the catalog's decision
+                # (CONTRACTS 13); the body only supplies the two values. Saved before
+                # the flow starts, and refused before anything is persisted when the
+                # pair is incomplete - a flow with half a client cannot succeed.
+                try:
+                    update_client_credentials(
+                        settings.data_dir,
+                        name,
+                        body.get("client_id"),
+                        body.get("client_secret"),
+                    )
+                except OAuthError as exc:
+                    return JSONResponse({"detail": str(exc)}, status_code=400)
             result = await start_oauth_flow(
                 bridge, settings.data_dir, entry, redirect_uri=redirect_uri
             )
@@ -1343,14 +1403,16 @@ async def mcp_oauth_callback(
                 extra="",
                 title="authorization failed",
                 heading="Authorization failed",
-                message=str(exc),
+                # Text, not markup: the reason can quote what a remote server said,
+                # and this page is served from the admin's own origin.
+                message=html.escape(str(exc)),
             )
         )
     return HTMLResponse(
         CALLBACK_PAGE.format(
             extra=_RETURN_TO_ADMIN,
             title="connected",
-            heading=f"{name} connected",
+            heading=f"{html.escape(name)} connected",
             message='Returning to the admin… <a href="/admin/#mcp">go now</a>.',
         )
     )

@@ -30,6 +30,7 @@ from daemon.llm.base import Message, ProviderError, ToolCall
 from daemon.llm.gateway import LLMGateway
 from daemon.memory.base import LoggedMessage
 from daemon.tasks import Task
+from daemon.tools import turn
 from daemon.tools.policy import Command, parse_command
 from daemon.tools.runner import Outcome
 from daemon.tools.screen import screen_note
@@ -339,6 +340,9 @@ class ConversationLoop:
         if not specs:
             completion = await self._gateway.complete(Task.CHAT_TEXT, messages)
             return completion.text, Outcome()
+
+        # A tool with a per-turn cap (`web_search`) counts from here.
+        turn.begin()
 
         # Captured before the loop mutates `messages`: the salvage re-ask needs the
         # owner's own words, and by the end the list is mostly tool turns.

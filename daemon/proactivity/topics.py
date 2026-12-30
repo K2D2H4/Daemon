@@ -53,7 +53,6 @@ from __future__ import annotations
 import json
 import logging
 import re
-from dataclasses import dataclass
 from typing import Any, Protocol
 
 from daemon.tools.base import ToolError
@@ -152,62 +151,6 @@ async def search_titles(bridge: Bridge, entity: str) -> list[str]:
         logger.warning("topics: could not read the search reply for %r", entity)
         return []
     return cap(titles)
-
-
-MAX_RESULTS = 5
-MAX_SNIPPET_CHARS = 200
-
-
-@dataclass(frozen=True, slots=True)
-class SearchResult:
-    title: str
-    url: str
-    snippet: str
-
-
-def _one_line(value: object, limit: int) -> str:
-    return " ".join(str(value or "").split())[:limit]
-
-
-async def search_results(bridge: Bridge, query: str) -> list[SearchResult]:
-    """Title, address and snippet per result for a wake's `search_news`, or `[]` for
-    anything that went wrong.
-
-    The same server, tool and `TIME_RANGE` as `search_titles`, and it never raises
-    for the same reason. At most `MAX_RESULTS`, each title and snippet collapsed to
-    one line and capped. A result with no title is dropped, and an address that is
-    not a plain http(s) one comes back empty. The query is not logged: on a wake it
-    is the model's wording, and may quote the owner.
-    """
-    try:
-        raw = await bridge.call(
-            SERVER,
-            TOOL,
-            {"query": query, "max_results": MAX_RESULTS, "time_range": TIME_RANGE},
-        )
-    except ToolError as exc:
-        logger.warning("topics: search unavailable: %s", exc)
-        return []
-    except Exception:
-        logger.exception("topics: search failed")
-        return []
-    try:
-        payload = json.loads(raw)
-        results = payload.get("results") if isinstance(payload, dict) else None
-        rows = [r for r in results or [] if isinstance(r, dict)]
-    except (TypeError, ValueError):
-        logger.warning("topics: could not read the search reply")
-        return []
-    found = []
-    for row in rows:
-        title = _one_line(row.get("title"), MAX_TITLE_CHARS)
-        if not title:
-            continue
-        url = str(row.get("url") or "").strip()
-        if not url.startswith(("http://", "https://")) or any(c.isspace() for c in url):
-            url = ""
-        found.append(SearchResult(title, url, _one_line(row.get("content"), MAX_SNIPPET_CHARS)))
-    return found[:MAX_RESULTS]
 
 
 _MARKER_RE = re.compile(r"\[/?(?:end-)?web-titles[^\]]*\]", re.IGNORECASE)

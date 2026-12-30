@@ -31,7 +31,7 @@ def test_a_uvx_server_is_launched_against_the_daemons_own_mcp() -> None:
 
 
 def test_a_fastmcp_server_opts_out_of_the_mcp_pin() -> None:
-    """A fastmcp-based server (google/slack) resolves a newer `mcp` than the daemon
+    """A fastmcp-based server (google) resolves a newer `mcp` than the daemon
     pins; forcing `--with mcp==<daemon version>` would make uvx fail to resolve rather
     than start. `pin_mcp=False` keeps the pin off so it launches as `uvx <server>`."""
     entry = lookup("google")
@@ -78,6 +78,26 @@ def test_a_url_server_gets_no_uvx_pin() -> None:
     assert entry is not None and entry.kind == "url"
     config = server_config_from_catalog(entry)
     assert "--with" not in config.args
+
+
+def test_slack_is_the_hosted_server_over_oauth_with_a_preregistered_client() -> None:
+    """Slack's hosted server acts as the owner (a user token) and has no dynamic client
+    registration, so the entry is OAuth with a client the owner registered themselves.
+    The bot-token stdio server it replaces is gone: no command, no key variable."""
+    entry = lookup("slack")
+    assert entry is not None
+    assert entry.kind == "url" and entry.url == "https://mcp.slack.com/mcp"
+    assert entry.auth == "oauth" and entry.oauth_client == "preregistered"
+    assert entry.key_env is None and entry.command == ""
+    # Nobody has completed a real flow yet; the promise is not made early.
+    assert entry.oauth_verified is False
+    config = server_config_from_catalog(entry)
+    assert config.url == "https://mcp.slack.com/mcp" and config.auth == "oauth"
+
+
+def test_notion_keeps_dynamic_client_registration() -> None:
+    entry = lookup("notion")
+    assert entry is not None and entry.oauth_client == "dynamic"
 
 
 def test_lookup_of_an_unknown_name_is_none() -> None:

@@ -1068,6 +1068,51 @@ async def test_a_spoken_tool_call_runs_and_its_result_goes_back(
     assert "발표는 목요일" in result.content
 
 
+async def test_a_spoken_web_search_is_refused_and_pointed_at_delegation(
+    db: Any, tmp_path: pathlib.Path
+) -> None:
+    """The voice session is not offered `web_search`, but the registry it shares
+    with the text path holds it, and a model can name a tool it was not offered. A
+    search there would hold the turn silent for seconds with no per-turn count, so
+    the call is refused through the real policy and she is told to delegate."""
+    from daemon.tools.web_search import SearchResult, WebSearch
+
+    class Searcher:
+        queries: list[str] = []
+
+        async def search(self, query: str) -> list[SearchResult]:
+            self.queries.append(query)
+            return [SearchResult("제목", "https://example.com/a", "요약")]
+
+    store = Store(db)
+    registry = Registry()
+    for tool in builtin_tools(roots=[tmp_path]):
+        registry.register(tool)
+    registry.register(WebSearch(Searcher()))
+    runner = ToolRunner(registry, ToolPolicy(store, mode="full"), store)
+    session = FakeSession(
+        Calls(
+            ToolCall(id="1", name="web_search", arguments={"query": "오늘 서울 날씨"}),
+            ToolCall(id="2", name="no_such_tool", arguments={}),
+        ),
+        b"\x01",
+        Says("assistant", "찾아보고 알려 드릴게요"),
+        Turn(),
+    )
+
+    await run(conversation(session, tools=runner))
+
+    results = [result for batch in session.tool_responses for result in batch]
+    refused = next(result for result in results if result.call_id == "1")
+    unknown = next(result for result in results if result.call_id == "2")
+    assert not refused.ok and "delegate_task" in refused.content
+    assert Searcher.queries == []
+    assert "web_search" not in unknown.content and "read_file" in unknown.content
+    assert [(row["tool"], row["verdict"], row["ran"]) for row in store.recent_tool_calls()] == [
+        ("web_search", "deny", 0)
+    ]
+
+
 async def test_the_answer_arrives_after_the_tool_call(
     db: Any, tmp_path: pathlib.Path
 ) -> None:

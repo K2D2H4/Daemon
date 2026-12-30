@@ -125,7 +125,7 @@ address: opening a file that was just written can run a program, and a list of t
 file that do would never be complete. "Command" below means either.
 
 **What marks a turn.** A tool ran that declares `brings_outside_content`: every MCP tool, the
-browser reads, `read_file`, `see_screen` and `start_screen_share`. Or `list_dir`
+browser reads, `web_search`, `read_file`, `see_screen` and `start_screen_share`. Or `list_dir`
 returned an unsafe name, which it says of that one result (next paragraph). Or the recent
 window holds a forward, the reply to one, or a rebuilt row. Or recall brought back a message
 recorded as `untrusted`. Or the turn is a delegated task, whose words are a model's. The calls

@@ -941,6 +941,8 @@ async def test_user_md_groups_by_section_and_ages_states(
     # The header says what the file is and where a correction goes instead.
     assert "generated" in head.lower() and "admin" in head.lower()
     assert "not a second store" in head or "view" in head
+    # Who reads it depends on the mode, and the header is written in either.
+    assert "DAEMON_PROACTIVE_MODE=wake" in head and "no other model turn reads it" in head
     assert [block.splitlines()[0] for block in sections] == list(cons.SECTIONS)
     by_section = {block.splitlines()[0]: block for block in sections}
     assert "이름은 대현이다" in by_section["기본 정보"]

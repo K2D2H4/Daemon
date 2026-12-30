@@ -384,6 +384,51 @@ def test_cost_is_null_without_a_price_and_computed_with_one(
     assert priced["cost_usd"] == pytest.approx(1.55)
 
 
+def _searched(store: Store, at: datetime, *, channel: str = "telegram", ok: bool = True) -> None:
+    store.record_tool_call(
+        tool="web_search",
+        arguments='{"query": "MuseTalk"}',
+        preview="web_search: MuseTalk",
+        verdict="allow",
+        mode="full",
+        reason="",
+        origin="owner" if channel == "telegram" else "agent",
+        channel=channel,
+        sender_id=None,
+        ran=True,
+        ok=ok,
+        now=at,
+    )
+
+
+def test_web_searches_are_counted_for_today_and_the_month(
+    tmp_path: Path, store: Store
+) -> None:
+    """Grounding is billed per search, with a free monthly allowance: the count
+    sits beside the model usage, read off the audit rows every search already leaves
+    - the owner's turns and her wakes alike."""
+    _searched(store, WAKE_NOW - timedelta(hours=1))
+    _searched(store, WAKE_NOW - timedelta(hours=2), channel="proactive_wake")
+    _searched(store, WAKE_NOW - timedelta(days=3))
+    _searched(store, WAKE_NOW - timedelta(days=40))
+    # Refused before anything left the machine: a bad query, or the cap.
+    _searched(store, WAKE_NOW - timedelta(minutes=5), ok=False)
+    store.record_tool_call(
+        tool="web_search", arguments="{}", preview="", verdict="deny", mode="full",
+        reason="origin", origin="untrusted", channel="telegram", sender_id=None,
+        now=WAKE_NOW - timedelta(minutes=1),
+    )
+    store.record_tool_call(
+        tool="read_file", arguments="{}", preview="", verdict="allow", mode="full",
+        reason="", origin="owner", channel="telegram", sender_id=None, ran=True, ok=True,
+        now=WAKE_NOW - timedelta(minutes=1),
+    )
+
+    searches = _wakes(tmp_path, store)["searches"]
+
+    assert searches == {"today": 2, "month": 3, "free_per_month": 5000}
+
+
 def test_payload_lists_proactive_rules_with_their_origin(
     tmp_path: Path, store: Store
 ) -> None:
@@ -442,3 +487,95 @@ def test_todays_budget_counts_what_the_mode_is_limited_by(
     settings = _settings(tmp_path, proactive_mode=mode, proactive_daily_budget=5)
 
     assert today_payload(store, settings)["budget"] == budget
+
+
+# --- the Overview in wake mode --------------------------------------------------
+
+
+def _sent(text: str = "MuseTalk 1.5가 나왔어요") -> Sent:
+    return Sent("u1", "say", "telegram", text, "새 버전", ("s:2026-08-03:1",))
+
+
+def test_the_overview_in_pipeline_mode_has_no_wake_block(tmp_path: Path, store: Store) -> None:
+    today = today_payload(store, _settings(tmp_path, proactive_quiet_hours="23:00-09:00"))
+
+    assert today["mode"] == "pipeline"
+    assert today["wake"] is None
+    assert today["quiet_hours"]["label"] == "23:00-09:00"
+
+
+def test_the_overview_in_wake_mode_shows_what_a_wake_is_limited_by(
+    tmp_path: Path, store: Store
+) -> None:
+    """The pipeline's quiet hours, cooldown and gate do not apply to a wake; its
+    last wake, its two fuses and the owner's hold do."""
+    now = clock_now().replace(microsecond=0)
+    journal = Journal(tmp_path)
+    journal.append(WakeEntry(at=now - timedelta(seconds=2), trigger="scheduled", quiet_why="x"))
+    journal.append(
+        WakeEntry(at=now - timedelta(seconds=1), trigger="owner_returned", sent=(_sent(),))
+    )
+    store.insert_utterance(
+        utterance_id="u1", candidate_id=None, kind="say", text="hi", route="telegram",
+        gate_snapshot="{}", now=now - timedelta(seconds=1),
+    )
+    Quiet(tmp_path).set(now + timedelta(hours=2), by="owner", why="회의 중", now=now)
+    settings = _settings(tmp_path, proactive_mode="wake", proactive_quiet_hours="23:00-09:00")
+
+    today = today_payload(store, settings)
+
+    assert today["mode"] == "wake"
+    assert today["quiet_hours"] is None, "the pipeline's window is not drawn over a wake's day"
+    wake = today["wake"]
+    assert wake["last"]["trigger"] == "owner_returned"
+    assert wake["last"]["outcome"] == "sent 1 message"
+    assert datetime.fromisoformat(wake["last"]["at"]) == now - timedelta(seconds=1)
+    assert wake["fuses"] == {
+        "messages": {"used": 1, "max": 30},
+        "wakes": {"used": 2, "max": 100},
+    }
+    assert wake["quiet"]["by"] == "owner" and wake["quiet"]["why"] == "회의 중"
+
+
+@pytest.mark.parametrize(
+    ("fields", "outcome"),
+    [
+        ({"quiet_why": "찾아봤는데 없었다"}, "stayed quiet"),
+        ({"held": (Held("h:1", "나중에", ("f:1",), datetime(2030, 1, 1, tzinfo=UTC)),)},
+         "held 1 for later"),
+        ({"sent": (_sent(), _sent())}, "sent 2 messages"),
+        ({"sent": (_sent(),), "failed": "ProviderError: 503"}, "sent 1 message, then failed"),
+        ({"failed": "ProviderError: 503"}, "failed"),
+    ],
+)
+def test_the_last_wakes_outcome_is_one_plain_phrase(
+    tmp_path: Path, store: Store, fields: dict, outcome: str
+) -> None:
+    Journal(tmp_path).append(WakeEntry(at=clock_now(), trigger="scheduled", **fields))
+
+    wake = today_payload(store, _settings(tmp_path, proactive_mode="wake"))["wake"]
+
+    assert wake["last"]["outcome"] == outcome
+
+
+def test_the_overview_before_the_first_wake_says_there_was_none(
+    tmp_path: Path, store: Store
+) -> None:
+    wake = today_payload(store, _settings(tmp_path, proactive_mode="wake"))["wake"]
+
+    assert wake["last"] is None
+    assert wake["quiet"] is None
+
+
+def test_the_page_draws_the_wake_overview_in_english() -> None:
+    page = (Path(__file__).resolve().parents[1] / "daemon/admin/static/index.html").read_text(
+        encoding="utf-8"
+    )
+
+    start = page.index("function renderWakeOverview(")
+    body = page[start : page.index("\n}\n", start)]
+    for label in ("mode", "last wake", "messages today", "wakes today", "quiet hold"):
+        assert f"'{label}'" in body
+    assert not any("\uac00" <= char <= "\ud7a3" for char in body), "English copy only"
+    assert "if(t.wake)" in page, "the pipeline's rows are not drawn in wake mode"
+    assert "EXPLAIN_WAKE" in page

@@ -2044,6 +2044,7 @@ class VoiceConversation:
                 origin="owner" if self._owner_spoke else "agent",
                 channel=self._channel,
                 sender_id=None,
+                surface="voice",
             )
             self._idle_close_in(self._idle_timeout)
             # Response first, THEN the pixels. Both halves are measured (see

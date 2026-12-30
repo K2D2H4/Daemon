@@ -9,7 +9,8 @@ run.
 A wake's context already holds text other people wrote, so the arguments are the
 attack surface: none of these takes a URL, a recipient, or a path outside the notes
 root, and the only thing that leaves the machine is a short query string to one fixed
-service. Everything that comes back goes to her inside `fence`. What goes out to the
+service (`tools/web_search.py`: the bounds on it, and the `Searcher` code runs it
+through). Everything that comes back goes to her inside `fence`. What goes out to the
 owner goes through `say` or `offer`, and what those refuse is at "what she can do"
 below.
 """
@@ -38,6 +39,17 @@ from daemon.proactivity.delivery import ProactiveDelivery
 from daemon.proactivity.journal import Held, Journal, Quiet, SearchHit, Sent, SentKind
 from daemon.proactivity.judge import has_url
 from daemon.tools.base import Registry, Risk, ToolError
+from daemon.tools.web_search import (
+    MAX_QUERY_CHARS,
+    MAX_RESULTS,
+    MAX_SNIPPET_CHARS,
+    MAX_TITLE_CHARS,
+    UNAVAILABLE,
+    Searcher,
+    SearchUnavailable,
+    checked_query,
+    page_address,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -46,7 +58,6 @@ RECALL_ITEM_CHARS = 300
 CALENDAR_MAX_WINDOW = timedelta(days=14)
 NOTES_MAX_CHARS = 8000
 NOTES_MAX_NAMES = 200
-MAX_QUERY_CHARS = 80
 MAX_SEARCHES_PER_WAKE = 3
 SAY_MAX_CHARS = 500
 HOLD_MIN_MINUTES = 15
@@ -411,25 +422,31 @@ def _note_text(target: Path) -> str:
     return text or "(빈 파일이다)"
 
 
-# --- search_news --------------------------------------------------------------
+# --- web_search ---------------------------------------------------------------
 
 
-class SearchNews:
-    """A search code runs for a query she wrote.
+class WebSearch:
+    """A search code runs for a query she wrote: the wake's `web_search`.
 
     The query is the one thing a wake sends off the machine, so it is what is bounded:
-    short, never an address, and at most `MAX_SEARCHES_PER_WAKE` a wake. The server,
-    the tool and the time window are `topics`' constants, not arguments.
+    short, never an address (`web_search.checked_query`, the same refusals an owner
+    turn gets), and at most `MAX_SEARCHES_PER_WAKE` a wake. Where it is sent is the
+    `Searcher` `app.py` built, not an argument.
+
+    Each result becomes a `SearchHit` under an `s:DATE:N` id, so `say` can cite it,
+    and the address stored is the page's own - a result whose address could not be
+    established has none, and then there is none for `say` to allow.
     """
 
     risk: Risk = "safe"
     brings_outside_content = True
     spec = ToolSpec(
-        name="search_news",
+        name="web_search",
         description=(
-            "Search the web for recent news with a short query you write (at most 80 "
-            "characters, no addresses; at most 3 searches per wake). Each result comes "
-            "back with an id [s:DATE:N] you can cite as a ground."
+            f"Search the web with a short query you write (at most {MAX_QUERY_CHARS} "
+            f"characters, no addresses; at most {MAX_SEARCHES_PER_WAKE} searches per "
+            "wake). Each result comes back with an id [s:DATE:N] you can cite as a "
+            "ground."
         ),
         parameters={
             "type": "object",
@@ -440,28 +457,16 @@ class SearchNews:
         },
     )
 
-    def __init__(self, bridge: topics.Bridge, session: WakeSession) -> None:
-        self._bridge = bridge
+    def __init__(self, searcher: Searcher, session: WakeSession) -> None:
+        self._searcher = searcher
         self._session = session
 
     def preview(self, arguments: Mapping[str, Any]) -> str:
-        return f"search_news: {_one_line(arguments.get('query', ''), _LOOKED_CHARS)}"
+        return f"web_search: {_one_line(arguments.get('query', ''), _LOOKED_CHARS)}"
 
     async def run(self, arguments: Mapping[str, Any]) -> str:
-        query = " ".join(_string(arguments, "query").split())
+        query = checked_query(arguments)
         session = self._session
-        if not query:
-            raise ToolError("`query` is empty. Write a few words to search for.")
-        if len(query) > MAX_QUERY_CHARS:
-            raise ToolError(
-                f"The query is {len(query)} characters; at most {MAX_QUERY_CHARS}. "
-                "Search for a few words, not a sentence."
-            )
-        if has_url(query):
-            raise ToolError(
-                "The query looks like an address. Search for words; a link, a domain "
-                "or a handle is never sent."
-            )
         if session.searches >= MAX_SEARCHES_PER_WAKE:
             raise ToolError(
                 f"Already searched {MAX_SEARCHES_PER_WAKE} times in this wake. "
@@ -469,16 +474,21 @@ class SearchNews:
             )
         # Counted before the call: a search that fails has still left the machine.
         session.searches += 1
-        session.looked.append(f"search_news: {query}")
+        session.looked.append(f"web_search: {query}")
 
-        results = await topics.search_results(self._bridge, query)
+        try:
+            results = await self._searcher.search(query)
+        except SearchUnavailable:
+            raise ToolError(UNAVAILABLE) from None
         lines = []
-        for result in results[: topics.MAX_RESULTS]:
+        for result in results[:MAX_RESULTS]:
             hit = SearchHit(
                 session.journal.next_hit_id(session.now),
-                result.title[: topics.MAX_TITLE_CHARS],
-                result.url,
-                result.snippet[: topics.MAX_SNIPPET_CHARS],
+                _flat(result.title, MAX_TITLE_CHARS),
+                # Whatever the searcher is, a grounding redirect address is never
+                # stored: a stored address is one `say` may send.
+                page_address(result.url),
+                _flat(result.snippet, MAX_SNIPPET_CHARS),
             )
             session.hits[hit.id] = hit
             tail = "".join(f" | {part}" for part in (hit.snippet, hit.url) if part)
@@ -486,7 +496,7 @@ class SearchNews:
         if not lines:
             return fence(
                 "웹 검색을 했다.",
-                "(결과가 없다. 검색이 안 됐거나, 최근 소식이 없는 것이다.)",
+                "(결과가 없다. 검색은 됐고, 찾은 것이 없다.)",
                 session.nonce,
             )
         return fence(
@@ -495,6 +505,11 @@ class SearchNews:
             "\n".join(lines),
             session.nonce,
         )
+
+
+def _flat(value: str, limit: int) -> str:
+    """One line, cut at `limit` with no ellipsis: what the journal stores."""
+    return " ".join(value.split())[:limit]
 
 
 # --- what she can do ----------------------------------------------------------
@@ -909,6 +924,7 @@ def wake_registry(
     quiet: Quiet,
     recall: Recall | None,
     bridge: topics.Bridge | None,
+    searcher: Searcher | None,
     calendar_email: str,
     notes_dir: Path | None,
     voice_enabled: bool,
@@ -930,8 +946,8 @@ def wake_registry(
             registry.register(CalendarRead(bridge, calendar_email, session))
         if notes_dir is not None:
             registry.register(NotesRead(notes_dir, session))
-        if bridge is not None:
-            registry.register(SearchNews(bridge, session))
+        if searcher is not None:
+            registry.register(WebSearch(searcher, session))
         registry.register(Hold(session, store=store))
     registry.register(
         Say(session, store=store, delivery=delivery, quiet=quiet, voice_enabled=voice_enabled)

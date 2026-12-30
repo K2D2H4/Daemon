@@ -345,16 +345,17 @@ def test_export_env_falls_back_to_the_env_beside_the_data_dir(
 
 
 @pytest.mark.parametrize(
-    ("connected", "expected"), [(False, "search not connected"), (True, "search connected")]
+    ("key", "expected"), [("", "search no Gemini key"), ("k-1", "search gemini grounding")]
 )
-def test_the_conditions_say_whether_search_actually_connected(
+def test_the_conditions_say_whether_search_was_actually_offered(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
-    connected: bool,
+    key: str,
     expected: str,
 ) -> None:
-    """`--search` used to print "search on" over a bridge that never connected."""
+    """`--search` used to print "search on" over a search that was never there.
+    `web_search` is Gemini grounding, so it is there exactly when the key is."""
     import daemon.tools.mcp as mcp
     import evals.proactive_replay as replay_module
 
@@ -366,6 +367,8 @@ def test_the_conditions_say_whether_search_actually_connected(
     monkeypatch.setenv("DAEMON_DATA_DIR", str(tmp_path / "resident"))
     monkeypatch.setenv("DAEMON_PROVIDER", "ollama")
     monkeypatch.setenv("DAEMON_OLLAMA_MODEL", "m")
+    monkeypatch.setenv("GEMINI_API_KEY", key)
+    offered: list[object] = []
 
     class FakeBridge:
         def __init__(self, config: object) -> None:
@@ -374,14 +377,11 @@ def test_the_conditions_say_whether_search_actually_connected(
         async def start(self, registry: object) -> int:
             return 0
 
-        def is_connected(self, name: str) -> bool:
-            assert name == "tavily"
-            return connected
-
         async def aclose(self) -> None:
             pass
 
     async def no_replay(work: Path, **kwargs: object) -> ReplayReport:
+        offered.append(kwargs["searcher"])
         return ReplayReport()
 
     monkeypatch.setattr(mcp, "McpBridge", FakeBridge)
@@ -392,6 +392,7 @@ def test_the_conditions_say_whether_search_actually_connected(
     conditions = capsys.readouterr().out.splitlines()[0]
     assert f", {expected}, " in conditions
     assert "search on" not in conditions
+    assert [searcher is not None for searcher in offered] == [bool(key)]
 
 
 def test_the_conditions_say_search_off_when_it_was_not_asked_for(

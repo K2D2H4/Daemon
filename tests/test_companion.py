@@ -12,6 +12,7 @@ the other, which is what happened to `recall.index()` and voice.
 from __future__ import annotations
 
 import re
+import sqlite3
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -29,7 +30,7 @@ from daemon.companion import (
     replayed,
 )
 from daemon.desktop.plan import desktop_parameters
-from daemon.llm.base import ToolSpec
+from daemon.llm.base import ToolCall, ToolSpec
 from daemon.memory.base import LoggedMessage, RecalledItem
 from daemon.persona.loader import load_persona
 from daemon.tools.schema import DELEGATE_TOOL_NAME, DESKTOP_TOOL_NAME
@@ -180,6 +181,26 @@ def test_voice_surface_drops_nested_tools_but_keeps_flat_and_delegate(
     names = {s.name for s in companion.specs(origin="owner", surface="voice")}
 
     assert names == {"open_path", DELEGATE_TOOL_NAME}
+
+
+def test_voice_reaches_web_search_through_delegation_not_directly(data_dir: Path) -> None:
+    """Its schema is flat, so the voice surface would offer it. A search takes
+    seconds a spoken turn should not sit silent for, so there it is the delegated
+    text agent that searches."""
+    search = ToolSpec(
+        name="web_search",
+        description="",
+        parameters={"type": "object", "properties": {"query": {"type": "string"}}},
+    )
+    companion = Companion(
+        FakeMemory(), data_dir=data_dir, tools=_SurfaceRunner(_FLAT_SPEC, search, _DELEGATE_SPEC)
+    )
+
+    voice = {s.name for s in companion.specs(origin="owner", surface="voice")}
+    text = {s.name for s in companion.specs(origin="owner", surface="text")}
+
+    assert voice == {"open_path", DELEGATE_TOOL_NAME}
+    assert text == {"open_path", "web_search"}
 
 
 def test_text_surface_keeps_nested_and_drops_delegate(data_dir: Path) -> None:
@@ -995,3 +1016,56 @@ async def test_empty_owner_adds_nothing(data_dir: Path) -> None:
 
     assert companion.owner_block() == ""
     assert await companion.persona() == await load_persona(data_dir)
+
+
+async def test_a_voice_turn_that_names_web_search_anyway_is_refused_and_audited(
+    data_dir: Path, db: sqlite3.Connection
+) -> None:
+    """Held back from the offer is not the same as unreachable: the registry is
+    shared with the text path. Through the real runner and policy, a spoken turn's
+    `web_search` runs nothing, leaves its refusal in the audit, and is told about
+    delegation; the same call on a text turn runs."""
+    from daemon.memory.store import Store
+    from daemon.tools.base import Registry
+    from daemon.tools.policy import ToolPolicy
+    from daemon.tools.runner import ToolRunner
+    from daemon.tools.web_search import SearchResult, WebSearch
+
+    class Searcher:
+        queries: list[str] = []
+
+        async def search(self, query: str) -> list[SearchResult]:
+            self.queries.append(query)
+            return [SearchResult("제목", "https://example.com/a", "요약")]
+
+    store = Store(db)
+    registry = Registry()
+    registry.register(WebSearch(Searcher()))
+    companion = Companion(
+        FakeMemory(),
+        data_dir=data_dir,
+        tools=ToolRunner(registry, ToolPolicy(store, mode="full"), store),
+    )
+    calls = [
+        ToolCall(id="1", name="web_search", arguments={"query": "오늘 날씨"}),
+        ToolCall(id="2", name="no_such_tool", arguments={}),
+    ]
+
+    spoken = await companion.run_tools(
+        calls, origin="owner", channel="voice", sender_id=None, surface="voice"
+    )
+
+    refused, unknown = spoken.results
+    assert not refused.ok and "delegate_task" in refused.content
+    assert Searcher.queries == [], "nothing was searched from the voice turn"
+    assert not unknown.ok and "web_search" not in unknown.content, (
+        "the list of what is available does not advertise it to a voice turn"
+    )
+    (row,) = store.recent_tool_calls()
+    assert (row["tool"], row["verdict"], row["ran"], row["channel"]) == (
+        "web_search", "deny", 0, "voice",
+    )
+
+    typed = await companion.run_tools(calls, origin="owner", channel="telegram", sender_id="1")
+    assert typed.results[0].ok and Searcher.queries == ["오늘 날씨"]
+    assert "web_search" in typed.results[1].content
