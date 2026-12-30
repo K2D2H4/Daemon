@@ -368,13 +368,25 @@ async def test_a_click_that_changed_nothing_says_so_and_is_not_repeated():
     line, note, ending = out.content.split("\n")
     assert line.startswith("Sent: ") and line.endswith(f": {NOTHING}.")
     assert (note, ending) == (NOTE, OR_CHOOSE) and out.images_in_result
-    # The same place, a little off.
+    # The same place: the same point of the 1000 across, or the one beside it.
     x, y = 750, 230
     sent = len(it.driver.acts())
-    refused = await it.tool.run(at(x + 4, y - 3))
+    refused = await it.tool.run(at(x + 2, y - 1))
     assert refused.content.startswith(f"{REPEATED}pictures.\nStopped: step 1 was not sent.")
     assert len(it.driver.acts()) == sent and not refused.images
-    assert "Sent: " in (await it.tool.run(at(x + 4, y - 3))).content, "refused once"
+    assert "Sent: " in (await it.tool.run(at(x + 2, y - 1))).content, "refused once"
+
+
+@pytest.mark.parametrize("off", [(6, 0), (0, -4), (-5, 4)])
+async def test_a_corrected_point_beside_a_click_that_changed_nothing_is_a_new_click(off):
+    """Run 12: after a click 4 points too high the model sent a point 2 to 4 of the 1000 away,
+    was told to choose something else, and gave up (DP-2, DL-14)."""
+    it = await painted(*requests())
+    assert NOTHING in (await it.tool.run(at(750, 230))).content
+    out = await it.tool.run(at(750 + off[0], 230 + off[1]))
+    assert "Sent: clicked" in out.content and len(it.driver.clicks) == 2
+    # And the one that did nothing is still not sent again as it was.
+    assert REPEATED in (await it.tool.run(at(750, 230))).content
 
 
 async def test_a_click_that_shows_says_nothing_of_it_and_may_be_repeated():

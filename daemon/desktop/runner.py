@@ -58,7 +58,8 @@ _NEAR = 160  # points from a control to a point that carries its name
 _MOST_CHANGED = 2  # times in a row that a point is not sent because the screen there changed
 # What `stopped` says of the last outcome, and not of what came after it.
 _THIS_STEP = frozenset({"not_sent", "misaimed", "picture_changed", "repeated"})
-_SAME_PLACE = 8  # points between two clicks that are one
+_SAME_PLACE = 8  # points between a click that waited and the one sent for it
+_SAME_CLICK = 1.5  # of the 1000 across or down a picture: one off at most is the same click
 _SAME_FRAME = 4  # points that a control's frame may differ by between two looks and be the same
 _LIST_SECONDS = 0.35  # for the controls read again before a click, as a look takes
 _MISSED = ": no control there on the pictures"
@@ -291,7 +292,7 @@ class BatchRunner:
     def _aimed(self, step: Step, point: tuple[int, int], control: Control | None = None) -> None:
         """Notes where a click is going. `_Refused` when it was just there and did nothing."""
         for idle in self._idle:
-            if idle.action == step.action and math.dist(idle.point, point) <= _SAME_PLACE:
+            if idle.action == step.action and _is_the_same_click(idle, point):
                 self._idle.remove(idle)
                 raise _Refused(
                     "repeated",
@@ -1199,6 +1200,18 @@ def _not_that(
     return (
         f"{its}. If you mean that control, send number {number} with the name "
         f"'{_shown(control.name)}'. If you mean another, send its name with x and y, and no number"
+    )
+
+
+def _is_the_same_click(idle: _Aim, point: tuple[int, int]) -> bool:
+    """Whether a click at the point is the one that did nothing, sent again: the same point of
+    the 1000 across and down its display, or the one beside it. Two away is a correction, and
+    goes (run 12: after a near miss the model moved its point by 2 to 4, was refused, and gave
+    up twice)."""
+    across, down = idle.display.w / GRID, idle.display.h / GRID
+    return (
+        abs(point[0] - idle.point[0]) <= _SAME_CLICK * across
+        and abs(point[1] - idle.point[1]) <= _SAME_CLICK * down
     )
 
 
