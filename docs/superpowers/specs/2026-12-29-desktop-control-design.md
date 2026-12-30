@@ -361,8 +361,8 @@ owner's decision: the model sees every connected display, at the least delay.*
   fixed 0.35 s after the last input, and showed a list that was still moving). The display the
   last input went to is captured every 100 ms from 0.15 s on, until two pictures in a row differ
   in no more than 0.1 % of their pixels; after `open`, or where the display is not known, all
-  of them are. A screen that has changed and is calm gets its look at about 0.3 s. One on
-  which nothing has changed gets it at 0.35 s, as before: the answer may only be late. At most
+  of them are. A calm screen gets its look at 0.35 s, as before, changed or not: the answer may
+  only be late, and what changed at once may be the highlight of what was pressed. At most
   1.2 s after a click, 1.0 s after a key and 2.0 s after `open` the look is taken all the same,
   and the result says "The screen was still changing when these pictures were taken." When
   the owner speaks the wait ends at the next capture.

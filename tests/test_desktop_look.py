@@ -403,17 +403,14 @@ async def settled(driver: Any, display: int | None = 1, ceiling: float = 1.2, **
     return rest, asyncio.get_running_loop().time() - began
 
 
-async def test_a_screen_that_changed_and_is_calm_gets_its_look_early():
-    driver = Moving(GREY, (200, 0, 0))
+@pytest.mark.parametrize("colours", [(), (GREY, (200, 0, 0))], ids=["unchanged", "changed"])
+async def test_a_calm_screen_gets_the_wait_it_always_had(colours):
+    """An answer that is late would otherwise be missed more often than before; and what has
+    changed at once may be the highlight of what was pressed."""
+    driver = Moving(*colours)
     rest, took = await settled(driver)
-    assert rest and 0.24 <= took < 0.34
-    assert driver.asked == [1, 1]
-
-
-async def test_a_screen_on_which_nothing_has_changed_yet_gets_the_wait_it_always_had():
-    """An answer that is late would otherwise be missed more often than before."""
-    rest, took = await settled(Moving())
     assert rest and 0.34 <= took < 0.42
+    assert driver.asked == [1, 1]
 
 
 async def test_the_look_waits_until_two_pictures_in_a_row_are_alike():

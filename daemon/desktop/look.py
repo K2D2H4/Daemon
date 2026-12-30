@@ -25,7 +25,7 @@ _JPEG_QUALITY = 85
 _MEASURED_PX = 1024
 _MARK_FONT, _MARK_HEIGHT, _LABEL_FONT = 13, 14, 26
 _FIRST_POLL, _BETWEEN_POLLS = 0.15, 0.1  # seconds after the last input, and from one to the next
-_UNCHANGED = 0.35  # what a screen gets on which nothing has changed: the answer may be late
+_AT_LEAST = 0.35  # a calm screen gets this too: the answer may be late, or a highlight first
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,8 +91,6 @@ class Looker:
         began, changing = clock(), False
         try:
             async with asyncio.timeout(ceiling + self._timeout), self._one_at_a_time:
-                seen = self._marks.seen.pictures
-                before = seen if display is None else seen[display - 1 : display]
                 await asyncio.sleep(_FIRST_POLL)
                 last, polled = None, began
                 while True:
@@ -105,11 +103,9 @@ class Looker:
                     if last is not None and not changing:
                         break
                     last = now
-                if before and not await self._call(_at_rest, before, now):
-                    return True
         except Exception:  # nothing is known of the screen, so nothing is said of it
             log.warning("desktop: could not watch the screen settle", exc_info=True)
-        await asyncio.sleep(began + _UNCHANGED - clock())
+        await asyncio.sleep(began + _AT_LEAST - clock())
         return True
 
     def _shots(self, display: int | None) -> tuple[bytes, ...]:

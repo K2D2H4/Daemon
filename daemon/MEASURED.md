@@ -1251,7 +1251,8 @@ the same Mac in use, load 29-33, two runs of 10 on each display, nothing sent:
   from one poll to the next, and the busiest of the three was 0.050 % (0.084 at most). Hence 0.1 %.
 - The wait before a look was 350 ms, always. It is now 351 ms (350-360) on a display where
   nothing has changed and 317-318 ms (307-624) on one that has: at rest 60 of 60. The wait is
-  longer only where something moves.
+  longer only where something moves. (Since then one that has changed waits its 350 ms as well: a
+  highlight at once and the content at 0.33 s was looked at in between. Not measured again.)
 - **Would a click be refused for nothing?** (`--patch`, load 23) The patch around 160 points on each
   display, 0.5, 2 and 5 s apart, 14,400 comparisons with nobody clicking: more than 0.3 % of it
   differed in 92 (0.6 %), all on two of the displays, more than 0.5 % in 47, more than 1 % in 21. At 0.1 % it is
