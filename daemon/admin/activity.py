@@ -33,7 +33,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from typing import Any
 
 from daemon.clock import now as clock_now
@@ -43,6 +43,7 @@ from daemon.memory.store import Store
 from daemon.proactivity import rails
 from daemon.proactivity.gate import local_day_start, parse_quiet_hours
 from daemon.proactivity.journal import Held, Journal, Quiet, WakeEntry
+from daemon.tools import web_search
 
 KINDS = ("proact", "tool", "reflect", "refused")
 """The chips a row can carry. `refused` is a tool call the policy denied - it is
@@ -386,6 +387,11 @@ def _encodable(value: Any) -> Any:
     return value
 
 
+SEARCH_FREE_PER_MONTH = 5000
+"""Grounded searches Gemini does not charge for in a month (Gemini 3 and later;
+$14 per 1,000 after, 1,500 a day by default - checked 2026-12-30)."""
+
+
 def _held_view(held: Held) -> dict[str, Any]:
     return {**asdict(held), "expires_at": utc_iso(held.expires_at)}
 
@@ -422,7 +428,13 @@ def wakes_payload(
     store: Store, journal: Journal, quiet: Quiet, settings: Settings, now: datetime
 ) -> dict[str, Any]:
     """Today's wakes (newest first), the hold, both fuses, what the model was used
-    for, what she has learned about speaking first, and the later list."""
+    for, how many web searches ran, what she has learned about speaking first, and
+    the later list.
+
+    `searches` counts `web_search` calls that ran, on the owner's turns and on
+    wakes alike, off the audit rows they already leave. Grounding bills each query
+    the model runs inside a call, which can be more than one, so this is a floor;
+    the exact number per call is in the log (`web search: N grounding queries`)."""
     entries = [e for e in journal.day(now.astimezone().date()) if e.at <= now]
     tokens_in = sum(entry.input_tokens for entry in entries)
     tokens_out = sum(entry.output_tokens for entry in entries)
@@ -430,6 +442,9 @@ def wakes_payload(
     cost = None
     if price_in or price_out:
         cost = (tokens_in * price_in + tokens_out * price_out) / 1_000_000
+    month_start = datetime.combine(
+        now.astimezone().date().replace(day=1), time.min
+    ).astimezone(UTC)
     return _encodable({
         "mode": settings.proactive_mode,
         "wakes": [_wake_view(entry) for entry in reversed(entries)],
@@ -445,6 +460,11 @@ def wakes_payload(
             },
         },
         "usage": {"input_tokens": tokens_in, "output_tokens": tokens_out, "cost_usd": cost},
+        "searches": {
+            "today": store.tool_runs_since(web_search.NAME, since=local_day_start(now)),
+            "month": store.tool_runs_since(web_search.NAME, since=month_start),
+            "free_per_month": SEARCH_FREE_PER_MONTH,
+        },
         "rules": [
             {"id": row["id"], "body": row["body"], "origin": row["origin"]}
             for row in store.active_persona_rules(scope="proactive")

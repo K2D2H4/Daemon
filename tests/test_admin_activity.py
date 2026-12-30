@@ -361,6 +361,51 @@ def test_cost_is_null_without_a_price_and_computed_with_one(
     assert priced["cost_usd"] == pytest.approx(1.55)
 
 
+def _searched(store: Store, at: datetime, *, channel: str = "telegram", ok: bool = True) -> None:
+    store.record_tool_call(
+        tool="web_search",
+        arguments='{"query": "MuseTalk"}',
+        preview="web_search: MuseTalk",
+        verdict="allow",
+        mode="full",
+        reason="",
+        origin="owner" if channel == "telegram" else "agent",
+        channel=channel,
+        sender_id=None,
+        ran=True,
+        ok=ok,
+        now=at,
+    )
+
+
+def test_web_searches_are_counted_for_today_and_the_month(
+    tmp_path: Path, store: Store
+) -> None:
+    """Grounding is billed per search, with a free monthly allowance: the count
+    sits beside the model usage, read off the audit rows every search already leaves
+    - the owner's turns and her wakes alike."""
+    _searched(store, WAKE_NOW - timedelta(hours=1))
+    _searched(store, WAKE_NOW - timedelta(hours=2), channel="proactive_wake")
+    _searched(store, WAKE_NOW - timedelta(days=3))
+    _searched(store, WAKE_NOW - timedelta(days=40))
+    # Refused before anything left the machine: a bad query, or the cap.
+    _searched(store, WAKE_NOW - timedelta(minutes=5), ok=False)
+    store.record_tool_call(
+        tool="web_search", arguments="{}", preview="", verdict="deny", mode="full",
+        reason="origin", origin="untrusted", channel="telegram", sender_id=None,
+        now=WAKE_NOW - timedelta(minutes=1),
+    )
+    store.record_tool_call(
+        tool="read_file", arguments="{}", preview="", verdict="allow", mode="full",
+        reason="", origin="owner", channel="telegram", sender_id=None, ran=True, ok=True,
+        now=WAKE_NOW - timedelta(minutes=1),
+    )
+
+    searches = _wakes(tmp_path, store)["searches"]
+
+    assert searches == {"today": 2, "month": 3, "free_per_month": 5000}
+
+
 def test_payload_lists_proactive_rules_with_their_origin(
     tmp_path: Path, store: Store
 ) -> None:
