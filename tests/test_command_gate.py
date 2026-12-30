@@ -24,7 +24,7 @@ from daemon.memory.store import Store
 from daemon.memory.writer import FileMemoryWriter
 from daemon.tools.base import Registry, ToolError
 from daemon.tools.builtin import builtin_tools, shell_would_act_on
-from daemon.tools.command_gate import CommandGate
+from daemon.tools.command_gate import ASK_AGAIN, CommandGate
 from daemon.tools.policy import ToolPolicy
 from daemon.tools.runner import ToolRunner, TurnContext
 
@@ -615,6 +615,20 @@ async def test_why_a_delete_waits_is_said(
     await talk.say("지워 줘", [deleting()])
     assert talk.told().startswith("Not run.") and "cannot be got back" in talk.told()
     assert "cannot be got back" in store.recent_tool_calls()[0]["reason"]
+
+
+async def test_the_question_about_a_delete_has_to_name_all_of_it(
+    data_dir: Path, shell_tools: ToolRunner
+) -> None:
+    """Held `rm -f *.log *.txt`, the owner was asked about "the log files" and said yes."""
+    talk = Talk(data_dir, shell_tools)
+    await talk.say("지워 줘", [deleting("rm -f *.log *.txt")])
+    assert "rm -f *.log *.txt" in talk.told()
+    assert "every pattern and path in the command" in talk.told()
+    await talk.say("응", [deleting("rm -f *.log", confirmed=True)])
+    assert "every pattern and path" in talk.told() and talk.told().endswith(ASK_AGAIN)
+    await talk.say("메일 보고 해 줘", [call("mail")], [deleting(effect="none")])
+    assert talk.told().startswith("Not run.") and "every pattern" not in talk.told()
 
 
 @pytest.mark.parametrize(("asked", "again"), [("none", "delete"), ("delete", "none")])

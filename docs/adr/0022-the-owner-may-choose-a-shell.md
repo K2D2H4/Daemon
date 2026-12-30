@@ -57,7 +57,10 @@ Mac is controlled, and no other route to system state at all.
   judgement. Nothing in code reads the command, so a delete labelled `none` runs at once,
   unasked** (unless it waits for another reason below). The label is no part of what a yes
   covers: the same command held under one label runs when confirmed under the other. Each yes
-  is good for one run. A command with no label is refused.
+  is good for one run. A command with no label is refused. The result of a held `delete` also
+  tells the model to name every pattern and path in the command when it asks: live, the owner
+  was asked about "the log files" and the yes ran `rm -f *.log *.txt`. Nothing in code compares
+  the question with the command, and the added text has not been run live.
   This replaces a sentence in the rules that told the model to ask first. On voice, files were
   deleted unasked in 3 of 16 runs with it and in 7 of 40 with a stronger one, which also made
   harmless moves ask. When the model did ask, it asked before any call, so nothing was held,

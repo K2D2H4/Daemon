@@ -27,7 +27,7 @@ from daemon.tools.base import (
     ToolResult,
     canonical_arguments,
 )
-from daemon.tools.command_gate import ASK_AGAIN, ASK_FIRST, CommandGate
+from daemon.tools.command_gate import ASK_AGAIN, ASK_FIRST, DELETES, NAME_ALL, CommandGate
 from daemon.tools.policy import Approval, Claimed, Command, ToolPolicy
 
 logger = logging.getLogger(__name__)
@@ -279,6 +279,8 @@ class ToolRunner:
                 sender_id=context.sender_id,
             )
             ask = ASK_FIRST.format(what=preview, tool=call.name, why=why)
+            if why == DELETES:
+                ask = f"{ask} {NAME_ALL}"
             return ToolResult(
                 call_id=call.id,
                 name=call.name,

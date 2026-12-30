@@ -29,6 +29,13 @@ ASK_AGAIN = (
 text alone, which it had been given before, the model told the owner that it was stuck."""
 READ = "content that is not the owner's own words has been read"
 DELETES = "it removes or overwrites something that cannot be got back"
+NAME_ALL = (
+    "The owner cannot see the command. So the question has to say exactly what will be removed "
+    "or overwritten: every pattern and path in the command, each one named, none left out or "
+    "summed up as something narrower."
+)
+"""After the ask-first text when the reason is `DELETES`. Asked only about "the log files", an
+owner said yes to `rm -f *.log *.txt`."""
 AGAIN = "it was held before, and the owner's yes to it has not come since"
 
 
