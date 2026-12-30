@@ -183,13 +183,13 @@ def desktop_parameters() -> dict[str, Any]:
             },
             "x": {
                 "type": "integer",
-                "description": "0-1000 across the newest picture of that display, from the left. "
-                "Always with y.",
+                "description": "Only when the target has neither a number nor a name. 0-1000 "
+                "across the newest picture of that display, from the left. Always with y.",
             },
             "y": {
                 "type": "integer",
-                "description": "0-1000 down the newest picture of that display, from the top. "
-                "Always with x.",
+                "description": "As x: 0-1000 down the newest picture of that display, from the "
+                "top. Always with x.",
             },
             "display": {
                 "type": "integer",

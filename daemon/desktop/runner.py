@@ -475,7 +475,8 @@ class BatchRunner:
             return "", None, where
         count, button, done = _CLICKS[step.action]
         act_on = send(driver.click, *point, count=count, button=button)
-        return "pointer", act_on, f"{done} at {where}"
+        missed = ": no control there on the pictures" if _on_nothing(point, self.seen()) else ""
+        return "pointer", act_on, f"{done} at {where}{missed}"
 
     async def _on_control(
         self, step: Step, control: Control
@@ -663,6 +664,21 @@ def _on_display(x: int, y: int, display: Display) -> tuple[int, int]:
 def _within(point: tuple[int, int], frame: Sequence[float]) -> bool:
     x, y, w, h = frame
     return 0 <= point[0] - x < w and 0 <= point[1] - y < h
+
+
+def _on_nothing(point: tuple[int, int], seen: Seen) -> bool:
+    """Whether that look surely found no control at the point: a window is known to show
+    there, it was listed to the end, and none of what was listed is there. A window that was
+    not, and of which nothing is known, may be the one that is there."""
+    there, known = set(), set()
+    for control in seen.controls:
+        if _within(point, (control.x, control.y, control.w, control.h)):
+            return False
+        window = (control.pid, control.window)
+        known.add(window)
+        if any(_within(point, part) for part in control.shown):
+            there.add(window)
+    return bool(there) and not there & seen.unread and seen.unread <= known
 
 
 def _aimed_at(step: Step, seen: Seen) -> Control | None:

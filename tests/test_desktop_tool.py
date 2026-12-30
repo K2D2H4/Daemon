@@ -131,6 +131,16 @@ async def test_a_batch_runs_and_returns_the_new_pictures():
     assert it.looker.looks == [True]
 
 
+async def test_a_click_that_met_no_control_is_told_beside_the_one_usual_ending():
+    it = rig("내보내기")
+    it.driver.found = [replace(it.driver.found[0], shown=((0, 0, 1512, 982),))]
+    await it.looker.look()
+    out = await it.tool.run({"steps": [{"action": "click", "effect": "none", "x": 500, "y": 500}]})
+    first, note, ending = out.content.split("\n")
+    assert first == "Sent: clicked at (500, 500): no control there on the pictures."
+    assert note == NOTE and ending.startswith("These are the owner's screens now.")
+
+
 async def test_the_look_waits_for_the_screen_to_settle():
     it = rig("내보내기", settle_seconds=0.05)
     started = asyncio.get_running_loop().time()

@@ -27,6 +27,7 @@ from daemon.desktop.macos import (
     layout_key_code,
     typing_chunks,
 )
+from daemon.desktop.marks import MAX_MARKS_PER_DISPLAY, Marks
 from daemon.desktop.plan import KEYS, Chord, Step
 from daemon.desktop.runner import BatchRunner, Report
 
@@ -1308,7 +1309,56 @@ def test_a_sheet_above_its_window_is_read_through_that_window(desk):
     parent = desk.window(1, 10, HERE, under, beside, sheet)
     desk.apps[1]["AXFocusedWindow"] = parent
     found = desk.look()
-    assert [(c.name, c.window) for c in found] == [("옆", 10), ("확인", 10)]
+    assert [(c.name, c.window) for c in found] == [("확인", 10), ("옆", 10)]
+
+
+def browser(desk, *hanging) -> None:
+    """A page behind 50 tabs and 20 toolbar buttons, as a real one was, and a window behind."""
+    desk.driver._control_budget = desk.driver._node_budget = 500
+    press = {"actions": ("AXPress",)}
+    tabs = [
+        element("AXRadioButton", AXSubrole="AXTabButton", AXTitle=f"탭{i}", at=(i * 10, 5), **press)
+        for i in range(50)
+    ]
+    tools = [button(f"도구{i}", at=(i * 20, 30)) for i in range(20)]
+    names = ["건너뛰기" if i in (7, 9) else f"쪽{i}" for i in range(30)]
+    text = element("AXStaticText", AXTitle="글", at=(20, 70), **press)
+    page_tab = element("AXTab", AXTitle="쪽 탭", at=(60, 70), **press)
+    inside = [button(name, at=(20, 90 + i * 10)) for i, name in enumerate(names)]
+    above, below = button("지나간 것", at=(20, 40)), button("아직 아닌 것", at=(20, 395))
+    view = {"at": (0, 60), "size": (600, 330)}
+    group = element("AXGroup", size=(0, 0), AXChildren=[above, *inside, below])
+    page = element("AXWebArea", **view, AXChildren=[text, page_tab, group])
+    area = element("AXScrollArea", **view, AXChildren=[page])
+    around = element("AXGroup", at=(0, 0), size=(600, 400), AXChildren=[area])
+    desk.window(1, 10, HERE, *tabs, *tools, around, *hanging)
+    desk.window(2, 20, (700, 0, 300, 400), button("뒤", at=(750, 50)))
+
+
+def test_what_is_in_a_page_gets_its_numbers_before_the_browser_around_it(desk):
+    browser(desk)
+    issued = Marks().issue(desk.look(), desk.driver.displays())
+    names = [mark.control.name for mark in issued]
+    assert len(names) == MAX_MARKS_PER_DISPLAY
+    assert names[:7] == [f"쪽{i}" for i in range(7)] and names[29] == "쪽29"
+    assert names[30:] == ["쪽 탭", "글", *(f"도구{i}" for i in range(8))]
+    same = [mark for mark in issued if mark.control.name == "건너뛰기"]
+    assert [mark.number for mark in same] == [8, 10]
+    assert [mark.control.y for mark in same] == [160, 180]
+
+
+def test_the_browser_around_a_page_has_its_tabs_last_and_the_window_behind_follows(desk):
+    browser(desk)
+    names = desk.names()
+    assert names[32:] == [*(f"도구{i}" for i in range(20)), *(f"탭{i}" for i in range(50)), "뒤"]
+    assert desk.driver.windows_unread == frozenset()
+
+
+def test_what_opened_over_a_page_gets_its_numbers_before_the_page(desk):
+    """A sheet is no part of the page, and nothing under it can be pressed."""
+    ok = button("확인", at=(150, 100))
+    browser(desk, element("AXSheet", at=(100, 80), size=(300, 200), AXChildren=[ok]))
+    assert desk.names()[:2] == ["확인", "쪽0"]
 
 
 def test_a_sheet_that_has_the_focus_is_a_window_and_listed_once(desk):

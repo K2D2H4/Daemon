@@ -81,7 +81,7 @@ from unittest import mock
 from daemon.config import Settings
 from daemon.desktop import look as looking
 from daemon.desktop.driver import Control, Display
-from daemon.desktop.macos import MacDesktopDriver, shown_parts
+from daemon.desktop.macos import MacDesktopDriver, _is_content, shown_parts
 from daemon.desktop.marks import MAX_MARKS_PER_DISPLAY, Marks
 
 WARM_UPS = 2
@@ -143,6 +143,29 @@ def listing(driver: Counted, limit: float, repeats: int) -> tuple[float, float]:
           f"by display {per}; windows seen {shown}, not finished {min(cut)}-{max(cut)}")
     print(f"    roles {dict(Counter(control.role for control in controls).most_common())}")
     return median, statistics.median(counts)
+
+
+def page_numbers(driver: Counted) -> None:
+    """How many controls of the front window's web page get a number, and how many did when
+    they were handed out in tree order. Counts only."""
+    controls, displays = driver.visible_controls(limit_seconds=1.0), driver.displays()
+    if not controls:
+        return
+    front = (controls[0].pid, controls[0].window)
+    page = {
+        ref for ref, held in driver._marked.items()
+        if held.page and (held.control.pid, held.control.window) == front
+    }
+    windows = list(dict.fromkeys((each.pid, each.window) for each in controls))
+    # A window's refs are given out as its tree is walked.
+    before = sorted(controls, key=lambda each: (
+        windows.index((each.pid, each.window)), _is_content(each), each.ref))
+    then, now = (
+        sum(mark.control.ref in page for mark in Marks().issue(order, displays))
+        for order in (before, controls)
+    )
+    print(f"front window: {len(page)} controls in a web page, numbered {now}; "
+          f"in tree order {then}")
 
 
 def topmost(point: tuple[float, float], windows: list[dict[str, Any]], clear: set[int]) -> int:
@@ -263,6 +286,7 @@ def main() -> None:
 
     short, few = listing(driver, 0.35, args.repeats)
     _, many = listing(driver, 1.0, args.repeats)
+    page_numbers(driver)
     capture, shots = timed("(b) capture every display", lambda: driver.capture(edge), args.repeats)
     marks = Marks().issue([c for d in displays for c in spread(d)], displays)
     draw, drawn = timed(

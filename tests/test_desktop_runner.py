@@ -351,6 +351,53 @@ async def test_scroll_and_press_reach_the_driver():
     assert [outcome.how for outcome in report.outcomes] == ["pointer", "keyboard"]
 
 
+PAGE = (0, 0, 1512, 982)
+
+
+def on_the_page(x: int, y: int, window: int = 7, shown: tuple = (PAGE,)) -> Control:
+    return Control(x, "button", "건너뛰기", x, y, 100, 40, pid=1, window=window, shown=shown)
+
+
+async def clicked(*controls: Control, action="click", unread=frozenset(), **fields: Any) -> str:
+    driver, marks = FakeDriver(), Marks()
+    marks.issue(controls, driver.displays(), unread)
+    report = await run(driver, step(action, x=500, y=500, **fields), marks=marks)
+    assert len(driver.clicks) == 1 and report.stopped == ""
+    return report.text()
+
+
+async def test_a_click_on_no_control_is_sent_and_says_that_nothing_is_there():
+    miss = ": no control there on the pictures."
+    assert await clicked(on_the_page(700, 560)) == f"Sent: clicked at (500, 500){miss}"
+    assert (await clicked(on_the_page(700, 560), action="right_click")).endswith(miss)
+    assert (await clicked(on_the_page(700, 560), name="없음")).endswith(miss)
+
+
+async def test_a_click_on_a_control_says_only_where_it_went():
+    assert await clicked(on_the_page(700, 470)) == "Sent: clicked at (500, 500)."
+
+
+@pytest.mark.parametrize(
+    ("controls", "unread"),
+    [
+        ([], set()),  # no window is known there
+        ([on_the_page(10, 10, shown=((0, 0, 300, 300),))], set()),
+        ([on_the_page(10, 10)], {(1, 7)}),
+        ([on_the_page(10, 10), on_the_page(10, 10, window=8)], {(1, 8)}),
+        ([on_the_page(10, 10)], {(2, 9)}),  # it may be there: nothing says where it is
+    ],
+)
+async def test_where_the_listing_may_lack_something_a_click_is_not_called_a_miss(controls, unread):
+    text = await clicked(*controls, unread=frozenset(unread))
+    assert text == "Sent: clicked at (500, 500)."
+
+
+async def test_a_window_elsewhere_that_was_not_read_to_the_end_leaves_a_miss_a_miss():
+    beside = on_the_page(1600, 10, window=8, shown=((1512, 0, 500, 500),))
+    text = await clicked(on_the_page(10, 10), beside, unread=frozenset({(1, 8)}))
+    assert text.endswith("no control there on the pictures.")
+
+
 async def test_coordinates_land_on_the_named_display():
     driver = FakeDriver()
     driver.screens += [(-2056, 0, 2056, 1329), (1512, -200, 2560, 1440)]

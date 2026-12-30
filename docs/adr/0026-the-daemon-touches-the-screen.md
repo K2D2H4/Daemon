@@ -73,9 +73,11 @@ these are the parts somebody could undo by accident.
   `Companion.specs`. The filter stays for every other tool.
 - **It sees by numbered stills and nothing else.** One still of every connected display,
   with a number on up to 40 controls of each, goes out when the owner starts to speak and
-  after each batch. A voice session that has `desktop` has no screen share and no
-  `see_screen`: any different picture earlier in the session costs coordinates their aim,
-  and a second feed only adds more of them.
+  after each batch. The front window's controls come first, and in each window what is in a
+  web page comes before the browser around it: in tree order the browser's tabs took every
+  number, and the model clicked the page by coordinates. A voice session that has `desktop`
+  has no screen share and no `see_screen`: any different picture earlier in the session costs
+  coordinates their aim, and a second feed only adds more of them.
 - **It asks before paying or deleting, and only then.** Code asks when the step's `effect`
   says pay or delete, when the control's name does, or for a deleting key chord. The model can
   add a question and cannot remove one. A click by coordinates, typed text and Return have no

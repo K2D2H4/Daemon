@@ -318,12 +318,24 @@ class _Node(NamedTuple):
     typed: bool = False  # in a combo box, where a text may be what was typed
     again: bool = False  # it did not answer the first time
     hangs: bool = False  # in a menu, popover or sheet, which may be a window of its own
+    page: bool = False  # in a web page, and not in the browser around it
 
 
 class _Held(NamedTuple):
     element: Any
     control: Control
-    typed: bool  # as in `_Node`
+    typed: bool  # as in `_Node`, like the two below
+    hangs: bool = False
+    page: bool = False
+
+
+def _number_order(held: _Held) -> tuple[int, int]:
+    """Only the first controls of a display get a number, and a browser's own tabs and
+    buttons come before its page in the tree: by themselves they used all of them up. What
+    opened over the window comes first, for what is under it may not be reachable."""
+    where = 0 if held.hangs else 1 if held.page else 2
+    what = 2 if _is_content(held.control) else 1 if held.control.role == "tab" else 0
+    return where, what
 
 
 class _Window(NamedTuple):
@@ -726,7 +738,7 @@ class MacDesktopDriver:
                         held._replace(control=replace(held.control, pid=pid, window=number))
                         for held in found
                     ]
-                    listed[place] = sorted(whose, key=lambda held: _is_content(held.control))
+                    listed[place] = sorted(whose, key=_number_order)
                     if not left_out:
                         whole.add(place)
         except (_OutOfTime, OSError):  # or the application is silent, or just quit
@@ -833,7 +845,7 @@ class MacDesktopDriver:
                 )
                 if control is not None and not part:
                     control = replace(control, shown=room_for_number(frame, screens, clip))
-                    found.append(_Held(element, control, node.typed))
+                    found.append(_Held(element, control, node.typed, hangs, node.page))
                     inside = control
             if kind not in _HOLDS_MORE:
                 return
@@ -841,8 +853,9 @@ class MacDesktopDriver:
             clip = None
         elif (role == "AXScrollArea" or node.is_window) and sized:
             clip = frame if clip is None else overlap(frame, clip)
+        page = node.page or role == "AXWebArea"
         queue.extend(
-            _Node(child, clip, inside, typed=typed, hangs=hangs)
+            _Node(child, clip, inside, typed=typed, hangs=hangs, page=page)
             for child in facts["AXChildren"] or ()
         )
 
@@ -1100,7 +1113,7 @@ class MacDesktopDriver:
         held = self._find(control)
         if held is None:
             return False
-        element, _, typed = held
+        element, typed = held.element, held.typed
         with self._acting():
             if self._as_it_is(element, control, not typed) != control:
                 return False

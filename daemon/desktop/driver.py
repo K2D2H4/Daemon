@@ -82,8 +82,11 @@ class DesktopDriver(Protocol):
     def visible_controls(self, *, limit_seconds: float) -> list[Control]:
         """Those that can be seen in every on-screen window of every application, whatever
         window is in front: the front window's first, then window by window from the
-        front, and within a window what can be pressed before text, cells and images. One
-        covered by a window above its own is left out. What it has when the time is up.
+        front. Within a window: what is in an open menu, popover or sheet, then what is in a
+        web page, then the rest; and in each of these what can be pressed, then tabs, then
+        text, cells and images. The first ones get the numbers (`Marks.issue`). One covered
+        by a window above its own, or scrolled out of view, is left out. What it has when the
+        time is up.
 
         A driver may also have a `controls_coming: bool` attribute, true when an
         application was only just asked to describe its content and the last list is

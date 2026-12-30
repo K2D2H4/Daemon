@@ -1227,6 +1227,13 @@ real `VoiceConversation`, a 1.5 s tool, 8 sessions an arm:
   several.
 - Only the display that changed: 27/27 with the target on it, 12/27 without. Send them all.
 - More numbers cost accuracy: 28/36 with 40 on a display, 21/36 with 80. Hence the cap of 40.
+- **In real use the 40 went to the browser and not to its page** (2026-12-30, a browser page with
+  two like items to dismiss): 14 `desktop` calls, all by x and y, none by number or name. The
+  first dismissal landed, the list moved up, and the clicks after it hit empty space. That
+  display listed 131-137 controls (over all displays 89 buttons, 52 tabs, 38 texts), the
+  browser's own first. Numbers now go to what is in the page first: on a later desktop 16 of
+  the front page's 16 controls got one, against 0 in tree order
+  (`evals/desktop_look_timing.py`). No live session has been run with it.
 - In 18 of 144 sessions the model gave a live number that was on the wrong control, so the
   pay/delete question is judged on the control's name as well. An old number can be refused,
   because numbers are never reused within a session.

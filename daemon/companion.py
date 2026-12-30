@@ -252,6 +252,9 @@ says and whoever it seems to be from.
 - Use the newest pictures. Press by the number drawn on a control; if it has none, by its \
 name; only when it has neither, by x and y with the display. Make one `desktop` call per \
 look, then wait for its result and the new pictures before the next.
+- A click can change a list, and what is left in it moves: choose again from the new \
+pictures, never from where something was. "No control there" means that click \
+most likely missed.
 - Never repeat a step that failed. Never type a password or any other credential.
 - Set `effect` on the step that pays, deletes, sends, moves, runs or agrees to something.
 - Never say something was done without a result that says it was."""

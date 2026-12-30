@@ -283,7 +283,15 @@ owner's decision: the model sees every connected display, at the least delay.*
   picture in the session is exactly what breaks the aim.
 - **A look** is one still of every connected display, captured together, each with a
   number drawn on up to 40 controls taken from accessibility, across the visible
-  windows of every application on that display and not only the front one. Each
+  windows of every application on that display and not only the front one. The front
+  window's controls get theirs first, then window by window from the front. Within a window
+  the order is: what is in an open menu, popover or sheet; what is in a web page
+  (`AXWebArea`, so an Electron window as well); the rest. In each of these, what can be
+  pressed or typed in comes before tabs, and those before text, cells and images. What is
+  scrolled out of view is not listed. (Amended 2026-12-30: in tree order a browser's own
+  tabs and buttons took all 40 and its page got none. The cap stays: 80 measured worse, and
+  only a live run could say otherwise.) The driver orders, since only it knows what is in a
+  page; `Marks.issue` counts. Each
   still's note says which display it is ("display 2 of 3"). A look is sent as image
   parts that do not end the turn.
 - **When.** At the moment the local speech gate opens on the owner's voice, so the
@@ -313,6 +321,10 @@ owner's decision: the model sees every connected display, at the least delay.*
   the one meant, and has the model ask about anything the owner did not ask for. (Told to send
   it now, the model pressed the dialog's button of that name 8 times in 11.) When the owner spoke
   after steps had gone out, it says to tell them which. These last two have not been run live.
+- **A click by coordinates that meets no control says so**: "clicked at (x, y): no control
+  there on the pictures". It is sent all the same, and nothing is moved to a neighbour. Said
+  only when the newest look listed the window at that point to the end; a canvas or an
+  unlabelled part of a page reads as a miss too, so the new pictures decide.
 - **Nothing is sent when nothing changed**: a look whose pixels equal the last one
   sent is dropped. (A 64×36 thumbnail misses a changed label; compare the pictures.)
   One exception, `controls_coming`: for up to 5 s after an Electron or Chromium
@@ -474,6 +486,8 @@ Opensky's, the voice is the daemon's:
 - Use the most recent pictures. Prefer the number drawn on a control; then its name;
   give coordinates and the display when it has neither. One `desktop` call per look,
   then wait for the result and the new pictures.
+- After a click changes a list, what is left moves: choose again from the new pictures.
+  "No control there" in a result means the click most likely missed.
 - Never repeat a step that failed. Never type a password or other credential.
 - Set `effect` on the step that pays, deletes, sends, moves, runs or agrees.
 - Never say something was done without a result that says so.
