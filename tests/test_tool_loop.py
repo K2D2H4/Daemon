@@ -895,3 +895,39 @@ async def test_a_failing_tool_still_restores_the_activity(
         TurnContext(origin="owner", channel="fake", sender_id=OWNER),
     )
     assert bus.state.activity == "thinking"
+
+
+# --- a cap that is per turn ---------------------------------------------------
+
+
+async def test_each_turn_gets_its_own_web_search_count(data_dir: Path, store: Store) -> None:
+    """`web_search` allows five searches a turn. The tool is one object for the life
+    of the process, so the loop is what tells it a new turn began."""
+    from daemon.tools.web_search import SearchResult, WebSearch
+
+    class Searcher:
+        queries: list[str] = []
+
+        async def search(self, query: str) -> list[SearchResult]:
+            self.queries.append(query)
+            return [SearchResult("제목", "https://example.com/a", "요약")]
+
+    registry = Registry()
+    registry.register(WebSearch(Searcher()))
+    tools = ToolRunner(registry, ToolPolicy(store, mode="full"), store)
+
+    def searches(turn: int, count: int) -> list[list[ToolCall]]:
+        return [
+            [ToolCall(id=str(n), name="web_search", arguments={"query": f"소식 {turn} {n}"})]
+            for n in range(count)
+        ]
+
+    script = [*searches(1, 6), [], *searches(2, 2)]
+    provider = FakeProvider(reply="찾아봤어.", scripted_calls=script)
+    channel = FakeChannel([inbound("요즘 소식 좀 찾아줘"), inbound("하나만 더")])
+
+    await loop_for(channel, provider, FakeMemory(), data_dir, tools).run()
+
+    assert len(Searcher.queries) == 5 + 2, "the sixth of turn one is refused; turn two starts over"
+    rows = store.recent_tool_calls(limit=20)
+    assert [row["ok"] for row in reversed(rows)] == [1, 1, 1, 1, 1, 0, 1, 1]

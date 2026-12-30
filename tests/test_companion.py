@@ -174,6 +174,26 @@ def test_voice_surface_drops_nested_tools_but_keeps_flat_and_delegate(
     assert names == {"open_path", DELEGATE_TOOL_NAME}
 
 
+def test_voice_reaches_web_search_through_delegation_not_directly(data_dir: Path) -> None:
+    """Its schema is flat, so the voice surface would offer it. A search takes
+    seconds a spoken turn should not sit silent for, so there it is the delegated
+    text agent that searches."""
+    search = ToolSpec(
+        name="web_search",
+        description="",
+        parameters={"type": "object", "properties": {"query": {"type": "string"}}},
+    )
+    companion = Companion(
+        FakeMemory(), data_dir=data_dir, tools=_SurfaceRunner(_FLAT_SPEC, search, _DELEGATE_SPEC)
+    )
+
+    voice = {s.name for s in companion.specs(origin="owner", surface="voice")}
+    text = {s.name for s in companion.specs(origin="owner", surface="text")}
+
+    assert voice == {"open_path", DELEGATE_TOOL_NAME}
+    assert text == {"open_path", "web_search"}
+
+
 def test_text_surface_keeps_nested_and_drops_delegate(data_dir: Path) -> None:
     """The text path can call nested tools directly, so it has no use for the
     delegate escape hatch."""

@@ -218,6 +218,7 @@ async def test_build_wake_hands_the_bridge_over_only_with_tools_on(
         proactive_mode="wake",
         tools_enabled=tools_enabled,
         calendar_email="owner@example.com",
+        gemini_api_key="k-1",
     )
 
     wake, close = await build_wake(settings, bridge=object())
@@ -227,7 +228,8 @@ async def test_build_wake_hands_the_bridge_over_only_with_tools_on(
         await close()
 
     assert ("calendar_read" in names) is tools_enabled
-    assert ("search_news" in names) is tools_enabled
+    assert ("web_search" in names) is tools_enabled
+    assert "search_news" not in names
     assert {"say", "offer", "stay_quiet", "next_wake_in"} <= names
 
 

@@ -54,7 +54,7 @@ that anyone needing an exception should stop and flag it. This is that flag.
 |---|---|
 | `recall`, `notes_read`, `hold` | nothing leaves the machine |
 | `calendar_read` | a read-only call to the owner's own account, fixed endpoint |
-| `search_news` | one query string, to one fixed search service (as ADR 0015's search) |
+| `web_search` | one query string, to one fixed search service (as ADR 0015's search). Was `search_news` over Tavily until 2026-12-30; now Gemini's Google Search grounding in a separate request, after which code follows each result's redirect (HEAD, or GET with the body unread; public http(s) hosts only; no query and no key) so the stored address is the page's own |
 | `say`, `offer` | the owner, and nobody else |
 | `stay_quiet`, `next_wake_in` | nothing |
 
@@ -258,7 +258,7 @@ saying. A prompt or persona change is re-run through the replay before and after
   can open. Both fall under the microphone trust non-negotiable 10 already rests on
   for every voice session, and neither is made stronger here.
 - **`has_url` is not a defence against exfiltration.** It keeps a link out of what
-  she says to the owner. The text of a `search_news` query still reaches the search
+  she says to the owner. The text of a `web_search` query still reaches the search
   service, and a wake steered by text somebody else wrote could put the owner's
   words in it. Only the 80-character limit on a query and the cap of 3 searches a
   wake bound that.

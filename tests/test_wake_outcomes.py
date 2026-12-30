@@ -84,6 +84,11 @@ class FakeRecall:
         return []
 
 
+class FakeSearcher:
+    async def search(self, query: str) -> list[Any]:
+        return []
+
+
 class FakeBridge:
     async def call(self, server: str, name: str, arguments: dict) -> str:
         return ""
@@ -817,6 +822,7 @@ def registry_for(world: World, **changes: Any) -> Registry:
         "quiet": world.quiet,
         "recall": FakeRecall(),
         "bridge": FakeBridge(),
+        "searcher": FakeSearcher(),
         "calendar_email": "owner@example.com",
         "notes_dir": world.data_dir,
         "voice_enabled": True,
@@ -846,9 +852,11 @@ def test_notes_read_is_not_offered_without_a_root(world: World) -> None:
 
 def test_each_reading_tool_needs_what_it_reads(world: World) -> None:
     no_bridge = registry_for(world, bridge=None).names()
-    assert "search_news" not in no_bridge and "calendar_read" not in no_bridge
+    assert "calendar_read" not in no_bridge and "web_search" in no_bridge
     assert "calendar_read" not in registry_for(world, calendar_email="").names()
-    assert "search_news" in registry_for(world, calendar_email="").names()
+    # Gemini only: with no searcher the wake simply has no search.
+    no_searcher = registry_for(world, searcher=None).names()
+    assert "web_search" not in no_searcher and "calendar_read" in no_searcher
     assert "recall" not in registry_for(world, recall=None).names()
     assert "hold" in registry_for(world, recall=None, bridge=None, notes_dir=None).names()
 

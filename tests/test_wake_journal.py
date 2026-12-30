@@ -34,7 +34,7 @@ def full_entry(when: datetime, text: str = "면접 30분 전이에요.") -> Wake
     return WakeEntry(
         at=when,
         trigger="scheduled",
-        looked=("recall: 면접", "search_news: MuseTalk"),
+        looked=("recall: 면접", "web_search: MuseTalk"),
         hits=(SearchHit("s:2026-12-28:1", "MuseTalk 1.6", "https://example.com/a", "새 버전"),),
         sent=(Sent("u-1", "offer", "telegram", text, "곧이라서", ("e:1", "f:3")),),
         held=(Held("h:2026-12-28:1", "립싱크 얘기", ("m:7",), when + timedelta(hours=5)),),

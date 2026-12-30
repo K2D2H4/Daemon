@@ -55,6 +55,7 @@ from daemon.proactivity.journal import PROACTIVE_SUBDIR, Journal, Quiet, WakeEnt
 from daemon.proactivity.wake import Wake
 from daemon.proactivity.wake_schedule import WakeSchedule
 from daemon.tools.policy import ToolPolicy
+from daemon.tools.web_search import Searcher
 
 _TEMPLATE_RE = re.compile(r"이야기 안 한 지|소식 끊긴 지")
 _VOICED = frozenset({"local_speaker", "both"})
@@ -230,6 +231,7 @@ async def replay(
     embedder: Embedder | None = None,
     half_life_days: float = HALF_LIFE_DAYS,
     bridge: topics.Bridge | None = None,
+    searcher: Searcher | None = None,
     calendar_email: str = "",
     notes_dir: Path | None = None,
     away: Sequence[tuple[time, time]] = DEFAULT_AWAY,
@@ -242,7 +244,7 @@ async def replay(
     `work` is a copy made by `copy_store`; it is written to. `owner_names` is the
     owner's name, then how they are addressed. The calendar and the search are
     offered only with `search`, which needs a `bridge`: both read the live world,
-    which `now` does not bound.
+    which `now` does not bound. The search also needs a `searcher`.
     """
     if search and bridge is None:
         raise ValueError("search needs a bridge")
@@ -275,6 +277,7 @@ async def replay(
                 store, embedder, now=now, half_life_days=half_life_days
             ),
             bridge=live,
+            searcher=searcher if search and tools_enabled else None,
             calendar_email=calendar_email,
             notes_dir=notes_dir,
             owner_names=tuple(owner_names),
@@ -431,7 +434,7 @@ def export_env(data_dir: Path) -> Path | None:
 
 async def _run_configured(args: argparse.Namespace) -> tuple[str, ReplayReport]:
     """The configured model, embedder and names, over a throwaway copy."""
-    from daemon.app import _build_providers
+    from daemon.app import _build_providers, _build_web_search
     from daemon.config import Settings
     from daemon.llm.embedders.ollama import OllamaEmbedder
     from daemon.tools.base import Registry
@@ -455,13 +458,16 @@ async def _run_configured(args: argparse.Namespace) -> tuple[str, ReplayReport]:
             bridge = McpBridge(load_config(settings.data_dir))
             clients.append(bridge)
             await bridge.start(Registry())
-        if bridge is None:
+        searcher = _build_web_search(settings) if args.search else None
+        if searcher is not None:
+            clients.append(searcher)
+        if not args.search:
             searching = "off"
-        elif bridge.is_connected(topics.SERVER):
-            searching = "connected"
+        elif searcher is not None:
+            searching = "gemini grounding"
         else:
-            # Asked for, and every `search_news` came back empty.
-            searching = "not connected"
+            # Asked for, and `web_search` was never offered.
+            searching = "no Gemini key"
         away = tuple(args.away or DEFAULT_AWAY)
         report = await replay(
             work,
@@ -477,6 +483,7 @@ async def _run_configured(args: argparse.Namespace) -> tuple[str, ReplayReport]:
             embedder=embedder,
             half_life_days=settings.recall_half_life_days,
             bridge=bridge,
+            searcher=searcher,
             calendar_email=settings.calendar_email,
             notes_dir=settings.notes_dir,
             away=away,

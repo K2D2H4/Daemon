@@ -30,6 +30,7 @@ from daemon.proactivity.base import Reading
 from daemon.proactivity.journal import Journal, Quiet, end_of_local_day
 from daemon.proactivity.outcomes import IGNORED_AFTER
 from daemon.proactivity.wake_tools import fence
+from daemon.tools.web_search import MAX_SNIPPET_CHARS, MAX_TITLE_CHARS
 
 CONTEXT_CHAR_BUDGET = 24_000
 """Over it, the oldest conversation lines go first. Facts and the day never go; the
@@ -419,9 +420,9 @@ def _looked_block(now: datetime, journal: Journal, nonce: str) -> str:
     hits = list(journal.search_hits(now).values())
     lines = []
     for hit in hits[-MAX_HITS:]:
-        parts = (_one_line(hit.snippet, topics.MAX_SNIPPET_CHARS), hit.url)
+        parts = (_one_line(hit.snippet, MAX_SNIPPET_CHARS), hit.url)
         tail = "".join(f" | {part}" for part in parts if part)
-        lines.append(f"- [{hit.id}] {_one_line(hit.title, topics.MAX_TITLE_CHARS)}{tail}")
+        lines.append(f"- [{hit.id}] {_one_line(hit.title, MAX_TITLE_CHARS)}{tail}")
     if len(hits) > MAX_HITS:
         lines.insert(0, f"(더 오래된 결과 {len(hits) - MAX_HITS}개는 뺐다)")
     if not lines:
