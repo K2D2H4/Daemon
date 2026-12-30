@@ -4200,16 +4200,14 @@ async def _build_tools(
         # non-interactive provider (redirect/callback handlers raise, never block) so
         # a persisted oauth server reconnects with its stored token at startup and
         # fails gracefully - not a browser hang - when the token is gone.
-        from daemon.admin.mcp_oauth import build_reconnect_provider
+        from daemon.admin.mcp_oauth import build_reconnect_provider, oauth_redirect_uri
         from daemon.tools.mcp import McpBridge, ServerConfig, load_config
-
-        redirect_uri = (
-            f"http://{settings.host}:{settings.port}/admin/api/mcp/oauth/callback"
-        )
 
         def oauth_provider_factory(config: ServerConfig) -> Any:
             return build_reconnect_provider(
-                settings.data_dir, config, redirect_uri=redirect_uri
+                settings.data_dir,
+                config,
+                redirect_uri=oauth_redirect_uri(config.name, settings.host, settings.port),
             )
 
         bridge = McpBridge(

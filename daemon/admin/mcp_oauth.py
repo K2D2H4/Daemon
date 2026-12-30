@@ -28,6 +28,16 @@ reloaded token comes back looking like one that never expires. `token_expiry` an
 sends a corpse, 401s, and escalates to a full re-authorization the owner has to click
 through on every restart, refresh token in hand.
 
+A server with no dynamic registration (Slack) takes a client the owner registered
+themselves. Nothing about the flow above changes for it except where the client
+comes from: `FileTokenStorage.get_client_info` answers with the owner's client id
+and secret, and the SDK only registers when that answer is None. The pair lives in
+its own 0600 file beside the tokens (`<name>.client.json`), is never logged, and
+never travels back to the page. The endpoints and scopes still come from the
+server's metadata. Slack answers a refused token request with HTTP 200 and
+`{"ok": false, "error": ...}`, which the SDK reports as an invalid token response
+carrying that body - the reason is in the message, the secret is not.
+
 The `mcp` SDK is imported lazily (inside `_build_provider` and `FileTokenStorage`'s
 methods) so importing this module - which the admin router does at process start -
 never requires the optional `mcp` extra; a flow is only ever *started* when MCP is
@@ -46,7 +56,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from daemon.fs import write_private_replace
-from daemon.mcp_catalog import CatalogEntry
+from daemon.mcp_catalog import CatalogEntry, lookup
 from daemon.tools.mcp import ServerConfig, save_server, server_config_from_catalog
 
 logger = logging.getLogger(__name__)
@@ -80,6 +90,82 @@ class OAuthError(RuntimeError):
     the client - it names the failure, never a token."""
 
 
+CALLBACK_PATH = "/admin/api/mcp/oauth/callback"
+
+PREREGISTERED_TOKEN_AUTH = "client_secret_post"
+"""How a pre-registered (confidential) client presents its secret at the token
+endpoint. The one method Slack's authorization-server metadata advertises
+(`token_endpoint_auth_methods_supported: ["client_secret_post"]`, read live
+2026-12-30) - and Slack is the one pre-registered entry there is."""
+
+
+def oauth_redirect_uri(name: str, host: str, port: int) -> str:
+    """The redirect URI this server's flow uses - the string the owner registers.
+
+    A server that registers its client dynamically accepts whatever we tell it, so
+    it gets the address the admin is bound to, as it always has. A pre-registered
+    client's redirect must equal one the owner typed into the provider's app
+    settings, character for character, and `localhost` is the form a provider is
+    sure to accept (Slack may refuse a bare `127.0.0.1`). One function, so the page
+    that shows the string, the flow that sends it and the startup reconnect cannot
+    disagree."""
+    entry = lookup(name)
+    if entry is not None and entry.oauth_client == "preregistered":
+        host = "localhost"
+    return f"http://{host}:{port}{CALLBACK_PATH}"
+
+
+def _client_path(data_dir: Path, name: str) -> Path:
+    return Path(data_dir) / TOKENS_DIRNAME / f"{name}.client.json"
+
+
+def load_client_credentials(data_dir: Path, name: str) -> tuple[str, str] | None:
+    """The owner's own OAuth client for this server as `(client_id, client_secret)`,
+    or None when there is not a complete one on disk."""
+    try:
+        raw = json.loads(_client_path(data_dir, name).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(raw, dict):
+        return None
+    client_id, client_secret = raw.get("client_id"), raw.get("client_secret")
+    if not (isinstance(client_id, str) and client_id):
+        return None
+    if not (isinstance(client_secret, str) and client_secret):
+        return None
+    return client_id, client_secret
+
+
+def update_client_credentials(
+    data_dir: Path, name: str, client_id: object, client_secret: object
+) -> None:
+    """Save the client the owner typed, keeping whatever a blank field leaves alone.
+
+    The secret is never sent back to the page, so "keep the saved one" can only be
+    said by leaving the field empty - the rule the settings page has for its keys.
+    Raises `OAuthError` (and writes nothing) unless the result is a complete pair.
+    The file is 0600 beside the tokens: it is a secret, so it does not belong in
+    `mcp.json`, and it is not daemon configuration, so it does not belong in `.env`.
+    """
+    saved = load_client_credentials(data_dir, name) or ("", "")
+    new_id = str(client_id).strip() if client_id is not None else ""
+    new_secret = str(client_secret).strip() if client_secret is not None else ""
+    final_id, final_secret = new_id or saved[0], new_secret or saved[1]
+    missing = [
+        label
+        for label, value in (("Client ID", final_id), ("Client Secret", final_secret))
+        if not value
+    ]
+    if missing:
+        raise OAuthError(f"{name} needs your app's {' and '.join(missing)}")
+    if (final_id, final_secret) == saved:
+        return
+    write_private_replace(
+        _client_path(data_dir, name),
+        json.dumps({"client_id": final_id, "client_secret": final_secret}, indent=2) + "\n",
+    )
+
+
 @dataclass
 class OAuthStart:
     """The outcome of `start_oauth_flow`, distinguishing the two success shapes.
@@ -106,6 +192,8 @@ class FileTokenStorage:
     """
 
     def __init__(self, data_dir: Path, name: str) -> None:
+        self._data_dir = Path(data_dir)
+        self._name = name
         self._path = Path(data_dir) / TOKENS_DIRNAME / f"{name}.json"
 
     def _read(self) -> dict[str, Any]:
@@ -171,6 +259,21 @@ class FileTokenStorage:
     async def get_client_info(self) -> Any:
         from mcp.shared.auth import OAuthClientInformationFull
 
+        # The owner's own app, when there is one. The SDK registers a client only
+        # if this returns None, so answering here is what skips a registration the
+        # server would refuse - on the first authorize and on every later refresh,
+        # because both read the client from this one place. Read from its own file
+        # each time rather than copied into the token file: one home for the secret.
+        # `redirect_uris` is None because the SDK sends the redirect from the client
+        # metadata it was built with, never from here.
+        client = load_client_credentials(self._data_dir, self._name)
+        if client is not None:
+            return OAuthClientInformationFull(
+                client_id=client[0],
+                client_secret=client[1],
+                redirect_uris=None,
+                token_endpoint_auth_method=PREREGISTERED_TOKEN_AUTH,
+            )
         raw = self._read().get("client_info")
         return OAuthClientInformationFull.model_validate(raw) if raw else None
 

@@ -29,7 +29,7 @@ Endpoints (docs/design/2026-08-07-m5-admin-web-design.md, "JSON API"):
     GET    /admin/api/mcp/servers          configured servers + connection state
     POST   /admin/api/mcp/connect          {name, secret?} -> persist then connect
     DELETE /admin/api/mcp/servers/{name}   unregister + disconnect (idempotent)
-    POST   /admin/api/mcp/oauth/start      {name} -> {authorize_url}
+    POST   /admin/api/mcp/oauth/start      {name, client_id?, client_secret?} -> {authorize_url}
     GET    /admin/api/mcp/oauth/callback   code+state -> finish connect, persist token
     POST   /admin/api/calendar/check       {email} -> {calendars: [...]}; read-only probe
 
@@ -72,7 +72,14 @@ from daemon.admin.activity import (
     tool_log_payload,
     wakes_payload,
 )
-from daemon.admin.mcp_oauth import OAuthError, complete_oauth_flow, start_oauth_flow
+from daemon.admin.mcp_oauth import (
+    OAuthError,
+    complete_oauth_flow,
+    load_client_credentials,
+    oauth_redirect_uri,
+    start_oauth_flow,
+    update_client_credentials,
+)
 from daemon.admin.mind import memory_payload, persona_payload
 from daemon.admin.restart import is_supervised, schedule_exit
 from daemon.admin.seed_io import (
@@ -894,8 +901,21 @@ async def mcp_catalog(request: Request) -> JSONResponse:
     description, and enough about auth to draw the right button (a password field, a
     "Connect with OAuth" button, or a plain Connect). The command a server runs is a
     code constant (CONTRACTS 13) and nothing the browser needs to see."""
-    if not request.app.state.settings.mcp_enabled:
+    settings = request.app.state.settings
+    if not settings.mcp_enabled:
         return _mcp_off()
+
+    def client_of(name: str) -> dict[str, Any]:
+        # For a server whose OAuth client the owner registers themselves: the exact
+        # redirect URL to register, the saved client id, and *whether* a secret is
+        # saved. The secret itself never travels back to the page.
+        saved = load_client_credentials(settings.data_dir, name)
+        return {
+            "redirect_uri": oauth_redirect_uri(name, settings.host, settings.port),
+            "client_id": saved[0] if saved else "",
+            "secret_saved": saved is not None,
+        }
+
     return JSONResponse(
         {
             "catalog": [
@@ -904,6 +924,11 @@ async def mcp_catalog(request: Request) -> JSONResponse:
                     "description": entry.description,
                     "auth": entry.auth,
                     "oauth_verified": entry.oauth_verified,
+                    "client": (
+                        client_of(entry.name)
+                        if entry.oauth_client == "preregistered"
+                        else None
+                    ),
                     "needs_key": entry.key_env is not None,
                     # The credentials this server runs its *own* auth with (google's
                     # Google OAuth client). Names and set/unset only, never values -
@@ -1267,14 +1292,26 @@ async def mcp_oauth_start(request: Request) -> JSONResponse:
             {"detail": "the MCP bridge is not running"}, status_code=409
         )
     settings = request.app.state.settings
-    redirect_uri = (
-        f"http://{settings.host}:{settings.port}/admin/api/mcp/oauth/callback"
-    )
+    redirect_uri = oauth_redirect_uri(name, settings.host, settings.port)
     # `start_oauth_flow` writes the server to mcp.json before connecting, so it takes
     # the same lock the key connect/disconnect routes do (finding #6) - two starts, or
     # a start racing a disconnect, must not interleave the read-modify-write.
     try:
         async with request.app.state.mcp_persist_lock:
+            if entry.oauth_client == "preregistered":
+                # Whether a server takes a client at all is the catalog's decision
+                # (CONTRACTS 13); the body only supplies the two values. Saved before
+                # the flow starts, and refused before anything is persisted when the
+                # pair is incomplete - a flow with half a client cannot succeed.
+                try:
+                    update_client_credentials(
+                        settings.data_dir,
+                        name,
+                        body.get("client_id"),
+                        body.get("client_secret"),
+                    )
+                except OAuthError as exc:
+                    return JSONResponse({"detail": str(exc)}, status_code=400)
             result = await start_oauth_flow(
                 bridge, settings.data_dir, entry, redirect_uri=redirect_uri
             )

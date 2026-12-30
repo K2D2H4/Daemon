@@ -979,3 +979,237 @@ def test_a_calendar_name_containing_a_quote_is_not_truncated(tmp_path: Path) -> 
     body = client.post("/admin/api/calendar/check", json={"email": "x@y.com"}).json()
 
     assert body["calendars"] == ['He said "hi"', "x@y.com"]
+
+
+# --- a pre-registered OAuth client (Slack: no dynamic client registration) ---
+
+SLACK_REDIRECT = "http://localhost:8787/admin/api/mcp/oauth/callback"
+
+# The two documents mcp.slack.com served on 2026-12-30, scopes trimmed to three.
+SLACK_PRM = {
+    "resource": "https://mcp.slack.com",
+    "authorization_servers": ["https://mcp.slack.com"],
+    "bearer_methods_supported": ["header", "form"],
+    "scopes_supported": ["channels:history", "chat:write", "search:read.public"],
+}
+SLACK_ASM = {
+    "issuer": "https://mcp.slack.com",
+    "authorization_endpoint": "https://slack.com/oauth/v2_user/authorize",
+    "token_endpoint": "https://slack.com/api/oauth.v2.user.access",
+    "response_types_supported": ["code"],
+    "grant_types_supported": ["authorization_code", "refresh_token"],
+    "token_endpoint_auth_methods_supported": ["client_secret_post"],
+    "code_challenge_methods_supported": ["S256"],
+    "scopes_supported": ["channels:history", "chat:write", "search:read.public"],
+}
+
+
+def test_client_credentials_are_stored_0600_beside_the_tokens(tmp_path: Path) -> None:
+    mcp_oauth.update_client_credentials(tmp_path, "slack", "111.222", "s3cret")
+
+    path = tmp_path / "mcp_tokens" / "slack.client.json"
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600, "client secret file is not 0600"
+    assert mcp_oauth.load_client_credentials(tmp_path, "slack") == ("111.222", "s3cret")
+
+
+def test_a_blank_field_keeps_the_saved_value(tmp_path: Path) -> None:
+    """The page never gets the secret back, so 'replace the id, keep the secret' has
+    to mean a blank secret field - the same rule the settings page has for its keys."""
+    mcp_oauth.update_client_credentials(tmp_path, "slack", "111.222", "s3cret")
+    mcp_oauth.update_client_credentials(tmp_path, "slack", "333.444", "")
+    assert mcp_oauth.load_client_credentials(tmp_path, "slack") == ("333.444", "s3cret")
+    mcp_oauth.update_client_credentials(tmp_path, "slack", None, None)
+    assert mcp_oauth.load_client_credentials(tmp_path, "slack") == ("333.444", "s3cret")
+
+
+def test_half_a_client_is_refused_and_nothing_is_written(tmp_path: Path) -> None:
+    with pytest.raises(mcp_oauth.OAuthError, match="Client Secret"):
+        mcp_oauth.update_client_credentials(tmp_path, "slack", "111.222", "")
+    assert mcp_oauth.load_client_credentials(tmp_path, "slack") is None
+    assert not (tmp_path / "mcp_tokens" / "slack.client.json").exists()
+
+
+async def test_stored_client_credentials_are_the_client_info(tmp_path: Path) -> None:
+    """The SDK registers a client only when storage has none. Handing it the owner's
+    own app is what skips a registration Slack would refuse, and the auth method is
+    the one Slack's metadata advertises."""
+    storage = mcp_oauth.FileTokenStorage(tmp_path, "slack")
+    assert await storage.get_client_info() is None
+
+    mcp_oauth.update_client_credentials(tmp_path, "slack", "111.222", "s3cret")
+    info = await storage.get_client_info()
+    assert info.client_id == "111.222" and info.client_secret == "s3cret"
+    assert info.token_endpoint_auth_method == "client_secret_post"
+
+
+async def test_the_real_provider_authorizes_with_the_stored_client_and_never_registers(
+    tmp_path: Path,
+) -> None:
+    """The SDK's own flow, driven by hand against Slack's real metadata: no socket,
+    every response it asks for is supplied here. What it must not do is ask for a
+    registration; what it must do is send the owner's client to the endpoints the
+    metadata names, with PKCE, and present the secret in the token request body."""
+    mcp_oauth.update_client_credentials(tmp_path, "slack", "111.222", "s3cret")
+    storage = mcp_oauth.FileTokenStorage(tmp_path, "slack")
+    seen: dict[str, str] = {}
+
+    async def redirect_handler(url: str) -> None:
+        seen["authorize"] = url
+
+    async def callback_handler() -> tuple[str, str | None]:
+        return "the-code", mcp_oauth._state_of(seen["authorize"])
+
+    provider = mcp_oauth._build_provider(
+        "https://mcp.slack.com/mcp", SLACK_REDIRECT, storage, redirect_handler, callback_handler
+    )
+    flow = provider.async_auth_flow(httpx.Request("POST", "https://mcp.slack.com/mcp"))
+    request = await flow.__anext__()
+    assert "authorization" not in request.headers
+    request = await flow.asend(
+        httpx.Response(
+            401,
+            headers={
+                "www-authenticate": 'Bearer resource_metadata="https://mcp.slack.com/'
+                '.well-known/oauth-protected-resource"'
+            },
+            request=request,
+        )
+    )
+    assert str(request.url) == "https://mcp.slack.com/.well-known/oauth-protected-resource"
+    request = await flow.asend(httpx.Response(200, json=SLACK_PRM, request=request))
+    assert str(request.url) == "https://mcp.slack.com/.well-known/oauth-authorization-server"
+    request = await flow.asend(httpx.Response(200, json=SLACK_ASM, request=request))
+
+    # Straight to the token exchange: the authorize redirect happened in between,
+    # and no registration request was ever yielded.
+    assert str(request.url) == "https://slack.com/api/oauth.v2.user.access"
+    authorize = httpx.URL(seen["authorize"])
+    assert str(authorize.copy_with(query=None)) == "https://slack.com/oauth/v2_user/authorize"
+    assert authorize.params["client_id"] == "111.222"
+    assert authorize.params["redirect_uri"] == SLACK_REDIRECT
+    assert authorize.params["code_challenge_method"] == "S256"
+    assert authorize.params["scope"] == "channels:history chat:write search:read.public"
+    assert "s3cret" not in seen["authorize"], "the secret must never ride in a URL"
+
+    form = dict(httpx.QueryParams(request.content.decode()))
+    assert form["grant_type"] == "authorization_code" and form["code"] == "the-code"
+    assert form["client_id"] == "111.222" and form["client_secret"] == "s3cret"
+    assert form["redirect_uri"] == SLACK_REDIRECT and form["code_verifier"]
+    assert "authorization" not in request.headers  # client_secret_post, not basic
+
+    request = await flow.asend(
+        httpx.Response(
+            200,
+            json={"ok": True, "access_token": "xoxp-1", "token_type": "Bearer", "scope": "x"},
+            request=request,
+        )
+    )
+    assert request.headers["authorization"] == "Bearer xoxp-1"
+    # The owner's client was never copied into the token file: the secret has
+    # exactly one home.
+    saved = json.loads((tmp_path / "mcp_tokens" / "slack.json").read_text())
+    assert saved["tokens"]["access_token"] == "xoxp-1" and "client_info" not in saved
+
+
+def test_the_redirect_for_a_preregistered_client_is_on_localhost() -> None:
+    """A pre-registered client's redirect must match a registered one byte for byte,
+    and `localhost` is the one Slack is known to accept. Notion registers itself, so
+    its redirect stays wherever the admin is bound."""
+    assert mcp_oauth.oauth_redirect_uri("slack", "127.0.0.1", 8787) == SLACK_REDIRECT
+    assert mcp_oauth.oauth_redirect_uri("notion", "127.0.0.1", 8787) == OAUTH_REDIRECT
+
+
+def test_catalog_shows_the_redirect_and_never_the_secret(tmp_path: Path) -> None:
+    client = TestClient(_enabled_app(tmp_path), base_url=LOOPBACK)
+    card = {c["name"]: c for c in client.get("/admin/api/mcp/catalog").json()["catalog"]}
+    assert card["notion"]["client"] is None
+    assert card["slack"]["client"] == {
+        "redirect_uri": SLACK_REDIRECT,
+        "client_id": "",
+        "secret_saved": False,
+    }
+
+    mcp_oauth.update_client_credentials(tmp_path, "slack", "111.222", "s3cret")
+    resp = client.get("/admin/api/mcp/catalog")
+    card = {c["name"]: c for c in resp.json()["catalog"]}
+    assert card["slack"]["client"]["client_id"] == "111.222"
+    assert card["slack"]["client"]["secret_saved"] is True
+    assert "s3cret" not in resp.text
+
+
+def test_slack_start_needs_the_client_before_anything_is_saved(tmp_path: Path) -> None:
+    bridge = FakeBridge()
+    client = TestClient(_enabled_app(tmp_path, bridge), base_url=LOOPBACK)
+    resp = client.post("/admin/api/mcp/oauth/start", json={"name": "slack"})
+    assert resp.status_code == 400
+    assert "Client ID" in resp.json()["detail"]
+    assert bridge.connected == [] and load_config(tmp_path).servers == []
+
+
+def test_slack_start_saves_the_client_and_authorizes_on_the_localhost_redirect(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built: list[SimpleNamespace] = []
+
+    def build(*args: Any) -> SimpleNamespace:
+        built.append(_fake_build_provider(*args))
+        return built[-1]
+
+    monkeypatch.setattr(mcp_oauth, "_build_provider", build)
+    app = create_app(_settings(tmp_path, mcp_enabled=True))
+    app.state.env_path = tmp_path / ".env"
+
+    with TestClient(app, base_url=LOOPBACK) as client:
+        app.state.mcp = FakeBridge()
+        start = client.post(
+            "/admin/api/mcp/oauth/start",
+            json={"name": "slack", "client_id": " 111.222 ", "client_secret": "s3cret"},
+        )
+        assert start.status_code == 200, start.text
+        assert "state=STATE-XYZ" in start.json()["authorize_url"]
+        assert "s3cret" not in start.text
+        assert built[0].redirect_uri == SLACK_REDIRECT
+        assert mcp_oauth.load_client_credentials(tmp_path, "slack") == ("111.222", "s3cret")
+
+        # The provider sends the browser back to `localhost`, not to the address the
+        # admin is bound to; the loopback guard has to let that Host in.
+        done = client.get(
+            "/admin/api/mcp/oauth/callback?code=xyz&state=STATE-XYZ",
+            headers={"host": "localhost:8787"},
+        )
+        assert done.status_code == 200 and "slack connected" in done.text
+
+    # The secret has one home, and it is not the shareable config or the env file.
+    assert "s3cret" not in (tmp_path / "mcp.json").read_text()
+    assert not (tmp_path / ".env").exists()
+    assert (tmp_path / "mcp_tokens" / "slack.json").exists()
+
+
+def test_a_client_sent_for_a_self_registering_server_is_ignored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Which servers take a client is the catalog's decision (CONTRACTS 13), never
+    the request body's."""
+    monkeypatch.setattr(mcp_oauth, "_build_provider", _fake_build_provider)
+    app = create_app(_settings(tmp_path, mcp_enabled=True))
+    with TestClient(app, base_url=LOOPBACK) as client:
+        app.state.mcp = FakeBridge()
+        start = client.post(
+            "/admin/api/mcp/oauth/start",
+            json={"name": "notion", "client_id": "x", "client_secret": "y"},
+        )
+        assert start.status_code == 200
+        client.get("/admin/api/mcp/oauth/callback?code=xyz&state=STATE-XYZ")
+    assert mcp_oauth.load_client_credentials(tmp_path, "notion") is None
+
+
+async def test_reconnect_uses_the_stored_client(tmp_path: Path) -> None:
+    """A restart has no owner at the page: the client the refresh is made with has
+    to come off disk, exactly as the token does."""
+    mcp_oauth.update_client_credentials(tmp_path, "slack", "111.222", "s3cret")
+    config = server_config_from_catalog(lookup("slack"))
+    provider = mcp_oauth.build_reconnect_provider(
+        tmp_path, config, redirect_uri=SLACK_REDIRECT, build_provider=_fake_build_provider
+    )
+    info = await provider.storage.get_client_info()
+    assert info.client_id == "111.222" and info.client_secret == "s3cret"
