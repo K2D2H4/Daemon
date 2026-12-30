@@ -296,10 +296,20 @@ def test_press_needs_a_chord_that_parses():
         {"action": "scroll", "dy": 1, "x": 1, "y": 1},
         {"action": "open", "text": "메모", "name": "메모"},
         {"action": "click", "name": "저장", "button": "left"},
+        {"action": "click", "name": "저장", "text": "저장"},
+        {"action": "click", "mark": 3, "text": "저장", "dy": 1},
     ],
 )
 def test_a_field_the_action_does_not_take_is_rejected(step):
     _rejected(**step)
+
+
+@pytest.mark.parametrize("action", ["click", "double_click", "right_click"])
+@pytest.mark.parametrize("at", [{"mark": 3}, {"x": 1, "y": 2}, {}])
+def test_the_text_of_a_click_is_the_name_of_its_control(action, at):
+    """8 of 76 live sessions put it there, and the call was refused."""
+    assert _one(action=action, text="저장", **at) == _one(action=action, name="저장", **at)
+    _rejected(action=action, text=" ", x=1, y=2)
 
 
 def test_chord_aliases():

@@ -315,6 +315,9 @@ def _parse_step(raw: Any, number: int) -> Step:
     def refuse(problem: str) -> PlanError:
         return PlanError(f"step {number}: {problem}; a valid step is {_EXAMPLES[action]}")
 
+    if action in _CLICKS and "text" in raw and "name" not in raw:
+        # The model puts the words on a control there too (8 of 76 sessions).
+        raw = {"name" if key == "text" else key: value for key, value in raw.items()}
     extra = set(raw) - _FIELDS[action] - {"action", "effect"}
     if extra:
         raise refuse(f"{action} does not take {', '.join(sorted(map(str, extra)))}")
