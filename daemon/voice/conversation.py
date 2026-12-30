@@ -623,6 +623,12 @@ class VoiceConversation:
         """Only a person talking reaches the model; the room goes out as digital
         silence (daemon/voice/speech_gate.py). None when no local VAD was handed in,
         and the microphone then reaches the model ungated, as it did before."""
+        self._mic_dropped = ""
+        self._rule_was = "nothing is asked"
+        self._gate_opened_at: int | None = None
+        """What was last logged: why the microphone is dropped, why the short-answer rule is
+        off ("" when it is on), and `SpeechGate.heard` when the gate opened, None while shut.
+        Only for the log, which had nothing between a question and the hang-up after it."""
         self._desktop = desktop
         """Desktop control (daemon/tools/desktop.py), or None. All of it below hangs on the
         speech gate: without a VAD there is no look when the owner speaks, no stopping by
@@ -1172,8 +1178,7 @@ class VoiceConversation:
                     # 5 of 5 such sessions (evals/voice_live1_loop_spike.py). While a
                     # tool runs the owner cannot barge in either; that is the price.
                     # Except over a `desktop` batch, above: stopping it is the point.
-                    if self._speech_gate is not None:
-                        self._speech_gate.drop(chunk)
+                    self._drop_chunk(chunk, "a tool has the floor")
                     continue
                 if (
                     self._answer_hold_until
@@ -1227,9 +1232,9 @@ class VoiceConversation:
                     # parroted its own last sentence back. `_playback_until` already
                     # tracked when the speaker runs dry for the idle budget; the
                     # microphone gate needed the same number.
-                    if self._speech_gate is not None:
-                        self._speech_gate.drop(chunk)
+                    self._drop_chunk(chunk, "the daemon is speaking")
                     continue
+                self._note_microphone("")
                 if self._face is not None and not (
                     asyncio.get_running_loop().time() < self._playback_until
                     or self._face.state.activity == "thinking"
@@ -1258,15 +1263,16 @@ class VoiceConversation:
                     # room and the canceller's leaks, which 2.5 answers as if the
                     # owner had spoken (daemon/voice/speech_gate.py).
                     self._speech_gate.await_answer(self._awaiting_yes())
+                    self._note_rule()
                     was_open = self._speech_gate.open
                     chunk = self._speech_gate.feed(chunk)
+                    self._note_gate("quiet")
                     if self._speech_gate.open:
                         # A person is talking, whether or not the server has said so
                         # yet: the local VAD knows 30 frames before the transcript
                         # does. Called while it stays open too, which costs one
                         # comparison a frame and keeps a long request alive.
                         if not was_open:
-                            logger.debug("voice: speech gate open; the owner is talking")
                             if self._first_audio_at is not None:
                                 # Only once her opening line has begun: speech in
                                 # the room before that is not an answer to it.
@@ -1295,16 +1301,64 @@ class VoiceConversation:
         """Whether the owner has been asked to confirm something and heard the question to its
         end. The first utterance after it may have been a noise, so it ends nothing here.
         Which of the two kinds of hold makes no difference."""
-        asked = self._companion.commands.awaiting_answer() or (
-            self._desktop is not None and self._desktop.confirmation_pending()
-        )
-        return (
-            asked
-            and self._tool_hold_until is None  # it has spoken since the result
-            and not self._generating
-            and not self._answering_tool
-            and asyncio.get_running_loop().time() >= self._playback_until + ANSWER_MARGIN_SECONDS
-        )
+        return not self._no_yes_yet()
+
+    def _no_yes_yet(self) -> str:
+        """Why not, or "" when they have."""
+        if not (
+            self._companion.commands.awaiting_answer()
+            or (self._desktop is not None and self._desktop.confirmation_pending())
+        ):
+            return "nothing is asked"
+        if self._tool_hold_until is not None:  # it has not spoken since the result
+            return "tool hold"
+        if self._generating:
+            return "generating"
+        if self._answering_tool:
+            return "answering tool"
+        if asyncio.get_running_loop().time() < self._playback_until + ANSWER_MARGIN_SECONDS:
+            return "playback margin"
+        return ""
+
+    def _drop_chunk(self, chunk: bytes, why: str) -> None:
+        self._note_microphone(why)
+        if self._speech_gate is not None:
+            self._speech_gate.drop(chunk)
+            self._note_gate("the microphone was dropped")
+            self._note_rule()
+
+    # Called for every block from the microphone; each logs only a change.
+
+    def _note_microphone(self, dropped: str) -> None:
+        if dropped != self._mic_dropped:
+            self._mic_dropped = dropped
+            logger.info("voice: microphone %s", f"dropped: {dropped}" if dropped else "restored")
+
+    def _note_rule(self) -> None:
+        assert self._speech_gate is not None
+        off = ""
+        if not self._speech_gate.for_answer:
+            off = self._no_yes_yet() or "words already being said"
+        if off != self._rule_was:
+            self._rule_was = off
+            logger.info("voice: short-answer rule %s", f"off: {off}" if off else "on")
+
+    def _note_gate(self, closed_by: str) -> None:
+        gate, opened_at = self._speech_gate, self._gate_opened_at
+        assert gate is not None
+        if gate.open and opened_at is None:
+            self._gate_opened_at = gate.heard
+            frames = 0 if gate.onset is None else gate.heard - gate.onset + 1
+            rule = "short-answer" if gate.for_answer else "usual"
+            logger.info(
+                "voice: speech gate open after %d frame(s), by the %s rule", frames, rule
+            )
+        elif not gate.open and opened_at is not None:
+            self._gate_opened_at = None
+            logger.info(
+                "voice: speech gate closed after %d more frame(s): %s",
+                gate.heard - opened_at, closed_by,
+            )
 
     def _owes_tool_answer(self) -> bool:
         """Whether the microphone is still held for the answer to a tool round."""
@@ -2104,6 +2158,7 @@ class VoiceConversation:
             # The request has ended and only the hangover is open. Shut, so that a sound in
             # the room does not count as more of it.
             gate.reset()
+            self._note_gate("a batch began")
         try:
             yield
             while self._stop_speech:
@@ -2126,6 +2181,7 @@ class VoiceConversation:
         assert self._speech_gate is not None
         self._speech_gate.await_answer(False)
         heard = self._speech_gate.feed(chunk)
+        self._note_gate("quiet")
         if not self._speech_gate.open:
             return
         if not self._spoke_over:

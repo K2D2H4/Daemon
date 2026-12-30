@@ -5561,6 +5561,57 @@ async def test_a_bare_yes_answers_a_held_command_and_only_a_held_one(db: Any) ->
         assert set(_frames(it.session.sent)) == {_SILENCE}
 
 
+async def test_the_log_says_what_the_microphone_did_around_a_question(
+    db: Any, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A bare "어" was not heard, and nothing in the resident's log said whether the microphone
+    was dropped, which rule the gate was on, or whether it opened. Transitions only."""
+    monkeypatch.setattr(conversation_module, "ANSWER_MARGIN_SECONDS", 0.05)
+    it = _terminal(db, barge_in=False)
+    caplog.set_level("INFO", logger="daemon.voice.conversation")
+
+    def lines() -> list[str]:
+        said = [r.getMessage() for r in caplog.records if r.name == "daemon.voice.conversation"]
+        caplog.clear()
+        return [line for line in said if "gate" in line or "microphone" in line or "rule" in line]
+
+    async with _talking(it.conv):
+        await it.ask()
+        assert lines() == [
+            "voice: speech gate open after 12 frame(s), by the usual rule",
+            "voice: speech gate closed after 25 more frame(s): quiet",
+        ]
+        await _hear(it.audio, *_TALK)
+        lines()
+        await it.session.say(ToolCall(id="c", name="run_command",
+                                      arguments={"command": "비밀", "effect": "delete"}))
+        await _hear(it.audio, *[_ROOM] * 30)
+        assert lines() == [
+            "voice: microphone dropped: a tool has the floor",
+            "voice: speech gate closed after 1 more frame(s): the microphone was dropped",
+            "voice: short-answer rule off: tool hold",
+        ]
+        await it.session.say(b"\0" * 4800)  # 100 ms of the question
+        await _hear(it.audio, *[_ROOM] * 3)
+        await it.session.say(it.session.END)
+        await _hear(it.audio, *[_ROOM] * 3)
+        assert lines() == [
+            "voice: microphone dropped: the daemon is speaking",
+            "voice: short-answer rule off: generating",
+            "voice: short-answer rule off: playback margin",
+        ]
+        await asyncio.sleep(0.11)
+        await _hear(it.audio, _ROOM)
+        assert lines() == ["voice: microphone restored"]
+        await asyncio.sleep(0.06)
+        await _hear(it.audio, *[_ROOM] * 3, *_SHORT, *_HANGOVER, *[_ROOM] * 40)
+        assert lines() == [
+            "voice: short-answer rule on",
+            "voice: speech gate open after 6 frame(s), by the short-answer rule",
+            "voice: speech gate closed after 27 more frame(s): quiet",
+        ]
+
+
 @pytest.mark.parametrize("barge_in", [True, False])
 async def test_a_bare_yes_is_heard_while_the_question_is_still_being_written_down(
     db: Any, barge_in: bool
