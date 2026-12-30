@@ -626,26 +626,70 @@ async def test_a_subject_the_owner_ruled_on_is_not_offered_as_a_name(
     winner = store.upsert_entity(name="UJET", kind="organization", file="UJET.md", now=earlier)
     loser = store.upsert_entity(name="유젯", kind="organization", file="유젯.md", now=earlier)
     store.merge_entities(loser, winner, now=earlier)
-    store.upsert_entity(name="AI", kind="topic", file="AI.md", now=earlier)
-
+    for name in ("AI", "버드", "카카오", "Kiwi", "Notion"):
+        store.upsert_entity(name=name, kind="topic", file=f"{name}.md", now=earlier)
+    rules = {
+        "sendbird와 유젯 얘기는 먼저 꺼내지 않는다": "owner",
+        "샌드버드 얘기는 먼저 꺼내지 않는다": "owner",
+        "카카오톡 얘기는 먼저 꺼내지 않는다": "owner",
+        "Daily 얘기는 먼저 꺼내지 않는다": "owner",
+        "MuseTalk 작업 중엔 말 걸지 않는다": "owner",
+        "Kiwi 얘기는 먼저 꺼내지 않는다": "agent",
+    }
+    for body, origin in rules.items():
+        store.insert_persona_rule(
+            body=body, created_at=earlier, evidence=(), scope="proactive", origin=origin
+        )
+    # The file holds a rule the mirror has no row for: nobody is known to have said it.
     out = (
         await assemble(
-            data_dir,
-            store,
-            proactive_rules=(
-                "sendbird 얘기는 먼저 꺼내지 않는다",
-                "유젯 소식은 아침에만 전한다",
-                "Daily 요약은 보내지 않는다",
-            ),
+            data_dir, store, proactive_rules=(*rules, "Notion 얘기는 먼저 꺼내지 않는다")
         )
     ).text
 
     around = block_of(out, "유저의 주변")
-    assert "MuseTalk (project)" in around
     assert "Sendbird" not in around
     assert "UJET" not in around, "an alias names it too"
-    assert "AI (topic)" in around, "a name inside another word is not that name"
-    assert "sendbird 얘기는 먼저 꺼내지 않는다" in block_of(out, "먼저 말 걸 때 (배운 것)")
+    assert "버드 (topic)" in around, "a name at the end of another word is not that name"
+    assert "카카오 (topic)" in around, "nor one at the start of another word"
+    assert "AI (topic)" in around
+    assert "MuseTalk (project)" in around, "a rule about when is not a rule about what"
+    assert "Kiwi (topic)" in around, "only the owner drops a subject"
+    assert "Notion (topic)" in around
+    assert "sendbird와 유젯 얘기는 먼저 꺼내지 않는다" in block_of(out, "먼저 말 걸 때 (배운 것)")
+
+
+def test_what_names_a_subject_in_a_rule() -> None:
+    named = wake_context._named_in
+    assert named(["Sendbird"], ["Sendbird 얘기는 먼저 꺼내지 않는다."])
+    assert not named(["버드"], ["샌드버드 얘기는 하지 않는다"])
+    assert not named(["버드"], ["샌드버드 얘기는 먼저 꺼내지 않는다"])
+    assert not named(["카카오"], ["카카오톡으로는 먼저 말 걸지 않는다"])
+    assert not named(["카카오"], ["카카오톡 얘기는 먼저 꺼내지 않는다"])
+    assert not named(["MuseTalk"], ["MuseTalk 작업 중엔 말 걸지 않는다"])
+
+
+async def test_a_rule_the_cap_cut_hides_no_name(data_dir: Path, store: Store) -> None:
+    earlier = NOW - timedelta(days=1)
+    store.upsert_entity(name="Sendbird", kind="project", file="Sendbird.md", now=earlier)
+    store.upsert_entity(name="MuseTalk", kind="project", file="MuseTalk.md", now=earlier)
+    rules = [
+        "Sendbird 얘기는 먼저 꺼내지 않는다",
+        *(f"{hour}시에는 {'조용히 ' * 30}있는다" for hour in range(12)),
+        "MuseTalk 얘기는 먼저 꺼내지 않는다",
+    ]
+    for body in rules:
+        store.insert_persona_rule(
+            body=body, created_at=earlier, evidence=(), scope="proactive", origin="owner"
+        )
+
+    out = (await assemble(data_dir, store, proactive_rules=rules)).text
+
+    shown = block_of(out, "먼저 말 걸 때 (배운 것)")
+    assert "뺐다" in shown and "Sendbird" not in shown and "MuseTalk" in shown
+    around = block_of(out, "유저의 주변")
+    assert "Sendbird (project)" in around, "she is not shown the rule, so it does not act"
+    assert "MuseTalk" not in around
 
 
 async def test_her_own_proactive_line_sits_before_the_reply_to_it(

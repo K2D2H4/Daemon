@@ -506,8 +506,12 @@ def test_both_are_safe_flat_and_name_the_owners_phrases(
     for phrase in ("좀 덜 말해", "더 자주 말해도 돼", "아침엔 말 걸지 마"):
         assert phrase in preference.spec.description
     # A subject the owner drops is a preference too, named as memory spells it.
-    assert "이제 관심 없어" in " ".join(preference.spec.description.split())
-    assert "as your memory spells it" in preference.spec.description
+    described = " ".join(preference.spec.description.split())
+    assert "Tesla 얘기는 먼저 꺼내지 않는다" in described
+    assert "as your memory spells it" in described
+    # The example is not the owner's own case: that one is what the replay asks.
+    for word in ("Sendbird", "센드버드", "샌드버드", "관심 없어"):
+        assert word not in described
 
 
 async def test_a_subject_the_owner_dropped_is_gone_from_the_next_wake(

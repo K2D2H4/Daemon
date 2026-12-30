@@ -105,17 +105,18 @@ async def assemble(
     nonce: str,
 ) -> WakeContext:
     facts, current_ids = _facts_block(now, store, nonce)
+    rules, shown_rules = _rules_block(proactive_rules)
     before = [
         _now_block(now, trigger, reading, store, journal, quiet),
         _herself_block(now, store, journal, nonce),
-        _rules_block(proactive_rules),
+        rules,
         facts,
         _profile_block(data_dir, current_ids, nonce),
     ]
     day, events = await _day_block(now, bridge, calendar_email, nonce)
     after = [
         _open_loops_block(now, store, nonce),
-        _entities_block(now, store, owner_names, assistant_names, proactive_rules, nonce),
+        _entities_block(now, store, owner_names, assistant_names, shown_rules, nonce),
         day,
         _looked_block(now, journal, nonce),
         _later_block(now, journal, nonce),
@@ -302,15 +303,21 @@ def _landed(row, spoken: datetime, now: datetime) -> str:
 # --- learned rules ------------------------------------------------------------
 
 
-def _rules_block(rules: Sequence[str]) -> str:
+def _rules_block(rules: Sequence[str]) -> tuple[str, Sequence[str]]:
+    """The block, and the rules it shows: one the cap cut is not in force here."""
     title = "먼저 말 걸 때 (배운 것)"
     lines = [f"- {_one_line(rule, LINE_CHARS)}" for rule in rules]
+    shown = len(lines)
 
     def render(kept: Sequence[str], cut: int) -> str:
-        shown = [*_cut(cut, "더 오래된"), *kept]
-        return "\n".join([f"## {title}", *(shown or ["(아직 없다)"])])
+        nonlocal shown
+        shown = len(kept)
+        body = [*_cut(cut, "더 오래된"), *kept]
+        return "\n".join([f"## {title}", *(body or ["(아직 없다)"])])
 
-    return _capped(lines, BLOCK_CHARS[title], render)
+    # `_capped` returns its last `render`, so `shown` is what the block holds.
+    text = _capped(lines, BLOCK_CHARS[title], render)
+    return text, rules[len(rules) - shown :]
 
 
 # --- the owner ----------------------------------------------------------------
@@ -459,21 +466,52 @@ def _aliases(raw: str) -> list[str]:
     return []
 
 
-def _named_in(names: Sequence[str], rules: Sequence[str]) -> bool:
-    """Whether a rule about speaking first names any of `names`.
+_DROPPED = re.compile(r"(?P<subject>.+?)\s*얘기는 먼저 꺼내지 않는다\.?")
+"""The one shape of rule that drops a subject, and the shape `proactive_preference`
+is asked to write it in. Any other rule that names something ("MuseTalk 작업 중엔 말
+걸지 않는다") is about when, not about what."""
 
-    Folded like `entities._bare_name`, and whole: a Latin name is not found inside a
-    longer Latin word ("AI" in "daily"), while a Korean particle may follow it
-    ("Sendbird는"). A one-character name matches nothing.
+_LETTER = "a-z0-9가-힣"
+_JOINED = "와|과|이랑|랑|하고|이나|나"
+
+
+def _fold(text: str) -> str:
+    return " ".join(unicodedata.normalize("NFC", text).casefold().split())
+
+
+def _named_in(names: Sequence[str], rules: Sequence[str]) -> bool:
+    """Whether one of `rules` drops a subject that is one of `names`.
+
+    Folded like `entities._bare_name`, and whole: no letter before the name ("버드"
+    is not in "샌드버드"), and after it only the end, a non-letter or a joining
+    particle ("카카오" is not in "카카오톡", "Sendbird와 UJET" names both). A
+    one-character name matches nothing.
     """
+    subjects = [
+        match["subject"] for rule in rules if (match := _DROPPED.fullmatch(_fold(rule)))
+    ]
     for name in names:
-        bare = unicodedata.normalize("NFC", name).strip().casefold()
+        bare = _fold(name)
         if len(bare) < 2:
             continue
-        found = re.compile(rf"(?<![a-z0-9]){re.escape(bare)}(?![a-z0-9])")
-        if any(found.search(unicodedata.normalize("NFC", rule).casefold()) for rule in rules):
+        found = re.compile(
+            rf"(?<![{_LETTER}]){re.escape(bare)}(?:{_JOINED})?(?![{_LETTER}])"
+        )
+        if any(found.search(subject) for subject in subjects):
             return True
     return False
+
+
+def _owner_rules(now: datetime, store: Store, rules: Sequence[str]) -> list[str]:
+    """Of `rules`, the ones the owner said. Who said a rule is a column of the
+    mirror and never a bullet, so the file's text is matched to its row."""
+    latest = utc_iso(now)
+    said = {
+        _fold(row["body"])
+        for row in store.active_persona_rules("proactive")
+        if row["origin"] == "owner" and row["created_at"] <= latest
+    }
+    return [rule for rule in rules if _fold(rule) in said]
 
 
 def _entities_block(
@@ -486,13 +524,15 @@ def _entities_block(
 ) -> str:
     """The names around the owner, as things she might look into.
 
-    A name one of the `## 먼저 말 걸 때` rules mentions is left out. That is where
-    the owner's word about a subject lands (`proactive_preference`: "센드버드는 이제
-    관심 없어"), and nothing else records it - an entity has a kind and no state.
-    The rule itself is in her context and says what the owner said; this list is
-    only an offer of topics, and it must not offer one the owner has ruled on.
+    A name the owner has dropped is left out: one named by an owner's rule of the
+    `_DROPPED` shape, among the `## 먼저 말 걸 때` rules she is shown. That is where
+    the owner's word about a subject lands (`proactive_preference`), and nothing
+    else records it - an entity has a kind and no state. The rule itself is in her
+    context and says what the owner said; this list is only an offer of topics, and
+    it must not offer one the owner has ruled on.
     """
     latest = utc_iso(now)
+    rules = _owner_rules(now, store, rules)
     title = "유저의 주변"
     names = [
         f"- {_one_line(row['name'], NAME_CHARS)}" + (f" ({row['kind']})" if row["kind"] else "")
