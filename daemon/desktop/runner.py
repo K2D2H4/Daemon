@@ -19,7 +19,7 @@ from dataclasses import dataclass, replace
 from functools import partial
 from typing import Any
 
-from daemon.desktop.driver import Control, DesktopDriver, Front, UnknownApp
+from daemon.desktop.driver import Control, DesktopDriver, Display, Front, UnknownApp
 from daemon.desktop.marks import Marks, Seen, StaleMark, UnknownMark
 from daemon.desktop.plan import GRID, Step, parse_chord
 
@@ -195,6 +195,31 @@ class BatchRunner:
     def seen(self) -> Seen:
         """What the newest look found, for `aim_again` after a newer one."""
         return Seen() if self._marks is None else self._marks.seen
+
+    def same_control(self, click: Step, target: Step) -> bool:
+        """Whether `target`, where a text is to go, is on the newest look the control that
+        `click` is on. A point is on the smallest control around it, labels and pictures
+        aside: the button inside a field is not the field."""
+        seen = self.seen()
+        clicked = _aimed_at(click, seen)
+        if clicked is None:
+            return False
+        if target.name is not None and _plain(target.name) != _plain(clicked.name):
+            return False
+        if target.mark is not None or target.name is not None:
+            return _aimed_at(target, seen) == clicked
+        number = target.display or 1
+        if number > len(seen.displays) or target.x is None or target.y is None:
+            return False
+        point = _on_display(target.x, target.y, seen.displays[number - 1])
+        around = [
+            control
+            for control in seen.controls
+            if control.role not in ("text", "image")
+            and _within(point, (control.x, control.y, control.w, control.h))
+            and (not control.shown or any(_within(point, part) for part in control.shown))
+        ]
+        return min(around, key=lambda each: each.w * each.h, default=None) == clicked
 
     async def aim_again(
         self, steps: Sequence[Step], seen: Seen
@@ -530,10 +555,7 @@ class BatchRunner:
         where = f"({step.x}, {step.y})"
         if step.display is not None:
             where += f" on display {number}"
-        return (
-            display.x + min(round(step.x * display.w / GRID), display.w - 1),
-            display.y + min(round(step.y * display.h / GRID), display.h - 1),
-        ), where
+        return _on_display(step.x, step.y, display), where
 
     def _budget(self, step: Step) -> float:
         """The deadline for the call that sends `step`: typing takes as long as the
@@ -620,6 +642,19 @@ def _plain(name: str) -> str:
 def _matching(controls: Sequence[Control], name: str) -> list[Control]:
     wanted = _plain(name)
     return [control for control in controls if _plain(control.name) == wanted]
+
+
+def _on_display(x: int, y: int, display: Display) -> tuple[int, int]:
+    """The model's 0-1000 grid to points."""
+    return (
+        display.x + min(round(x * display.w / GRID), display.w - 1),
+        display.y + min(round(y * display.h / GRID), display.h - 1),
+    )
+
+
+def _within(point: tuple[int, int], frame: Sequence[float]) -> bool:
+    x, y, w, h = frame
+    return 0 <= point[0] - x < w and 0 <= point[1] - y < h
 
 
 def _aimed_at(step: Step, seen: Seen) -> Control | None:

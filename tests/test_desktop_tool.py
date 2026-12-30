@@ -253,6 +253,78 @@ async def test_every_later_click_gets_a_look_of_its_own():
     assert out.content.count("Sent: ") == 4
 
 
+def laid_out() -> Rig:
+    """A field with its label and a button to clear it inside, and a button below."""
+    it = rig("제목", "저장", "지우개", "입력하세요")
+    field, save, clear, label = it.driver.found
+    it.driver.found = [
+        replace(field, role="field", x=100, y=100, w=400, h=50),
+        replace(save, x=100, y=200, w=80, h=30),
+        replace(clear, x=470, y=110, w=20, h=20),
+        replace(label, role="text", x=110, y=110, w=90, h=20),
+    ]
+    return it
+
+
+ON_THE_FIELD = {"x": 90, "y": 125}  # of 1512 x 982 points: 136, 123, on the label too
+
+
+def click_then_type(first: dict[str, Any], target: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        {"action": "click", "effect": "none", **first},
+        {"action": "type", "effect": "none", "text": "회의록", **target},
+    ]
+
+
+@pytest.mark.parametrize(
+    ("first", "target"),
+    [
+        ({"mark": 1, "x": 5, "y": 5}, {"x": 5, "y": 5}),  # as in run 4: D2-18, D2-23
+        ({"mark": 1}, ON_THE_FIELD),
+        ({"name": "제목"}, ON_THE_FIELD),
+        ({"mark": 1}, {"name": "제목"}),
+        ({"name": "제목"}, {"mark": 1}),
+        ({"mark": 1}, {"mark": 1, "name": "제목"}),
+    ],
+)
+async def test_text_for_the_field_just_clicked_is_typed_at_once(first, target):
+    """It was cut before the text, and the model sent the same batch again and again."""
+    it = laid_out()
+    await it.tool.look_for_speech()
+    batch = {"steps": [*click_then_type(first, target), *mark(2)["steps"]]}
+    assert it.tool.preview(batch).count("click") == 2
+    out = await it.tool.run(batch)
+    assert it.driver.acts() == ["press", "type_text", "press"]
+    assert it.driver.pressed == ["제목", "저장"] and "is not finished" not in out.content
+
+
+@pytest.mark.parametrize(
+    ("first", "target"),
+    [
+        ({"mark": 1}, {"x": 90, "y": 220}),  # the button below
+        ({"mark": 1}, {"x": 317, "y": 122}),  # the button inside the field
+        ({"mark": 1}, {**ON_THE_FIELD, "display": 2}),
+        ({"mark": 1}, {**ON_THE_FIELD, "name": "저장"}),
+        ({"mark": 1}, {"mark": 2}),
+        ({"mark": 9}, ON_THE_FIELD),
+        ({"x": 90, "y": 220}, ON_THE_FIELD),
+    ],
+)
+async def test_text_for_something_else_waits_for_a_click_there(first, target):
+    it = laid_out()
+    await it.tool.look_for_speech()
+    batch = {"steps": click_then_type(first, target)}
+    assert it.tool.preview(batch).count("click") == 2
+
+
+async def test_a_point_where_another_window_shows_is_not_on_the_field_under_it():
+    it = laid_out()
+    it.driver.found[0] = replace(it.driver.found[0], shown=((300, 0, 400, 400),))
+    await it.tool.look_for_speech()
+    batch = {"steps": click_then_type({"mark": 1}, ON_THE_FIELD)}
+    assert it.tool.preview(batch).count("click") == 2
+
+
 def another_window(it: Rig) -> None:
     it.driver.window = Front(1, "Finder", 8)
 

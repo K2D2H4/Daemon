@@ -39,6 +39,7 @@ class Seen:
     numbered: tuple[Mark, ...] = ()
     unread: frozenset[tuple[int, int]] = frozenset()
     """(pid, window) of each window that may hold more than was listed."""
+    displays: tuple[Display, ...] = ()
 
 
 class Marks:
@@ -66,7 +67,7 @@ class Marks:
             self._highest += 1
             live[self._highest] = Mark(self._highest, display.index, control)
         self._live = live
-        self.seen = Seen(tuple(controls), tuple(live.values()), unread)
+        self.seen = Seen(tuple(controls), tuple(live.values()), unread, tuple(displays))
         self.changes += 1
         return self.seen.numbered
 
