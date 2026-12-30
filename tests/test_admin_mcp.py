@@ -1432,3 +1432,128 @@ def test_the_callback_page_shows_the_refusal(
         page = client.get("/admin/api/mcp/oauth/callback?code=x&state=STATE-XYZ").text
     assert "slack.com refused the token exchange: bad_client_secret" in page
     assert "validation error" not in page and "s3cret" not in page
+
+
+def test_the_callback_page_escapes_the_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failure reason can carry text a remote server wrote. It is shown on a page
+    served from the admin's own origin, so it is text there, never markup."""
+
+    class _HostileBridge(FakeBridge):
+        async def connect_server(self, config: ServerConfig, **kw: Any) -> int:
+            auth = kw["auth"]
+            await auth.redirect_handler("https://auth.example/authorize?state=STATE-XYZ")
+            await auth.callback_handler()
+            raise RuntimeError('<script>alert("x")</script> & more')
+
+    monkeypatch.setattr(mcp_oauth, "_build_provider", _fake_build_provider)
+    app = create_app(_settings(tmp_path, mcp_enabled=True))
+    with TestClient(app, base_url=LOOPBACK) as client:
+        app.state.mcp = _HostileBridge()
+        client.post("/admin/api/mcp/oauth/start", json={"name": "notion"})
+        page = client.get("/admin/api/mcp/oauth/callback?code=x&state=STATE-XYZ").text
+    assert "<script>" not in page
+    assert "&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt; &amp; more" in page
+
+
+# --- what Remove leaves behind, and what a new client inherits ----------------
+
+
+def _store_slack_authorization(tmp_path: Path, client_id: str = "111.222") -> tuple[Path, Path]:
+    """A saved client and a live user token for slack, as after a completed flow."""
+    from mcp.shared.auth import OAuthToken
+
+    mcp_oauth.update_client_credentials(tmp_path, "slack", client_id, "s3cret")
+    asyncio.run(
+        mcp_oauth.FileTokenStorage(tmp_path, "slack").set_tokens(
+            OAuthToken(access_token="xoxp-old", refresh_token="rt")
+        )
+    )
+    tokens = tmp_path / "mcp_tokens"
+    return tokens / "slack.client.json", tokens / "slack.json"
+
+
+def test_removing_an_oauth_server_forgets_its_secret_and_its_token(tmp_path: Path) -> None:
+    """Remove used to leave both files: the app's secret, and a user token that still
+    worked. Adding the server back then connected on the old token without a word -
+    'removed' has to mean the daemon can no longer act as the owner there."""
+    client_file, token_file = _store_slack_authorization(tmp_path)
+    save_server(tmp_path, server_config_from_catalog(lookup("slack")))
+    from mcp.shared.auth import OAuthToken
+
+    asyncio.run(
+        mcp_oauth.FileTokenStorage(tmp_path, "notion").set_tokens(OAuthToken(access_token="n"))
+    )
+    client = TestClient(_enabled_app(tmp_path), base_url=LOOPBACK)
+
+    assert client.delete("/admin/api/mcp/servers/slack").json() == {"removed": True}
+
+    assert not client_file.exists(), "the client secret outlived the removal"
+    assert not token_file.exists(), "a live user token outlived the removal"
+    card = {c["name"]: c for c in client.get("/admin/api/mcp/catalog").json()["catalog"]}
+    assert card["slack"]["client"]["secret_saved"] is False
+    assert card["slack"]["client"]["client_id"] == ""
+    # Another server's authorization is not this removal's business.
+    assert (tmp_path / "mcp_tokens" / "notion.json").exists()
+    # And removing it again, with nothing left to forget, is still a clean no-op.
+    assert client.delete("/admin/api/mcp/servers/slack").json() == {"removed": False}
+
+
+def test_a_new_client_id_does_not_inherit_the_old_apps_token(tmp_path: Path) -> None:
+    """The stored token was issued to the old app. Keeping it meant Connect went
+    green on the app the owner had just replaced, and the new one was never used."""
+    _client_file, token_file = _store_slack_authorization(tmp_path)
+
+    mcp_oauth.update_client_credentials(tmp_path, "slack", "111.222", "")
+    assert token_file.exists(), "saving the same client must not cost the token"
+    mcp_oauth.update_client_credentials(tmp_path, "slack", "", "rotated-secret")
+    assert token_file.exists(), "a rotated secret is still the same app"
+
+    mcp_oauth.update_client_credentials(tmp_path, "slack", "333.444", "")
+    assert not token_file.exists()
+    assert mcp_oauth.load_client_credentials(tmp_path, "slack") == ("333.444", "rotated-secret")
+
+
+# --- an SDK old enough to have no OAuthTokenError still authorizes ------------
+
+
+async def test_an_sdk_without_the_token_error_still_builds_a_provider(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`mcp>=1.9` is allowed and 1.9 exports no `OAuthTokenError`. The one-line
+    refusal is a nicety; an import that fails must cost that and nothing else - not
+    every OAuth server, Notion included."""
+    import mcp.client.auth as sdk_auth
+
+    monkeypatch.delattr(sdk_auth, "OAuthTokenError")
+
+    error = await _refused_exchange(tmp_path, {"ok": False, "error": "invalid_client_id"})
+    # The SDK's own, longer message: still a refusal, still without the secret.
+    assert "invalid_client_id" in str(error)
+    assert "s3cret-VALUE" not in str(error)
+
+
+# --- shutdown does not strand a consent screen --------------------------------
+
+
+def test_shutdown_ends_a_pending_authorization_before_closing_the_bridge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A connect parked on the owner's consent holds a transport open. The bridge's
+    `aclose` only closes links that finished connecting, so a flow still pending at
+    shutdown has to be ended first."""
+    pending_at_close: list[int] = []
+
+    class _ClosingBridge(_CountingBridge):
+        async def aclose(self) -> None:
+            pending_at_close.append(len(mcp_oauth._FLOWS))
+
+    monkeypatch.setattr(mcp_oauth, "_build_provider", _fake_build_provider)
+    app = create_app(_settings(tmp_path, mcp_enabled=True))
+    with TestClient(app, base_url=LOOPBACK) as client:
+        app.state.mcp = _ClosingBridge()
+        client.post("/admin/api/mcp/oauth/start", json={"name": "notion"})
+        assert len(mcp_oauth._FLOWS) == 1
+
+    assert pending_at_close == [0]

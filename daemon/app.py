@@ -724,6 +724,13 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
                 await local.aclose()
         mcp = getattr(app.state, "mcp", None)
         if mcp is not None:
+            # An OAuth connect still parked on the owner's consent screen holds a
+            # transport that `aclose` below does not know about - it closes only the
+            # connections that finished. End those first.
+            from daemon.admin.mcp_oauth import abandon_pending_flows
+
+            with suppress(Exception):
+                await abandon_pending_flows()
             # Before the sqlite close and the scheduler shutdown, because these are
             # child processes: a stdio MCP server left running is one more orphan
             # per restart.

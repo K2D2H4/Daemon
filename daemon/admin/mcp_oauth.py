@@ -122,6 +122,10 @@ def oauth_redirect_uri(name: str, host: str, port: int) -> str:
     return f"http://{host}:{port}{CALLBACK_PATH}"
 
 
+def _token_path(data_dir: Path, name: str) -> Path:
+    return Path(data_dir) / TOKENS_DIRNAME / f"{name}.json"
+
+
 def _client_path(data_dir: Path, name: str) -> Path:
     return Path(data_dir) / TOKENS_DIRNAME / f"{name}.client.json"
 
@@ -171,6 +175,22 @@ def update_client_credentials(
         _client_path(data_dir, name),
         json.dumps({"client_id": final_id, "client_secret": final_secret}, indent=2) + "\n",
     )
+    if saved[0] and final_id != saved[0]:
+        # The stored token was issued to the app being replaced. Kept, it would
+        # connect straight away - green, on the old app, the new one never used.
+        # After the write, so a failed write does not cost a working token. A new
+        # secret for the same id is the same app, and keeps it.
+        _token_path(data_dir, name).unlink(missing_ok=True)
+
+
+def forget_authorization(data_dir: Path, name: str) -> None:
+    """Delete this server's stored token and the owner's client for it.
+
+    For Remove. Left behind, the token is a live credential for the owner's account
+    and the client file is their app's secret, both for a server the page says is
+    gone - and adding it back would connect on the old token without asking."""
+    _token_path(data_dir, name).unlink(missing_ok=True)
+    _client_path(data_dir, name).unlink(missing_ok=True)
 
 
 @dataclass
@@ -201,7 +221,7 @@ class FileTokenStorage:
     def __init__(self, data_dir: Path, name: str) -> None:
         self._data_dir = Path(data_dir)
         self._name = name
-        self._path = Path(data_dir) / TOKENS_DIRNAME / f"{name}.json"
+        self._path = _token_path(data_dir, name)
 
     def _read(self) -> dict[str, Any]:
         try:
@@ -324,8 +344,11 @@ def _state_of(url: str) -> str | None:
     return values[0] if values else None
 
 
-async def abandon_pending_flows(name: str) -> None:
-    """End every authorization still waiting on the owner for this server.
+async def abandon_pending_flows(name: str | None = None) -> None:
+    """End every authorization still waiting on the owner for this server - or, with
+    no name, for every server, which is what shutdown wants: the bridge's `aclose`
+    only closes connections that finished, and one parked on a consent screen has
+    not.
 
     A pending connect holds the bridge's lock for this server until the owner
     answers or `CALLBACK_TIMEOUT` passes. So pressing Connect again after closing
@@ -334,12 +357,12 @@ async def abandon_pending_flows(name: str) -> None:
     releases the lock and closes the connection it had open; the abandoned tab, if
     it ever comes back, is told its request is no longer pending."""
     for state, flow in list(_FLOWS.items()):
-        if flow.name != name:
+        if name is not None and flow.name != name:
             continue
         _FLOWS.pop(state, None)
         flow.error = flow.error or OAuthError(
-            f"{name}: this authorization was replaced by a newer attempt, or the "
-            "server was removed"
+            f"{flow.name}: this authorization was replaced by a newer attempt, or "
+            "the server was removed"
         )
         if flow.task is not None and not flow.task.done():
             flow.task.cancel()
@@ -387,18 +410,32 @@ def _build_provider(
     it (monkeypatch) with a fake that captures the handlers, keeping the network at
     the edge exactly as the model/embedder/telegram fakes do - the coordination
     around it is what these routes get wrong, not the SDK's own token exchange."""
-    from mcp.client.auth import OAuthClientProvider, OAuthTokenError
+    from mcp.client.auth import OAuthClientProvider
     from mcp.shared.auth import OAuthClientMetadata
 
-    class Provider(OAuthClientProvider):
-        # The one hook between the token endpoint's reply and the SDK parsing it.
-        # A private method, so an SDK that renames it simply stops calling this and
-        # the refusal falls back to the SDK's own (longer) message.
-        async def _handle_token_response(self, response: Any) -> None:
-            refusal = _refusal_of(response.request.url.host, await response.aread())
-            if refusal is not None:
-                raise OAuthTokenError(refusal)
-            await super()._handle_token_response(response)
+    # The one-line refusal is a nicety and must never be what stops an
+    # authorization. `mcp>=1.9` is allowed and 1.9 has no `OAuthTokenError`; an
+    # unconditional import here broke every OAuth server on it, Notion included.
+    # Without the name there is nothing to raise, so the SDK's own provider is used
+    # as it is and a refusal reads the SDK's longer way.
+    provider_class: Any = OAuthClientProvider
+    try:
+        from mcp.client.auth import OAuthTokenError
+    except ImportError:
+        pass
+    else:
+
+        class Provider(OAuthClientProvider):
+            # The one hook between the token endpoint's reply and the SDK parsing
+            # it. A private method, so an SDK that renames it simply stops calling
+            # this, with the same fallback as above.
+            async def _handle_token_response(self, response: Any) -> Any:
+                refusal = _refusal_of(response.request.url.host, await response.aread())
+                if refusal is not None:
+                    raise OAuthTokenError(refusal)
+                return await super()._handle_token_response(response)
+
+        provider_class = Provider
 
     metadata = OAuthClientMetadata(
         client_name="Daemon admin",
@@ -407,7 +444,7 @@ def _build_provider(
         response_types=["code"],
         token_endpoint_auth_method="none",
     )
-    return Provider(
+    return provider_class(
         server_url=server_url,
         client_metadata=metadata,
         storage=storage,

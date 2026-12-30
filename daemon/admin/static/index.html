@@ -2136,8 +2136,9 @@ async function oauthConnect(name){
 }
 async function removeServer(name){
   // A destructive one-click that used to fire with no guard: a stray click dropped a
-  // configured server (and orphaned its OAuth token) with nothing to undo it.
-  if(!confirm('Remove '+name+'? It stops until you reconnect. Any stored OAuth token is kept.'))return;
+  // configured server with nothing to undo it. For an OAuth server the removal also
+  // deletes its stored token and client secret, so the prompt has to say so.
+  if(!confirm('Remove '+name+'? It stops until you reconnect. Its stored OAuth token and client secret are deleted.'))return;
   try{await api('/admin/api/mcp/servers/'+encodeURIComponent(name),{method:'DELETE'});
     mcpNote(name+' removed.',true);await loadMcp();
   }catch(e){mcpNote(e.message,false);}

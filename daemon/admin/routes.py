@@ -49,6 +49,7 @@ adds here can run on a turn that is not the owner's (CONTRACTS 10, 12).
 from __future__ import annotations
 
 import asyncio
+import html
 import json
 import logging
 import os
@@ -76,6 +77,7 @@ from daemon.admin.mcp_oauth import (
     OAuthError,
     abandon_pending_flows,
     complete_oauth_flow,
+    forget_authorization,
     load_client_credentials,
     oauth_redirect_uri,
     start_oauth_flow,
@@ -1268,6 +1270,14 @@ async def mcp_disconnect(request: Request, name: str) -> JSONResponse:
         bridge = request.app.state.mcp
         if bridge is not None:
             await bridge.disconnect_server(name)
+        # Removed means the daemon can no longer act there: the user token and the
+        # owner's client secret go too. After the disconnect, so a session that was
+        # mid-refresh cannot write the token back. Only for a name the catalog knows
+        # as OAuth - `name` is a path segment from the request, and a catalog name
+        # is the only one trusted to become a filename (CONTRACTS 13).
+        entry = lookup(name)
+        if entry is not None and entry.auth == "oauth":
+            forget_authorization(request.app.state.settings.data_dir, name)
     return JSONResponse({"removed": removed})
 
 
@@ -1387,14 +1397,16 @@ async def mcp_oauth_callback(
                 extra="",
                 title="authorization failed",
                 heading="Authorization failed",
-                message=str(exc),
+                # Text, not markup: the reason can quote what a remote server said,
+                # and this page is served from the admin's own origin.
+                message=html.escape(str(exc)),
             )
         )
     return HTMLResponse(
         CALLBACK_PAGE.format(
             extra=_RETURN_TO_ADMIN,
             title="connected",
-            heading=f"{name} connected",
+            heading=f"{html.escape(name)} connected",
             message='Returning to the admin… <a href="/admin/#mcp">go now</a>.',
         )
     )
