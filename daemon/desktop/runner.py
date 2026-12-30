@@ -1054,6 +1054,8 @@ def _judged_at(step: Step, seen: Seen) -> str | None:
         return None
     under = _under(point, seen)
     pressed = [each.name for each in under if each.pressable][:1]
+    # One that offers no press takes the click all the same, and so does what a picture is in.
+    pressed += [each.name for each in under if each.role not in ("text", "image")][:1]
     names = [each.name for each in under if step.name is not None and _fits(step.name, each.name)]
     return next(filter(_asks, [*pressed, *names]), names[0] if names else None)
 

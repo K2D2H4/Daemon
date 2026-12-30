@@ -260,6 +260,20 @@ async def test_a_point_on_a_delete_control_is_asked_about_whatever_it_came_with(
     assert it.driver.clicks == [(720, 480, 1, "left")]
 
 
+@pytest.mark.parametrize("role", ["button", "link", "menuitem", "cell", "row"])
+async def test_a_delete_control_that_offers_no_press_is_asked_about_too(role):
+    it = await shown(on_page("삭제", 700, 470, role=role, pressable=False))
+    out = await it.tool.run(at(720, 480))
+    assert it.driver.acts() == [] and 'This would click "삭제"' in out.content
+
+
+async def test_a_picture_in_a_row_does_not_hide_what_the_row_does():
+    row = on_page("영구 삭제", 500, 200, role="row", w=500, h=120, pressable=False)
+    it = await shown(row, on_page("휴지통", 510, 210, role="image", w=30, h=30))
+    await it.tool.run(at(520, 220))
+    assert it.driver.acts() == [] and it.tool.confirmation_pending()
+
+
 async def test_only_what_the_point_would_press_is_asked_about():
     card = on_page("삭제한 글 되돌리기", 500, 200, role="link", w=500, h=120)
     it = await shown(
