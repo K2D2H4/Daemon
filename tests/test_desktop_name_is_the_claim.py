@@ -267,6 +267,17 @@ async def test_a_picture_inside_a_button_that_asks_is_held_and_told_as_that_butt
     assert out.content.startswith("Sent: clicked '삭제'")
 
 
+async def test_a_bare_name_of_a_picture_inside_a_button_that_asks_is_held_as_that_button():
+    icon = on_page("xmark", 900, 215, role="image", w=30, h=30, pressable=False)
+    it = await shown(on_page("삭제", 880, 210, w=80), icon)
+    out = await it.tool.run(click("xmark"))
+    assert it.driver.acts() == [] and it.tool.confirmation_pending()
+    assert '"삭제"' in out.content
+    it.tool.new_request()
+    out = await it.tool.run(confirmed(click("xmark")))
+    assert out.content.startswith("Sent: clicked '삭제'")
+
+
 LONG = "분기별 실적 보고서와 첨부 자료를 모두 내려받을 수 있는 공유 폴더 링크 " * 3  # 120 long
 
 

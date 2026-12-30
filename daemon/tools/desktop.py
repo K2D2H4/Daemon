@@ -490,7 +490,7 @@ def _acts(steps: Sequence[Step]) -> tuple[Step, ...]:
 def _what(steps: Sequence[Step], names: Sequence[str | None]) -> str:
     """The batch as the owner is asked about it, a control by its own name."""
     numbered = [
-        replace(step, name=name) if step.mark is not None and name else step
+        replace(step, name=name) if (step.mark is not None or step.name) and name else step
         for step, name in zip(steps, names, strict=True)
     ]
     return "; ".join(map(describe, _with_names(numbered, names)))

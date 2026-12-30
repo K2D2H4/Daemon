@@ -205,7 +205,7 @@ class BatchRunner:
             if not self._looked_up(step):
                 return seen
             matches = _matching(controls, step.name)
-            return matches[0].name if len(matches) == 1 else None
+            return _taken(matches[0], self.seen()) if len(matches) == 1 else None
 
         return tuple(map(pressed_by, steps, nothing))
 
