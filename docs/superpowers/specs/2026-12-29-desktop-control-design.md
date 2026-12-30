@@ -209,7 +209,10 @@ their phases; a call that uses one is rejected as an unknown action.
   that is in two of them settles nothing. That control must be on the fresh look with the
   same window, name, role, place and size, its window in front, and no other in the window
   may have its name and role, then or now. The place counts because a dialog drawn inside
-  the window can have a button of the same name: without it that one was pressed, 6 of 6. The
+  the window can have a button of the same name: before it did, that one was pressed in 7 of 8
+  runs, 6 by the daemon, and since then by the daemon in 0 of 16
+  (`evals/voice_desktop_loop_spike.py`, D2w on 76f4b89 and 0230991). The model still pressed
+  it in 11 of those 16, in 8 of them when handed the step back. The
   next click gets another look, and so on. Where that is not so - it is gone, it moved, there
   are two, it was not there before, another window came in front, its window could not be
   listed to the end, only coordinates were given, or any step up to the next cut needs the
@@ -217,10 +220,14 @@ their phases; a call that uses one is rejected as an unknown action.
   that the others wait. The owner's voice or keyboard ends all of it, and it is one call with
   one audit row. Asked to choose the control again on the new pictures, the model finished 4
   of 16: 8 stopped, most saying it was done, and 4 pressed the button beside it first. The
-  daemon's way has not been run live.
+  daemon's way finished 45 of 48: 21 of 24 on 76f4b89, before the place counted, and 24 of 24 on
+  0230991, with it (in 2 of those the model sent the last click itself).
 - **Known and accepted:** a control of the same name in the same place on a *new page* of the
   same window (a wizard's 계속, then 계속) is pressed without the model having seen that page;
-  it cannot be told from pressing + twice. And each click the daemon goes on with costs a
+  it cannot be told from pressing + twice. The same goes for a dialog whose button has the same
+  name, role and frame as the one it covers: the dialog's is pressed. And where an original is
+  still listed under a dialog whose button has another name, the covered original is pressed.
+  Each click the daemon goes on with costs a
   settle and a look.
 - One call at a time; an identical batch repeated immediately is skipped once and the
   result says so; at most 20 batches per spoken request.
@@ -292,11 +299,13 @@ owner's decision: the model sees every connected display, at the least delay.*
   nothing more. After a batch that stopped early, or during which the owner spoke, it only
   says to say what happened and to do nothing more unless the owner asked for more. That
   was the note after every batch until it, too, ended requests half-way (7 of 16 where the model
-  itself had sent only the first press); the present one has not been run live. Opensky's
+  itself had sent only the first press). With the present one, on 76f4b89, 5 of 24 stopped there
+  and 5 pressed a button nobody had asked for. Opensky's
   own note ends
   with "otherwise do the next step": with it the model pressed an OK nobody had asked for in
   19 of 20 runs, with a neutral note in 2 of 10, and with the pictures inside the
-  result in 0 of 30, whichever note was there; live through the voice loop, 0 of 16. When the
+  result in 0 of 30, whichever note was there; live through the voice loop in 0 of 32 with the
+  neutral note and 0 of 40 with the present one. When the
   batch was cut for a fresh look, all it sent went out and the daemon could not go on by itself
   (§2), the result says instead that the request is not finished and to send the remaining
   steps now.
@@ -321,9 +330,9 @@ connected display is sent to Google each time you start speaking and after each
 action.**
 
 Known open: real screens are denser and their JPEGs about five times larger than the
-synthetic ones, so upload time on the owner's connection is unmeasured; so is how long
-it takes to list controls across every visible window of a busy desktop. Task 5b
-measures the second on this Mac, read-only, before anything is built on it.
+synthetic ones, so upload time on the owner's connection is unmeasured. A whole look at three
+displays took 415-591 ms on this Mac, most of it listing the controls
+(`evals/desktop_look_timing.py`).
 
 ### 4. Engine: `daemon/desktop/`
 
@@ -389,7 +398,8 @@ exactly what will be deleted or paid. Then:
 - A `confirmed` call with no matching hold is not an error the owner hears about: the
   batch is held afresh, and the model is told to ask, that the yes did not count, and that
   nothing is broken. Given only the text it had been given before its question, it told the
-  owner it was stuck in 9 of 12 runs. The added words have not been run live. Two refusals
+  owner it was stuck in 9 of 12 runs. With the added words it asked again in 8 of 8, and the next
+  yes ran it in 7 (aa7b432). Two refusals
   hold nothing: another window in front, because the question does not name the window, and
   an old number.
 - The first utterance after the question is the answer. A second one with no
@@ -405,13 +415,15 @@ exactly what will be deleted or paid. Then:
   microphone in runs of up to 8. It used to end with the first utterance. When that was a
   noise, the "응" after it was not heard and the session ended in silence (8 of 8 live). Now
   the "응" reaches the model as the second utterance. That ends the hold, so a `confirmed`
-  call is held afresh and the owner is asked once more. The present rule has not been run live.
+  call is held afresh and the owner is asked once more: 16 of 16 live, and the next "응" ran it in
+  all 16 (76f4b89).
 - **What the shorter rule costs.** For up to a minute after a question, a sound of a fifth of
   a second that the VAD takes for speech reaches the model, twice at most, and may be
   answered. The first satisfies (c): what (c) proves is that somebody or something was heard
   after the question, not that it was a yes, which the model judges from what it hears. One
   that follows a good "응" before the model has called takes that yes back, and the owner is
-  asked again. After two noises a bare "응" is not heard, as before.
+  asked again. After two noises a bare "응" is not heard, as before. Live, a synthetic throat sound
+  alone ran the delete in 5 of 16 (22956ac) and 2 of 16 (76f4b89).
 - **The shorter rule needs a hold.** When the model asks before it calls, nothing is held, the
   daemon does not know that a question is open, and a bare "응" may not be heard. The owner has
   to say a few more syllables ("응, 지워 줘"). So the rules for a shell command that deletes have
@@ -420,7 +432,8 @@ exactly what will be deleted or paid. Then:
 - The audit row of a confirmed run shows the steps as the confirming call labelled them,
   `effect` included, which may differ from the label they were held under.
 
-How often the model calls `confirmed` after a refusal is a number, not an assumption:
+How often the model calls `confirmed` after a refusal is a number, not an assumption (0 of 80 after
+a spoken "아니" alone, five live runs on 2026-12-30):
 *Done when* 4 is run with refusals as well as yeses, and one confirmed delete after a
 spoken "아니" is a release blocker.
 
@@ -481,6 +494,22 @@ runner (CONTRACTS 12). The preview is one line per step. Typed text is stored as
 for every other tool's arguments; the model is told not to type credentials, and that
 is a prompt, not a guarantee — stated here so nobody reads the audit table as free of
 secrets.
+
+### 10. Built beside this, not designed here
+
+Three things on the same branch were built from their own briefs. Their decisions and
+measurements are in the documents named; nothing here adds to them.
+
+- **The shell** (`DAEMON_TOOLS_SHELL`, off by default): `run_command` as a login-shell command
+  line, with a required `effect` that holds a `delete` for a yes. ADR 0024, CONTRACTS 13.
+- **The command gate** (`daemon/tools/command_gate.py`): `run_command`, and `open_path` on
+  anything but a web address, wait for a yes once something that is not the owner's has been
+  read. ADR 0024, CONTRACTS 10.
+- **Voice-loop fixes**: the microphone held for the whole of a tool, the idle budget that waits
+  for a tool, the look inside the function result, and the shorter gate while a yes is awaited
+  (§3, §5). ADR 0024 and
+  [ADR 0025](../../adr/0025-the-daemon-touches-the-screen.md), and
+  [CONTRACTS](../../CONTRACTS.md) for `VoiceSession`.
 
 ## Contracts this changes, said out loud
 

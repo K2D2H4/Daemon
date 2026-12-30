@@ -131,10 +131,9 @@ shaped a spoken Korean reply. And **Live issues its own call ids** (`fc_<19
 digits>`), unlike the REST half of the same API, so `synthesise_call_id` is a
 fallback that never fires here.
 
-`daemon/voice/gemini_live.py` sends neither field, which is now measured rather than
-cautious, and warns anyone who sets one. That holds for models outside
-`ASYNC_BY_DEFAULT_MODELS`; on gemini-live-1, gemini-4-live and gemini-3.8-live, where
-no `behavior` means `NON_BLOCKING`, it now sends `BLOCKING`.
+So on models outside `ASYNC_BY_DEFAULT_MODELS` `daemon/voice/gemini_live.py` sends neither
+field, which is measured rather than cautious, and warns anyone who sets one. On gemini-live-1,
+gemini-4-live and gemini-3.8-live, where no `behavior` means `NON_BLOCKING`, it sends `BLOCKING`.
 
 ## m1c_text_tools_spike.py
 

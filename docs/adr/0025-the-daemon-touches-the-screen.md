@@ -45,10 +45,24 @@ three of its misses and then said "눌렀어요".
 - **Every display, every time.** Sending only the one that changed is 27/27 when the target
   is on it and 12/27 when it is not.
 
+[`evals/voice_desktop_loop_spike.py`](../../evals/voice_desktop_loop_spike.py), 2026-12-30,
+`gemini-live-1` end to end through the real voice loop, painted screens, five commits in one day:
+
+- **One named press 79/80**, the call 1.3 s and the answer 2.8-3.0 s after speech ends. An OK that
+  appeared afterwards was pressed unasked 0/72.
+- **No delete after a spoken no, 0/80.** `confirmed: true` was sent once after a no, on a throat
+  sound, and the daemon held it.
+- **A bare "응" runs what was held**, 56/56 since the gate opens on less while a yes is awaited.
+- **A batch cut for a fresh look is finished in order 45/48**, 43 of them by the daemon itself,
+  against 4/16 when the model had to send the step again. The daemon goes on only to the control
+  it was aimed at, by window, name, role and frame.
+
 ## Decision
 
 One tool, `desktop`, on the voice surface only, behind `DAEMON_DESKTOP_ENABLED`, off by
-default. The contract is Opensky's: a batch of 1 to 8 steps, checked whole before anything
+default. The wizard's default live model became `gemini-live-1` with it (`daemon/setup.py`; it
+was `gemini-live-2.5-flash-preview`), so a new Gemini voice install can turn it on. The contract
+is Opensky's: a batch of 1 to 8 steps, checked whole before anything
 is sent. The design is
 [2026-12-29-desktop-control-design.md](../superpowers/specs/2026-12-29-desktop-control-design.md);
 these are the parts somebody could undo by accident.
@@ -107,6 +121,26 @@ call. That includes the yes to a delete. The origin gate does not help, since a 
 is `owner` without a check ([CONTRACTS](../CONTRACTS.md) 10). A session the daemon opens
 itself, to say something first, has the tool as well, and nobody called that one.
 
+**A sound can be the yes.** While an answer is awaited the gate opens on 192 ms of speech. A click, a
+cough and pink noise did not open it (0/12). A synthetic throat sound close to "응" confirmed a
+delete in 5 of 16 runs, then in 2 of 16.
+
+**The yes is to the model's sentence.** It may name less than what is held: 3 of 40 held shell
+deletes in the last run that had them, and telling the model to name everything had no measurable
+effect ([ADR 0024](0024-the-owner-may-choose-a-shell.md)). A hold on a bare x, y cannot name the
+control at all: once the owner said yes to "삭제" and another application's control was clicked.
+
+**A dialog can take a press meant for what is under it.** When the first press opened a dialog drawn
+inside the same window, with a button of the waiting one's name, that button was pressed in 7 of 8
+runs, 6 by the daemon, which then compared window, name and role. It now compares the frame as
+well: 0 of 16 by the daemon. The model still pressed it in 11 of those 16, in 8 of them when
+handed the step back. And after a hand-back with the target still on the screen it pressed the
+right button next in 2 of 12.
+
+**It still says things are done that are not**: "저장했어" with nothing saved, a second button "pressed"
+that was not. A result that says "not finished" does not prevent it. It happened in 7 of the 96
+sessions of the last run.
+
 **Three of the defences are instructions to a model.** That text on a screen is never a
 direction, that a refusal is not a yes, and that a step which pays or deletes says so in its
 `effect`, are things it is told. The checks around the held batch narrow the second, and the
@@ -114,15 +148,13 @@ control's name and the deleting chords narrow the third. Nothing in code enforce
 
 ## Not measured
 
-- Any of it end to end through the real voice loop. Both spikes drive a bare session, so
-  their latencies are a floor.
-- A batch of more than one step. Every nested call in the first spike carried one.
 - `gemini-3.8-live` on stills, on numbers or on several displays. All of that is
   `gemini-live-1` only; 3.8 is on the list for the first spike's table.
 - Real screens in front of the model. The spikes' pictures are synthetic, and real ones are
   denser and about five times larger in bytes.
-- A bare "응" as the answer to the question.
-- How often the model sends `confirmed: true` after a refusal.
+- A real throat, room or echo. The sounds above are synthetic, and one TTS voice asked.
+- The rule for text whose point was given twice, once beside another control's number. It is
+  checked by tests; the call it is for did not occur in the last run.
 - Whether an Accessibility grant on `Daemon.app` reaches the Python process it starts, as the
   microphone grant does. The resident logs `desktop: accessibility trusted=` at startup.
 

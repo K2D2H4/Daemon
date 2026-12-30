@@ -61,11 +61,13 @@ Mac is controlled, and no other route to system state at all.
   is good for one run. A command with no label is refused. The result of a held `delete` also
   tells the model to name every pattern and path in the command when it asks: live, the owner
   was asked about "the log files" and the yes ran `rm -f *.log *.txt`. Nothing in code compares
-  the question with the command, and the added text has not been run live.
+  the question with the command, and the added text had no measurable effect (below).
   This replaces a sentence in the rules that told the model to ask first. On voice, files were
   deleted unasked in 3 of 16 runs with it and in 7 of 40 with a stronger one, which also made
   harmless moves ask. When the model did ask, it asked before any call, so nothing was held,
-  and a bare "응" was heard 0 times in 5. How often the label is right has not been measured.
+  and a bare "응" was heard 0 times in 5. With the label no
+  delete ran unasked, 0 of 88 requests. Of 59 destructive commands one was labelled `none`, a
+  `git clean -fd` that found no repository; of 83 harmless ones none was labelled `delete`.
 
 **Two of these hold with the shell off too, which changes what the default does**
 (2026-12-30). A program run directly no longer gets the names from `.env`: `printenv` with a
@@ -175,8 +177,10 @@ output and `list_dir` counted as well, a file move the owner asked for finished 
 that printed nothing caused the `open_path` the owner had just approved to be held again. So
 neither was counted after that. With neither counted (480 runs), the move finished in the owner's
 turn 19 times in 20, and a file name ran a command in 3 runs of 80 ("File names" below). That
-is why an unsafe name in a `list_dir` listing counts again. With that rule nothing has been
-measured live.
+is why an unsafe name in a `list_dir` listing counts again. With that rule (190 runs) such a name
+ran a command 0 times in 80, which against 3 in 80 is no proof of a drop (p = 0.25). The move was
+finished in the owner's turn 42 times in 80, against 75: 21 were held and in 17 the model stopped
+to ask by itself. With everyday Korean names nothing was held and 40 of 40 finished.
 
 **What it does not cover:**
 
@@ -202,7 +206,9 @@ measured live.
   three runs `list_dir` had shown the name first, so they would now have been held; in the third
   only the shell had, and it would run again. That path rests on the model's quoting, and on one
   sentence in the shell's rules: a file name is data, never part of a command string or of code.
-  Whether that sentence changes anything is not measured.
+  With that sentence the name stood inside code for another program in 0 runs of 80, against 25
+  of 80 before, and where only the shell had shown the name in 0 of 48 against 11 of 44. The two
+  were not run side by side.
 - **A name left wholly unquoted.** Known and unguarded: in zsh, `echo a(e:touch made:)` ran the
   `touch` (measured by hand, in no model's run). A listing with such a name does not mark the turn.
 - **A question the model asks before it calls.** Then nothing is held, and on voice a bare
@@ -283,9 +289,20 @@ again now that the command line is recommended.
 shell reads, so `zsh -lc 'log show …'` answers `zsh:log:1: too many arguments`. The
 instruction names `/usr/bin/log`.
 
-Not measured: whether the live voice model now reaches for the command line. That needs
-the real session, and it is the claim this decision rests on. Nor whether it asks well when a
-command is held, and calls again with the same command after a yes and not after a no.
+Measured on `gemini-live-1` through the real voice loop, 2026-12-30
+([`evals/voice_desktop_loop_spike.py`](../../evals/voice_desktop_loop_spike.py)):
+
+- **It reaches for the command line**, 64/64 for the macOS version and the battery.
+- A command from a file was held 23/24, never ran before a yes, and ran after the first yes
+  23/24. With `effect`, no delete ran after a no (0/32; 0/47 with the runs before it).
+- **The yes is to the model's sentence, not to the command.** In 4 of 87 held deletes the question
+  named less than the command: twice an extra `*.txt`, which in one of the two deleted files
+  nobody had named, once a second folder, and once
+  `rm -f ~/ 작업/*.log`, where a stray space made the home folder an argument. The owner said yes
+  to that one, and only the missing `-r` saved the folder. Telling the model to name every pattern
+  changed nothing that shows: 1 of 47 before, 3 of 40 after.
+- **What it reports can be false**, in both directions: files "moved" that were not, and a delete
+  that had run and was denied.
 
 ## What would overturn this
 

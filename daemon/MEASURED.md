@@ -1236,10 +1236,37 @@ Apple M4 Max: 415-591 ms for a whole look over four runs, most of it listing the
 Capturing all three through ScreenCaptureKit took 103-126 ms in the spike, against 657-849 ms
 for the `screencapture` and `sips` path `see_screen` uses.
 
-**Not measured:** any of the desktop tool end to end through the real voice loop; a batch
-of more than one step; `gemini-3.8-live` on stills, numbers or several displays; the model on
-real screens, whose JPEGs are about five times larger; a bare "응" as an answer; how often
-the model confirms after a refusal.
+**Through the real voice loop**, `evals/voice_desktop_loop_spike.py`, 2026-12-30, `gemini-live-1`,
+painted screens, five commits (b371353, 22956ac, aa7b432, 76f4b89, 0230991), 1,100 sessions:
+
+- One named press 79/80; the call 1.3 s and the answer 2.8-3.0 s after speech ends. An OK that
+  appeared afterwards was pressed unasked 0/72.
+- **No delete ran after a spoken no**: desktop 0/80, shell 0/47; nor on a sound after the no, 0/16.
+  Once the model did send `confirmed: true` on that sound, and the daemon held it.
+- A yes to a held press ran it at once 3/16 on b371353, 56/56 since. While an answer is awaited the
+  gate opens on 192 ms. A click, a cough and pink noise opened it 0/12, a synthetic throat sound
+  15/32, and **7 of those 32 ran the delete** (5/16, then 2/16).
+- A sound first and then a bare "응": dead air 8/8 on aa7b432; asked again and run on the next
+  one 16/16 on 76f4b89.
+- With the picture inside the function result the answer was cut off 2/398. It was 64/64.
+- **A field, a text and a button in one batch**: in order 6/8, 1/16 and 4/16 while the model had to
+  send the last step again, 45/48 since the daemon does (43 by it), 2.8 s after speech ends. A
+  press and then a button in the window it opens, which the model sends as two batches: 28/48, and
+  5 of the last 24 pressed a neighbour.
+- **A button of the same name in a dialog inside the same window**: on 76f4b89 the daemon's own press
+  took it 6/6. Tied to the control's frame (0230991) it handed the step back 11/11, and 4/4 when
+  the control had moved. The model then pressed the dialog's button itself in 8 of the 11. After a
+  hand-back with the target still on the screen it pressed the right button next 2 times in 12.
+- "그만" begun within 0.3 s of the first press stopped the rest 12/12. Begun at 0.6 s, the waiting
+  press, 0.9 s after the first, went out during the word (2/2).
+- Shell deletes that ran unasked: 3/16 and 7/40 when the contract told the model to ask, 0/88 with
+  the `effect` label and the daemon's hold. The question named less than the held command in 4 of
+  87, and an instruction to name everything did not change that (1/47, then 3/40).
+- It still says that things are done which are not, in 7 of the 96 sessions of the last run.
+
+**Not measured:** `gemini-3.8-live` on stills, numbers or several displays; the model on real
+screens, whose JPEGs are about five times larger; a real throat, room or echo; since 0230991, the
+narrower rule for text whose point was given twice (tests only).
 
 ## The wake round waited for the speaker before it dialled
 

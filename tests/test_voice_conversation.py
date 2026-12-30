@@ -4272,6 +4272,24 @@ async def test_a_tool_slower_than_the_idle_budget_is_heard_out_and_then_silence_
     assert 0.7 < took < 2.0
 
 
+async def test_a_close_during_a_tool_names_the_budget_the_tool_had(
+    db: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It said "nothing heard for 30s" after ten minutes of waiting for a tool."""
+    monkeypatch.setattr(conversation_module, "TOOL_LIMIT_SECONDS", 1.0)
+    registry = Registry()
+    registry.register(_HeldTool())  # never released
+    store = Store(db)
+    session = FakeSession(Calls(ToolCall(id="c1", name="held", arguments={})), Hang())
+    conv = conversation(
+        session,
+        tools=ToolRunner(registry, ToolPolicy(store, mode="full"), store),
+        idle_timeout=0.3,
+    )
+    await run(conv)
+    assert conv.ended == "nothing heard for 1s"
+
+
 async def test_the_owner_talking_does_not_shorten_what_a_tool_was_given(db: Any) -> None:
     tool = _HeldTool()
     registry = Registry()

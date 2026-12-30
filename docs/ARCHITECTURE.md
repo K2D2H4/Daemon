@@ -399,8 +399,8 @@ The mirror can be rebuilt (`daemon reindex`); the markdown cannot.
 
 What a rebuild cannot recover is provenance — `origin`, `session_kind`, `modality`
 — because the markdown deliberately does not carry it, so a model cannot forge it
-in prose. Rebuilt rows are flagged `reindexed = 1` so reflection can tell an
-inference from an observation.
+in prose. Rebuilt rows are flagged `reindexed = 1`, and reflection excludes them, nightly
+and weekly: their origin is an inference, not an observation.
 
 ### `data/memory/core.md` takes three steps, not two
 

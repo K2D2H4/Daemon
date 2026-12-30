@@ -598,6 +598,7 @@ class VoiceConversation:
         self._first_audio_at: float | None = None
         self._played_bytes = 0
         self._budget: Any = None
+        self._budget_seconds = idle_timeout  # what `_budget` was last given
         """The live idle-budget handle while `_receive` is running, so the owner
         talking can extend it (`_note_owner_speaking`). None outside that."""
         self._speech_gate = SpeechGate(vad) if vad is not None else None
@@ -1023,7 +1024,7 @@ class VoiceConversation:
                         self.ended = "the session stopped producing turns"
                         logger.info("voice: %s", self.ended)
         except TimeoutError:
-            self.ended = f"nothing heard for {self._idle_timeout:.0f}s"
+            self.ended = f"nothing heard for {self._budget_seconds:.0f}s"
             logger.info("voice: %s; closing a session that bills per minute", self.ended)
         finally:
             self._budget = None
@@ -1333,6 +1334,7 @@ class VoiceConversation:
         """Set the budget outright. Around a tool it is moved out and then back in, and
         `_defer_idle_close` only ever extends."""
         if self._budget is not None:
+            self._budget_seconds = seconds
             self._budget.reschedule(asyncio.get_running_loop().time() + seconds)
 
     async def _play_held(self, at: float) -> None:

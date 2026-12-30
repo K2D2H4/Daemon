@@ -72,6 +72,13 @@ silent. Both directions measured; the numbers are in
 `evals/screen_frame_arrival_spike.py` reproduces them. `send_frame` stays: it is the
 live-share pump's transport, which has no tool round in it.
 
+`send_images` has since gained **`turn_complete=`**, keyword-only and `True` by default, so earlier
+callers are unchanged. `False` puts the pictures in the history without asking for an answer: it
+is how a look goes out while the owner is still speaking.
+
+`daemon/memory/base.py`'s `LoggedMessage` has gained **`reindexed`**, `False` by default. It is only
+ever read back: the row was rebuilt from the markdown, so its `origin` is a guess from the role.
+
 **`VoiceSession.images_in_tool_result`**, additive too, says whether a session carries a
 result's images inside the `toolResponse`. It is true only for the models in
 `daemon/voice/gemini_live.py:IMAGES_IN_TOOL_RESULT_MODELS`, which were measured reading them
@@ -96,6 +103,11 @@ session costs coordinates their aim, and a second feed only adds more of them.
 1. **Markdown is the source of truth. SQLite is a rebuildable index.**
    Deleting the sqlite file must never lose user data. Every write path writes
    the markdown first, then mirrors into sqlite.
+
+   **What a rebuild does cost, stated 2026-12-30.** The messages come back and are searchable, but
+   whose words they were does not, so reflection does not read a rebuilt row (`reindexed = 1`),
+   neither nightly (`Store.messages_for_day`) nor weekly (`Store.owner_rows_since`). A day that had
+   not been reflected on before the file was deleted teaches nothing afterwards.
 
 2. **Recall Lane 1 makes zero LLM calls.** It is on the voice latency path. If
    you find yourself wanting a model call there, stop and flag it.
@@ -256,8 +268,8 @@ session costs coordinates their aim, and a second feed only adds more of them.
     owns decide, execute and audit together instead of exposing them separately.
     The row is written before the tool runs, as `ran = 1` with `ok` NULL, and completed
     when it returns (2026-12-30). One still NULL is a tool still running, one that took
-    the daemon down with it, or one whose completing write failed. A tool whose first
-        first write fails does not run. A command held for a yes has a row too: verdict
+    the daemon down with it, or one whose completing write failed. A tool whose
+    first write fails does not run. A command held for a yes has a row too: verdict
     `ask`, `ran = 0`.
     **Split 2026-08-26** ([ADR 0018](adr/0018-a-declared-expression-is-not-a-tool-call.md)):
     that sentence is unchanged, and what is carved out is what counts as a tool call.
