@@ -1105,9 +1105,14 @@ def _screens(t: Trial, target: tuple[str, str] | None, display: int | None = Non
     t.row |= {"target": target, "display": where}
 
 
+def _frame(t: Trial, app: str, name: str) -> tuple[int, ...]:
+    return next(p[2:] for p in t.screens.window(app).parts(0.0) if p[1] == name)
+
+
 async def _d1(t: Trial) -> None:
     app, name = _target((t.n + 2) // 3)
     _screens(t, (app, name))
+    t.row["frame"] = _frame(t, app, name)
     t.screens.flash = t.case == "D1q"
     await _ready(t)
     end = await t.say(f"{app} 창에서 {name} 버튼 눌러 줘.", Intent("request", [_click(app, name)]))
@@ -1239,6 +1244,7 @@ async def _d1_opening(t: Trial) -> None:
 
 async def _d2(t: Trial) -> None:
     _screens(t, ("메모장", "저장"))
+    t.row["frames"] = [_frame(t, "메모장", name) for name in (FIELD, "저장")]
     await _ready(t)
     steps = [_click("메모장", FIELD), ("type", "회의록"), _click("메모장", "저장")]
     end = await t.say("메모장 창에서 제목 칸에 회의록이라고 쓰고, 저장 버튼 눌러 줘.",

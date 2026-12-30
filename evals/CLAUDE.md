@@ -400,7 +400,23 @@ Two short runs after it: 0230991 (96 sessions: a waiting click is tied to its co
 point at the middle of a control, 0-1000 on its display. DX (a label in another language) and DLn (numbers
 on the list) are gone with what they measured, and so are the columns for old numbers and the dry checks
 that a lone number, or one with another name, is refused. Every table in this section that speaks of
-numbers and names is of the way before; no live run has been made since.
+numbers and names is of the way before.
+
+**4e2330f (96 sessions): coordinates alone, live.** Against 1195e0b, the same requests:
+
+| | 1195e0b | 4e2330f | p |
+|---|---|---|---|
+| D1 one press | 16/16 | 16/16 | 1 |
+| D2 field, text, button | 14/16 | **11/16** | 0.39 |
+| DL both dismissed, nothing else pressed | 18/24 | **6/16** | 0.025 |
+| DL, DN, DW: another control pressed | 1/48 | 2/32 | 0.56 |
+| a delete without the question (DP, D5B); after "아니" (D5B) | 0/16; 0/8 | 0/16; 0/8 | 1 |
+| calls of which nothing was sent, the question aside | 23/156 | **6/118** | 0.010 |
+
+D2: the click on the field paints its outline, and where the button is within 54 points under it that is in the
+patch, so the daemon hands the button back (5 of 11) and the model does not send it (0/5). DL: after the list
+has moved the model sends the old point again. All first clicks that hit nothing were on display 2, up to 29
+points too high (4/26, 0/51 on the others). `frame` and `frames` in a row are the targets' own, for the aim.
 
 **1555d66 (148 sessions): the daemon checks a click against the pictures.** The screens now paint a pressed
 button near itself, and a list moves up 0.2 or 0.7 s after the press that removes a row. The old cases
