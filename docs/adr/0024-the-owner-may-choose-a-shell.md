@@ -1,4 +1,4 @@
-# 0022 — The owner may choose a shell
+# 0024 — The owner may choose a shell
 
 **Status:** accepted · 2026-12-30 · reverses "there is no shell" behind a switch
 

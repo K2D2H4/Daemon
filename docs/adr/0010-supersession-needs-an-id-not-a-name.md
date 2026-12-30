@@ -1,6 +1,6 @@
 # 0010 — Supersession keys off an id, not a name the model reinvents
 
-**Status:** accepted · 2026-08-11 · measured
+**Status:** accepted · 2026-08-11 · measured · partly superseded by [0022](0022-facts-carry-age-and-evidence.md) (consolidation and `correct_memory` may retire or expire a fact with no successor; the "No DELETE" rule still binds the nightly reflection call)
 
 ## Context
 

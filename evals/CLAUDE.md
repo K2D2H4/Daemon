@@ -9,6 +9,7 @@ automated. This is that one, plus the spike that needed a real key.
 |---|---|
 | `golden_set.py` | recall quality as a pass rate, repeatable |
 | `fixtures/` | four days of Korean fixture conversation, 79 messages, 50 questions |
+| `memory_personal.py` | what the daemon **says** about the owner's own life, per category: changed facts (`stale` scored apart from `wrong`), abstention, "언제…", should-not-mention, and a curated-fact audit against evidence. The item file is in the data dir, never here; every run is on a throwaway copy of it. Needs the configured provider's key and Ollama — `python3 -m evals.memory_personal --items <data>/evals/memory_personal.jsonl [--audit-facts 20] [--json]`, `--draft <data>/…` for candidates to hand-check, `--show-all` to read every answer. No baseline yet |
 | `m0_voice_spike.py` | the six things about Gemini Live only a live key could settle |
 | `m1c_voice_tools_spike.py` | whether answering a voice tool call costs the answer — it does not |
 | `voice_send_message_spike.py` | whether a spoken "텔레그램으로 보내줘" reaches the new `send_message` — 0/4 without the tool, 4/4 with it |
@@ -36,6 +37,8 @@ automated. This is that one, plus the spike that needed a real key.
 | `face_lipsync_live.py` | whether the *assembled* daemon puts a mouth on a real socket — `create_app` + the MLX engine + the prepared cache + uvicorn + `/face/frames`, driven by a wav through the real `SpeechClock`. Writes an mp4 to look at, because the pass mark is a person looking at it |
 | `face_lipsync_idle_spike.py` | whether the idle mouth should be pre-rendered too, so the switch to speech carries no quality step — **no**, and not because of sharpness: over 88 conditioning windows including digital zero, this engine never renders `idle2`'s sealed resting mouth, it parts the lips and shows teeth |
 | `face_lipsync_numerics.py` | whether the product loader keeps real MLX weights in MLX layout, and whether one engine's per-clip latents are selected by the key it is handed — it does now run the model, twice, to prove `idle2` is bit-identical with a second clip's table loaded and that a second clip's mouths differ — the published weights are diffusers-keyed but MLX-laid-out, and a second transpose is silent |
+| `face_talkinghead_prepare.py` | the same job for the second engine - one clip in, the cache `daemon/face_talkinghead` reads out, including every frame pre-rendered with the mouth at rest so idle and speech are the same picture (measured: a live render at rest against its pre-rendered frame differs by 0.09/255 mean). Needs Ampixa's `talkinghead` installed from source in its own interpreter, which is not a daemon dependency |
+| `face_talkinghead_live.py` | whether the *assembled* daemon holds 25fps with that engine - `create_app` + the ONNX motion networks + the render worker process + `/face/frames`, fed a real answer on the schedule its audio really arrived on. **Read its numbers beside the machine's load:** the render is 34ms of a 40ms frame, and on the owner's Mac under other work the same build measured anything from 460 of 460 frames on time to 15fps |
 | `evals/agent-results.json` | the last run as data — score *with* its conditions |
 
 ## golden_set.py

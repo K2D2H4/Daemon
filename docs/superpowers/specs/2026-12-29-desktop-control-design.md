@@ -406,7 +406,7 @@ exactly what will be deleted or paid. Then:
   daemon does not know that a question is open, and a bare "응" may not be heard. The owner has
   to say a few more syllables ("응, 지워 줘"). So the rules for a shell command that deletes have
   the model call and let the hold ask
-  ([ADR 0022](../../adr/0022-the-owner-may-choose-a-shell.md)).
+  ([ADR 0024](../../adr/0024-the-owner-may-choose-a-shell.md)).
 - The audit row of a confirmed run shows the steps as the confirming call labelled them,
   `effect` included, which may differ from the label they were held under.
 

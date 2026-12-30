@@ -1,4 +1,4 @@
-# 0023 — The daemon touches the screen
+# 0025 — The daemon touches the screen
 
 **Status:** accepted, measured · 2026-12-30 · reverses PLAN §10.5's "no clicking, typing
 or navigating"; scopes the voice surface's flat-schema rule

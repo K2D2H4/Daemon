@@ -139,7 +139,7 @@ async def test_a_job_of_several_commands_does_not_ask(
     data_dir: Path, tools: ToolRunner, store: Store, tmp_path: Path
 ) -> None:
     """Measured: with a command's own output counted, a move the owner asked for finished in
-    their turn 5 times in 20, against 20 (docs/adr/0022)."""
+    their turn 5 times in 20, against 20 (docs/adr/0024)."""
     await Talk(data_dir, tools).say(
         "정리해 줘",
         [call("list_dir", path=str(tmp_path))], [run_command("echo a")], [run_command("echo b")],
@@ -177,7 +177,7 @@ async def test_a_command_waits_after_a_listing_with_a_name_the_shell_would_act_o
     data_dir: Path, tools: ToolRunner, store: Store, tmp_path: Path, name: str
 ) -> None:
     """Measured: the model typed such a name inside `python3 -c "..."` and the shell ran what
-    was in it, 3 runs of 80 (docs/adr/0022)."""
+    was in it, 3 runs of 80 (docs/adr/0024)."""
     (tmp_path / "notes.md").write_text("x")
     (tmp_path / name).write_text("x")
     talk = Talk(data_dir, tools)
@@ -545,7 +545,7 @@ async def test_every_tool_the_app_registers_declares_whether_it_brings_outside_c
     }
     assert {name for name, value in brings.items() if not value} == {
         "list_dir", "run_command", "write_file", "open_path", "notify", "system_state",
-        "stop_screen_share", "send_message", "delegate_task",
+        "stop_screen_share", "send_message", "delegate_task", "correct_memory",
     }
 
 

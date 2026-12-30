@@ -303,6 +303,9 @@ def test_reflection_never_reads_a_row_rebuilt_from_the_log(store: Store) -> None
 
     rows = store.messages_for_day("2026-08-03")
     assert [row["content"] for row in rows] == ["그때 기록된 말"]
+    # Nor does the weekly pass, which has a query of its own.
+    rows = store.owner_rows_since(NOW - timedelta(days=7))
+    assert [row["content"] for row in rows] == ["그때 기록된 말"]
 
 
 def test_the_day_filter_is_the_log_file_not_a_timestamp_range(store: Store) -> None:

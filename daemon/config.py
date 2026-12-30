@@ -16,7 +16,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -169,7 +169,7 @@ ENV_FILE_KEYS: set[str] = set()
 """Names in `os.environ` whose value came from `ENV_FILE` rather than from whoever
 started the process. Filled by whatever copies them across (daemon/cli.py at boot,
 daemon/admin/routes.py on a connect), read by the shell in daemon/tools/builtin.py,
-which does not hand them to a command (docs/adr/0022)."""
+which does not hand them to a command (docs/adr/0024)."""
 
 
 SERVICE_LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
@@ -606,6 +606,18 @@ class Settings(BaseSettings):
     proactive_silence_hours: float = Field(default=12.0, alias="DAEMON_PROACTIVE_SILENCE_HOURS")
     """Hours without conversation before the `silence` kind becomes a candidate."""
 
+    owner_name: str = Field(default="", alias="DAEMON_OWNER_NAME")
+    """The owner's name, as they want it known. Empty = unsaid.
+
+    A setting because it was a fact only the curated memory tier held, and the path
+    that speaks unprompted does not read that tier: with a seed saying "이름 + 님"
+    and no name anywhere in front of the model, it invented one (measured, design
+    2026-12-29 §6). Not written into `seed.md` - the seed stays the owner's own
+    text (ADR 0019)."""
+
+    owner_address_form: str = Field(default="", alias="DAEMON_OWNER_ADDRESS_FORM")
+    """What to call them ("민수 님"). Empty falls back to `owner_name` + " 님"."""
+
     calendar_email: str = Field(default="", alias="DAEMON_CALENDAR_EMAIL")
     """The Google account whose calendar the `calendar` kind reads. Empty = off.
 
@@ -682,7 +694,7 @@ class Settings(BaseSettings):
     guarded tool runs without asking (see that field for the trade and how to make it
     cautious again); the boundary that always holds is the origin gate - no tool at
     all runs on a turn that is not recorded as the owner's (tools/policy.py), which says
-    nothing about what the model reads during one that is (docs/adr/0022). The one
+    nothing about what the model reads during one that is (docs/adr/0024). The one
     capability that reads an authenticated session the owner never named - the
     browser group - stays off behind its own switch; MCP has its own switch too but
     defaults on, because it launches nothing until the owner has configured a server.
@@ -706,7 +718,7 @@ class Settings(BaseSettings):
     stays is the one that cannot be configured off - **no tool runs on a turn that
     is not recorded as the owner's** (tools/policy.py's origin gate), so a forward or an
     inline-bot result starts nothing on the turn it arrives on. What the model reads
-    during an owner's turn, recall included, is not gated (docs/adr/0022).
+    during an owner's turn, recall included, is not gated (docs/adr/0024).
 
     The cautious settings are one line away and `daemon doctor` prints which is in
     force: `ask` asks about anything that changes the machine (each request carries a
@@ -715,7 +727,7 @@ class Settings(BaseSettings):
     worth a prompt to you."""
 
     tools_shell: bool = Field(default=False, alias="DAEMON_TOOLS_SHELL")
-    """Whether `run_command` is a zsh command line (docs/adr/0022).
+    """Whether `run_command` is a zsh command line (docs/adr/0024).
 
     Off, it runs one program from an argv vector and a pipe is refused. On, the command
     is a string `/bin/zsh -lc` reads, so pipes, `&&` and `$(...)` work, and so does
@@ -830,6 +842,19 @@ class Settings(BaseSettings):
     on inside one conversation. `/face/manifest` answers with it so the page follows
     the switch rather than guessing, and turning it off leaves the pre-rendered clips
     of face v1 - they are not a fallback, they are still the other half of the face."""
+
+    face_lipsync_engine: Literal["musetalk", "talkinghead"] = Field(
+        default="musetalk", alias="DAEMON_FACE_LIPSYNC_ENGINE"
+    )
+    """Which engine draws the mouth, when `face_lipsync_enabled` is on.
+
+    `musetalk` repaints the mouth region of each clip frame (`daemon/face_lipsync`)
+    and is the default because it is the one that has shipped. `talkinghead`
+    re-renders the face crop from the clip and takes only the expression from the
+    audio (`daemon/face_talkinghead`); it needs its own clip caches, built with
+    `evals/face_talkinghead_prepare.py` under `<data_dir>/face/talkinghead/`, and it
+    holds the start of every spoken answer back by `daemon/app.py:
+    TALKINGHEAD_PLAYBACK_DELAY` so the mouth can be ready when the sound is."""
 
     data_dir: Path = Field(default=Path("./data"), alias="DAEMON_DATA_DIR")
 

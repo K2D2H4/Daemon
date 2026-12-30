@@ -5702,3 +5702,109 @@ async def test_one_yes_with_two_things_waiting_runs_only_what_is_confirmed(
             assert ran() == 1 and mac.driver.pressed == []
             await it.session.say(_delete("d2", delete))
             assert mac.driver.pressed == [], "the batch was not confirmed by it"
+
+
+# --- the door: a session is judged when it ends (daemon/memory/quality.py) -----
+
+
+class _RecordingLabels:
+    """`Companion`'s `MessageLabels`, recording the order things happen in."""
+
+    def __init__(self, memory: FakeMemory) -> None:
+        self._memory = memory
+        self.sessions: list[tuple[datetime, list[str]]] = []
+
+    def label(self, message_id: int, quality: str, reason: str | None) -> bool:
+        return True
+
+    def label_session(self, since: datetime) -> int:
+        self.sessions.append((since, [record.content for record in self._memory.records]))
+        return 0
+
+
+async def test_a_voice_session_is_judged_once_after_its_last_row_is_written() -> None:
+    """`ambient` is a verdict on a whole session, so the hook has to run exactly
+    once, at the end, and after everything said has been recorded - a judgement
+    that ran ahead of the last turn would be judging a shorter conversation than
+    the one that happened. `since` is the wall clock the rows are stamped with,
+    taken before the session opened, or the first row falls outside its own
+    session."""
+    session = FakeSession(
+        Says("user", "일정은 12월 둘째 주 착수로 정리하겠습니다."),
+        Says("assistant", "네, 알겠습니다."),
+        Turn(),
+        Says("user", "그럼 오늘은 여기까지 하겠습니다."),
+        Turn(),
+    )
+    memory = FakeMemory()
+    labels = _RecordingLabels(memory)
+    before = datetime.now(UTC)
+    conv = VoiceConversation(
+        session,
+        FakeAudio(),
+        Companion(memory, data_dir=NO_DATA_DIR, labels=labels),
+        idle_timeout=0.05,
+    )
+
+    await run(conv)
+
+    assert len(labels.sessions) == 1
+    since, seen = labels.sessions[0]
+    assert seen == [
+        "일정은 12월 둘째 주 착수로 정리하겠습니다.",
+        "네, 알겠습니다.",
+        "그럼 오늘은 여기까지 하겠습니다.",
+    ]
+    assert before <= since <= min(record.ts for record in memory.records)
+# --- the talking-head face holds the start of an answer back --------------------
+
+
+async def test_the_start_of_an_answer_is_held_and_stamped_with_when_it_is_heard() -> None:
+    """`playback_delay` moves the sound, not the hand-over.
+
+    The talking-head engine needs the audio before the speaker does, so the sink has to
+    get every chunk on arrival - stamped with the later instant it will be heard - while
+    the speaker gets nothing until the delay is up, and then all of it in order.
+    """
+    fed: list[tuple[int, float, float]] = []
+    loop = asyncio.get_running_loop()
+
+    def sink(chunk: bytes, at: float) -> None:
+        fed.append((chunk[0], at, loop.time()))
+
+    audio = FakeAudio()
+    session = FakeSession(b"\x01" * 4_800, b"\x02" * 4_800, Hang())
+    conv = conversation(
+        session, audio, face=RecordingBus(), pcm_sink=sink, playback_delay=0.2
+    )
+    task = asyncio.create_task(conv.run())
+    await asyncio.sleep(0.05)
+    held_back = list(audio.played)
+    await asyncio.sleep(0.3)
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+
+    assert [which for which, _at, _now in fed] == [1, 2], "the sink must not wait for the speaker"
+    assert fed[0][1] - fed[0][2] == pytest.approx(0.2, abs=0.02), (
+        "the first chunk was not stamped with the instant it will be heard"
+    )
+    # 4_800 bytes is 0.1s at the playback rate: the second chunk follows the first.
+    assert fed[1][1] - fed[0][1] == pytest.approx(0.1, abs=0.005)
+    assert held_back == [], "audio reached the speaker before the delay was up"
+    assert audio.played == [b"\x01" * 4_800, b"\x02" * 4_800]
+
+
+async def test_audio_cut_off_while_it_is_held_is_never_played() -> None:
+    """A barge-in inside the delay empties a speaker that has nothing in it yet. The
+    held chunks have to go with it, or the daemon says the start of an answer the
+    owner already talked over."""
+    audio = FakeAudio()
+    session = FakeSession(b"\x01" * 4_800, Cuts(), Hang())
+    conv = conversation(session, audio, face=RecordingBus(), playback_delay=0.1)
+    task = asyncio.create_task(conv.run())
+    await asyncio.sleep(0.3)
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+
+    assert conv.interruptions == 1, "precondition: the provider really did report a cut"
+    assert audio.played == []

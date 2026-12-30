@@ -151,7 +151,7 @@ A voice session with desktop control has neither path. It sees as described next
 
 `desktop` clicks, types and opens things on this Mac, by voice only, behind
 `DAEMON_DESKTOP_ENABLED` (which needs `DAEMON_TOOLS_ENABLED` and `DAEMON_SCREEN_ENABLED`).
-Why, and what it costs: [ADR 0023](adr/0023-the-daemon-touches-the-screen.md).
+Why, and what it costs: [ADR 0025](adr/0025-the-daemon-touches-the-screen.md).
 
 `app._build_desktop` builds it once, for the runtime the resident's voice sessions share:
 those the wake word opens and those the daemon opens to speak first. It does so only on a
@@ -232,6 +232,27 @@ fact: it is accepted only as a positive integer naming a row that is still activ
 after everything earlier in the same pass has been applied, and a refused one is
 reported and downgraded to a plain addition rather than dropping the fact. A half-applied reflection is worse than a skipped one,
 because the day gets marked done either way.
+
+## The weekly memory pass, and the one-time review
+
+The nightly pass reads one day, so it can only touch a fact that day's talk
+touches. `daemon/memory/consolidation.py` runs Monday 05:30 (beside persona
+evolution, under the same `catchup_lock`) and shows one model call every active
+fact plus the owner's last seven days; each ruling - keep, confirm, retire,
+expire, merge, re-kind - is applied by code only on the owner's cited words, at
+most five removals a run, announced in `data/memory/consolidation/` and
+reversible from the admin. It then regenerates `data/memory/USER.md`, a view
+nothing reads back. Design and the override of ADR 0010:
+`docs/design/2026-12-29-memory-foundation-design.md` §4, `docs/adr/0022-facts-carry-age-and-evidence.md`.
+
+`daemon/memory/review.py` is the same idea run once, by hand, over a store that
+predates all of it (`daemon memory review`, design §8): label the old voice rows,
+find the words each existing fact rests on, rule on every fact, fix entity kinds
+and duplicates. It differs in the one way that matters for a command that ends
+facts: the plain command only **prints** the plan and saves it under
+`data/memory/review/`; `--apply` applies that saved plan with no second model
+call, and refuses if the facts changed since. The owner reading the whole plan is
+what stands in for the weekly cap, which does not apply here.
 
 ## The weekly persona pass
 
@@ -396,6 +417,14 @@ side moved. A failure at 3 leaves the fact in the markdown and not in the mirror
 the next `daemon reindex`. The reverse order fails the other way: a committed row
 whose sentence never reached the file is a fact that exists only in the
 rebuildable index, and no rebuild can invent it.
+
+Since schema v10 ([ADR 0022](adr/0022-facts-carry-age-and-evidence.md)) the file
+has two sections — `## 지금` for active facts and `## 이력` for the ones that ended —
+and every change of status takes the same three steps: `CuratedMemory.set_status`
+(retire, expire, restore) and `curated.expire_due` (a `valid_until` that passed,
+run once at boot and inside every rewrite). Each bullet ends in a stamp such as
+`— 상태, 9/2 확인`; it is rendered from columns and stripped on the way back in, so
+a rebuild restores bodies and history but never a kind or a date.
 
 That is also why `daemon reindex` now restores all three tiers rather than just
 messages. A rebuild that only replayed the log would drop every curated fact and

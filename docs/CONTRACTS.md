@@ -29,6 +29,9 @@ daemon/
     base.py           Tool + Executable protocols, Registry, ToolResult
     policy.py         ToolPolicy: the origin gate, modes, approvals. Read this first.
     builtin.py        the seven built-in tools
+    memory_tool.py    correct_memory: the one model-reachable change to a curated
+                      fact's status outside reflection (adr/0022). Ends a fact,
+                      never creates or edits one.
     browser.py        fetch_page, list_tabs, read_page. Read the module docstring.
                       `system_state` delegates to proactivity/presence.py - one
                       implementation of the machine probes, not two.
@@ -76,7 +79,7 @@ there (`evals/voice_look_delivery_spike.py`), and only the look after a `desktop
 that way. A second model or tool needs its own measurement.
 
 **A voice session is offered flat tool schemas only, with one exception: `desktop`**
-([ADR 0023](adr/0023-the-daemon-touches-the-screen.md)). `Companion.specs` filters with
+([ADR 0025](adr/0025-the-daemon-touches-the-screen.md)). `Companion.specs` filters with
 `daemon/tools/schema.py:is_flat_schema`, because a live model has been measured faking a
 nested call instead of making it. Whether it does depends on the model and on the tool, so
 the exception is admitted by name and registered only on the models in
@@ -146,7 +149,11 @@ session costs coordinates their aim, and a second feed only adds more of them.
    do not scatter `datetime.now()` calls.
 
 9. **Single process.** No Celery, no Redis, no Postgres, no separate worker.
-   Background work runs on the in-process APScheduler.
+   Background work runs on the in-process APScheduler. One exception, and it is
+   not a worker: the talking-head face's renderer is a child process the daemon
+   starts and that exits with it, because Core ML's `predict` holds the GIL
+   ([ADR 0023](adr/0023-the-renderer-is-a-child-process.md)). A second request
+   for a process is a reason to revisit this rule, not to add to that list.
 
 10. **No tool runs on a turn whose origin is not `owner`.** Not in any mode, not
     with any setting, `full` included. `InboundMessage.authored_by_sender` is False
@@ -161,13 +168,13 @@ session costs coordinates their aim, and a second feed only adds more of them.
     needing an exception, stop and flag it.
 
     **What it does not cover, stated 2026-12-30**
-    ([ADR 0022](adr/0022-the-owner-may-choose-a-shell.md)). The gate judges where a turn
+    ([ADR 0024](adr/0024-the-owner-may-choose-a-shell.md)). The gate judges where a turn
     came from, not what is in front of the model during it.
     - **Voice trusts the room.** A spoken turn is recorded as `owner` without asking who
       spoke. The speech gate tells a voice from noise, not one person from another, so a
       guest, a television or a video call heard during an open session gets what the
       owner gets. That includes `desktop`, the spoken yes it waits for before it
-      deletes or pays ([ADR 0023](adr/0023-the-daemon-touches-the-screen.md)), and the
+      deletes or pays ([ADR 0025](adr/0025-the-daemon-touches-the-screen.md)), and the
       one a held command waits for (below).
     - **A forward is still in the window on the owner's next turn**, and that turn is
       offered tools. An `untrusted` row is therefore replayed inside a nonce-marked
@@ -177,10 +184,10 @@ session costs coordinates their aim, and a second feed only adds more of them.
       something the model reads, not a gate.
     - **What the model reads during an owner's turn** - mail, calendar, MCP results, web
       pages, files and their names - does not change whose turn it is. For every tool but
-      `run_command` and `open_path` it is not gated at all. ADR 0022 lists this and the
+      `run_command` and `open_path` it is not gated at all. ADR 0024 lists this and the
       other open holes.
 
-    **Extended 2026-12-30, for `run_command` and `open_path` only** (ADR 0022): once
+    **Extended 2026-12-30, for `run_command` and `open_path` only** (ADR 0024): once
     something that is not the owner's words has been read, a command, or opening anything
     but a web address, is held until the owner says yes on a later turn
     (`daemon/tools/command_gate.py`, asked by `ToolRunner` after `decide`). What was held
@@ -189,7 +196,7 @@ session costs coordinates their aim, and a second feed only adds more of them.
     way on any turn. That label is the model's judgement: a delete labelled `none` is not held. What was read is known by structure and never by its
     words: a tool declares `brings_outside_content`, a row has an origin, a delegated task
     is one. A command's own output does not count, and a `list_dir` listing counts only when
-    a name in it could act inside quotes or end them (ADR 0022).
+    a name in it could act inside quotes or end them (ADR 0024).
     **A new tool must declare which it is**; one that does not is taken to bring
     nothing, and `tests/test_command_gate.py` fails for a built-in that is silent.
 
@@ -294,7 +301,7 @@ session costs coordinates their aim, and a second feed only adds more of them.
     - `run_command` (by default there is no shell, so an argv vector, never a string).
 
     **Reversed behind a switch 2026-12-30**
-    ([ADR 0022](adr/0022-the-owner-may-choose-a-shell.md)), for `run_command` only: this
+    ([ADR 0024](adr/0024-the-owner-may-choose-a-shell.md)), for `run_command` only: this
     used to read "there is no shell", with no exception. With `DAEMON_TOOLS_SHELL=true`
     the owner has chosen one, and the command is a string a login shell reads. The
     injection class this rule removed is then back for every turn that counts as the

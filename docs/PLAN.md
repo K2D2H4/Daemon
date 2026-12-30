@@ -1084,7 +1084,7 @@ Daemon의 수신 메시지는 **남의 말을 실어올 수 있다.** `authored_
 통째로 사라지고, 대신 파이프를 잃는다(`ls | grep x` 불가). `full` 모드도 이걸 바꾸지
 않는다 — `full`은 "묻지 말라"이고 "셸을 달라"가 아니다.
 
-> **2026-12-30 스위치 뒤에서 뒤집음** ([ADR 0022](adr/0022-the-owner-may-choose-a-shell.md)).
+> **2026-12-30 스위치 뒤에서 뒤집음** ([ADR 0024](adr/0024-the-owner-may-choose-a-shell.md)).
 > 위 문단은 이제 **기본값**에 대한 설명이다. `DAEMON_TOOLS_SHELL=true`(그리고
 > `DAEMON_TOOLS_MODE=full`)면 명령은 로그인 셸이 읽는 문자열이고, 없앴던 인젝션
 > 계열은 유저의 턴으로 취급되는 턴에서 되돌아온다. §10.2의 오리진 게이트는 그대로지만
@@ -1123,7 +1123,7 @@ AppleScript가 실행된다.
 | `read_page` | Chrome 설정 1회 | 보고 있는 페이지의 본문 |
 
 **이 세 도구는 읽기만 한다. 클릭·입력은 `desktop`이 한다**
-([ADR 0023](adr/0023-the-daemon-touches-the-screen.md), 2026-12-30). 원래 여기에는 화면을
+([ADR 0025](adr/0025-the-daemon-touches-the-screen.md), 2026-12-30). 원래 여기에는 화면을
 만지는 일을 일부러 넣지 않았다고 적혀 있었고, 유저가 그 결정을 뒤집었다. `desktop`은
 브라우저만이 아니라 맥 전체를 음성으로 조작하고, 기본은 꺼짐(`DAEMON_DESKTOP_ENABLED`)이다.
 

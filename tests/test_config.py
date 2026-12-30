@@ -1286,3 +1286,11 @@ def test_shell_needs_full_mode(mode: str) -> None:
     message = str(caught.value)
     assert "DAEMON_TOOLS_SHELL" in message and f"DAEMON_TOOLS_MODE is {mode!r}" in message
     assert "argv" in message, "the message has to say why, not only that"
+
+
+def test_owner_fields_default_empty() -> None:
+    """Empty is the state of every install that has not said who it belongs to."""
+    settings = Settings(_env_file=None, provider="ollama")
+
+    assert settings.owner_name == ""
+    assert settings.owner_address_form == ""

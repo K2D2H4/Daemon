@@ -146,6 +146,15 @@ face = [
     # front-end being MLX. What the MLX port buys is the encoder running on MLX at
     # the frame budget; the install is still ~2.5GB heavier than this said.
     "mlx-whisper>=0.4; platform_system=='Darwin' and platform_machine=='arm64'",
+    # The talking-head engine (`daemon/face_talkinghead`, behind
+    # `DAEMON_FACE_LIPSYNC_ENGINE=talkinghead`): onnxruntime for the audio and motion
+    # networks, Core ML for the renderer in its child process, and scipy because the
+    # vendored upstream files import `scipy.special.softmax` at the top. Apple-only
+    # like mlx above - there is no Core ML on CI's ubuntu, and nothing CI imports
+    # reaches these (the tests drive the assembly with fakes).
+    "onnxruntime>=1.20; platform_system=='Darwin' and platform_machine=='arm64'",
+    "coremltools>=8.0; platform_system=='Darwin' and platform_machine=='arm64'",
+    "scipy>=1.13; platform_system=='Darwin' and platform_machine=='arm64'",
 ]
 dev = [
     "pytest>=8.3",
@@ -177,7 +186,11 @@ target-version = "py313"
 # Vendored third-party source, byte-identical to upstream on purpose. Linting it
 # would produce a diff we are not allowed to apply - see daemon/face_lipsync/vendor.
 extend-exclude = ["daemon/face_lipsync/vendor/mlx_sd/config.py",
-                  "daemon/face_lipsync/vendor/mlx_sd/unet.py"]
+                  "daemon/face_lipsync/vendor/mlx_sd/unet.py",
+                  "daemon/face_talkinghead/vendor/audio2motion.py",
+                  "daemon/face_talkinghead/vendor/condition_handler.py",
+                  "daemon/face_talkinghead/vendor/get_mask.py",
+                  "daemon/face_talkinghead/vendor/motion_stitch.py"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "ASYNC"]

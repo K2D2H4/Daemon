@@ -1240,3 +1240,70 @@ for the `screencapture` and `sips` path `see_screen` uses.
 of more than one step; `gemini-3.8-live` on stills, numbers or several displays; the model on
 real screens, whose JPEGs are about five times larger; a bare "응" as an answer; how often
 the model confirms after a refusal.
+
+## The wake round waited for the speaker before it dialled
+
+2026-12-29, `gemini-live-1`, API-key transport. Read off the resident's log for 27
+wake rounds: wake heard -> `opening a voice session` 0.16 s -> the macOS engine
+built inside the ready cue's `play`, **median 1.23 s** (0.41-4.43) -> only *then*
+the WebSocket: connect 0.23-0.26 s, `setupComplete` ~0.50 s with persona and 57
+tools -> context, opening, first audio 0.50-0.58 s. Chime to first reply 1.33-1.53 s.
+The handshake and the engine need nothing from each other.
+
+`daemon/voice/preopen.py` starts the handshake before the device is built, and the
+opening now goes at `setupComplete` with the reply held behind the cue on the same
+player (`VoiceConversation._cue`). Probed live without a microphone or speaker
+(real session, persona, 57 tools; a stand-in device whose first `play` sleeps the
+median 1.23 s), arms interleaved, 5 each, from the instant the round starts:
+
+| | first reply handed to the speaker |
+|---|---|
+| serial (the old order) | median **2.61 s** (2.52-2.66) |
+| handshake + opening overlapped with the engine | median **1.26 s** (1.24-1.34) |
+
+`setupComplete` landed at 0.66-0.78 s and the first audio at 1.17-1.34 s, so on a
+median engine the whole handshake-and-compose now hides under the build and the
+**engine is the floor**: in one trial the answer arrived 70 ms before the cue was
+scheduled and waited for it, which is the ordering guard doing its job. Not
+measured: the real engine's spread (a 0.41 s build no longer hides the handshake), a
+real speaker's output latency, a real room, and the continuity block the resident
+sends that this probe's empty memory did not. `voice timing:` lines in the
+resident's log are how to check the first three.
+
+
+## The chime waited for the persona, not for the handshake
+
+2026-12-29, after #151. The owner heard the chime later (wake -> `cue scheduled` 2.17 s
+and 2.43 s on the first two rounds). Hypothesis: the overlapped handshake (TLS, a
+~31 KB setup) contends with the engine build for the GIL or the loop. **Refuted by
+probe**, no microphone or speaker: a build stand-in made of pyobjc calls that touch no
+device (format/converter construction plus GIL-free waits, one long call or 200 short
+ones) beside a real `gemini-live-1` handshake (85 KB setup, 57 tools), 6 interleaved
+trials per arm - build 1229.7 ms alone vs 1233.1 ms overlapped, handshake 907 ms vs
+909 ms, build thread started 1.3 ms after it was asked. pyobjc releases the GIL
+across a blocking call (measured: the main thread spun freely through a 0.5 s
+`NSThread.sleepForTimeInterval_`).
+
+What the log does show: wake -> `engine at` was 2.06 s and 2.34 s after #151 against
+1.07-2.20 s for the five rounds before it the same day (one-sided Mann-Whitney
+p = 0.10, n = 2 - not evidence either way), and the 2.34 s round was the first after
+a restart two minutes earlier, spending 1.15 s before the handshake even started.
+That preamble - persona, tool specs, tool rules - ran *before* the engine was asked
+for, in both versions, and the engine needs nothing from it.
+
+So `run_voice` now asks for the engine before assembling the persona (but after
+`daemon voice`'s own tool build, so a CLI run does not chime seconds before it can
+listen), and `_build` marks `engine build started` so a late start and a long build
+no longer read the same. Through the real `run_voice` with stand-ins (build 1.08 s,
+handshake 0.75 s, compose 0.40 s), 24 interleaved trials per arm:
+
+| preamble | | chime | first reply to the speaker |
+|---|---|---|---|
+| 0.144 s (warm) | before | median 1.29 s | 1.36 s |
+| | after | median **1.11 s** | 1.38 s |
+| 1.147 s (cold, 5 trials) | before | median 2.31 s | 2.37 s |
+| | after | median **1.18 s** | 2.38 s |
+
+Not measured: the real engine, which this Mac could not be asked to build while its
+owner was using it. The new `engine build started` line is how to read the real
+build's start and length off the next rounds.

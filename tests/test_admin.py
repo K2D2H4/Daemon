@@ -1254,3 +1254,447 @@ def test_the_desktop_switch_is_on_the_settings_page_and_says_what_it_sends(
     assert "'screen_enabled','desktop_enabled'," in page.split("card('CAPABILITIES'")[1]
     (explained,) = re.findall(r"desktop_enabled:'([^']*)'", page)
     assert "every connected display is sent to Google" in explained
+
+
+# --- the door: labelled messages, and the owner overruling a label ------------
+# docs/design/2026-12-29-memory-foundation-design.md section 1. Every label has to
+# be visible to be reversible, and a flip has to outlive the database it was made
+# in - so each of these checks the sidecar as well as the row.
+
+
+def _labelled_install(tmp_path: Path) -> tuple[int, int]:
+    """One overheard voice row and one ordinary one, written the way the daemon
+    writes them. Returns `(overheard_id, ordinary_id)`."""
+    import asyncio
+    from datetime import UTC, datetime
+
+    from daemon.app import DB_FILENAME
+    from daemon.memory.base import LoggedMessage
+    from daemon.memory.quality import QualityDoor, QualitySidecar
+    from daemon.memory.store import Store
+    from daemon.memory.writer import FileMemoryWriter
+
+    def said(text: str, second: int) -> LoggedMessage:
+        return LoggedMessage(
+            ts=datetime(2026, 8, 3, 3, 0, second, tzinfo=UTC),
+            role="user",
+            content=text,
+            origin="owner",
+            session_kind="voice",
+            modality="voice",
+            channel="voice",
+        )
+
+    store = Store.open(tmp_path / DB_FILENAME)
+    try:
+        writer = FileMemoryWriter(tmp_path, store)
+        asyncio.run(writer.record(said("일정은 12월 둘째 주 착수로 정리하겠습니다.", 0)))
+        overheard = writer.last_inserted_id
+        asyncio.run(writer.record(said("내일 병원 가야 해.", 1)))
+        ordinary = writer.last_inserted_id
+        door = QualityDoor(store, QualitySidecar(tmp_path))
+        assert door.label(overheard, "ambient", "meeting_session")
+    finally:
+        store.close()
+    return overheard, ordinary
+
+
+def _quality_row(tmp_path: Path, message_id: int) -> tuple[str, str | None, str]:
+    from daemon.app import DB_FILENAME
+    from daemon.memory.store import Store
+
+    store = Store.open(tmp_path / DB_FILENAME)
+    try:
+        row = store.messages_by_ids([message_id])[message_id]
+        return row["quality"], row["quality_reason"], row["quality_by"]
+    finally:
+        store.close()
+
+
+def test_memory_payload_lists_what_was_set_aside_with_the_reason(tmp_path: Path) -> None:
+    overheard, _ = _labelled_install(tmp_path)
+    client = TestClient(create_app(_settings(tmp_path)), base_url=LOOPBACK)
+
+    payload = client.get("/admin/api/memory").json()
+
+    assert payload["labelled"] == [
+        {
+            "id": overheard,
+            "ts": "2026-08-03T03:00:00Z",
+            "role": "user",
+            "content": "일정은 12월 둘째 주 착수로 정리하겠습니다.",
+            "quality": "ambient",
+            "reason": "meeting_session",
+            "by": "classifier",
+        }
+    ]
+    assert (payload["labelled_ambient"], payload["labelled_noise"]) == (1, 0)
+    assert payload["labelled_list_truncated"] is False
+
+
+def test_admin_flip_writes_sidecar_and_row(tmp_path: Path) -> None:
+    from daemon.memory.quality import QualitySidecar
+
+    overheard, _ = _labelled_install(tmp_path)
+    client = TestClient(create_app(_settings(tmp_path)), base_url=LOOPBACK)
+
+    response = client.patch(f"/admin/api/messages/{overheard}/quality", json={"quality": "ok"})
+
+    assert response.status_code == 200
+    assert response.json() == {"id": overheard, "quality": "ok", "by": "owner", "changed": True}
+    assert _quality_row(tmp_path, overheard) == ("ok", "owner", "owner")
+    # The sidecar has the ruling too, as the owner's - which is what makes it
+    # survive a rebuild and what stops the classifier taking it back.
+    assert list(QualitySidecar(tmp_path).load().values()) == [("ok", "owner", "owner")]
+    # Still listed, so the ruling itself can be undone from the same place.
+    listed = client.get("/admin/api/memory").json()["labelled"]
+    assert [(m["id"], m["quality"], m["by"]) for m in listed] == [(overheard, "ok", "owner")]
+    # The same flip again changes nothing and writes nothing.
+    again = client.patch(f"/admin/api/messages/{overheard}/quality", json={"quality": "ok"})
+    assert again.json()["changed"] is False
+    lines = (tmp_path / "memory" / "quality.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 2
+
+
+def test_admin_can_set_aside_a_row_the_door_missed(tmp_path: Path) -> None:
+    _, ordinary = _labelled_install(tmp_path)
+    client = TestClient(create_app(_settings(tmp_path)), base_url=LOOPBACK)
+
+    response = client.patch(
+        f"/admin/api/messages/{ordinary}/quality", json={"quality": "ambient"}
+    )
+
+    assert response.status_code == 200
+    assert _quality_row(tmp_path, ordinary) == ("ambient", "owner", "owner")
+
+
+@pytest.mark.parametrize("body", [{"quality": "deleted"}, {"quality": None}, {}, ["ok"]])
+def test_admin_flip_refuses_a_label_outside_the_vocabulary(
+    tmp_path: Path, body: object
+) -> None:
+    overheard, _ = _labelled_install(tmp_path)
+    client = TestClient(create_app(_settings(tmp_path)), base_url=LOOPBACK)
+
+    response = client.patch(f"/admin/api/messages/{overheard}/quality", json=body)
+
+    assert response.status_code == 400
+    assert _quality_row(tmp_path, overheard) == ("ambient", "meeting_session", "classifier")
+    lines = (tmp_path / "memory" / "quality.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 1
+
+
+def test_admin_flip_of_a_missing_message_is_404_and_writes_nothing(tmp_path: Path) -> None:
+    _labelled_install(tmp_path)
+    client = TestClient(create_app(_settings(tmp_path)), base_url=LOOPBACK)
+
+    response = client.patch("/admin/api/messages/999/quality", json={"quality": "ok"})
+
+    assert response.status_code == 404
+    lines = (tmp_path / "memory" / "quality.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 1
+
+
+def test_admin_flip_is_refused_cross_site(tmp_path: Path) -> None:
+    """A label decides what becomes memory. It is a write, so it sits behind the
+    same guard as every other one on this router."""
+    overheard, _ = _labelled_install(tmp_path)
+    client = TestClient(create_app(_settings(tmp_path)), base_url=LOOPBACK)
+
+    response = client.patch(
+        f"/admin/api/messages/{overheard}/quality",
+        json={"quality": "ok"},
+        headers={"sec-fetch-site": "cross-site"},
+    )
+
+    assert response.status_code == 403
+    assert _quality_row(tmp_path, overheard) == ("ambient", "meeting_session", "classifier")
+
+
+def test_the_memory_tab_renders_set_aside_rows_with_a_flip_control(tmp_path: Path) -> None:
+    html = _served_index(tmp_path)
+
+    assert "SET ASIDE" in html
+    assert "/admin/api/messages/${id}/quality" in html
+    assert "data-quality" in html
+
+
+# --- corrections: the owner rules on a curated fact ---------------------------
+# docs/design/2026-12-29-memory-foundation-design.md section 6. Wrong, outdated,
+# and - the half that makes every ending reversible - back. Each checks core.md
+# as well as the row, because the markdown is what a rebuild restores from.
+
+
+def _facts_install(tmp_path: Path) -> tuple[int, int]:
+    """Two active facts written the way reflection writes them."""
+    import asyncio
+    from datetime import UTC, datetime
+
+    from daemon.app import DB_FILENAME
+    from daemon.memory.curated import CuratedMemory
+    from daemon.memory.store import Store
+
+    learned = datetime(2026, 8, 3, 3, 0, tzinfo=UTC)
+    store = Store.open(tmp_path / DB_FILENAME)
+    try:
+        tier = CuratedMemory(tmp_path, store)
+        job = asyncio.run(tier.add("스타벅스에서 일한다", kind="state", now=learned))
+        home = asyncio.run(tier.add("연희동에 산다", kind="state", now=learned))
+    finally:
+        store.close()
+    return job, home
+
+
+def _fact_client(tmp_path: Path) -> TestClient:
+    """A client whose app carries the lock the lifespan would have made - the
+    route takes it, and this module assembles the app without its lifespan."""
+    import asyncio
+
+    app = create_app(_settings(tmp_path))
+    app.state.catchup_lock = asyncio.Lock()
+    return TestClient(app, base_url=LOOPBACK)
+
+
+def _fact_row(tmp_path: Path, fact_id: int) -> tuple[str, str | None, str | None]:
+    from daemon.app import DB_FILENAME
+    from daemon.memory.store import Store
+
+    store = Store.open(tmp_path / DB_FILENAME)
+    try:
+        row = store.entry_by_id(fact_id)
+        return row["status"], row["status_reason"], row["status_by"]
+    finally:
+        store.close()
+
+
+def _core(tmp_path: Path):
+    from daemon.memory.curated import read_core
+
+    return read_core(tmp_path)
+
+
+@pytest.mark.parametrize("status", ["retired", "expired"])
+def test_admin_marks_a_fact_wrong_or_outdated(tmp_path: Path, status: str) -> None:
+    job, _ = _facts_install(tmp_path)
+    client = _fact_client(tmp_path)
+
+    response = client.post(f"/admin/api/memory/{job}/status", json={"status": status})
+
+    assert response.status_code == 200
+    assert response.json() == {"id": job, "status": status, "by": "owner", "changed": True}
+    assert _fact_row(tmp_path, job) == (status, "owner_correction", "owner")
+    core = _core(tmp_path)
+    assert core.active == ["연희동에 산다"]
+    assert core.history == ["스타벅스에서 일한다"]
+    # And the page can say why: the payload carries who ended it and how.
+    listed = {f["id"]: f for f in client.get("/admin/api/memory").json()["facts"]}
+    assert (listed[job]["status"], listed[job]["status_reason"], listed[job]["status_by"]) == (
+        status,
+        "owner_correction",
+        "owner",
+    )
+    # The same ruling again changes nothing.
+    again = client.post(f"/admin/api/memory/{job}/status", json={"status": status})
+    assert again.status_code == 200 and again.json()["changed"] is False
+
+
+def test_admin_restore_returns_fact(tmp_path: Path) -> None:
+    """What makes `correct_memory` safe to run without asking: one click undoes
+    it. The fact is active again, in the mirror and under `## 지금`."""
+    job, _ = _facts_install(tmp_path)
+    client = _fact_client(tmp_path)
+    assert client.post(f"/admin/api/memory/{job}/status", json={"status": "expired"}).is_success
+    assert "스타벅스에서 일한다" not in _core(tmp_path).active
+
+    response = client.post(f"/admin/api/memory/{job}/status", json={"status": "active"})
+
+    assert response.status_code == 200
+    assert response.json() == {"id": job, "status": "active", "by": "owner", "changed": True}
+    assert _fact_row(tmp_path, job) == ("active", "owner_restore", "owner")
+    core = _core(tmp_path)
+    assert sorted(core.active) == ["스타벅스에서 일한다", "연희동에 산다"]
+    assert core.history == []
+    payload = client.get("/admin/api/memory").json()
+    counts = (payload["facts_active"], payload["facts_retired"], payload["facts_expired"])
+    assert counts == (2, 0, 0)
+
+
+def test_admin_restore_into_a_held_key_is_a_409_not_a_500(tmp_path: Path) -> None:
+    """The old address was replaced by the new one. Restoring the old one would
+    make two active facts for one key, which the index refuses - and the owner
+    has to be told what to do about it rather than shown a stack trace."""
+    import asyncio
+    from datetime import UTC, datetime
+
+    from daemon.app import DB_FILENAME
+    from daemon.memory.curated import CuratedMemory
+    from daemon.memory.store import Store
+
+    when = datetime(2026, 8, 3, 3, 0, tzinfo=UTC)
+    store = Store.open(tmp_path / DB_FILENAME)
+    try:
+        tier = CuratedMemory(tmp_path, store)
+        old = asyncio.run(tier.add("연희동에 산다", supersession_key="home", now=when))
+        new = asyncio.run(
+            tier.add("망원동에 산다", supersession_key="home", supersedes=old, now=when)
+        )
+    finally:
+        store.close()
+    file_before = (tmp_path / "memory" / "core.md").read_bytes()
+    client = _fact_client(tmp_path)
+
+    response = client.post(f"/admin/api/memory/{old}/status", json={"status": "active"})
+
+    assert response.status_code == 409
+    assert response.json()["detail"].startswith(
+        f"fact {old} was replaced by fact {new}, which is still active."
+    )
+    assert _fact_row(tmp_path, old)[0] == "retired"
+    assert _fact_row(tmp_path, new)[0] == "active"
+    assert (tmp_path / "memory" / "core.md").read_bytes() == file_before
+    # The way out the message names works.
+    assert client.post(f"/admin/api/memory/{new}/status", json={"status": "expired"}).is_success
+    assert client.post(f"/admin/api/memory/{old}/status", json={"status": "active"}).is_success
+    assert _core(tmp_path).active == ["연희동에 산다"]
+
+
+def test_admin_fact_status_does_not_explain_an_integrity_error_it_cannot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the held-key collision gets the "replaced by a newer fact" sentence.
+    Any other IntegrityError is a defect, and telling the owner to go and retire
+    some other fact would send them to fix something that is not broken - so it
+    is raised, not dressed up. Two shapes: a restore of a fact with no key at
+    all, and a failure on a ruling that is not a restore."""
+    import sqlite3
+
+    from daemon.admin import routes as routes_mod
+
+    job, _ = _facts_install(tmp_path)
+    client = _fact_client(tmp_path)
+    assert client.post(f"/admin/api/memory/{job}/status", json={"status": "expired"}).is_success
+
+    async def broken(self: object, *_a: object, **_k: object) -> bool:
+        raise sqlite3.IntegrityError("CHECK constraint failed: something else")
+
+    monkeypatch.setattr(routes_mod.CuratedMemory, "set_status", broken)
+
+    for status in ("active", "retired"):
+        with pytest.raises(sqlite3.IntegrityError, match="something else"):
+            client.post(f"/admin/api/memory/{job}/status", json={"status": status})
+    assert _fact_row(tmp_path, job)[0] == "expired"
+
+
+@pytest.mark.parametrize(
+    "body", [{"status": "deleted"}, {"status": None}, {}, ["active"], {"status": "ok"}]
+)
+def test_admin_fact_status_refuses_a_status_outside_the_vocabulary(
+    tmp_path: Path, body: object
+) -> None:
+    job, _ = _facts_install(tmp_path)
+    client = _fact_client(tmp_path)
+
+    response = client.post(f"/admin/api/memory/{job}/status", json=body)
+
+    assert response.status_code == 400
+    assert _fact_row(tmp_path, job)[0] == "active"
+
+
+def test_admin_fact_status_of_a_missing_fact_is_404(tmp_path: Path) -> None:
+    _facts_install(tmp_path)
+    client = _fact_client(tmp_path)
+
+    response = client.post("/admin/api/memory/999/status", json={"status": "retired"})
+
+    assert response.status_code == 404
+
+
+def test_admin_fact_status_is_refused_cross_site(tmp_path: Path) -> None:
+    job, _ = _facts_install(tmp_path)
+    client = _fact_client(tmp_path)
+
+    response = client.post(
+        f"/admin/api/memory/{job}/status",
+        json={"status": "retired"},
+        headers={"sec-fetch-site": "cross-site"},
+    )
+
+    assert response.status_code == 403
+    assert _fact_row(tmp_path, job)[0] == "active"
+
+
+def test_admin_fact_status_does_not_hang_behind_a_running_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The nightly and weekly passes hold the lock across their model calls. A
+    click then is told so, and told nothing changed - not left waiting."""
+    import asyncio
+
+    from daemon.admin import routes
+
+    job, _ = _facts_install(tmp_path)
+    client = _fact_client(tmp_path)
+    monkeypatch.setattr(routes, "FACT_LOCK_WAIT_SECONDS", 0.05)
+    lock = client.app.state.catchup_lock
+    asyncio.run(lock.acquire())  # a pass is mid-write, and stays there
+
+    response = client.post(f"/admin/api/memory/{job}/status", json={"status": "retired"})
+
+    assert response.status_code == 409
+    assert "busy" in response.json()["detail"] and "not changed" in response.json()["detail"]
+    assert not re.search("[가-힣]", response.json()["detail"])
+    assert _fact_row(tmp_path, job)[0] == "active"
+    assert lock.locked()  # the route did not release a lock it never held
+
+    lock.release()
+    assert client.post(
+        f"/admin/api/memory/{job}/status", json={"status": "retired"}
+    ).status_code == 200
+    assert not lock.locked()
+
+
+def test_the_memory_tab_draws_the_fact_actions_and_a_history(tmp_path: Path) -> None:
+    """An endpoint with no control is a correction only curl can make. English
+    copy only: the page's pixel font has no Hangul."""
+    html = _served_index(tmp_path)
+
+    assert "HISTORY" in html and 'id="history-list"' in html
+    assert "/admin/api/memory/${id}/status" in html
+    for label, status in (("Wrong", "retired"), ("Outdated", "expired"), ("Restore", "active")):
+        assert f'data-to="{status}">{label}</button>' in html
+    start = html.index("function factProvenance(")
+    drawn = html[start : html.index("async function setFactStatus(")]
+    assert not re.search("[가-힣]", drawn)
+    # Why a fact is there, readable: its kind, its dates and the words cited.
+    for field in ("f.kind", "f.observed_at", "f.last_confirmed_at", "f.evidence", "e.quote"):
+        assert field in drawn
+    assert drawn.count("more:factProvenance(f)") == 2
+
+
+def test_patch_sets_owner_name_and_survives_restart(tmp_path: Path) -> None:
+    """A Korean value with a space in it goes through `.env` unquoted."""
+    env = tmp_path / ".env"
+    env.write_text("DAEMON_PROVIDER=ollama\n", encoding="utf-8")
+    app = create_app(_settings(tmp_path))
+    app.state.env_path = env
+    client = TestClient(app, base_url=LOOPBACK)
+
+    resp = client.patch(
+        "/admin/api/settings",
+        json={"owner_name": "김민수", "owner_address_form": "민수 님"},
+    )
+    assert resp.status_code == 200
+
+    restarted = create_app(Settings(_env_file=str(env), data_dir=tmp_path))
+    got = TestClient(restarted, base_url=LOOPBACK).get("/admin/api/settings").json()
+    assert got["editable"]["owner_name"] == "김민수"
+    assert got["editable"]["owner_address_form"] == "민수 님"
+
+
+def test_the_settings_page_draws_the_owner_fields() -> None:
+    """An editable key with no control is a setting only curl can reach."""
+    page = (Path(__file__).resolve().parents[1] / "daemon/admin/static/index.html").read_text(
+        encoding="utf-8"
+    )
+
+    assert "fieldStr('owner_name'" in page
+    assert "fieldStr('owner_address_form'" in page

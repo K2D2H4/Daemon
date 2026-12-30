@@ -23,7 +23,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from conftest import FakeProvider
+from conftest import FakeProvider, HonestModel
 
 from daemon import app as daemon_app
 from daemon import cli, macapp
@@ -177,7 +177,7 @@ def _reflected_day(data_dir: Path, day: str = DAY) -> None:
     _logged_day(data_dir, day)
     store = Store.open(data_dir / daemon_app.DB_FILENAME)
     try:
-        asyncio.run(_reflection_for(data_dir, store, FakeProvider(REPLY)).run(day))
+        asyncio.run(_reflection_for(data_dir, store, HonestModel(REPLY)).run(day))
     finally:
         store.close()
 
@@ -194,7 +194,7 @@ def reflection_seam(monkeypatch: pytest.MonkeyPatch) -> Callable[..., FakeProvid
     def install(
         reply: str = REPLY, *, fail: bool = False, replies: list[str] | None = None
     ) -> FakeProvider:
-        provider = FakeProvider(reply, fail=fail, replies=replies)
+        provider = HonestModel(reply, fail=fail, replies=replies)
 
         async def build(settings: Settings) -> tuple[Reflection, Any]:
             store = Store.open(settings.data_dir / daemon_app.DB_FILENAME)

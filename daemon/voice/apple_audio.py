@@ -180,6 +180,14 @@ class VoiceProcessingAudio:
         lost its first 1.3-2.2 s (0/178 frames once): the server heard tails like
         "대답해 줘." and answered nothing. `daemon/voice/conversation.py` clamps its
         estimate to this callback."""
+        self.on_timing: Callable[[str], None] | None = None
+        """Told "engine built" and "engine started" as they happen, for the wake
+        round's `voice timing:` lines (daemon/voice/timing.py). Optional and
+        duck-typed like `on_playback_idle`, and called on the worker thread the
+        engine is built on - so whatever is handed in must be thread-safe, which a
+        log line is. Exists because the build was the largest single step between
+        the wake word and the reply (median 1.23 s, 2026-12-29) and was visible only
+        as the gap before the `engine at ...` line."""
         self._loop: asyncio.AbstractEventLoop | None = None
         self._scheduled = 0
         """Buffers handed to the engine and not yet reported played back."""
@@ -207,6 +215,9 @@ class VoiceProcessingAudio:
         """Assemble the engine, once. Order matters - see the module docstring."""
         if self._engine is not None:
             return self._engine
+        # The start as well as the end: with only "engine built" in the log, a build
+        # that began late and one that ran long read the same (2026-12-29).
+        self._timing("engine build started")
         avf = self._modules()
         engine = avf.AVAudioEngine.alloc().init()
         source = engine.inputNode()
@@ -276,7 +287,17 @@ class VoiceProcessingAudio:
             self.playback_sample_rate,
             "on" if self.echo_cancellation else "OFF",
         )
+        self._timing("engine built")
         return engine
+
+    def _timing(self, event: str) -> None:
+        hook = self.on_timing
+        if hook is None:
+            return
+        try:
+            hook(event)
+        except Exception:  # noqa: BLE001 - a timing line must not cost the engine
+            logger.debug("apple audio: the timing hook raised", exc_info=True)
 
     def _start(self) -> None:
         if self._started:
@@ -287,6 +308,7 @@ class VoiceProcessingAudio:
         if not started:
             raise AudioUnavailable(f"the audio engine refused to start: {error}")
         self._started = True
+        self._timing("engine started")
 
     # --- microphone ---------------------------------------------------------
 

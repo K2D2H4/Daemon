@@ -33,7 +33,7 @@ from fastapi import FastAPI
 from daemon import __version__, mic_floor
 from daemon.channels.base import Channel
 from daemon.clock import now_iso
-from daemon.companion import DESKTOP_CONTRACT, Companion, ResolveId
+from daemon.companion import DESKTOP_CONTRACT, Companion, ResolveId, render_owner
 from daemon.config import (
     ANTHROPIC,
     DESKTOP_VOICE_MODELS,
@@ -53,6 +53,7 @@ from daemon.llm.base import Provider, ToolSpec
 from daemon.llm.gateway import LLMGateway
 from daemon.loop import ConversationLoop
 from daemon.memory.base import MemoryWriter, Recall
+from daemon.memory.consolidation import Consolidation, ConsolidationResult
 from daemon.ollama_process import LocalOllama
 from daemon.persona.evolve import EvolutionResult, PersonaEvolution
 from daemon.proactivity.tick import ProactiveTick
@@ -65,6 +66,9 @@ if TYPE_CHECKING:  # the wake gate, used only in the signatures below
     from daemon.face_lipsync import Cache
     from daemon.face_lipsync.render import Driver, FrameClock, Renderer
     from daemon.face_lipsync.ring import PcmRing, Slot
+    from daemon.memory.curated import CuratedMemory
+    from daemon.memory.entities import EntityNotes
+    from daemon.memory.store import Store
     from daemon.voice.base import AudioIO, SpeechRecognizer
     from daemon.voice.wake import WakeGate
 
@@ -167,6 +171,13 @@ PERSONA_HOUR = 5
 so a week's worth of observations has already had its last night's reflection
 land before evolution reads them."""
 
+CONSOLIDATION_MINUTE = 30
+"""Weekly memory consolidation: the same Monday, half an hour after persona
+evolution starts. Beside it rather than on top of it only so the two logs read
+in order - both take `catchup_lock`, so the minute decides nothing about safety,
+and the order between them does not matter: one reads observations, the other
+the curated tier."""
+
 
 def create_app(
     settings: Settings | None = None,
@@ -215,6 +226,7 @@ def create_app(
     # or not a lifespan ever ran (tests build the app without one).
     app.state.face_frames = None
     app.state.face_pcm_sink = None
+    app.state.face_playback_delay = 0.0
     # Serialises the admin's persist-then-(dis)connect MCP routes so two of them
     # cannot interleave the `mcp.json` read-modify-write and lose an update
     # (daemon/admin/routes.py, finding #6). Constructed here, not in the lifespan,
@@ -353,6 +365,23 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         coalesce=True,
         misfire_grace_time=None,
     )
+    scheduler.add_job(
+        _consolidation_tick,
+        "cron",
+        day_of_week=PERSONA_DAY,
+        hour=PERSONA_HOUR,
+        minute=CONSOLIDATION_MINUTE,
+        timezone=None,
+        args=[settings, catchup_lock],
+        id="memory-consolidation",
+        # Same guards again. `Consolidation.run`'s weekly artifact makes a late
+        # or repeated fire a no-op at zero model cost, and a week the model
+        # could not be reached writes no artifact, so the next fire - or the
+        # next boot - is the retry.
+        max_instances=1,
+        coalesce=True,
+        misfire_grace_time=None,
+    )
     if settings.proactive_enabled:
         # Registered only when the user asked for it. A job that wakes every five
         # minutes to decide against speaking is cheap but not free, and its absence
@@ -417,7 +446,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
             # depend on this `if`.
             app.state.delegate_wake = asyncio.Event()
             tools, app.state.mcp, app.state.tools_status = await _build_tools(
-                settings, io.store, face=app.state.face
+                settings, io.store, face=app.state.face, catchup_lock=catchup_lock
             )
             app.state.tools = tools
             if settings.voice_enabled and settings.wake_enabled:
@@ -434,6 +463,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
                         delegate_wake=app.state.delegate_wake,
                         channel=channel,
                         face=app.state.face,
+                        catchup_lock=catchup_lock,
                     )
                 except Exception as exc:
                     # The wake round falls back to building its own per call -
@@ -457,6 +487,8 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
             Companion(
                 memory,
                 data_dir=settings.data_dir,
+                owner_name=settings.owner_name,
+                owner_address_form=settings.owner_address_form,
                 recall=recall,
                 recall_limit=settings.recall_limit,
                 resolve_id=resolve_id,
@@ -492,6 +524,8 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
                 return Companion(
                     memory,
                     data_dir=settings.data_dir,
+                    owner_name=settings.owner_name,
+                    owner_address_form=settings.owner_address_form,
                     recall=recall,
                     recall_limit=settings.recall_limit,
                     resolve_id=resolve_id,
@@ -587,10 +621,15 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     # honest where paying it on the first spoken word would land inside the reply the
     # owner is waiting for. Independent of the channel and the writer - the face is
     # served whether or not Telegram built.
-    lipsync = _build_lipsync(settings, app.state.face)
+    lipsync = (
+        _build_talkinghead(settings, app.state.face)
+        if settings.face_lipsync_engine == "talkinghead"
+        else _build_lipsync(settings, app.state.face)
+    )
     if lipsync is not None:
         app.state.face_frames = lipsync.frames
         app.state.face_pcm_sink = lipsync.sink
+        app.state.face_playback_delay = lipsync.playback_delay
         app.state.lipsync_task = asyncio.create_task(lipsync.run(), name="face-lipsync")
 
     # The always-on gate. This is what makes "it hears me when I call it" a property
@@ -789,7 +828,9 @@ def _build_io(settings: Settings) -> _IO:
     TelegramChannel raises on an empty token or an empty allowlist, so those
     checks are deliberately not repeated here.
     """
+    from daemon.clock import now as clock_now
     from daemon.fs import harden_existing
+    from daemon.memory.curated import expire_due
     from daemon.memory.reindex import reindex
     from daemon.memory.store import Store
     from daemon.memory.writer import FileMemoryWriter
@@ -810,6 +851,18 @@ def _build_io(settings: Settings) -> _IO:
         # crash between the two writes, or a deleted database. Without this the
         # markdown being the source of truth is a claim nothing acts on.
         reindex(settings.data_dir, store)
+        # A fact whose hard end passed while the process was down - a flight, a
+        # deadline - moves to history before the first turn, in core.md and then
+        # the mirror. Not fatal: `Store.active_entries` applies the same date
+        # comparison on every read, so a failure here (a full disk, a locked
+        # mirror) costs the bookkeeping, never a stale fact in a prompt.
+        try:
+            expired = expire_due(settings.data_dir, store, clock_now())
+        except Exception:
+            logger.exception("could not expire curated facts past their valid_until")
+        else:
+            if expired:
+                logger.info("expired %d curated fact(s) past their valid_until", len(expired))
         # Pairing by default: on a first run the env allowlist is empty, and in
         # `allowlist` mode that refuses to start - correct as a policy, useless as an
         # onboarding step. The owner's id is captured from their first message
@@ -1102,7 +1155,12 @@ async def build_proactive_tick(
         gateway = LLMGateway(
             providers, settings.routing_table(), fallback=settings.fallback_route()
         )
-        judge = Judge(gateway, data_dir=settings.data_dir, bridge=tick_bridge)
+        judge = Judge(
+            gateway,
+            data_dir=settings.data_dir,
+            bridge=tick_bridge,
+            owner_block=render_owner(settings.owner_name, settings.owner_address_form),
+        )
 
         channel = None
         try:
@@ -1192,6 +1250,84 @@ async def build_reflection(settings: Settings) -> tuple[Reflection, Callable[[],
                     await closer()
 
     return Reflection(settings.data_dir, store, gateway), close
+
+
+async def build_consolidation(
+    settings: Settings,
+) -> tuple[Consolidation, Callable[[], Awaitable[None]]]:
+    """A `Consolidation` and the coroutine that releases what it holds.
+
+    `build_reflection` again, and its own `Store` for the reason that one has
+    one: the pass rewrites `core.md` with a transaction held open across an
+    fsync, and doing that on the connection the conversation loop writes through
+    would put a turn's insert inside it.
+    """
+    from daemon.fs import harden_existing
+    from daemon.memory.curated import CuratedMemory
+    from daemon.memory.entities import EntityNotes
+    from daemon.memory.store import Store
+
+    harden_existing(settings.data_dir)
+    store = Store.open(settings.data_dir / DB_FILENAME)
+    providers = _build_providers(settings)
+    gateway = LLMGateway(providers, settings.routing_table(), fallback=settings.fallback_route())
+
+    async def close() -> None:
+        store.close()
+        for provider in providers.values():
+            closer = getattr(provider, "aclose", None)
+            if closer is not None:
+                with suppress(Exception):
+                    await closer()
+
+    return (
+        Consolidation(
+            settings.data_dir,
+            store,
+            gateway,
+            CuratedMemory(settings.data_dir, store),
+            EntityNotes(settings.data_dir, store),
+        ),
+        close,
+    )
+
+
+async def build_memory_review(
+    settings: Settings,
+) -> tuple[tuple[Store, LLMGateway, CuratedMemory, EntityNotes], Callable[[], Awaitable[None]]]:
+    """What `daemon memory review` needs, and the coroutine that releases it.
+
+    `build_consolidation` again - its own `Store`, the same gateway - but handed
+    back as parts, because the review is two functions (`memory/review.py`:
+    one that plans and writes nothing, one that applies a plan and calls no
+    model) rather than a pass object. `harden_existing` is left out on purpose:
+    the plain command promises to change nothing, permissions included.
+    """
+    from daemon.memory.curated import CuratedMemory
+    from daemon.memory.entities import EntityNotes
+    from daemon.memory.store import Store
+
+    store = Store.open(settings.data_dir / DB_FILENAME)
+    providers = _build_providers(settings)
+    gateway = LLMGateway(providers, settings.routing_table(), fallback=settings.fallback_route())
+
+    async def close() -> None:
+        store.close()
+        for provider in providers.values():
+            closer = getattr(provider, "aclose", None)
+            if closer is not None:
+                with suppress(Exception):
+                    await closer()
+
+    return (
+        (
+            store,
+            gateway,
+            CuratedMemory(settings.data_dir, store),
+            EntityNotes(settings.data_dir, store),
+        ),
+        close,
+    )
 
 
 async def build_persona_evolution(
@@ -1336,6 +1472,10 @@ class Lipsync:
 
     run: Callable[[], Awaitable[None]]
     """The render loop, as a coroutine the lifespan turns into one task."""
+
+    playback_delay: float = 0.0
+    """Seconds the voice path holds the start of an answer back for this engine
+    (`VoiceConversation(playback_delay=...)`). Zero for MuseTalk, which needs none."""
 
 
 @dataclass
@@ -2077,6 +2217,506 @@ def release_lipsync_memory() -> None:
     mx.clear_cache()
 
 
+# The second engine (`DAEMON_FACE_LIPSYNC_ENGINE=talkinghead`). Assembly, for the same
+# reason the block above is: `daemon/face_talkinghead/` imports nothing from `daemon/`.
+
+TALKINGHEAD_PLAYBACK_DELAY = 0.3
+"""Seconds the start of a spoken answer is held back while this engine is driving.
+
+A mouth needs the audio 0.56s past it before it can be on screen - a 0.20s chunk, 0.08s
+of lookahead, ~0.06s to compute and `TALKINGHEAD_LEAD` to render - and gemini-live-1
+hands over less than that at the start of a turn: measured on a real answer, 0.06s of
+audio at first arrival, 0.44s a tenth of a second later, and only 0.04s ahead of the
+speaker half a second in. Played at once, the mouth trailed the voice by up to 12 frames
+through the first second; with 0.3s it is at most 4 for under half a second, and with
+0.5s nothing - the owner looked at all three and took 0.3."""
+
+TALKINGHEAD_LEAD = 0.22
+"""How far ahead of the screen a frame is rendered. A batch of four takes ~140ms and its
+paste and JPEG another ~10; less than this and a batch that runs long is a frame the
+page never gets."""
+
+TALKINGHEAD_BATCH = 4
+"""Frames per render call - upstream's figure, and the Core ML decoder's batch."""
+
+TALKINGHEAD_RELEASE = 6
+"""Frames over which the mouth eases from wherever speech left it to rest, after which
+the pre-rendered idle frames take over. They were rendered at rest, so the hand-over
+has nothing to show."""
+
+TALKINGHEAD_WARM_EVERY = 0.4
+"""Seconds between throwaway renders while a conversation is open and nothing is being
+said. Core ML left alone for a few seconds takes 51-65ms a frame on its next batch
+against 34 warm, and that batch is the first mouth of the answer."""
+
+TALKINGHEAD_QUIET = 0.6
+"""Seconds with no new audio after which what has arrived is taken to be all of it.
+
+The last few frames of an answer cannot be computed while more audio might follow -
+the model reads ahead - so something has to say the answer is over before the speaker
+gets there. The model sends in bursts up to 0.55s apart (measured over 71 arrivals of
+one answer) and the last burst lands more than a second before it is heard, so this
+fits between the two. Wrong only on a stall longer than this mid-answer, where a few
+frames get a mouth computed from silence."""
+
+
+@dataclass
+class _Speaking:
+    """One stretch of speech on the talking-head face."""
+
+    utterance: Any
+    frame0: int
+    """The published frame the first sample is heard on."""
+    end: float
+    """When the last sample fed so far stops being heard, on `loop.time()`."""
+    arrived: float
+    """When the last chunk came in."""
+    motions: list[dict[str, Any]]
+    shown: int = 0
+    """The motion frame last put on a face. Never goes back, and gains at most two a
+    frame: a mouth that is behind catches up, it does not jump."""
+    behind: int = 0
+    """The most frames `shown` has trailed the audio by. For the log."""
+
+
+class _TalkingheadFrames:
+    """`face_routes.LipsyncFrames` for the talking-head engine."""
+
+    def __init__(self, slot: Any, clip: str) -> None:
+        self._slot = slot
+        self.failed = False
+        self.clip = clip
+        self.seconds = 0.0
+
+    def get(self) -> bytes | None:
+        return self._slot.get()
+
+    def position(self) -> float:
+        """Where in its own mp4 the frame on screen is, for a page that falls back."""
+        return self.seconds
+
+
+def _build_talkinghead(settings: Settings, face: FaceBus) -> Lipsync | None:
+    """`_build_lipsync` for the talking-head engine: assembled, or `None` and one log
+    line saying what is absent. A failure to load costs the mouth and nothing else."""
+    if not settings.face_lipsync_enabled:
+        return None
+    root = Path(settings.data_dir) / "face" / "talkinghead"
+    models = root / "models"
+    started = time.perf_counter()
+    try:
+        # Inside the try, like every import in `_build_lipsync`: onnxruntime, Core ML
+        # and OpenCV all come from the optional `face` extra.
+        from daemon.face_lipsync.audio import resample_to_whisper
+        from daemon.face_lipsync.ring import Slot
+        from daemon.face_talkinghead import cache as clip_cache
+        from daemon.face_talkinghead import motion as motion_module
+        from daemon.face_talkinghead import worker
+        from daemon.voice.audio import OUTPUT_SAMPLE_RATE
+
+        missing = [
+            rel for rel in (*motion_module.MODELS, *worker.MODELS) if not (models / rel).exists()
+        ]
+        prepared = sorted(
+            entry.name
+            for entry in (root.iterdir() if root.is_dir() else [])
+            if all((entry / name).is_file() for name in clip_cache.ARTEFACTS)
+            and (root.parent / f"{entry.name}.mp4").is_file()
+        )
+        if missing or not prepared:
+            logger.info(
+                "face: the talking-head engine is selected but not assembled - %s. The "
+                "face will play its pre-rendered clips. Both are written by `python -m "
+                "evals.face_talkinghead_prepare <clip>.mp4 --out %s/<clip>`.",
+                f"{models / missing[0]} is missing"
+                if missing
+                else f"no prepared clip under {root}",
+                root,
+            )
+            return None
+        clips = {name: clip_cache.load(root / name) for name in prepared}
+        motion = motion_module.Motion(
+            models, resample=partial(resample_to_whisper, rate=OUTPUT_SAMPLE_RATE)
+        )
+        stitchers = {
+            name: motion.stitcher(clip.source[0], clip.rest) for name, clip in clips.items()
+        }
+        renderer = worker.RenderWorker(models)
+    except Exception:
+        logger.exception(
+            "face: the talking-head engine failed to load; the face will play its clips"
+        )
+        return None
+    try:
+        for clip in clips.values():
+            renderer.add(clip.name, clip.volumes)
+        # One step of each half now, so the first spoken word is not what pays for
+        # onnxruntime's first run and Core ML's.
+        first = LIPSYNC_FIRST_CLIP if LIPSYNC_FIRST_CLIP in clips else prepared[0]
+        motion.utterance(sample_rate=OUTPUT_SAMPLE_RATE).step()
+        pair = stitchers[first](clips[first].source[0], clips[first].rest)
+        renderer.render([(first, 0)], pair[0], pair[1])
+    except Exception:
+        renderer.close()
+        logger.exception(
+            "face: the talking-head engine failed to load; the face will play its clips"
+        )
+        return None
+    logger.info(
+        "face: talking-head ready - %d clips (%s), starting on %s, decoder on %s, "
+        "loaded in %.0fms",
+        len(prepared),
+        ", ".join(prepared),
+        first,
+        renderer.units,
+        (time.perf_counter() - started) * 1000.0,
+    )
+    queued: deque[tuple[bytes, float]] = deque()
+    heard = asyncio.Event()
+    frames = _TalkingheadFrames(Slot(), first)
+
+    def sink(chunk: bytes, audible_at: float) -> None:
+        # Called from `SpeechClock.fed`, on the event loop.
+        queued.append((chunk, audible_at))
+        heard.set()
+
+    async def run() -> None:
+        try:
+            await _talkinghead_loop(
+                face,
+                frames,
+                queued,
+                heard,
+                clips,
+                motion,
+                stitchers,
+                renderer,
+                first=first,
+                sample_rate=OUTPUT_SAMPLE_RATE,
+            )
+        finally:
+            renderer.close()
+
+    return Lipsync(
+        frames=frames, sink=sink, run=run, playback_delay=TALKINGHEAD_PLAYBACK_DELAY
+    )
+
+
+async def _talkinghead_loop(
+    face: FaceBus,
+    frames: _TalkingheadFrames,
+    queued: deque[tuple[bytes, float]],
+    heard: asyncio.Event,
+    clips: dict[str, Any],
+    motion: Any,
+    stitchers: dict[str, Any],
+    renderer: Any,
+    *,
+    first: str,
+    sample_rate: int,
+) -> None:
+    """Every frame the face shows, on one 25fps grid, `TALKINGHEAD_LEAD` ahead of it.
+
+    **The clip never waits for the mouth.** Frame `i` is due at `epoch + i / 25` and is
+    drawn from the clip frame that belongs there whether or not its mouth has been
+    computed; a mouth that is late shows the newest one there is and catches up two
+    frames at a time. Every arrangement that made the picture wait for the audio
+    instead - skip ahead to it, or render just in time - stuttered at the start of each
+    answer, and the owner saw each one.
+
+    Three tasks. `think` turns arriving audio into motion (ONNX, its own thread);
+    this one plans each frame and sends the ones that need a mouth to the render
+    worker (a child process, called from its own thread); `publish` puts one finished
+    frame in the slot per frame period. Idle frames need no model at all - they were
+    rendered when the clip was prepared.
+
+    `loop.time()` throughout, because it is what the audio is stamped with.
+    """
+    import math
+
+    import cv2
+    import numpy as np
+
+    from daemon.face_lipsync.render import JPEG_QUALITY
+    from daemon.face_talkinghead import FPS
+    from daemon.face_talkinghead.paste import paste
+
+    loop = asyncio.get_running_loop()
+    interval = 1.0 / FPS
+    epoch = loop.time() + TALKINGHEAD_LEAD
+
+    def due(index: int) -> float:
+        return epoch + index * interval
+
+    ready: dict[int, tuple[bytes, str, float]] = {}
+    speech: _Speaking | None = None
+    missed = 0
+    """Frames that were not ready when they were due, while speaking. For the log."""
+    costs: list[float] = []
+    """Milliseconds a frame each render call took, since the last utterance ended.
+    Also for the log: a mouth that fell behind and a render that ran over 40ms are
+    the same report, and without this number they read as two different faults."""
+    shots: deque[str] = deque()
+
+    async def watch_shots() -> None:
+        async for event in face.subscribe():
+            clip = getattr(event, "clip", None)
+            if clip is not None:
+                shots.append(clip)
+
+    def drain() -> None:
+        """Audio off the sink and into the utterance it belongs to."""
+        nonlocal speech
+        while queued:
+            chunk, at = queued.popleft()
+            pcm = np.frombuffer(chunk, dtype=np.int16).astype(np.float32) / 32768.0
+            now = loop.time()
+            # A chunk that does not follow the audio already held - earlier than its
+            # end (a barge-in rebuilt the clock) or long after it - starts over.
+            if speech is None or at < speech.end - 0.005 or at > speech.end + TALKINGHEAD_QUIET:
+                frame0 = math.floor((at - epoch) / interval)
+                utterance = motion.utterance(sample_rate=sample_rate)
+                # The sample heard exactly on `frame0`, so frames and audio share an origin.
+                utterance.feed(np.zeros(round((at - due(frame0)) * sample_rate), dtype=np.float32))
+                speech = _Speaking(
+                    utterance=utterance, frame0=frame0, end=at, arrived=now, motions=[]
+                )
+            elif at > speech.end + 0.001:
+                gap = round((at - speech.end) * sample_rate)
+                speech.utterance.feed(np.zeros(gap, dtype=np.float32))
+            speech.utterance.feed(pcm)
+            speech.end = max(speech.end, at) + len(pcm) / sample_rate
+            speech.arrived = now
+
+    def finished(talk: _Speaking) -> bool:
+        """Whether no more audio is coming for `talk`: it has all been heard, or the
+        model has gone quiet for longer than it ever does mid-answer."""
+        now = loop.time()
+        return now >= talk.end or now - talk.arrived >= TALKINGHEAD_QUIET
+
+    async def think(pool: ThreadPoolExecutor) -> None:
+        while True:
+            drain()
+            talk = speech
+            if talk is None:
+                heard.clear()
+                await heard.wait()
+                continue
+            if talk.utterance.ready() or (finished(talk) and not talk.utterance.covered()):
+                talk.motions.extend(await loop.run_in_executor(pool, talk.utterance.step))
+                continue
+            heard.clear()
+            with suppress(TimeoutError):
+                await asyncio.wait_for(heard.wait(), timeout=interval / 2)
+
+    async def publish() -> None:
+        nonlocal missed
+        index = 0
+        shown = -1
+        """The newest frame put in the slot. One that finishes after a later frame has
+        been shown is dropped, not shown: the picture never steps backwards."""
+        while True:
+            delay = due(index) - loop.time()
+            if delay > 0:
+                await asyncio.sleep(delay)
+            # Woken late, the frame that is due now is the one to look for.
+            while due(index + 1) <= loop.time():
+                index += 1
+            # The newest frame that is due, which is normally this one. A frame that
+            # was finished late is still shown - a mouth a frame behind, rather than
+            # a mouth that stopped.
+            arrived = [at for at in ready if at <= index]
+            if arrived and max(arrived) > shown:
+                shown = max(arrived)
+                jpeg, frames.clip, frames.seconds = ready[shown]
+                frames._slot.put(jpeg)
+            for at in arrived:
+                del ready[at]
+            if index not in arrived and speech is not None:
+                missed += 1
+            index += 1
+
+    def encode(clip: Any, k: int, crop: Any) -> bytes:
+        pasted = paste(clip.frames[k], np.ascontiguousarray(crop[..., ::-1]), clip.affine[k])
+        ok, jpeg = cv2.imencode(".jpg", pasted, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])
+        if not ok:
+            raise RuntimeError("a rendered frame did not encode")
+        return jpeg.tobytes()
+
+    def collect(index: int, clip: Any, k: int, encoded: asyncio.Future[bytes]) -> None:
+        if encoded.cancelled():
+            return
+        if encoded.exception() is not None:
+            frames.failed = True
+            logger.error(
+                "face: a talking-head frame failed to encode", exc_info=encoded.exception()
+            )
+            return
+        ready[index] = (encoded.result(), clip.name, k / clip.fps)
+
+    def render(items: list[tuple[int, Any, int, dict[str, Any]]]) -> Any:
+        pairs = [stitchers[clip.name](clip.source[k], mouth) for _, clip, k, mouth in items]
+        return renderer.render(
+            [(clip.name, k) for _, clip, k, _ in items],
+            np.concatenate([pair[0] for pair in pairs]).astype(np.float32),
+            np.concatenate([pair[1] for pair in pairs]).astype(np.float32),
+        )
+
+    held: dict[str, Any] | None = None
+    """The last mouth spoken, while it eases back to rest."""
+    fade = 0
+
+    def mouth(index: int, clip: Any) -> dict[str, Any] | None:
+        """The expression frame `index` is drawn with, or `None` for the idle frame."""
+        nonlocal speech, held, fade, missed
+        talk = speech
+        if talk is not None:
+            wanted_frame = index - talk.frame0
+            have = len(talk.motions)
+            done = (
+                talk.utterance.covered()
+                and finished(talk)
+                and talk.shown >= have - 1
+                and wanted_frame >= have
+            )
+            if done or due(index) > talk.end + 1.0:
+                logger.info(
+                    "face: spoke %.1fs - mouth at most %d frames behind, %d frames not "
+                    "ready in time, render %.1fms a frame (worst %.1f)",
+                    talk.utterance.seconds,
+                    talk.behind,
+                    missed,
+                    sorted(costs)[len(costs) // 2] if costs else 0.0,
+                    max(costs, default=0.0),
+                )
+                missed = 0
+                costs.clear()
+                speech = None
+            elif wanted_frame < 0 or have == 0:
+                # About to speak. The same picture as the idle frame, but through the
+                # model, so the first real mouth is not also its first call in a while.
+                return clip.rest
+            elif face.state.activity != "speaking" and loop.time() < talk.end - 0.15:
+                # Cut off: the audio this was computed from will never be heard.
+                talk.shown = min(wanted_frame, have - 1)
+            else:
+                talk.shown = max(talk.shown, min(wanted_frame, have - 1, talk.shown + 2))
+                talk.behind = max(talk.behind, wanted_frame - talk.shown)
+                held, fade = talk.motions[talk.shown], 0
+                return held
+        if held is not None:
+            fade += 1
+            if fade <= TALKINGHEAD_RELEASE:
+                weight = fade / (TALKINGHEAD_RELEASE + 1)
+                return {**held, "exp": held["exp"] * (1 - weight) + clip.rest["exp"] * weight}
+            held = None
+        return None
+
+    def warm() -> None:
+        # Once through each clip's frames, so a paste never waits on the disk - the
+        # same reason `_load_lipsync_cache` gives.
+        for clip in clips.values():
+            clip.frames.sum(dtype=np.uint64)
+
+    try:
+        with (
+            ThreadPoolExecutor(max_workers=1, thread_name_prefix="face-th-motion") as motion_pool,
+            ThreadPoolExecutor(max_workers=1, thread_name_prefix="face-th-render") as render_pool,
+            ThreadPoolExecutor(max_workers=2, thread_name_prefix="face-th-cpu") as cpu,
+        ):
+            helpers = [
+                asyncio.create_task(think(motion_pool), name="face-th-think"),
+                asyncio.create_task(publish(), name="face-th-publish"),
+                asyncio.create_task(watch_shots(), name="face-th-shots"),
+            ]
+            cpu.submit(warm)
+            try:
+                clip = clips[first]
+                origin = 0
+                """The published frame the clip on screen started at."""
+                available = frozenset(clips)
+                clip_queue = ClipQueue(
+                    current=first,
+                    ends_at=due(len(clip)),
+                    lengths={name: len(each) / FPS for name, each in clips.items()},
+                )
+                index = 0
+                warmed = loop.time()
+                while not frames.failed:
+                    for helper in helpers:
+                        if helper.done():
+                            helper.result()  # a helper that died takes the loop with it
+                    wait = due(index) - TALKINGHEAD_LEAD - loop.time()
+                    if wait > 0:
+                        await asyncio.sleep(wait)
+                        continue
+                    if due(index) < loop.time() + 0.06:
+                        # Out of lead: a batch stalled, and the frames being drawn
+                        # are already due. Rendering is only ~15% faster than the
+                        # clock, so winning that back frame by frame is seconds of
+                        # late mouths. Start again a full lead ahead instead - the
+                        # screen holds one frame for a fifth of a second, once.
+                        # Resuming on a thinner lead was tried (0.18s) and tripped
+                        # again on the next slow batch: 52 gaps in one answer.
+                        index = math.ceil((loop.time() + TALKINGHEAD_LEAD - epoch) / interval)
+                    speaking = speech is not None or held is not None
+                    drawn: list[tuple[int, Any, int, dict[str, Any]]] = []
+                    for at in range(index, index + (TALKINGHEAD_BATCH if speaking else 1)):
+                        while shots:
+                            clip_queue.want(shots.popleft(), one_shot=True)
+                        clip_queue.want(
+                            wanted(
+                                face.state.activity,
+                                pending_shot=clip_queue.pending_shot,
+                                current=clip_queue.current,
+                                available=available,
+                                pick=random.choice,
+                            )
+                        )
+                        # A hair past the frame's own instant, so a clip of n frames
+                        # ends on frame n and not, by one rounding, on n + 1.
+                        boundary = clip_queue.due(at=due(at) + 1e-6)
+                        if boundary is not None:
+                            clip, origin = clips[boundary], at
+                            logger.info("face: driving %s (%d frames)", boundary, len(clip))
+                        k = (at - origin) % len(clip)
+                        expression = mouth(at, clip)
+                        if expression is None:
+                            ready[at] = (clip.idle_jpeg(k), clip.name, k / clip.fps)
+                        else:
+                            drawn.append((at, clip, k, expression))
+                    index = at + 1
+                    if (
+                        not drawn
+                        and face.state.activity != "idle"
+                        and loop.time() - warmed >= TALKINGHEAD_WARM_EVERY
+                    ):
+                        # Nothing to draw, but a conversation is open: keep the
+                        # renderer warm for the answer. Not awaited - the result is
+                        # thrown away, and a real batch simply queues behind it.
+                        warmed = loop.time()
+                        render_pool.submit(render, [(at, clip, k, clip.rest)])
+                    if drawn:
+                        warmed = loop.time()
+                        began = loop.time()
+                        crops = await loop.run_in_executor(render_pool, render, drawn)
+                        costs.append((loop.time() - began) * 1000.0 / len(drawn))
+                        for (at, each, k, _), crop in zip(drawn, crops, strict=True):
+                            loop.run_in_executor(cpu, encode, each, k, crop).add_done_callback(
+                                partial(collect, at, each, k)
+                            )
+            finally:
+                for helper in helpers:
+                    helper.cancel()
+                await asyncio.gather(*helpers, return_exceptions=True)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logger.exception("face: the talking-head render loop failed")
+    frames.failed = True
+    logger.warning("face: the talking-head render loop has stopped; the face is back on its clips")
+
+
 async def _proactive_tick(
     settings: Settings, get_bridge: Callable[[], Any] | None = None
 ) -> None:
@@ -2177,6 +2817,54 @@ async def run_persona_evolution_now(
             await close()
 
 
+async def run_consolidation_now(
+    settings: Settings, lock: asyncio.Lock | None, *, force: bool = False
+) -> ConsolidationResult:
+    """Run the weekly memory pass now, and raise if it could not. Same split as
+    `run_reflection_now`.
+
+    `lock` is `app.state.catchup_lock`, held for the whole run, the model call
+    included: the pass rules on the sheet it read, and `correct_memory` - which
+    takes this lock with a three-second wait - changing a fact between the read
+    and the write is the race the lock is for. The cost is a correction made
+    while the call is out being told to try again in a moment.
+    """
+    from daemon.clock import now as clock_now
+
+    consolidation, close = await build_consolidation(settings)
+    try:
+        async with lock if lock is not None else nullcontext():
+            return await consolidation.run(clock_now(), force=force)
+    finally:
+        with suppress(Exception):
+            await close()
+
+
+async def _consolidation_tick(settings: Settings, lock: asyncio.Lock | None = None) -> None:
+    """The weekly memory pass. Catches everything, same reason as the others.
+
+    Logged at INFO whatever happened: `skipped` and `unavailable` are the two
+    outcomes that write nothing, and they have to be tellable apart from a pass
+    that never fired.
+    """
+    try:
+        result = await run_consolidation_now(settings, lock)
+    except Exception as exc:  # noqa: BLE001 - the tick must survive a bad config
+        logger.error("memory consolidation tick failed: %s", exc)
+        return
+    logger.info(
+        "memory consolidation: %s (%d applied, %d deferred, %d rejected; entities "
+        "%d applied, %d rejected)%s",
+        result.status,
+        len(result.applied),
+        len(result.deferred),
+        len(result.rejected),
+        len(result.entities_applied),
+        len(result.entities_rejected),
+        f" {result.detail}" if result.detail else "",
+    )
+
+
 async def _reflect_tick(settings: Settings, lock: asyncio.Lock | None = None) -> None:
     """The scheduled pass. Catches everything: a job that raises inside
     APScheduler is logged once and then the schedule carries on, which reads as a
@@ -2253,6 +2941,10 @@ async def _boot_catchup(settings: Settings, lock: asyncio.Lock) -> None:
     try:
         await _reflect_tick(settings, lock)
         await _persona_tick(settings, lock)
+        # Last, and for the same machine-was-off reason. Its weekly artifact is
+        # the "already ran" guard; a week the model was unreachable left none,
+        # which is exactly the week this retries.
+        await _consolidation_tick(settings, lock)
     except Exception:
         logger.exception("boot catch-up failed")
 
@@ -2356,6 +3048,7 @@ async def _build_voice_runtime(
     delegate_wake: asyncio.Event | None = None,
     channel: Any = None,
     face: FaceBus | None = None,
+    catchup_lock: asyncio.Lock | None = None,
 ) -> VoiceRuntime:
     """The voice half of the tool layer, built once at startup.
 
@@ -2399,6 +3092,7 @@ async def _build_voice_runtime(
         channel=channel,
         face=face,
         desktop=desktop,
+        catchup_lock=catchup_lock,
     )
     return VoiceRuntime(
         store=store,
@@ -2452,8 +3146,15 @@ async def run_voice(
     on_spoke: Callable[[], None] | None = None,
     opening_already_logged: bool = False,
     pcm_sink: Callable[[bytes, float], None] | None = None,
+    woke_at: float | None = None,
+    catchup_lock: asyncio.Lock | None = None,
+    playback_delay: float = 0.0,
 ) -> int:
     """One spoken conversation at this machine, then exit.
+
+    `woke_at` is `time.monotonic()` when the wake word was heard, and is the zero
+    every `voice timing:` line is measured from (daemon/voice/timing.py). Only
+    `_wake_round` has one; anything else is timed from this call.
 
     Assembled here rather than inside the daemon's own loop because voice is a
     thing a person starts, not a thing that happens to them: the session is
@@ -2474,12 +3175,19 @@ async def run_voice(
     """
     from daemon.desktop.confirm import CONFIRM_TTL_SECONDS
     from daemon.fs import harden_existing
+    from daemon.memory.quality import QualityDoor, QualitySidecar
     from daemon.memory.reindex import reindex
     from daemon.memory.store import Store
     from daemon.memory.writer import FileMemoryWriter
     from daemon.voice import vertex
     from daemon.voice.gemini_live import WS_URL, GeminiLiveError, GeminiLiveSession
     from daemon.voice.openai_realtime import OpenAIRealtimeError, OpenAIRealtimeSession
+    from daemon.voice.preopen import PreOpenedSession
+    from daemon.voice.timing import VoiceTimeline
+
+    timeline = (
+        VoiceTimeline(since="voice request") if woke_at is None else VoiceTimeline(woke_at)
+    )
 
     if not settings.voice_enabled:
         logger.error("voice is off; set DAEMON_VOICE_ENABLED=true (see `daemon setup`)")
@@ -2522,6 +3230,8 @@ async def run_voice(
     # its own, which is what `owns` guards.
     owns = shared is None
     store = Store.open(settings.data_dir / DB_FILENAME) if owns else shared.store
+    audio: AudioIO | None = None
+    cue: asyncio.Task[float] | None = None
     try:
         if owns:
             reindex(settings.data_dir, store)
@@ -2580,14 +3290,60 @@ async def run_voice(
             # `DAEMON_TOOLS_ENABLED` is false, exactly like text.
             voice_mode = "allowlist" if settings.tools_mode == "ask" else settings.tools_mode
             tools, mcp_bridge, _tools_status = await _build_tools(
-                settings, store, mode=voice_mode, screen_share=screen_share, face=face
+                settings,
+                store,
+                mode=voice_mode,
+                screen_share=screen_share,
+                face=face,
+                # The resident's wake rounds pass `app.state.catchup_lock` even
+                # here, on the fallback where no runtime was prebuilt: this
+                # conversation still shares a process with the 04:00 pass.
+                catchup_lock=catchup_lock,
             )
         else:
             screen_share = shared.screen_share
             tools, mcp_bridge = shared.tools, None
+        # The engine is asked for here, before the persona and tool specs are
+        # assembled, because it needs neither and the chime waits on it. Built after
+        # them, the chime's path was that preamble *plus* the build: 0.14 s warm and
+        # 1.15 s on the first round after a restart (resident log, 2026-12-29), spent
+        # before the engine was even asked for. Here and not at the top of the
+        # function: a `daemon voice` run builds its own tools above, MCP reconnects
+        # included, and a chime that early would tell the owner to talk seconds
+        # before anything could listen.
+        audio = build_voice_audio()
+        if hasattr(audio, "on_timing"):
+            # Duck-typed: only the macOS engine has a build worth timing.
+            audio.on_timing = timeline.mark
+        # As close to the wake word as it can be, and never awaited here. Awaiting it
+        # was also awaiting the engine build inside its `play`, and the opening could
+        # not go out until that returned; now the conversation starts as soon as the
+        # session is up, sends the opening at setupComplete, and holds the *reply*
+        # until this has been scheduled (`VoiceConversation._cue`) - so the chime is
+        # still heard first, by construction rather than by timing. Nothing is feeding
+        # a session yet, so the cue cannot be heard as the owner interrupting.
+        #
+        # Not when the daemon is the one about to talk. The cue means "the microphone
+        # is yours", and `on_spoke` is set by exactly one caller: `_speak_unprompted`,
+        # which opens a session to *say* something unprompted. Playing it there tells
+        # the owner to go ahead and then talks over him 1.3 s later, which is the
+        # opposite of what it means. Under `origin/main` the order was line-then-cue -
+        # `/usr/bin/say` spoke first and this ran afterwards - so routing the line
+        # through the session inverted it; caught in review of PR #126, whose whole
+        # subject is how being spoken to first sounds. The cue comes back on the
+        # owner's next turn, in the same session, because the session stays open to
+        # listen.
+        if on_spoke is None:
+            cue = asyncio.create_task(_scheduled_cue(audio, timeline), name="voice-cue")
+            # One turn of the loop, so the cue hands the build to its worker thread
+            # now rather than at the preamble's first real suspension - which may be
+            # the handshake itself.
+            await asyncio.sleep(0)
         companion = Companion(
             writer,
             data_dir=settings.data_dir,
+            owner_name=settings.owner_name,
+            owner_address_form=settings.owner_address_form,
             recall=recall,
             recall_limit=settings.recall_limit,
             # The half the voice path never had. Without a resolver `record` cannot
@@ -2598,6 +3354,13 @@ async def run_voice(
             tools=tools,
             shell=settings.tools_shell,
             command_ttl=CONFIRM_TTL_SECONDS,
+            # The door (daemon/memory/quality.py): voice is the one surface where
+            # what was recorded may not be the owner talking to the daemon - a
+            # transcript of room sound, a meeting the microphone sat through. Wired
+            # here and not for the text loop because typed text is what was typed.
+            labels=QualityDoor(
+                store, QualitySidecar(settings.data_dir), wake_aliases=settings.wake_aliases
+            ),
         )
         # Seed and learned rules both, same as the text path, and through the same
         # `Companion.persona` -> `load_persona`: a conversation surface is a
@@ -2646,23 +3409,6 @@ async def run_voice(
             if block
         ]
         system_instruction = "\n\n".join(instruction_parts) or None
-        audio = build_voice_audio()
-        # Before the handshake, so the acknowledgement is as close to the wake word
-        # as it can be. Nothing is feeding the session yet, so the cue cannot be
-        # heard as the owner interrupting.
-        #
-        # Not when the daemon is the one about to talk. The cue means "the
-        # microphone is yours", and `on_spoke` is set by exactly one caller:
-        # `_speak_unprompted`, which opens a session to *say* something unprompted.
-        # Playing it there tells the owner to go ahead and then talks over him 1.3 s
-        # later, which is the opposite of what it means. Under `origin/main` the
-        # order was line-then-cue - `/usr/bin/say` spoke first and this ran
-        # afterwards - so routing the line through the session inverted it; caught
-        # in review of PR #126, whose whole subject is how being spoken to first
-        # sounds. The cue comes back on the owner's next turn, in the same session,
-        # because the session stays open to listen.
-        if on_spoke is None:
-            await play_ready_cue(audio)
 
         def new_session() -> Any:
             """A fresh session per attempt. Reconnecting means starting clean: the
@@ -2739,7 +3485,17 @@ async def run_voice(
                     keepalive_secs=settings.screen_keepalive_secs,
                 )
 
+        first_session: PreOpenedSession | None = None
         try:
+            # The handshake starts here, the moment the persona and tool specs it
+            # carries exist, and runs while the engine - asked for above - is still
+            # being built inside the cue's `play`. The two used to happen one after
+            # the other, 0.65-0.75 s of handshake queued behind a median 1.23 s build
+            # (daemon/voice/preopen.py has the measurement and the three ways this
+            # can go wrong). Only the first attempt: a reconnect in
+            # `_voice_attempts` builds and opens its own, as before.
+            first_session = PreOpenedSession(new_session(), timeline=timeline)
+            first_session.start()
             return await _voice_attempts(
                 new_session,
                 audio,
@@ -2760,10 +3516,18 @@ async def run_voice(
                 # the copy that drifts is the one that makes the mouth look dubbed.
                 pcm_sink=pcm_sink,
                 desktop=shared.desktop if shared is not None else None,
+                first_session=first_session,
+                cue=cue,
+                timeline=timeline,
+                playback_delay=playback_delay,
             )
         finally:
-            with suppress(Exception):
-                await audio.close()
+            # A no-op when the first attempt's conversation claimed it, which is
+            # every path that got that far. Every other one - the round was
+            # cancelled before the conversation took the socket - left it billing and
+            # the key-redaction filter installed, and this is what closes them.
+            if first_session is not None:
+                await first_session.discard()
             # Everything below is owned teardown: a shared runtime's store, tools
             # and MCP connections belong to the resident's lifespan and must
             # outlive this one conversation - closing them here would take the
@@ -2785,6 +3549,20 @@ async def run_voice(
                     with suppress(Exception):
                         await closer()
     finally:
+        # Out here rather than beside the session's teardown, because the engine and
+        # its cue start before the persona is assembled: a preamble that raises must
+        # still settle the cue and close the device it was building.
+        if cue is not None and not cue.done():
+            # Settled before the device closes, so a `play` still building the engine
+            # cannot race the teardown. The worker thread cannot be stopped from here;
+            # the engine's own lock orders it before `close`.
+            cue.cancel()
+            with suppress(Exception):
+                async with asyncio.timeout(VOICE_CUE_SETTLE_SECONDS):
+                    await asyncio.gather(cue, return_exceptions=True)
+        if audio is not None:
+            with suppress(Exception):
+                await audio.close()
         if owns:
             store.close()
 
@@ -2841,14 +3619,36 @@ def ready_cue(sample_rate: int) -> bytes:
 async def play_ready_cue(audio: AudioIO) -> None:
     """Tell the owner the microphone is theirs.
 
-    Played before the session is even opened, which is the whole point: the sooner it
-    lands the less of the handover a person talks into. Never raises - a missing cue
+    Played while the session's handshake is still in flight, which is the whole point:
+    the sooner it lands the less of the handover a person talks into. Never raises - a missing cue
     is a worse conversation, and an exception here would be no conversation.
     """
     try:
         await audio.play(ready_cue(audio.playback_sample_rate))
     except Exception:
         logger.debug("voice: could not play the ready cue", exc_info=True)
+
+
+VOICE_CUE_SETTLE_SECONDS = 2.0
+"""How long teardown waits for a cue still being scheduled before closing the device.
+Not a latency cost - it only runs when a conversation ended before its cue landed."""
+
+
+async def _scheduled_cue(audio: AudioIO, timeline: Any) -> float:
+    """`play_ready_cue`, as the future `VoiceConversation(cue=...)` waits on.
+
+    Resolves to the loop-clock instant the cue stops playing - `AudioIO.play` returns
+    once the buffer is scheduled, and nothing is queued ahead of it, so that is now
+    plus its length. The output device's own latency is not in it and is not known
+    here. A cue that could not be played still resolves, since `play_ready_cue`
+    never raises; its 180 ms are then counted anyway, which errs the safe way - the
+    first reply is treated as ending slightly later than it does, so the microphone
+    reopens a little late rather than into the tail of an answer.
+    """
+    loop = asyncio.get_running_loop()
+    await play_ready_cue(audio)
+    timeline.mark("cue scheduled")
+    return loop.time() + READY_CUE_MS / 1000.0
 
 
 VOICE_RECONNECT_ATTEMPTS = 3
@@ -2882,8 +3682,18 @@ async def _voice_attempts(
     opening_already_logged: bool = False,
     pcm_sink: Callable[[bytes, float], None] | None = None,
     desktop: Any = None,
+    first_session: Any = None,
+    cue: asyncio.Future[float] | None = None,
+    timeline: Any = None,
+    playback_delay: float = 0.0,
 ) -> int:
     """Hold a conversation, and pick it back up if the session is cut.
+
+    `first_session`, when given, is the first attempt's session with its handshake
+    already under way (daemon/voice/preopen.py) and is used *instead of* calling
+    `new_session` for that attempt - calling both would be two handshakes for one
+    attempt. `cue` goes to the first attempt only: a reconnect has no chime to queue
+    behind. Every later attempt builds and opens its session exactly as before.
 
     Until this existed a dropped socket simply ended `daemon voice`: mid-sentence,
     with a shell exit code, and nothing said about whether it was the network or the
@@ -2950,7 +3760,8 @@ async def _voice_attempts(
 
     speech_vad = _speech_vad()
     for attempt in range(1, VOICE_RECONNECT_ATTEMPTS + 1):
-        session = new_session()
+        first = attempt == 1
+        session = first_session if first and first_session is not None else new_session()
         conversation = VoiceConversation(
             session,
             audio,
@@ -2971,8 +3782,11 @@ async def _voice_attempts(
             # sink is the process's one ring, and it re-anchors on the discontinuity
             # the new turn's timestamps make (daemon/face_lipsync/ring.py).
             pcm_sink=pcm_sink,
+            playback_delay=playback_delay,
             vad=speech_vad,
             desktop=desktop,
+            cue=cue if first else None,
+            timeline=timeline,
         )
         failure: Exception | None = None
         try:
@@ -3172,13 +3986,18 @@ async def _wake_round(
         # reason to spin either; the caller's own guard handles the pacing.
         taken = mic_floor.take()
         if taken is not None:
-            await _speak_unprompted(settings, taken, shared)
+            await _speak_unprompted(
+                settings, taken, shared, catchup_lock=getattr(state, "catchup_lock", None)
+            )
         # Whether the microphone was *working* is the frame count, which is the one
         # number that separates a quiet room from a dead capture stream
         # (daemon/voice/wake.py:WakeCounters). A gate without counters - a test's
         # stand-in - reads as alive, because a fake is never the thing being
         # diagnosed.
         return bool(getattr(getattr(gate, "counters", None), "frames_seen", 1))
+    # The zero for every `voice timing:` line this round logs - the same instant as
+    # the line below, so the two can be read against each other.
+    woke_at = time.monotonic()
     logger.info("wake: heard %r matching %r; opening a voice session", fired.heard, fired.matched)
     # The segment that fired the gate goes with it - but only when it carries more
     # than the name. Without it the session opens deaf to the question it was opened
@@ -3205,6 +4024,10 @@ async def _wake_round(
         # over made the daemon puzzle over a word nobody said.
         opening_text=CALLED_BY_NAME if name_only else "",
         shared=shared,
+        # Only read on the fallback where `shared` is None and `run_voice` builds
+        # its own tool layer: `correct_memory` must wait behind the nightly pass
+        # there too (`_build_tools`).
+        catchup_lock=getattr(state, "catchup_lock", None),
         # `state` is `app.state` when this round is the resident's own (the
         # injected-round tests pass none) - the same bus the text loop publishes
         # to, so the face reflects a spoken turn exactly as it does a typed one.
@@ -3214,6 +4037,8 @@ async def _wake_round(
         # that the switch is a property of the process rather than of the moment the
         # gate came up.
         pcm_sink=getattr(state, "face_pcm_sink", None),
+        woke_at=woke_at,
+        playback_delay=getattr(state, "face_playback_delay", 0.0),
     )
     # Let the conversation's Voice-Processing unit finish releasing the microphone
     # before the next round opens a fresh capture on it - see WAKE_REARM_SETTLE_SECONDS.
@@ -3222,7 +4047,11 @@ async def _wake_round(
 
 
 async def _speak_unprompted(
-    settings: Settings, taken: tuple[str, asyncio.Future[bool]], shared: VoiceRuntime | None
+    settings: Settings,
+    taken: tuple[str, asyncio.Future[bool]],
+    shared: VoiceRuntime | None,
+    *,
+    catchup_lock: asyncio.Lock | None = None,
 ) -> None:
     """Say a proactive line at this machine, then listen for the answer.
 
@@ -3317,6 +4146,7 @@ async def _speak_unprompted(
                 # the daemon speaking resets its own silence clock
                 # (daemon/memory/store.py).
                 opening_already_logged=True,
+                catchup_lock=catchup_lock,
             )
         except Exception:
             # Never raises into the wake loop. A round is the microphone, so a
@@ -3653,6 +4483,7 @@ async def _build_tools(
     channel: Any = None,
     face: FaceBus | None = None,
     desktop: Any = None,
+    catchup_lock: asyncio.Lock | None = None,
 ) -> tuple[Any, Any, str]:
     """Assemble the tool layer. Returns (runner, mcp bridge, status).
 
@@ -3690,6 +4521,16 @@ async def _build_tools(
 
     `desktop` is the `DesktopTool`, also only from `_build_voice_runtime`. It takes the
     place of the screen tools: its own numbered stills are how that session sees.
+
+    `catchup_lock` is `app.state.catchup_lock`, handed to `correct_memory` so a
+    correction and the 04:00 pass never rewrite `core.md` at once. Every tool
+    layer built inside the resident passes it: the text path, the boot-once voice
+    runtime, and the per-wake fallback (`_wake_round` -> `run_voice`) when that
+    runtime could not be prebuilt. `None` means the caller has no such lock to
+    give - a standalone `daemon voice` or `daemon proactive`, which are their own
+    processes, and the resident's proactive tick, whose turns are never the
+    owner's and so never reach the tool. A separate process is NOT thereby safe
+    from the resident's pass; it is only that an asyncio lock cannot cross one.
     """
     if not settings.tools_enabled:
         return None, None, "off (DAEMON_TOOLS_ENABLED)"
@@ -3723,6 +4564,30 @@ async def _build_tools(
         # tools at all rather than tools with no idea where they may look.
         logger.error("built-in tools could not be built, continuing without them: %s", exc)
         return None, None, f"unavailable: {exc}"
+
+    # Every surface, text and voice alike: "그거 이제 아니야" is said out loud at
+    # least as often as it is typed, and the schema is flat so a voice session is
+    # offered it (`Companion.specs`). Guarded like the optional tools below -
+    # losing the correction path should not cost the rest of the tool layer.
+    try:
+        from daemon.memory.curated import CuratedMemory
+        from daemon.memory.store import Store
+        from daemon.tools.memory_tool import CorrectMemory
+
+        # Its own connection, the way the admin route and the nightly pass each
+        # have one. `set_status` leaves the status change uncommitted across the
+        # await that fsyncs core.md, and on the resident's shared connection any
+        # other coroutine's commit in that window - a message being recorded, an
+        # audit row - would make it durable before the markdown exists. The tool
+        # closes it (`aclose`, walked by the runner at shutdown).
+        own = Store.open(settings.data_dir / DB_FILENAME)
+        registry.register(
+            CorrectMemory(
+                CuratedMemory(settings.data_dir, own), own, lock=catchup_lock, owns_store=True
+            )
+        )
+    except Exception as exc:
+        logger.error("correct_memory could not be built, continuing without it: %s", exc)
 
     if delegate_wake is not None:
         # Voice-only: a spoken turn has no direct path to a nested-schema tool

@@ -301,13 +301,24 @@ async def test_each_voice_session_is_told_the_rules_and_starts_from_number_1(
         if on:
             monkeypatch.setattr(runtime.desktop, "new_session", lambda: resets.append(1))
         attempts = app_module._voice_attempts
+        persona = app_module.Companion.persona
+
+        async def reads_outside(self: Any) -> str:
+            # Before the first session is built: `run_voice` opens it early, ahead of
+            # `_voice_attempts` (daemon/voice/preopen.py).
+            self.commands.read_outside(lasting=True)
+            return await persona(self)
+
+        monkeypatch.setattr(app_module.Companion, "persona", reads_outside)
 
         async def spy(*args: Any, **kwargs: Any) -> int:
             handed.append(kwargs["desktop"])
             gate = args[2].commands
             assert gate._ttl == CONFIRM_TTL_SECONDS
-            gate.read_outside(lasting=True)
+            assert not gate.must_wait("a", confirmed=False), "read before the first session"
             outcome = await attempts(*args, **kwargs)
+            gate.read_outside(lasting=True)
+            args[0]()  # what a reconnect builds
             assert not gate.must_wait("a", confirmed=False), "read in a session that is over"
             return outcome
 
@@ -317,4 +328,4 @@ async def test_each_voice_session_is_told_the_rules_and_starts_from_number_1(
         assert handed == [runtime.desktop]
     assert (DESKTOP_TOOL_NAME in {spec.name for spec in offered["tools"]}) is on
     assert (DESKTOP_CONTRACT in offered["system_instruction"]) is on
-    assert resets == ([1] if on else [])
+    assert resets == ([1, 1] if on else [])

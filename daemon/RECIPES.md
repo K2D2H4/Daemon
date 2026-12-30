@@ -35,7 +35,7 @@ registered through a keyword-only param on `app._build_tools` (`screen_share=...
 `run_voice` passes; the global text registry passes none, so it never offers that tool at all.
 **Give it a flat schema if voice should have it.** `Companion.specs` drops a nested one from a voice
 session without a word, and the model then explains convincingly why it cannot do the thing.
-`desktop` is the only exception ([ADR 0023](../docs/adr/0023-the-daemon-touches-the-screen.md)).
+`desktop` is the only exception ([ADR 0025](../docs/adr/0025-the-daemon-touches-the-screen.md)).
 
 **A live model for `desktop`.** Run `python3 -m evals.voice_desktop_control_spike` with
 `--models api_key --api-model <id>` and read two arms: `nested` (does it fill the tool in)

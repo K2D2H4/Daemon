@@ -503,3 +503,288 @@ def test_a_write_that_met_a_lock_does_not_poison_the_connection(
     finally:
         other.close()
         store.close()
+
+
+# --- v10: facts that know their age (docs/adr/0022, design 2) ---------------
+
+FACT_NOW = datetime(2026, 9, 2, 3, 0, 0, tzinfo=UTC)  # 9/2 12:00 in Seoul
+
+
+def _fact(store: Store, body: str, **extra: object) -> int:
+    defaults: dict[str, object] = dict(
+        importance=5,
+        trigger_phrases=(),
+        origin="agent",
+        session_kind="reflection",
+        modality="text",
+        now=FACT_NOW,
+    )
+    return store.insert_entry(body=body, **{**defaults, **extra})  # type: ignore[arg-type]
+
+
+def _entry(store: Store, entry_id: int) -> sqlite3.Row:
+    return store.conn.execute("SELECT * FROM memory_entries WHERE id = ?", (entry_id,)).fetchone()
+
+
+def _pin_today(monkeypatch: pytest.MonkeyPatch, moment: datetime) -> None:
+    monkeypatch.setattr("daemon.clock.now", lambda: moment)
+
+
+def test_a_fact_carries_its_kind_dates_evidence_and_source(db: sqlite3.Connection) -> None:
+    store = Store(db)
+    message_id = store.insert_message(message("나 이직 준비해"), log_file="memory/log/x.md")
+
+    entry_id = _fact(
+        store,
+        "이직을 준비 중이다",
+        kind="state",
+        observed_at=FACT_NOW,
+        evidence=[message_id],
+        source="owner_correction",
+        valid_until="2026-12-31",
+    )
+
+    row = _entry(store, entry_id)
+    assert row["kind"] == "state"
+    assert row["observed_at"] == "2026-09-02T03:00:00Z"
+    assert row["last_confirmed_at"] == row["observed_at"], "the first message also confirms"
+    assert row["evidence"] == f"[{message_id}]"
+    assert row["source"] == "owner_correction"
+    assert row["valid_until"] == "2026-12-31"
+
+
+def test_a_fact_without_the_new_arguments_is_an_unconfirmed_conversation_fact(
+    db: sqlite3.Connection,
+) -> None:
+    """Every pre-v10 caller, and `curated.rebuild`: no kind and no dates is a real
+    state of the row, not an error."""
+    store = Store(db)
+    row = _entry(store, _fact(store, "연희동에 산다"))
+    assert (row["kind"], row["observed_at"], row["last_confirmed_at"]) == (None, None, None)
+    assert (row["evidence"], row["source"], row["valid_until"]) == ("[]", "conversation", None)
+
+
+def test_a_kind_outside_the_vocabulary_is_refused_and_nothing_is_retired(
+    db: sqlite3.Connection,
+) -> None:
+    """'event' is deliberately not a kind. The refusal must also undo the retire
+    that ran before the insert, or the old fact is gone with nothing in its place."""
+    store = Store(db)
+    old = _fact(store, "여자친구가 있다", supersession_key="relationship")
+    with pytest.raises(sqlite3.IntegrityError):
+        _fact(store, "어제 회의를 했다", kind="event", supersession_key="relationship")
+    assert _entry(store, old)["status"] == "active"
+
+
+def test_supersession_records_why_the_old_fact_ended(db: sqlite3.Connection) -> None:
+    store = Store(db)
+    old = _fact(store, "이직 준비 중")
+    new = _fact(store, "퇴사 후 휴식 중", supersedes=old)
+
+    row = _entry(store, old)
+    assert (row["status"], row["status_reason"], row["superseded_by"]) == (
+        "retired",
+        "superseded",
+        new,
+    )
+
+
+def test_expire_due_moves_past_valid_until(
+    db: sqlite3.Connection, seoul: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = Store(db)
+    past = _fact(store, "9월 1일에 제주행 비행기를 탄다", valid_until="2026-09-01")
+    today = _fact(store, "9월 2일이 마감이다", valid_until="2026-09-02")
+    later = _fact(store, "10월에 이사한다", valid_until="2026-10-15")
+    undated = _fact(store, "강아지 이름은 키위")
+    _pin_today(monkeypatch, FACT_NOW)
+
+    assert store.expire_due("2026-09-02") == [past]
+
+    row = _entry(store, past)
+    assert (row["status"], row["status_reason"], row["status_by"]) == (
+        "expired",
+        "valid_until",
+        "expiry",
+    )
+    assert row["updated_at"] == "2026-09-02T03:00:00Z", "when it ended, for the history date"
+    # A deadline that is today is still true today.
+    assert {_entry(store, i)["status"] for i in (today, later, undated)} == {"active"}
+    assert store.expire_due("2026-09-02") == [], "running it twice does nothing more"
+
+
+def test_expire_due_can_leave_the_commit_to_the_caller(
+    db: sqlite3.Connection, tmp_path: Path, seoul: None
+) -> None:
+    """`commit=False` is how `curated` writes core.md before the mirror is durable."""
+    store = Store(db)
+    past = _fact(store, "어제 끝난 일", valid_until="2026-09-01")
+
+    assert store.expire_due("2026-09-02", commit=False) == [past]
+
+    other = sqlite3.connect(tmp_path / "daemon.sqlite3")
+    try:
+        seen = other.execute("SELECT status FROM memory_entries WHERE id = ?", (past,)).fetchone()
+    finally:
+        other.close()
+    assert seen[0] == "active", "another connection must not see it before the commit"
+    store.conn.rollback()
+    assert _entry(store, past)["status"] == "active"
+
+
+def test_past_valid_until_is_not_injected_before_expire_due_runs(
+    db: sqlite3.Connection, seoul: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review Focus 3. The daemon was down when the date passed and nothing has
+    expired the row yet - the read that reaches the model must not wait for it."""
+    store = Store(db)
+    flight = _fact(store, "9월 1일에 제주행 비행기를 탄다", valid_until="2026-09-01")
+    _fact(store, "9월 2일이 마감이다", valid_until="2026-09-02")
+    _fact(store, "강아지 이름은 키위")
+    _pin_today(monkeypatch, FACT_NOW)
+
+    assert _entry(store, flight)["status"] == "active", "expire_due has not run"
+    assert sorted(row["body"] for row in store.active_entries()) == [
+        "9월 2일이 마감이다",
+        "강아지 이름은 키위",
+    ]
+
+
+def test_the_local_day_decides_what_is_past_not_the_utc_one(
+    db: sqlite3.Connection, seoul: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`valid_until` is a local date. At 00:30 in Seoul on the 3rd it is still the
+    2nd in UTC, and a UTC comparison would keep offering yesterday's deadline."""
+    store = Store(db)
+    _fact(store, "9월 2일이 마감이다", valid_until="2026-09-02")
+    _pin_today(monkeypatch, datetime(2026, 9, 2, 15, 30, tzinfo=UTC))
+    assert store.active_entries() == []
+
+
+def test_set_entry_status_retires_and_says_who_and_why(db: sqlite3.Connection) -> None:
+    store = Store(db)
+    entry_id = _fact(store, "이직 준비 중")
+
+    assert store.set_entry_status(
+        entry_id, "retired", when=FACT_NOW, reason="owner said it ended", by="owner"
+    )
+
+    row = _entry(store, entry_id)
+    assert (row["status"], row["status_reason"], row["status_by"]) == (
+        "retired",
+        "owner said it ended",
+        "owner",
+    )
+    assert row["superseded_by"] is None, "retired with no successor is a real state"
+    assert store.active_entries() == []
+    assert [r["id"] for r in store.history_entries()] == [entry_id]
+
+
+def test_set_entry_status_is_false_for_a_missing_row_or_no_change(
+    db: sqlite3.Connection,
+) -> None:
+    store = Store(db)
+    entry_id = _fact(store, "이직 준비 중")
+    args = dict(when=FACT_NOW, reason="r", by="owner")
+
+    assert store.set_entry_status(999, "retired", **args) is False  # type: ignore[arg-type]
+    assert store.set_entry_status(entry_id, "active", **args) is False  # type: ignore[arg-type]
+    assert store.set_entry_status(entry_id, "expired", **args) is True  # type: ignore[arg-type]
+    assert store.set_entry_status(entry_id, "expired", **args) is False  # type: ignore[arg-type]
+    assert _entry(store, entry_id)["status"] == "expired"
+
+
+def test_restoring_a_fact_clears_what_would_contradict_it(
+    db: sqlite3.Connection, seoul: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A restored row must not still point at a replacement, and a hard end that
+    already passed must not have `expire_due` take it straight back out."""
+    store = Store(db)
+    old = _fact(store, "이직 준비 중")
+    _fact(store, "퇴사 후 휴식 중", supersedes=old)
+    flight = _fact(store, "제주행 비행기", valid_until="2026-09-01")
+    future = _fact(store, "10월에 이사한다", valid_until="2026-10-15")
+    _pin_today(monkeypatch, FACT_NOW)
+    store.expire_due("2026-09-02")
+    store.set_entry_status(future, "retired", when=FACT_NOW, reason="r", by="owner")
+
+    for entry_id in (old, flight, future):
+        assert store.set_entry_status(
+            entry_id, "active", when=FACT_NOW, reason="still true", by="owner"
+        )
+
+    assert _entry(store, old)["superseded_by"] is None
+    assert _entry(store, flight)["valid_until"] is None
+    assert _entry(store, future)["valid_until"] == "2026-10-15", "a future end is kept"
+    assert store.expire_due("2026-09-02") == []
+    assert len(store.active_entries()) == 4
+
+
+def test_restoring_into_a_key_another_fact_holds_is_refused(db: sqlite3.Connection) -> None:
+    """Two active facts for one key is the contradiction the unique index refuses.
+    Which of them is true is not the store's to decide."""
+    store = Store(db)
+    old = _fact(store, "여자친구가 있다", supersession_key="relationship")
+    new = _fact(store, "여자친구가 없다", supersession_key="relationship")
+
+    with pytest.raises(sqlite3.IntegrityError):
+        store.set_entry_status(old, "active", when=FACT_NOW, reason="r", by="owner")
+
+    assert not store.conn.in_transaction
+    assert [row["id"] for row in store.active_entries()] == [new]
+    assert _entry(store, old)["status"] == "retired"
+
+
+def test_confirm_entry_appends_evidence_once_and_moves_the_confirmed_date(
+    db: sqlite3.Connection,
+) -> None:
+    store = Store(db)
+    entry_id = _fact(store, "이직 준비 중", kind="state", observed_at=FACT_NOW, evidence=[3])
+    before = _entry(store, entry_id)["updated_at"]
+    later = datetime(2026, 9, 20, 3, 0, tzinfo=UTC)
+
+    store.confirm_entry(entry_id, 7, later)
+    store.confirm_entry(entry_id, 7, later)
+    store.confirm_entry(999, 7, later)  # an unknown fact is not an error
+
+    row = _entry(store, entry_id)
+    assert row["evidence"] == "[3, 7]"
+    assert row["last_confirmed_at"] == "2026-09-20T03:00:00Z"
+    assert row["observed_at"] == "2026-09-02T03:00:00Z"
+    assert row["updated_at"] == before, "being repeated does not reorder the injection"
+
+
+def test_confirm_entry_can_leave_the_commit_to_the_caller(db: sqlite3.Connection) -> None:
+    store = Store(db)
+    entry_id = _fact(store, "이직 준비 중", kind="state", observed_at=FACT_NOW)
+
+    store.confirm_entry(entry_id, 7, FACT_NOW, commit=False)
+
+    assert store.conn.in_transaction
+    store.conn.rollback()
+    assert _entry(store, entry_id)["evidence"] == "[]"
+
+
+def test_active_entries_can_be_asked_about_a_given_day(
+    db: sqlite3.Connection, seoul: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = Store(db)
+    _fact(store, "제주행 비행기", valid_until="2026-09-10")
+    _pin_today(monkeypatch, datetime(2026, 9, 20, 3, 0, tzinfo=UTC))
+
+    assert store.active_entries() == []
+    assert [row["body"] for row in store.active_entries(today="2026-09-02")] == ["제주행 비행기"]
+
+
+def test_history_is_retired_and_expired_newest_ending_first(db: sqlite3.Connection) -> None:
+    store = Store(db)
+    first = _fact(store, "먼저 끝난 것")
+    second = _fact(store, "나중에 끝난 것")
+    _fact(store, "아직 참인 것")
+    store.set_entry_status(first, "retired", when=FACT_NOW, reason="r", by="owner")
+    store.set_entry_status(
+        second, "expired", when=datetime(2026, 9, 5, tzinfo=UTC), reason="r", by="consolidation"
+    )
+
+    assert [row["id"] for row in store.history_entries()] == [second, first]
+    assert [row["id"] for row in store.history_entries(limit=1)] == [second]
