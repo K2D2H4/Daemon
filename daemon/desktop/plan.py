@@ -177,7 +177,9 @@ def desktop_parameters() -> dict[str, Any]:
                 "type": "integer",
                 "minimum": 1,
                 "description": "Clicks, and type, which then clicks it first: the number on "
-                "the control's yellow tag in the newest pictures. Prefer this to name, x and y.",
+                "the control's own yellow tag in the newest pictures, the best target when it has "
+                "one. Many controls have no number: never guess one or use another control's, "
+                "leave mark out and send name, with x and y.",
             },
             "name": {
                 "type": "string",
