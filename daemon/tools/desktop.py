@@ -251,6 +251,7 @@ class DesktopTool:
             names = await self._runner.names(steps)
             asks = any(map(asks_first, steps, names))
             front = await self._runner.front() if asks else None
+            unfound = await self._runner.unfound(steps) if asks else ""
             # Nothing is awaited between this and the hold. An old number is never asked
             # about: there is no saying what it would press, and a yes could not press it.
             if self._runner.has_old_number(steps):
@@ -265,8 +266,8 @@ class DesktopTool:
                     return shown
                 text = f"{shown.content}\n{_CHOOSE_AGAIN}"
                 return replace(shown, content=text, images_in_result=True)
-            # Nor one the pictures do not bear out.
-            if asks and (why_not := self._runner.misaimed(steps)):
+            # Nor one the pictures do not bear out, nor a name that nothing in front has alone.
+            if asks and (why_not := self._runner.misaimed(steps) or unfound):
                 self._last_sent = None
                 return ToolOutput(f"Not sent: {why_not}.")
             if asks:

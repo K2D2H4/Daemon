@@ -272,6 +272,23 @@ class BatchRunner:
             return step
         return point
 
+    async def unfound(self, steps: Sequence[Step]) -> str:
+        """Why a click by a bare name among these cannot be sent right now, or "": the owner is
+        not asked about what a yes could not press."""
+        bare = [step for step in steps if self._looked_up(step) and step.x is None]
+        if self._hung() or not bare:
+            return ""
+        try:
+            front = await self._call(self._driver.front)
+            if not front.window:
+                return "no window in front"
+            controls = await self._call(self._driver.controls, front)
+        except Exception:
+            log.warning("desktop: could not read the controls in front", exc_info=True)
+            return ""
+        found = (self._by_its_name(step, controls) for step in bare)
+        return next((each for each in found if isinstance(each, str)), "")
+
     def has_newest(self) -> bool:
         """Whether the pictures the model was last given are those of the newest look."""
         return self._given is self.seen()
@@ -570,7 +587,8 @@ class BatchRunner:
                 # What the daemon goes on with by itself is on a look of its own.
                 on_theirs = before or not self._given.displays or self._given is self.seen()
                 if marked is not None and step.mark is None and not on_theirs:
-                    raise _Refused("picture_changed", _NEWER)
+                    if not self._as_given():
+                        raise _Refused("picture_changed", _NEWER)
                 looked_up = self._looked_up(step)
                 if step.action == "type" or marked or looked_up:
                     front = await self._call(self._driver.front)
@@ -757,6 +775,16 @@ class BatchRunner:
         if matches:
             return f"{len(matches)} match '{_shown(step.name)}', so which one is meant is not clear"
         return f"no control is named '{_shown(step.name)}'. {_found(controls)}"
+
+    def _as_given(self) -> bool:
+        """Whether the newest look lists what the pictures the model has did, each control where
+        it was: a named point then means the same on both. One control in the same place is not
+        enough: in a list that moved up it is the next one."""
+
+        def listed(seen: Seen) -> tuple[Any, ...]:
+            return seen.displays, [replace(each, ref=0) for each in seen.controls]
+
+        return listed(self._given) == listed(self.seen())
 
     def _on_its_look(self, step: Step, changes: int) -> None:
         """`_Refused` for a click on a point when there has been a look since: one that began

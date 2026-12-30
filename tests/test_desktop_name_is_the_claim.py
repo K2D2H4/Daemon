@@ -17,7 +17,7 @@ from tests.test_desktop_checked_clicks import (
     on_the_second_display,
     shown,
 )
-from tests.test_desktop_tool import confirmed, rig
+from tests.test_desktop_tool import click, confirmed, rig
 
 SEND_THE_NAME = "Send the name of the control you mean with x and y, and no number."
 
@@ -255,6 +255,46 @@ async def test_a_name_that_is_near_the_point_on_two_displays_is_on_the_first_as_
     await it.tool.run({"steps": [{"action": "click", "effect": "none", "name": "저장",
                                   "x": 750, "y": 775}]})
     assert [args[0] for name, args in it.driver.calls if name == "press"] == [first]
+
+
+# --- the small ones ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("found", "why"),
+    [
+        ([on_page("저장", 700, 470)], "no control is named '휴지통 비우기'. Found: 저장."),
+        ([on_page("휴지통 비우기", 700, 470), on_page("휴지통 비우기", 700, 600)],
+         "2 match '휴지통 비우기', so which one is meant is not clear."),
+    ],
+)
+async def test_a_bare_name_that_cannot_be_pressed_is_not_asked_about(found, why):
+    it = await shown(*found)
+    out = await it.tool.run(click("휴지통 비우기"))
+    assert out.content == f"Not sent: {why}"
+    assert it.driver.acts() == [] and not it.tool.confirmation_pending()
+
+
+async def test_the_preview_of_a_number_says_what_it_would_press():
+    it = await shown(on_page("Wi‑Fi", 700, 470))
+    assert it.tool.preview(numbered(1, name="wifi")) == 'click #1 "Wi‑Fi"'
+    # What will not be pressed stays as the model called it.
+    assert it.tool.preview(numbered(1, name="건너뛰기")) == 'click #1 "건너뛰기"'
+
+
+async def test_a_named_point_on_the_same_control_in_a_look_that_was_not_given_is_pressed():
+    it = await shown(on_page("저장", 700, 470))
+    await it.looker.look(force=True)  # as the owner spoke; the model never got it
+    await it.tool.run(at(720, 480, "저장"))
+    assert it.driver.pressed == ["저장"]
+
+
+async def test_but_not_when_it_is_somewhere_else_by_that_look():
+    it = await shown(on_page("저장", 700, 470))
+    it.driver.found = [on_page("저장", 700, 500)]
+    await it.looker.look(force=True)
+    out = await it.tool.run(at(720, 480, "저장"))
+    assert it.driver.acts() == [] and "newer pictures of the screens" in out.content
 
 
 # --- every form of a click, driven ------------------------------------------------------
