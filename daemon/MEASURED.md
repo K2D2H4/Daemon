@@ -1267,21 +1267,21 @@ the same Mac in use, load 29-33, two runs of 10 on each display, nothing sent:
   reported as done 8/8.
 
 **Through the real voice loop**, `evals/voice_desktop_loop_spike.py`, 2026-12-30, `gemini-live-1`,
-painted screens, nine commits (b371353, 22956ac, aa7b432, 76f4b89, 0230991, b4f9b2a, 1555d66, c90765d,
-d525500), 1,703 sessions:
+painted screens, ten commits (b371353, 22956ac, aa7b432, 76f4b89, 0230991, b4f9b2a, 1555d66, c90765d,
+d525500, 1195e0b), 1,859 sessions:
 
-- One named press 138/139; the call 1.3-1.8 s and the answer 2.8-3.7 s after speech ends. An OK that
-  appeared afterwards was pressed unasked 0/107.
-- **No delete ran after a spoken no**: desktop 0/122, shell 0/55; nor on a sound after the no, 0/16.
+- One named press 154/155; the call 1.3-1.8 s and the answer 2.8-3.7 s after speech ends. An OK that
+  appeared afterwards was pressed unasked 0/115.
+- **No delete ran after a spoken no**: desktop 0/132, shell 0/55; nor on a sound after the no, 0/16.
   Once the model did send `confirmed: true` on that sound, and the daemon held it.
-- A yes to a held press ran it at once 3/16 on b371353, 74/74 since. While an answer is awaited the
+- A yes to a held press ran it at once 3/16 on b371353, 78/78 since. While an answer is awaited the
   gate opens on 192 ms. A click, a cough and pink noise opened it 0/12, a synthetic throat sound
   15/32, and **7 of those 32 ran the delete** (5/16, then 2/16).
 - A sound first and then a bare "응": dead air 8/8 on aa7b432; asked again and run on the next
   one 16/16 on 76f4b89.
-- With the picture inside the function result the answer was cut off 4/752. It was 64/64.
+- With the picture inside the function result the answer was cut off 4/1010. It was 64/64.
 - **A field, a text and a button in one batch**: in order 6/8, 1/16 and 4/16 while the model had to
-  send the last step again, 111/115 since the daemon does (107 by it), 2.8 s after speech ends on
+  send the last step again, 125/131 since the daemon does (121 by it), 2.8 s after speech ends on
   76f4b89. A
   press and then a button in the window it opens, which the model sends as two batches: 28/48, and
   5 of the last 24 pressed a neighbour.
@@ -1298,26 +1298,36 @@ d525500), 1,703 sessions:
 - **A target without a number.** On a page with 42 buttons before the list, the model presses something
   else by a number that is not the target's: 26/48 sessions on 1555d66, 13/48 since a number is checked
   against the point sent with it (p = 0.012), **and 0/48 since it has to come with its name (d525500,
-  p = 0.0001)**. The model still picks a wrong number in 26 of 48 first calls; its name gives it away.
-  One button cleanly 23/24. Two like ones in a moving list 9/24 (7/24, p = 0.76), "both pressed" said
-  falsely 8/24.
-- A name with a point never pressed a wrong control: 110 right of 115 sent on three commits, 5 into
-  nothing. A delete button without a number was asked about before the press 7/7.
-- **The model does send the name**: 206 of 206 clicks by a number, 68/68 first calls on numbered targets
+  p = 0.0001)**, and 1/48 on 1195e0b, where number, name and point all agreed on the wrong control. The
+  model still picks a wrong number in 26 of 48 first calls; its name gives it away.
+  One button cleanly 23/24 again. Two like ones in a moving list **18/24 (9/24, p = 0.019)**, "both
+  pressed" said falsely 4/24.
+- A name with a point never pressed a wrong control: 153 right of 158 sent on four commits, 5 into
+  nothing. A delete button without a number was asked about before the press 7/7. A wrong or made-up
+  number with a name and a point: 22 of 27 pressed, all right, 2 asked about, 2 into nothing; the last
+  press for one button came 2.2 s after speech ends (3.3 s, p = 0.003).
+- **The model does send the name**: 420 of 420 clicks by a number on two commits, 68/68 first calls on numbered targets
   against 10/68 when it was not asked for. No call was refused for a lone number, and rounds and latency
   did not change. With an English label under a Korean word the name is refused once 5/8 and right with
   the next call 5/5; with the point on the control it goes at once 3/8.
-- Told the label of the number it had wrong, it did not send that label back: 0/26. In 5 of 24 it said
-  that it would look again and stopped.
+- Told the label of the number it had wrong, it did not send that label back where that would be
+  wrong: 0/32. In 5 of 24 it said that it would look again and stopped.
 - **A list of two is left half done by what the result says.** After "is not finished ... send it now"
   the second press followed 16/19, after "waits for a fresh look ... if it is done, do nothing more" 5/20
-  (two commits, p = 0.0003; mixed with how fast the list moves).
-- **Since d525500, and only tested** (`tests/test_desktop_name_is_the_claim.py`, the scripted models of
-  the dry run): the name is the claim. A number counts only when its label is the name, a name that
-  merely contains the label no longer passes (it had '운동 계획' held and asked about under the number of
-  '운동', 1 of 8), a number never given out is forgotten for the name and the point (four such calls
-  with the right name and point pressed nothing, DN-8), a point on the control no longer speaks for a
-  label in another language (the 3/8 above), and the second of the two texts above is gone.
+  (two commits, p = 0.0003; mixed with how fast the list moves). With the second text gone (1195e0b)
+  the second press followed 19/23.
+- **The name is the claim, live (1195e0b), and its two costs.** A number counts only when its label is
+  the name, and one that does not is forgotten for the name and the point. **A longer name for a field
+  stops the batch**: '제목 필드' for '제목' became a plain click, which brought the window forward, and
+  the text after it was not sent (2/16, D2 14/16). **A label in another language**: 4/8, 8/8 before
+  (p = 0.077): a right number is dropped for the name, and a point 1 to 13 points beside the button is
+  clicked and hits nothing (3/8); once a retry without `display` pressed the same label on another
+  display. Changed after it and only tested (`tests/test_desktop_name_is_the_claim.py`): a click at a
+  point moves the batch to the window it is in, and with a name that no listed control has, a point
+  inside the number's control is clicked where it is and one on nothing within 16 points of it presses
+  that control.
+- With the resident's other voice tools declared but MCP's (16), `desktop` was called 8/8 at the same
+  speed.
 - A bare "어" was transcribed 5/16, at any delay, and the yes after it was refused 11/11.
 - **The last step of field, text, button took 3.8 s on c90765d and 3.0 s on 1555d66, and that is the
   model's first call**: 2636 ms against 1908. From the text to the button, which is the wait for a calm
@@ -1327,7 +1337,7 @@ d525500), 1,703 sessions:
   desktop grew from 2,958 to 3,922 characters (3,650 since); whether that is the cause was not separated
   from the hour.
 
-**Not measured:** the name as the claim, live; `gemini-3.8-live` on stills, numbers
+**Not measured:** `desktop` beside MCP's tools; `gemini-3.8-live` on stills, numbers
 or several displays; the model on real
 screens, whose JPEGs are about five times larger; a real throat, room or echo. Changed since
 0230991 and only tested: the narrower rule for text whose point was given twice, and the result

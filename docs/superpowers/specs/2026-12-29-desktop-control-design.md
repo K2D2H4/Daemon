@@ -196,9 +196,19 @@ Three departures from Opensky, all the author's call:
   tells the number's label and both ways on ("number N is '…' (button), not '…'. If you mean that
   control, send number N with the name '…'. If you mean another, send its name with x and y, and no
   number"): told only the second, the model sent the word it saw with a point and was refused once
-  more where the label is in another language. Such a label is always refused once, also with the
-  point on the control: by its role an icon cannot be told from a card, and a card is not pressed
-  for a point inside it (run 9: 3 of 8 had gone at once by the point). A label a sign apart is
+  more where the label is in another language. When no control on that display has the name, or has
+  it in its label, the name picks nothing, and the number and the point are what there is (run 10:
+  a right number was dropped for a Korean name over an English label, and the point, 1 to 13 points
+  beside the button, hit nothing in 3 sessions of 8): a point inside the number's control is clicked
+  where the model put it, never the control itself, since what is listed may hold what is not, as a
+  card does a button, and whether to ask first is judged on that control too; a point on nothing, at
+  most 16 points from the number's control and nearer to it than to any other, means that control,
+  which is pressed (16: the live ones were 1, 8, 11 and 13, and one of 142 is not covered); any other
+  point is settled as before. A name that asks first is not dropped for a label that does not. A
+  click at the model's own point moves the batch to the window that point is in - that of the control
+  it lands on, or the one window known to show there - so a text after it is typed there (run 10:
+  "제목 필드" for the field "제목" became such a click, the window came forward, and the batch stopped
+  as changed, 2/16). A label a sign apart is
   not the name when another listed control has exactly the name sent ("A+" beside "A-", "1"
   beside "-1"): that number is forgotten like any other. A number without a name is not sent, with a point or without ("Say
   what number N is — send its name with it. If the control you mean has no number, send its name

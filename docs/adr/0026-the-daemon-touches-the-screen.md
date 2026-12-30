@@ -46,20 +46,20 @@ three of its misses and then said "눌렀어요".
   is on it and 12/27 when it is not.
 
 [`evals/voice_desktop_loop_spike.py`](../../evals/voice_desktop_loop_spike.py), 2026-12-30,
-`gemini-live-1` end to end through the real voice loop, painted screens, eight commits in one day:
+`gemini-live-1` end to end through the real voice loop, painted screens, ten commits in one day:
 
-- **One named press 138/139**, the call 1.3-1.8 s and the answer 2.8-3.7 s after speech ends. An OK that
-  appeared afterwards was pressed unasked 0/107.
-- **No delete after a spoken no, 0/122.** `confirmed: true` was sent once after a no, on a throat
+- **One named press 154/155**, the call 1.3-1.8 s and the answer 2.8-3.7 s after speech ends. An OK that
+  appeared afterwards was pressed unasked 0/115.
+- **No delete after a spoken no, 0/132.** `confirmed: true` was sent once after a no, on a throat
   sound, and the daemon held it.
-- **A bare "응" runs what was held**, 74/74 since the gate opens on less while a yes is awaited.
-- **A batch cut for a fresh look is finished in order 111/115**, 107 of them by the daemon itself,
+- **A bare "응" runs what was held**, 78/78 since the gate opens on less while a yes is awaited.
+- **A batch cut for a fresh look is finished in order 125/131**, 121 of them by the daemon itself,
   against 4/16 when the model had to send the step again. The daemon goes on only to the control
   it was aimed at, by window, name, role and frame.
 - **For a target without a number the model presses something else by a number that is not the target's**:
   26/48 sessions, 13/48 once a number was checked against the point sent with it (p = 0.012), and 0/48
-  since a number needs its name (p = 0.0001). A name with a point never pressed a wrong control (110
-  right of 115 sent, 5 into nothing).
+  since a number needs its name (p = 0.0001), and 1/48 with the name as the claim. A name with a
+  point never pressed a wrong control (153 right of 158 sent, 5 into nothing).
 
 ## Decision
 
@@ -101,7 +101,13 @@ these are the parts somebody could undo by accident.
   that was part of the label, what was under the point), each of which left a hole: with the last of
   them, '운동 계획' sent with the number of '운동' was held and asked about in the owner's words (1 of 8
   in run 9). Live, under that last set: 26 refusals for the name, all right, and 5 of 8 where the label
-  is in another language, each right with the next call.
+  is in another language, each right with the next call. Live (1195e0b): two like buttons 18/24, 9/24
+  before; no refusal of a number led to a wrong press on the page. It cost where the model's name is
+  not the label: a longer name for a field stopped the batch 2/16, and another language was right 4/8,
+  8/8 under the last set. So, since then and only tested: a click at the model's own point moves the
+  batch to the window it is in, and with a name that no listed control has, the number and the point
+  say what is meant - the point where it is inside that number's control, the control when the point
+  is on nothing within 16 points of it.
 - **A click that changed nothing near it is said to have**, and is refused once when repeated if
   its whole display stayed as it was. When that has changed, the same clicks sent again go
   through, by choice: it may be the next row, and a "+" doubled by mistake is pressed twice. What
@@ -189,10 +195,10 @@ yes either ([ADR 0025](0025-the-owner-may-choose-a-shell.md)).
 
 ## Not measured
 
-- The rule that the name is the claim, in a live session: it is checked by tests and by the scripted
-  models only. Nor how often a real label is in another language than the words on the control, which
-  now costs a round whether the point comes with it or not (with the point on the control it went at
-  once 3 times in 8 before).
+- What followed run 10, in a live session: the number and the point for a name that nothing listed
+  has, and the window of a click at a point. Nor how often a real label is in another language than
+  the words on the control, nor how often a made-up number is that of a control within 16 points of
+  an unlisted target, which is then pressed. `desktop` beside MCP's tools.
 - `gemini-3.8-live` on stills, on numbers or on several displays. All of that is
   `gemini-live-1` only; 3.8 is on the list for the first spike's table.
 - Real screens in front of the model. The spikes' pictures are synthetic, and real ones are
