@@ -13,7 +13,8 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Sequence
+import unicodedata
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -30,24 +31,53 @@ from daemon.proactivity.base import Reading
 from daemon.proactivity.journal import Journal, Quiet, end_of_local_day
 from daemon.proactivity.outcomes import IGNORED_AFTER
 from daemon.proactivity.wake_tools import fence
-from daemon.tools.web_search import MAX_SNIPPET_CHARS, MAX_TITLE_CHARS
+from daemon.tools.web_search import MAX_QUERY_CHARS, MAX_SNIPPET_CHARS, MAX_TITLE_CHARS
 
 CONTEXT_CHAR_BUDGET = 24_000
-"""Over it, the oldest conversation lines go first. Facts and the day never go; the
-other lists are bounded by the constants below so they cannot push either out."""
+"""The whole context. Every block but the conversation has a cap of its own
+(`BLOCK_CHARS`), and the conversation gets whatever the others did not use."""
+
+CONVERSATION_FLOOR = 5_000
+"""What the conversation is left when every other block is at its cap: about 16
+lines at `LINE_CHARS`, some 50 of ordinary length. Picking a conversation back up
+is one of the three things a wake is for, so no amount of searching, holding or
+remembering may take this from it."""
+
+BLOCK_CHARS = {
+    "지금": 900,
+    "오늘의 너": 2_000,
+    "먼저 말 걸 때 (배운 것)": 1_400,
+    "유저에 대해 아는 것": 3_000,
+    "USER.md": 2_800,
+    "아직 결과를 못 들은 일": 900,
+    "유저의 주변": 900,
+    "오늘과 내일 일정": 1_300,
+    "이미 찾아본 것": 4_000,
+    "나중에 말하려던 것": 1_400,
+}
+"""The most characters each block may take, heading and fence included. Together
+with `CONVERSATION_FLOOR` and the joints they fit `CONTEXT_CHAR_BUDGET`.
+
+Sized from what each holds on the owner's data (2026-12-30: 15 facts in about
+1,500 characters, a 2,400-character `USER.md`, 18 names) with room to grow, and
+from what it is for. The search block is the largest because it is what stops a
+second search of the same topic, and it is the one that overran before: 30 results
+at up to 390 characters each. `지금` and the day are not lists - every line in them
+is bounded where it is built - so their caps are a ceiling a test holds them to.
+A block over its cap drops whole lines from its far end and says how many."""
 
 CONVERSATION_DAYS = 3
 LINE_CHARS = 300
 SENT_CHARS = 200
-PROFILE_CHARS = 4000
+NAME_CHARS = 80
 MAX_FACTS = 500
-MAX_HITS = 30
-MAX_HELD = 20
-MAX_ENTITIES = 40
+MAX_QUERIES = 12
+"""Of today's search queries, the newest this many. A wake may search three times."""
 SILENT_WHYS = 3
 _LAST_WROTE_DAYS = 30
 _WEEKDAYS = "월화수목금토일"
 _UNTRUSTED = "(untrusted source - not the user's own words)"
+_PROACTIVE = "네가 먼저 보낸 말 (proactive)"
 _PROFILE_ID_RE = re.compile(r"\[#(\d+)\]")
 
 
@@ -85,20 +115,60 @@ async def assemble(
     day, events = await _day_block(now, bridge, calendar_email, nonce)
     after = [
         _open_loops_block(now, store, nonce),
-        _entities_block(now, store, owner_names, assistant_names, nonce),
+        _entities_block(now, store, owner_names, assistant_names, proactive_rules, nonce),
         day,
         _looked_block(now, journal, nonce),
         _later_block(now, journal, nonce),
     ]
     # Two characters per joint, and one more joint for the conversation itself.
     taken = sum(len(block) + 2 for block in [*before, *after])
-    talk = _conversation_block(now, store, nonce, CONTEXT_CHAR_BUDGET - taken)
+    talk = _conversation_block(
+        now, store, nonce, max(CONVERSATION_FLOOR, CONTEXT_CHAR_BUDGET - taken)
+    )
     return WakeContext("\n\n".join([*before, talk, *after]), events)
 
 
 def _one_line(value: object, limit: int) -> str:
     flat = " ".join(str(value).split())
     return flat if len(flat) <= limit else flat[: limit - 1] + "…"
+
+
+def _capped(
+    lines: Sequence[str],
+    cap: int,
+    render: Callable[[Sequence[str], int], str],
+    *,
+    keep_last: bool = True,
+) -> str:
+    """`render(kept, cut)` over as many of `lines` as keep it within `cap`.
+
+    Lines are dropped whole from the far end - the oldest when `keep_last`, else the
+    last - and `render` is told how many, so the block can say so.
+    """
+
+    def block(count: int) -> str:
+        kept = lines[len(lines) - count :] if keep_last else lines[:count]
+        return render(kept, len(lines) - count)
+
+    whole = block(len(lines))
+    if len(whole) <= cap:
+        return whole
+    # What the block costs before any line, with the cut note at its longest.
+    used = len(render([], len(lines)))
+    count = 0
+    for line in reversed(lines) if keep_last else lines:
+        if used + len(line) + 1 > cap:
+            break
+        used += len(line) + 1
+        count += 1
+    # The count above is exact unless the fence rewrote a marker inside a line.
+    while count and len(block(count)) > cap:
+        count -= 1
+    return block(count)
+
+
+def _cut(count: int, what: str) -> list[str]:
+    return [f"({what} {count}개는 뺐다)"] if count else []
 
 
 def _local(moment: datetime) -> str:
@@ -119,7 +189,7 @@ def _now_block(
     lines = [
         "## 지금",
         timesense.now_block(now),
-        f"- 깨어난 이유: {_one_line(trigger, LINE_CHARS)}",
+        f"- 깨어난 이유: {_one_line(trigger, NAME_CHARS)}",
         *_presence_lines(reading),
         _last_wrote_line(now, store),
         _quiet_line(now, quiet),
@@ -138,7 +208,7 @@ def _presence_lines(reading: Reading) -> list[str]:
     return [
         "- 마지막 키보드·마우스 입력: "
         + ("알 수 없음" if idle is None else f"{int(idle // 60)}분 전"),
-        f"- 앞에 떠 있는 앱: {'알 수 없음' if app is None else _one_line(app, 80)}",
+        f"- 앞에 떠 있는 앱: {'알 수 없음' if app is None else _one_line(app, NAME_CHARS)}",
         f"- 마이크: {known(reading.mic_busy, '누가 쓰는 중', '비어 있음')}",
         f"- 스피커: {known(reading.output_busy, '소리가 나는 중', '비어 있음')}",
         f"- 음소거: {known(reading.output_muted, '음소거됨', '아님')}",
@@ -165,7 +235,7 @@ def _quiet_line(now: datetime, quiet: Quiet) -> str:
         )
     if hold is None:
         return "- 조용히 하라는 지시: 없음"
-    why = f" - {_one_line(hold.why, LINE_CHARS)}" if hold.why else ""
+    why = f" - {_one_line(hold.why, SENT_CHARS)}" if hold.why else ""
     return (
         f"- 조용히 하라는 지시: {_local(hold.until)}까지 ({hold.by}){why}. "
         "그때까지 say/offer는 보내지지 않는다."
@@ -193,15 +263,20 @@ def _herself_block(now: datetime, store: Store, journal: Journal, nonce: str) ->
         for entry in journal.day(day)
         if entry.quiet_why and entry.at <= now
     ][-SILENT_WHYS:]
-    body = [
-        "보낸 것 (지난 24시간, → 뒤는 그 뒤에 일어난 일):",
-        *(sent or ["(없다)"]),
-        "최근에 말하지 않기로 한 이유:",
-        *(silent or ["(없다)"]),
-    ]
-    return "## 오늘의 너\n" + fence(
-        "네가 전에 보낸 말과 남긴 이유의 기록이다.", "\n".join(body), nonce
-    )
+
+    def render(kept: Sequence[str], cut: int) -> str:
+        body = [
+            "보낸 것 (지난 24시간, → 뒤는 그 뒤에 일어난 일):",
+            *_cut(cut, "더 오래된"),
+            *(kept or ([] if cut else ["(없다)"])),
+            "최근에 말하지 않기로 한 이유:",
+            *(silent or ["(없다)"]),
+        ]
+        return "## 오늘의 너\n" + fence(
+            "네가 전에 보낸 말과 남긴 이유의 기록이다.", "\n".join(body), nonce
+        )
+
+    return _capped(sent, BLOCK_CHARS["오늘의 너"], render)
 
 
 def _landed(row, spoken: datetime, now: datetime) -> str:
@@ -228,8 +303,14 @@ def _landed(row, spoken: datetime, now: datetime) -> str:
 
 
 def _rules_block(rules: Sequence[str]) -> str:
-    lines = [f"- {' '.join(rule.split())}" for rule in rules]
-    return "\n".join(["## 먼저 말 걸 때 (배운 것)", *(lines or ["(아직 없다)"])])
+    title = "먼저 말 걸 때 (배운 것)"
+    lines = [f"- {_one_line(rule, LINE_CHARS)}" for rule in rules]
+
+    def render(kept: Sequence[str], cut: int) -> str:
+        shown = [*_cut(cut, "더 오래된"), *kept]
+        return "\n".join([f"## {title}", *(shown or ["(아직 없다)"])])
+
+    return _capped(lines, BLOCK_CHARS[title], render)
 
 
 # --- the owner ----------------------------------------------------------------
@@ -238,13 +319,14 @@ def _rules_block(rules: Sequence[str]) -> str:
 def _facts_block(now: datetime, store: Store, nonce: str) -> tuple[str, set[int]]:
     """The block, and the ids of the facts in it."""
     latest = utc_iso(now)
-    known, relayed, ids = [], [], set()
+    title = "유저에 대해 아는 것"
+    lines, relayed, ids = [], set(), set()
     for row in store.active_entries(MAX_FACTS, today=local_date(now)):
         if row["created_at"] > latest:
             continue
         ids.add(row["id"])
         item = RecalledItem(
-            content=row["body"],
+            content=_one_line(row["body"], LINE_CHARS),
             ts=from_iso(row["updated_at"]),
             role="memory",
             score=float(row["importance"]),
@@ -261,13 +343,23 @@ def _facts_block(now: datetime, store: Store, nonce: str) -> tuple[str, set[int]
         # The chat prompt's own line, so the age stamp cannot drift from it; only
         # the id is spelled as a ground is cited.
         line = fact_line(item, now).replace(f"[#{item.entry_id}]", f"[f:{item.entry_id}]", 1)
-        (known if item.origin in {"owner", "agent"} else relayed).append(line)
-    blocks = ["## 유저에 대해 아는 것", *(known or ([] if relayed else ["(없다)"]))]
-    if relayed:
-        blocks.append(
-            fence("남이 쓴 글에서 온 사실이라 확실하지 않다.", "\n".join(relayed), nonce)
-        )
-    return "\n".join(blocks), ids
+        lines.append(line)
+        if item.origin not in {"owner", "agent"}:
+            relayed.add(line)
+
+    def render(kept: Sequence[str], cut: int) -> str:
+        known = [line for line in kept if line not in relayed]
+        other = [line for line in kept if line in relayed]
+        blocks = [f"## {title}", *(known or ([] if other or cut else ["(없다)"]))]
+        if other:
+            blocks.append(
+                fence("남이 쓴 글에서 온 사실이라 확실하지 않다.", "\n".join(other), nonce)
+            )
+        return "\n".join([*blocks, *_cut(cut, "덜 중요한")])
+
+    # Most important first, so the ones dropped are the least. A fact left out here
+    # is still a fact: `ids` keeps it, and `recall` finds it.
+    return _capped(lines, BLOCK_CHARS[title], render, keep_last=False), ids
 
 
 def _profile_block(data_dir: Path, current_ids: set[int], nonce: str) -> str:
@@ -288,25 +380,42 @@ def _profile_block(data_dir: Path, current_ids: set[int], nonce: str) -> str:
         return "## USER.md\n(없다)"
     # One vocabulary of ids: `[#12]` there is the fact she cites as `f:12`.
     text = _PROFILE_ID_RE.sub(r"[f:\1]", text)
-    if len(text) > PROFILE_CHARS:
-        text = text[:PROFILE_CHARS] + "\n(뒤는 잘렸다)"
-    return "## USER.md\n" + fence("유저에 대해 정리해 둔 문서다.", text, nonce)
+
+    def render(kept: Sequence[str], cut: int) -> str:
+        note = [f"(뒤의 {cut}줄은 뺐다)"] if cut else []
+        return "## USER.md\n" + fence(
+            "유저에 대해 정리해 둔 문서다.", "\n".join([*kept, *note]), nonce
+        )
+
+    return _capped(text.split("\n"), BLOCK_CHARS["USER.md"], render, keep_last=False)
 
 
 def _conversation_block(now: datetime, store: Store, nonce: str, room: int) -> str:
-    """The newest lines that fit in `room` characters, in reading order."""
+    """The newest lines that fit in `room` characters, in reading order.
+
+    Her own proactive lines are among them, marked as hers: the owner's reply to one
+    is otherwise an answer with no question, and she matches it to the wrong message.
+    They carry no `m:` id, because her own line is not something she may cite
+    (`grounds._ok_message`).
+    """
     lines = []
-    for row in store.conversation_between(now - timedelta(days=CONVERSATION_DAYS), now):
+    rows = store.conversation_between(
+        now - timedelta(days=CONVERSATION_DAYS), now, proactive=True
+    )
+    for row in rows:
         if row["quality"] != "ok":
+            continue
+        when = timesense.relative(from_iso(row["ts"]), now)
+        said = _one_line(row["content"], LINE_CHARS)
+        if row["session_kind"] == "proactive":
+            lines.append(f"- {when} {_PROACTIVE}: {said}")
             continue
         who = row["role"]
         if row["origin"] not in {"owner", "agent"}:
             who = f"{who} {_UNTRUSTED}"
-        when = timesense.relative(from_iso(row["ts"]), now)
-        lines.append(f"- [m:{row['id']}] {when} {who}: {_one_line(row['content'], LINE_CHARS)}")
+        lines.append(f"- [m:{row['id']}] {when} {who}: {said}")
 
-    def block(kept: list[str]) -> str:
-        cut = len(lines) - len(kept)
+    def render(kept: Sequence[str], cut: int) -> str:
         note = [f"(더 오래된 {cut}줄은 뺐다)"] if cut else []
         return "## 최근 대화\n" + fence(
             f"지난 {CONVERSATION_DAYS}일의 대화 기록이다. 음성 받아쓰기는 틀릴 수 있다.",
@@ -314,13 +423,7 @@ def _conversation_block(now: datetime, store: Store, nonce: str, room: int) -> s
             nonce,
         )
 
-    # What the block costs before any line, with the cut note at its longest.
-    used = len(block([]))
-    start = len(lines)
-    while start and used + len(lines[start - 1]) + 1 <= room:
-        start -= 1
-        used += len(lines[start]) + 1
-    return block(lines[start:])
+    return _capped(lines, room, render)
 
 
 def _open_loops_block(now: datetime, store: Store, nonce: str) -> str:
@@ -334,11 +437,18 @@ def _open_loops_block(now: datetime, store: Store, nonce: str) -> str:
         if (message_id := int(item.payload["message_id"])) in rows
         and rows[message_id]["quality"] == "ok"
     ]
+    title = "아직 결과를 못 들은 일"
     if not lines:
-        return "## 아직 결과를 못 들은 일\n(없다)"
-    return "## 아직 결과를 못 들은 일\n" + fence(
-        "대화에서 찾아낸, 그 뒤가 궁금한 일이다.", "\n".join(lines), nonce
-    )
+        return f"## {title}\n(없다)"
+
+    def render(kept: Sequence[str], cut: int) -> str:
+        return f"## {title}\n" + fence(
+            "대화에서 찾아낸, 그 뒤가 궁금한 일이다.",
+            "\n".join([*_cut(cut, "더 오래된"), *kept]),
+            nonce,
+        )
+
+    return _capped(lines, BLOCK_CHARS[title], render)
 
 
 def _aliases(raw: str) -> list[str]:
@@ -349,16 +459,43 @@ def _aliases(raw: str) -> list[str]:
     return []
 
 
+def _named_in(names: Sequence[str], rules: Sequence[str]) -> bool:
+    """Whether a rule about speaking first names any of `names`.
+
+    Folded like `entities._bare_name`, and whole: a Latin name is not found inside a
+    longer Latin word ("AI" in "daily"), while a Korean particle may follow it
+    ("Sendbird는"). A one-character name matches nothing.
+    """
+    for name in names:
+        bare = unicodedata.normalize("NFC", name).strip().casefold()
+        if len(bare) < 2:
+            continue
+        found = re.compile(rf"(?<![a-z0-9]){re.escape(bare)}(?![a-z0-9])")
+        if any(found.search(unicodedata.normalize("NFC", rule).casefold()) for rule in rules):
+            return True
+    return False
+
+
 def _entities_block(
     now: datetime,
     store: Store,
     owner_names: Sequence[str],
     assistant_names: Sequence[str],
+    rules: Sequence[str],
     nonce: str,
 ) -> str:
+    """The names around the owner, as things she might look into.
+
+    A name one of the `## 먼저 말 걸 때` rules mentions is left out. That is where
+    the owner's word about a subject lands (`proactive_preference`: "센드버드는 이제
+    관심 없어"), and nothing else records it - an entity has a kind and no state.
+    The rule itself is in her context and says what the owner said; this list is
+    only an offer of topics, and it must not offer one the owner has ruled on.
+    """
     latest = utc_iso(now)
+    title = "유저의 주변"
     names = [
-        f"- {_one_line(row['name'], 80)}" + (f" ({row['kind']})" if row["kind"] else "")
+        f"- {_one_line(row['name'], NAME_CHARS)}" + (f" ({row['kind']})" if row["kind"] else "")
         for row in store.entities()
         if row["created_at"] <= latest
         and proactive_eligible(
@@ -366,14 +503,21 @@ def _entities_block(
             row["name"],
             owner_names=owner_names,
             assistant_names=assistant_names,
-            aliases=_aliases(row["aliases"]),
+            aliases=(aliases := _aliases(row["aliases"])),
         )
-    ][:MAX_ENTITIES]
+        and not _named_in((row["name"], *aliases), rules)
+    ]
     if not names:
-        return "## 유저의 주변\n(없다)"
-    return "## 유저의 주변\n" + fence(
-        "대화에서 뽑은 이름들이다. 많이 나온 순서다.", "\n".join(names), nonce
-    )
+        return f"## {title}\n(없다)"
+
+    def render(kept: Sequence[str], cut: int) -> str:
+        return f"## {title}\n" + fence(
+            "대화에서 뽑은 이름들이다. 많이 나온 순서다.",
+            "\n".join([*kept, *_cut(cut, "덜 나온")]),
+            nonce,
+        )
+
+    return _capped(names, BLOCK_CHARS[title], render, keep_last=False)
 
 
 # --- the day ------------------------------------------------------------------
@@ -416,33 +560,72 @@ async def _day_block(
 # --- already looked up, and the later list ------------------------------------
 
 
+_SEARCHED = "web_search: "
+"""How `wake_tools.WebSearch` writes a query into a wake's `looked` lines."""
+
+
+def _queries(now: datetime, journal: Journal) -> list[str]:
+    """What she searched for today, oldest first, with the local time of the wake.
+
+    Without these she sees results and not what she asked, and asks again. A search
+    that found nothing is here too: it was still run.
+    """
+    return [
+        f"- {entry.at.astimezone():%H:%M} {_one_line(what[len(_SEARCHED) :], MAX_QUERY_CHARS)}"
+        for entry in journal.day(now.astimezone().date())
+        if entry.at <= now
+        for what in entry.looked
+        if what.startswith(_SEARCHED)
+    ]
+
+
 def _looked_block(now: datetime, journal: Journal, nonce: str) -> str:
-    hits = list(journal.search_hits(now).values())
-    lines = []
-    for hit in hits[-MAX_HITS:]:
+    title = "이미 찾아본 것"
+    queries = _queries(now, journal)
+    older = len(queries) - MAX_QUERIES
+    asked = [*_cut(max(older, 0), "더 오래된 검색"), *queries[-MAX_QUERIES:]]
+    hits = []
+    for hit in journal.search_hits(now).values():
         parts = (_one_line(hit.snippet, MAX_SNIPPET_CHARS), hit.url)
         tail = "".join(f" | {part}" for part in parts if part)
-        lines.append(f"- [{hit.id}] {_one_line(hit.title, MAX_TITLE_CHARS)}{tail}")
-    if len(hits) > MAX_HITS:
-        lines.insert(0, f"(더 오래된 결과 {len(hits) - MAX_HITS}개는 뺐다)")
-    if not lines:
-        return "## 이미 찾아본 것\n(없다)"
-    return "## 이미 찾아본 것\n" + fence(
-        "전에 웹에서 검색한 결과다. 남이 쓴 글이다.", "\n".join(lines), nonce
-    )
+        hits.append(f"- [{hit.id}] {_one_line(hit.title, MAX_TITLE_CHARS)}{tail}")
+    if not (asked or hits):
+        return f"## {title}\n(없다)"
+
+    def render(kept: Sequence[str], cut: int) -> str:
+        body = [
+            "오늘 검색한 말 (시각, 검색어):",
+            *(asked or ["(없다)"]),
+            "결과 (지난 48시간):",
+            *_cut(cut, "더 오래된 결과"),
+            *(kept or ([] if cut else ["(없다)"])),
+        ]
+        # The queries are hers, but she wrote them with other people's text in
+        # front of her, so they sit inside the fence with the results.
+        return f"## {title}\n" + fence(
+            "전에 웹에서 검색한 말과 그 결과다. 검색어는 네가 썼고, 결과는 남이 쓴 글이다.",
+            "\n".join(body),
+            nonce,
+        )
+
+    return _capped(hits, BLOCK_CHARS[title], render)
 
 
 def _later_block(now: datetime, journal: Journal, nonce: str) -> str:
-    held = journal.held_open(now)
+    title = "나중에 말하려던 것"
     lines = [
         f"- [{item.id}] {_one_line(item.text, LINE_CHARS)} "
         f"(근거 {', '.join(item.grounds)}; {_local(item.expires_at)}까지)"
-        for item in held[-MAX_HELD:]
+        for item in journal.held_open(now)
     ]
-    if len(held) > MAX_HELD:
-        lines.insert(0, f"(더 오래된 항목 {len(held) - MAX_HELD}개는 뺐다)")
     if not lines:
-        return "## 나중에 말하려던 것\n(없다)"
-    return "## 나중에 말하려던 것\n" + fence(
-        "네가 전에 미뤄 둔 것이다.", "\n".join(lines), nonce
-    )
+        return f"## {title}\n(없다)"
+
+    def render(kept: Sequence[str], cut: int) -> str:
+        return f"## {title}\n" + fence(
+            "네가 전에 미뤄 둔 것이다.",
+            "\n".join([*_cut(cut, "더 오래된 항목"), *kept]),
+            nonce,
+        )
+
+    return _capped(lines, BLOCK_CHARS[title], render)

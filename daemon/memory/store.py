@@ -2292,10 +2292,19 @@ class Store:
         ).fetchone()
         return None if row["ts"] is None else from_iso(row["ts"])
 
-    def conversation_between(self, start: datetime, end: datetime) -> list[sqlite3.Row]:
-        """Conversation in a window, inclusive at both ends, in reading order."""
+    def conversation_between(
+        self, start: datetime, end: datetime, *, proactive: bool = False
+    ) -> list[sqlite3.Row]:
+        """Conversation in a window, inclusive at both ends, in reading order.
+
+        `proactive` adds the lines she sent first (`session_kind='proactive'`).
+        Off by default: her own speech is not evidence of the owner's day (hygiene
+        rule 1, docs/PLAN.md 4.2). A wake's context asks for them, because the
+        owner's reply to one reads as a non sequitur without it.
+        """
+        kinds = "'interactive', 'voice', 'proactive'" if proactive else "'interactive', 'voice'"
         return self.conn.execute(
-            "SELECT * FROM messages WHERE session_kind IN ('interactive', 'voice') "
+            f"SELECT * FROM messages WHERE session_kind IN ({kinds}) "
             "AND ts >= ? AND ts <= ? ORDER BY ts ASC, id ASC",
             (utc_iso(start), utc_iso(end)),
         ).fetchall()
