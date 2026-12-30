@@ -85,7 +85,7 @@ from daemon.desktop import look as looking
 from daemon.desktop.driver import Control, Display
 from daemon.desktop.macos import MacDesktopDriver, _is_content, shown_parts
 from daemon.desktop.marks import MAX_MARKS_PER_DISPLAY, Marks
-from daemon.desktop.stills import PATCH_SHARE, REST_SHARE, difference
+from daemon.desktop.stills import PATCH_SHARE, REST_SHARE, difference, patch
 
 WARM_UPS = 2
 
@@ -317,7 +317,7 @@ def patches(driver: Counted, edge: int, repeats: int) -> None:
                 for i in range(160):
                     point = (display.x + (i % 16 * 2 + 1) * display.w // 32,
                              display.y + (i // 16 * 2 + 1) * display.h // 20)
-                    share = difference(one, other, display, point)
+                    share = difference(one, other, display, patch(point))
                     over[display.index].update(limit for limit in limits if share > limit)
         print(f"{wait} s apart, of {160 * repeats} points a display, more than " + "; ".join(
             f"display {number}: " + ", ".join(f"{limit:.1%} {counts[limit]}" for limit in limits)
@@ -325,11 +325,8 @@ def patches(driver: Counted, edge: int, repeats: int) -> None:
     shown = driver.capture(edge)[0]
     display = driver.displays()[0]
     timed("compare one point, with its capture", lambda: difference(
-        shown, driver.capture_one(1, edge), display, display_centre(display)), repeats)
-
-
-def display_centre(display: Display) -> tuple[int, int]:
-    return display.x + display.w // 2, display.y + display.h // 2
+        shown, driver.capture_one(1, edge), display,
+        patch((display.x + display.w // 2, display.y + display.h // 2))), repeats)
 
 
 def main() -> None:

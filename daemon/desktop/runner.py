@@ -23,7 +23,7 @@ from typing import Any
 from daemon.desktop.driver import Control, DesktopDriver, Display, Front, UnknownApp
 from daemon.desktop.marks import Marks, Seen, StaleMark, UnknownMark
 from daemon.desktop.plan import GRID, Step, parse_chord
-from daemon.desktop.stills import PATCH_SHARE, difference, long_edge, one_picture
+from daemon.desktop.stills import PATCH_SHARE, Frame, difference, long_edge, one_picture, patch
 
 log = logging.getLogger(__name__)
 
@@ -48,7 +48,10 @@ _NAMES_LISTED, _NAME_CHARS = 12, 80
 _NEAR = 160  # points from a control to a point that carries its name
 _MOST_CHANGED = 2  # times in a row that a point is not sent because the screen there changed
 # What `stopped` says of the last outcome, and not of what came after it.
-_THIS_STEP = frozenset({"not_sent", "misaimed", "picture_changed"})
+_THIS_STEP = frozenset({"not_sent", "misaimed", "picture_changed", "repeated"})
+_SAME_PLACE = 8  # points between two clicks that are one
+_MISSED = ": no control there on the pictures"
+_NOTHING = "no visible change near the click — do not repeat it or assume it worked"
 _SEGMENT_CHARS = 200
 _OPEN_SECONDS = 10.0  # an application may take this long to launch
 _MAYBE = "; this may or may not have happened, so do not repeat it"
@@ -63,6 +66,17 @@ class _Refused(Exception):
 
 
 @dataclass(frozen=True, slots=True)
+class _Aim:
+    """Where a click went, to see afterwards what it did there."""
+
+    action: str
+    point: tuple[int, int]
+    area: Frame  # around it, and all of the control: a text may stand far from its middle
+    display: Display
+    before: bytes  # that display just before a bare point, or as the look showed it
+
+
+@dataclass(frozen=True, slots=True)
 class StepOutcome:
     step: Step
     sent: bool
@@ -70,6 +84,8 @@ class StepOutcome:
     note: str  # why not, when not sent; what was pressed, when it was
     # `how` on an outcome that was not sent: the input was handed to the driver and
     # no answer came back, so it may have arrived.
+    aim: _Aim | None = None  # of a click, until `judged`
+    did_nothing: bool = False  # by the look after it
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,6 +106,7 @@ class Report:
       one control that it could mean.
     - "picture_changed": where a bare point is, the screen is not what the newest look
       showed any more.
+    - "repeated": the step is a click that has just been sent and changed nothing.
     - "not_answering": a driver call missed its deadline, or an earlier one that did
       has still not returned.
     - "failed": the driver or `should_stop` raised something it should not have.
@@ -142,6 +159,12 @@ class BatchRunner:
         self._wait_seconds = wait_seconds
         self._abandoned: Future[Any] | None = None  # a call that overran
         self._changed = 0  # points in a row not sent because the screen there had changed
+        self._aim: _Aim | None = None  # of the step being sent
+        # Clicks that changed nothing: those the model has been told of, and the latest
+        # batch's, which may well press one button twice.
+        self._idle: list[_Aim] = []
+        self._idle_now: list[_Aim] = []
+        self._idle_on: tuple[bytes, ...] = ()  # the pictures they were found on
         self._outcomes: list[StepOutcome] = []  # of the latest batch
         self._keys: int | None = None  # the owner's keyboard count when that batch began
         self._was_front: tuple[int, int] | None = None  # the window it was last aimed at
@@ -226,6 +249,66 @@ class BatchRunner:
     def new_request(self) -> None:
         """The owner asked for something new: what became of earlier clicks is over."""
         self._changed = 0
+        self._idle, self._idle_now, self._idle_on = [], [], ()
+
+    def allow_again(self) -> None:
+        """The latest batch has been refused once already: its clicks are not, too."""
+        self._idle_now = []
+
+    async def judged(self, report: Report) -> Report:
+        """The same, with what each click did by a look that has been taken since: when not
+        one pixel around it is different, it says so, and the click is remembered for as long
+        as what is there stays as it is: the next of a list may have come to the same place."""
+        seen, outcomes = self.seen(), []
+        earlier, on = (self._idle, self._idle_now), self._idle_on  # a new request drops them
+        self._idle_on = seen.pictures
+        for clicks in earlier:
+            clicks[:] = [
+                each
+                for each in clicks
+                if await self._is_as_before(each, on[each.display.index - 1], seen)
+            ]
+        for outcome in report.outcomes:
+            aim, outcome = outcome.aim, replace(outcome, aim=None)
+            if outcome.sent and aim is not None and await self._is_as_before(
+                aim, aim.before, seen
+            ):
+                note = outcome.note
+                joined = f"{note}, and " if note.endswith(_MISSED) else f"{note}: "
+                outcome = replace(outcome, note=f"{joined}{_NOTHING}", did_nothing=True)
+                self._idle_now.append(replace(aim, before=b""))
+            outcomes.append(outcome)
+        self._outcomes = outcomes
+        return replace(report, outcomes=tuple(outcomes))
+
+    async def _is_as_before(self, aim: _Aim, before: bytes, seen: Seen) -> bool:
+        index = aim.display.index - 1
+        if seen.displays[index : index + 1] != (aim.display,) or index >= len(seen.pictures):
+            return False
+        try:
+            return not await self._call(
+                difference, before, seen.pictures[index], aim.display, aim.area
+            )
+        except Exception:
+            log.warning("desktop: could not compare the screen after a click", exc_info=True)
+            return False
+
+    def _aimed(self, step: Step, point: tuple[int, int], control: Control | None = None) -> None:
+        """Notes where a click is going. `_Refused` when it was just there and did nothing."""
+        for idle in self._idle:
+            if idle.action == step.action and math.dist(idle.point, point) <= _SAME_PLACE:
+                self._idle.remove(idle)
+                raise _Refused(
+                    "repeated",
+                    "this click was just sent and changed nothing. Choose something else from "
+                    "the pictures",
+                )
+        seen, area = self.seen(), patch(point)
+        if control is not None:
+            area = _around(area, (control.x, control.y, control.w, control.h))
+        for display, picture in zip(seen.displays, seen.pictures, strict=False):
+            if _within(point, (display.x, display.y, display.w, display.h)):
+                self._aim = _Aim(step.action, point, area, display, picture)
 
     def seen(self) -> Seen:
         """What the newest look found, for `aim_again` after a newer one."""
@@ -357,6 +440,8 @@ class BatchRunner:
         came this far; the report is then of all of it."""
         outcomes = self._outcomes = list(before)
         self._was_front = None
+        if not before:
+            self._idle, self._idle_now = [*self._idle, *self._idle_now], []
         if self._hung():
             # Its input may still arrive; nothing is sent on top of it.
             return Report(tuple(outcomes), "not_answering", len(steps))
@@ -373,6 +458,7 @@ class BatchRunner:
                 break
 
             sending = ""  # set just before an input is handed to the driver
+            self._aim = None
             try:
                 if keys is None:
                     keys = self._keys = (await self._call(self._driver.owner_input)).keys
@@ -460,7 +546,7 @@ class BatchRunner:
                     outcomes.append(StepOutcome(step, False, "", note))
                     stopped = "target_changed"
                     break
-                outcomes.append(StepOutcome(step, True, how, note))
+                outcomes.append(StepOutcome(step, True, how, note, self._aim))
                 if step.action in ("open", "wait"):  # may well change what is in front
                     # After an `open` another window in front is no surprise.
                     self._was_front = target or self._was_front if step.action == "wait" else None
@@ -553,12 +639,13 @@ class BatchRunner:
         point, where = await self._point(step)
         if point is None:
             return "", None, where
+        self._aimed(step, point)
         count, button, done = _CLICKS[step.action]
         act_on = send(driver.click, *point, count=count, button=button)
         moving = await self._keeps_changing(step, point)
-        missed = ": no control there on the pictures" if _on_nothing(point, self.seen()) else ""
-        still = "; that part of the screen keeps changing" if moving else ""
-        return "pointer", act_on, f"{done} at {where}{missed}{still}"
+        still = " (that part of the screen keeps changing)" if moving else ""
+        missed = _MISSED if _on_nothing(point, self.seen()) else ""
+        return "pointer", act_on, f"{done} at {where}{still}{missed}"
 
     async def _keeps_changing(self, step: Step, point: tuple[int, int]) -> bool:
         """Compares what is around a bare point now with the newest look. Another picture is
@@ -569,18 +656,20 @@ class BatchRunner:
             return False
         shown, display = seen.pictures[number - 1], seen.displays[number - 1]
 
-        def compared() -> float:
+        def compared() -> tuple[bytes, float]:
             now = one_picture(self._driver, number, long_edge(shown))
-            return difference(shown, now, display, point)
+            return now, difference(shown, now, display, patch(point))
 
         try:
-            changed = await self._call(compared) > PATCH_SHARE
+            now, share = await self._call(compared)
         except TimeoutError:
             raise
         except Exception:
             log.warning("desktop: could not compare the screen at a point", exc_info=True)
             return False
-        if not changed:
+        if self._aim is not None:
+            self._aim = replace(self._aim, before=now)
+        if share <= PATCH_SHARE:
             self._changed = 0
             return False
         if self._changed < _MOST_CHANGED:
@@ -598,6 +687,7 @@ class BatchRunner:
         """As `_prepare`, for a click on a control that has been found."""
         driver = self._driver
         name = _shown(control.name)
+        self._aimed(step, control.centre, control)
         if step.action == "click" and control.pressable:
             return "accessibility", partial(self._call, driver.press, control), f"pressed '{name}'"
         # Not a plain click, or not pressable: the pointer, on whichever display the
@@ -801,6 +891,14 @@ def _on_display(x: int, y: int, display: Display) -> tuple[int, int]:
 def _within(point: tuple[int, int], frame: Sequence[float]) -> bool:
     x, y, w, h = frame
     return 0 <= point[0] - x < w and 0 <= point[1] - y < h
+
+
+def _around(one: Frame, other: Frame) -> Frame:
+    """The smallest that holds both."""
+    left, top = min(one[0], other[0]), min(one[1], other[1])
+    right = max(one[0] + one[2], other[0] + other[2])
+    bottom = max(one[1] + one[3], other[1] + other[3])
+    return left, top, right - left, bottom - top
 
 
 def _point_of(step: Step, seen: Seen) -> tuple[int, int] | None:

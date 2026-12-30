@@ -70,6 +70,11 @@ _NOT_THE_SAME = (
     "asked for."
 )
 _CHOOSE_AGAIN = "Choose again from these pictures."
+# "Near the click" is not everywhere: a press may well have shown somewhere else.
+_OR_CHOOSE_AGAIN = (
+    "These are the owner's screens now. If they show that what the owner asked for is done, say "
+    "what happened and do nothing more; if not, choose again from them."
+)
 _STILL_CHANGING = "The screen was still changing when these pictures were taken."
 _NO_PICTURE = "No picture of the screens could be taken, so you cannot see what they show now."
 _FRONT_CHANGED = "Not done: the window in front changed while waiting. Nothing was sent."
@@ -85,7 +90,7 @@ _REPEATED = (
 _REST_CEILING = {"click": 1.2, "double_click": 1.2, "right_click": 1.2, "open": 2.0}
 _KEYS_CEILING = 1.0
 # A click that these stopped is still to be made, and "do nothing more" would end the request.
-_CHOOSES_AGAIN = frozenset({"misaimed", "picture_changed"})
+_CHOOSES_AGAIN = frozenset({"misaimed", "picture_changed", "repeated"})
 
 
 class DesktopControl(Protocol):
@@ -206,6 +211,7 @@ class DesktopTool:
         else:
             if batch == self._last_sent:
                 self._last_sent = None
+                self._runner.allow_again()
                 return ToolOutput(_REPEATED)
             names = await self._runner.names(steps)
             asks = any(map(asks_first, steps, names))
@@ -259,6 +265,8 @@ class DesktopTool:
             show = touched or report.stopped == "picture_changed"
             if show:
                 look, rested = await self._look_after(report)
+                if look is not None:
+                    report = await self._runner.judged(report)
             if not rest or look is None or report.stopped or self._owner_spoke:
                 break
             steps, _ = cut_for_fresh_look(rest)
@@ -278,7 +286,10 @@ class DesktopTool:
         # beside a step that waited, it left the step and said it was done (14 of 16 runs).
         # The report knows only of words that kept a step from being sent; what is said after
         # the last one, while the screens settle or are looked at, stops the rest as well.
+        idle = bool(report.outcomes) and report.outcomes[-1].did_nothing
         go_on = waiting and look is not None and not (report.stopped or self._owner_spoke)
+        # Not on top of a click that may have missed, unless the daemon can say what changed.
+        go_on = go_on and (changed is not None or not idle)
         if waiting and not go_on:
             text += (
                 f"\n{waiting} more step{'s wait' if waiting > 1 else ' waits'} for a fresh "
@@ -303,6 +314,8 @@ class DesktopTool:
             note = _AFTER_SPEECH
         elif report.stopped in _CHOOSES_AGAIN and not self._owner_spoke:
             note = _CHOOSE_AGAIN
+        elif idle and not (report.stopped or self._owner_spoke):
+            note = _OR_CHOOSE_AGAIN
         else:
             note = _AFTER_STOP if report.stopped or self._owner_spoke else _AFTER_BATCH
         return replace(shown, content=f"{shown.content}\n{note}", images_in_result=True)

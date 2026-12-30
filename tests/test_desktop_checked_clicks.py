@@ -13,9 +13,9 @@ import pytest
 from PIL import Image, ImageDraw
 
 from daemon.desktop.driver import Control, Display, Front
-from daemon.desktop.stills import PATCH_SHARE, difference
+from daemon.desktop.stills import PATCH_SHARE, difference, patch
 from tests.test_desktop_runner import FakeDriver
-from tests.test_desktop_tool import NOTE, Rig, confirmed, rig
+from tests.test_desktop_tool import NOTE, Rig, confirmed, fill_in, keys, mark, rig
 
 PAGE = (0, 0, 1512, 982)  # the main display of the fake, and one window over all of it
 
@@ -319,7 +319,7 @@ async def test_an_area_that_never_stops_is_clicked_the_third_time():
     out = await it.tool.run(at(750, 230))
     assert len(it.driver.clicks) == 1
     assert out.content.startswith(
-        "Sent: clicked at (496, 234); that part of the screen keeps changing"
+        "Sent: clicked at (496, 234) (that part of the screen keeps changing)"
     )
     assert CHANGED in (await it.tool.run(at(750, 240))).content, "in a row"
     it.tool.new_request()
@@ -382,7 +382,141 @@ def test_only_what_is_around_the_point_counts():
     it.ink[(100, 100, 24, 10)] = (0, 0, 0)
     (after,) = it.capture(1512)
     display = Display(1, 0, 0, 1512, 982)
-    assert difference(before, after, display, (110, 105)) > PATCH_SHARE
-    assert difference(before, after, display, (400, 105)) == 0
-    assert difference(before, after, display, (0, 0)) == 0
+    assert difference(before, after, display, patch((110, 105))) > PATCH_SHARE
+    assert difference(before, after, display, patch((400, 105))) == 0
+    assert difference(before, after, display, patch((0, 0))) == 0
     assert 0 < difference(before, after) < 0.001
+
+
+# --- D. what a click did ----------------------------------------------------------
+
+
+NOTHING = "no visible change near the click — do not repeat it or assume it worked"
+REPEATED = "Not sent: this click was just sent and changed nothing. Choose something else from the "
+OR_CHOOSE = (
+    "These are the owner's screens now. If they show that what the owner asked for is done, say "
+    "what happened and do nothing more; if not, choose again from them."
+)
+
+
+def changes(it: Rig, method: str, frame: tuple[int, int, int, int]) -> None:
+    """From now on that input shows, there and more each time."""
+    turn = iter(range(1, 100))
+    it.driver.on[method] = lambda: it.driver.ink.update({frame: (next(turn) * 20, 200, 0)})
+
+
+@pytest.mark.parametrize("call", [at(750, 230), at(600, 230, "요청 0"), mark(1)],
+                         ids=["point", "named point", "number"])
+async def test_a_click_that_changed_nothing_says_so_and_is_not_repeated(call):
+    it = await painted(*requests())
+    out = await it.tool.run(call)
+    line, note, ending = out.content.split("\n")
+    assert line.startswith("Sent: ") and line.endswith(f": {NOTHING}.")
+    assert (note, ending) == (NOTE, OR_CHOOSE) and out.images_in_result
+    # The same place, a little off and by a point this time.
+    x, y = (750, 230) if line.startswith("Sent: clicked at") else (750, 260)
+    sent = len(it.driver.acts())
+    refused = await it.tool.run(at(x + 4, y - 3))
+    assert refused.content.startswith(f"{REPEATED}pictures.\nStopped: step 1 was not sent.")
+    assert len(it.driver.acts()) == sent and not refused.images
+    assert "Sent: " in (await it.tool.run(at(x + 4, y - 3))).content, "refused once"
+
+
+async def test_a_click_that_shows_says_nothing_of_it_and_may_be_repeated():
+    it = await painted(*requests())
+    changes(it, "click", (740, 240, 30, 10))
+    for y in (230, 231):
+        out = await it.tool.run(at(750, y))
+        assert "no visible change" not in out.content
+        assert out.content.endswith("say what happened and do nothing more.")
+    assert len(it.driver.clicks) == 2
+
+
+async def test_a_change_far_from_the_click_is_not_one_near_it():
+    it = await painted(*requests())
+    changes(it, "click", (1300, 800, 100, 100))
+    assert NOTHING in (await it.tool.run(at(750, 230))).content
+
+
+async def test_a_miss_that_changed_nothing_is_said_in_one_go():
+    it = await painted(*requests())
+    out = await it.tool.run(at(200, 800))
+    assert out.content.startswith(
+        f"Sent: clicked at (132, 815): no control there on the pictures, and {NOTHING}.\n"
+    )
+
+
+async def test_another_place_another_kind_of_click_or_another_request_is_no_repeat():
+    it = await painted(*requests())
+    await it.tool.run(at(750, 230))
+    for other in (at(750, 245), at(750, 230, action="double_click")):
+        assert "Sent: " in (await it.tool.run(other)).content
+    it.tool.new_request()
+    assert "Sent: " in (await it.tool.run(at(750, 230))).content
+
+
+@pytest.mark.parametrize("scrolled", [True, False])
+async def test_the_same_place_is_another_thing_once_it_looks_different(scrolled):
+    """The next of two alike comes to where the first was, and is not the one just clicked."""
+    it = await painted(*requests())
+    await it.tool.run(at(750, 230))
+    if scrolled:
+        it.driver.on["chord"] = removed(it)
+    await it.tool.run(keys("pagedown"))
+    assert ("Sent: " in (await it.tool.run(at(750, 230))).content) is scrolled
+
+
+async def test_the_very_same_batch_is_refused_once_and_not_twice():
+    it = await painted(*requests())
+    await it.tool.run(at(750, 230))
+    assert "this is the batch that was just sent" in (await it.tool.run(at(750, 230))).content
+    assert "Sent: " in (await it.tool.run(at(750, 230))).content
+
+
+async def test_a_batch_that_waits_after_a_click_that_did_nothing_is_not_told_to_go_on():
+    it = await painted(*requests())
+    steps = [*at(750, 230)["steps"], *at(750, 430)["steps"]]
+    out = await it.tool.run({"steps": steps})
+    assert len(it.driver.clicks) == 1 and "is not finished" not in out.content
+    assert "1 more step waits for a fresh look" in out.content
+    assert out.content.endswith(OR_CHOOSE)
+
+
+async def test_two_presses_of_one_button_in_one_batch_both_go():
+    """What counts as repeated is what the model has been told of."""
+    it = await painted(on_page("더하기", 700, 470))
+    out = await it.tool.run({"steps": [*mark(1)["steps"], *mark(1)["steps"]]})
+    assert it.driver.pressed == ["더하기"] * 2 and out.content.count(NOTHING) == 2
+
+
+async def test_a_field_a_text_and_a_button_go_as_before():
+    field = on_page("제목", 200, 200, role="field", w=400)
+    it = await painted(field, on_page("저장", 200, 500))
+    changes(it, "type_text", (210, 205, 60, 20))
+
+    def press() -> None:
+        if it.driver.pressed == ["제목"]:
+            it.driver.ink[(200, 545, 60, 10)] = (0, 120, 0)
+
+    it.driver.on["press"] = press
+    out = await it.tool.run(fill_in(*mark(2)["steps"]))
+    assert it.driver.acts() == ["press", "type_text", "press"]
+    assert out.content.startswith(
+        "Sent: pressed '제목'.\nSent: typed 3 characters.\nSent: pressed '저장'.\n"
+    )
+    assert out.content.endswith("say what happened and do nothing more.")
+    assert it.driver.count("capture") == 3, "one a look and none for the clicks"
+
+
+async def test_without_a_look_nothing_is_said_of_what_a_click_did():
+    it = await painted(*requests())
+    it.looker.answers = False
+    assert "no visible change" not in (await it.tool.run(at(750, 230))).content
+
+
+async def test_an_owner_who_spoke_is_answered_first():
+    it = await painted(*requests())
+    it.driver.on["click"] = it.tool.owner_spoke
+    out = await it.tool.run(at(750, 230))
+    assert NOTHING in out.content and "choose again" not in out.content
+    assert out.content.endswith("do nothing more unless the owner asked for more.")

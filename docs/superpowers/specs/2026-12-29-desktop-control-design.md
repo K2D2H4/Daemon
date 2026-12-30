@@ -337,8 +337,18 @@ owner's decision: the model sees every connected display, at the least delay.*
   the one meant, and has the model ask about anything the owner did not ask for. (Told to send
   it now, the model pressed the dialog's button of that name 8 times in 11.) When the owner spoke
   after steps had gone out, it says to tell them which. These last two have not been run live.
+- **The result says what a click did** (2026-12-30). What is around every click that was sent,
+  the 240 x 108 points and all of the control, is compared with the look after the batch. When
+  not one pixel differs its line ends "no visible change near the click — do not repeat it or
+  assume it worked". That click, at the same place to 8 points and of the same kind, is then
+  refused once in the same request ("Not sent: this click was just sent and changed nothing.
+  …"), as long as what is there still looks the same: after a list has moved, the next item is
+  where the last one was. Two presses in one batch are not a repeat. A batch whose last click did
+  nothing is not told to send what waits; its one ending is to say what happened if the
+  pictures show it is done, and else to choose again from them. *Near* is the word: a
+  press that shows only somewhere else gets the same line, so the pictures decide.
 - **A click by coordinates that meets no control says so**: "clicked at (x, y): no control
-  there on the pictures". It is sent all the same, and nothing is moved to a neighbour. Said
+  there on the pictures", and "…, and no visible change near the click" when that is so too. It is sent all the same, and nothing is moved to a neighbour. Said
   only when the newest look listed the window at that point to the end; a canvas or an
   unlabelled part of a page reads as a miss too, so the new pictures decide.
 - **The look after a batch waits for the screen to come to rest** (2026-12-30: it was taken a

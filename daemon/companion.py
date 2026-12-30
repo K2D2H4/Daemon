@@ -254,8 +254,8 @@ name; if that is not enough, by x and y with the display and, as name, the words
 beside the target; by x and y alone only what has no text. Make one `desktop` call per \
 look, then wait for its result and the new pictures before the next.
 - A click can change a list, and what is left in it moves: choose again from the new \
-pictures, never from where something was. "No control there" means that click \
-most likely missed.
+pictures, never from where something was. "No control there" or "no visible change" means \
+that click most likely missed: unless the pictures show that it worked, choose something else.
 - Never repeat a step that failed. Never type a password or any other credential.
 - Set `effect` on the step that pays, deletes, sends, moves, runs or agrees to something.
 - Never say something was done without a result that says it was."""
