@@ -429,7 +429,10 @@ async def test_a_slow_article_keeps_the_address_already_reached(
 async def test_head_and_its_get_fallback_share_one_hop_budget(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(gemini_search, "HOP_TIMEOUT", 0.3)
+    # HEAD answers 405 just inside the hop, then the GET fallback hangs. One shared
+    # budget ends the hop at ~1.0s; a fresh budget for the GET would take ~1.8s.
+    # Half a second of slack either side, for a loaded CI runner.
+    monkeypatch.setattr(gemini_search, "HOP_TIMEOUT", 1.0)
     monkeypatch.setattr(gemini_search, "RESOLVE_BUDGET", 5.0)
     methods: list[str] = []
 
@@ -437,7 +440,7 @@ async def test_head_and_its_get_fallback_share_one_hop_budget(
         if request.url.host == "generativelanguage.googleapis.com":
             return httpx.Response(200, json=grounded(("제목", REDIRECT + "a")))
         methods.append(request.method)
-        await asyncio.sleep(0.25)
+        await asyncio.sleep(0.8 if request.method == "HEAD" else 5.0)
         return httpx.Response(405)
 
     started = time.perf_counter()
@@ -446,7 +449,7 @@ async def test_head_and_its_get_fallback_share_one_hop_budget(
 
     assert result.url == ""
     assert methods == ["HEAD", "GET"]
-    assert elapsed < 0.45, f"one hop is 0.3s for both requests, not 0.5s: {elapsed:.2f}s"
+    assert elapsed < 1.5, f"one hop is 1.0s for both requests, not 1.8s: {elapsed:.2f}s"
 
 
 async def test_a_resolver_that_hangs_is_inside_the_budget_too(
