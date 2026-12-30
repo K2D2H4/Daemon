@@ -18,7 +18,8 @@ from typing import Any, Protocol
 from daemon.face import FaceBus
 from daemon.llm.base import ImageBlock, ToolCall, ToolSpec
 from daemon.tools.base import Registry, Tool, ToolError, ToolOutput, ToolResult, canonical_arguments
-from daemon.tools.policy import Approval, Claimed, Command, ToolPolicy
+from daemon.tools.policy import VOICE_TURN, Approval, Claimed, Command, ToolPolicy
+from daemon.tools.schema import VOICE_DELEGATED_TOOL_NAMES
 
 logger = logging.getLogger(__name__)
 
@@ -59,8 +60,8 @@ class TurnContext:
     channel: str
     sender_id: str | None
     kind: str = ""
-    """What sort of turn this is, when that changes what may run. Only
-    `policy.WAKE_TURN` means anything today; it is not written to the audit row,
+    """What sort of turn this is, when that changes what may run:
+    `policy.WAKE_TURN` or `policy.VOICE_TURN`. It is not written to the audit row,
     where `channel` already says it."""
 
 
@@ -138,7 +139,12 @@ class ToolRunner:
             if tool is None:
                 # Names come from the model, so this is a hallucinated tool rather
                 # than a broken registry. Told, not raised: the model can recover.
-                available = ", ".join(self._registry.names())
+                available = ", ".join(
+                    name
+                    for name in self._registry.names()
+                    # A voice turn is not told about what it may not run there.
+                    if not (context.kind == VOICE_TURN and name in VOICE_DELEGATED_TOOL_NAMES)
+                )
                 outcome.results.append(
                     ToolResult(
                         call_id=call.id,

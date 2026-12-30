@@ -167,7 +167,9 @@ live-share pump's transport, which has no tool round in it.
     every turn that is not a wake, the owner's included; the ninth, `web_search`,
     is also an ordinary read-only owner tool under the same name
     (`daemon/tools/web_search.py`, a different object in the owner's registry),
-    decided on an owner turn like `fetch_page` is. Every other origin-agent
+    decided on an owner turn like `fetch_page` is - except on a voice turn, where
+    it is refused and she is pointed at `delegate_task`: a search would hold a
+    spoken turn silent for seconds. Every other origin-agent
     turn stays toolless, exactly as above. A wake's context holds text other people
     wrote (recalled rows, search results, note bodies), so the list is safe only
     because of what each tool can reach: `recall`, `notes_read` and `hold` send
@@ -176,9 +178,13 @@ live-share pump's transport, which has no tool round in it.
     search service (`search_news` until 2026-12-30; now Gemini's Google Search
     grounding, as a separate request code makes), and code then follows each
     result's redirect to the page's own address - a HEAD, or a GET whose body is
-    never read, to public http(s) hosts only, carrying no query, no key and nothing
-    of the owner's, so that the address stored is real and a redirect address never
-    is; `say` and `offer` go only to the owner; `stay_quiet` and
+    never read, to public http(s) hosts only, carrying no query, no key, no cookie
+    and nothing of the owner's, so that the address stored is real and a redirect
+    address never is. "Public" is decided by what the host resolves to, before each
+    hop: every address must be a global one, so a loopback or LAN address is
+    refused however it is spelled or named. A name that changes its answer between
+    that lookup and the connection (DNS rebinding) is not caught. Each result's
+    chain is bounded by the clock, not by the far end; `say` and `offer` go only to the owner; `stay_quiet` and
     `next_wake_in` reach nothing. None takes a URL, a recipient, or a path outside
     the notes root - a tool that does cannot join the list. `DAEMON_TOOLS_ENABLED`
     off still refuses the five that read or set aside; the four outcomes stay, or

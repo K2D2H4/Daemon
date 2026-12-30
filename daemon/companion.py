@@ -44,7 +44,7 @@ from daemon.persona import loader as persona
 from daemon.persona import tics
 from daemon.tools.base import ToolResult
 from daemon.tools.mcp import NAME_SEPARATOR, google_authenticated_email
-from daemon.tools.policy import Claimed, Command
+from daemon.tools.policy import VOICE_TURN, Claimed, Command
 from daemon.tools.runner import Outcome, ToolRunner, TurnContext
 from daemon.tools.schema import (
     DELEGATE_TOOL_NAME,
@@ -650,8 +650,13 @@ class Companion:
         origin: str,
         channel: str,
         sender_id: str | None,
+        surface: str = "text",
     ) -> Outcome:
         """Run one round of the calls a model asked for.
+
+        `surface` is the endpoint, as in `specs`. A voice turn is marked as one so
+        that the policy refuses what `specs` held back from it (`web_search`): not
+        being offered a tool does not stop a model from naming it.
 
         Straight to `ToolRunner`, which owns decide → execute → audit together so
         that no caller can skip a step (docs/CONTRACTS.md 12). What this adds is the
@@ -659,7 +664,13 @@ class Companion:
         """
         assert self._tools is not None  # only reachable when specs() was non-empty
         return await self._tools.execute(
-            calls, TurnContext(origin=origin, channel=channel, sender_id=sender_id)
+            calls,
+            TurnContext(
+                origin=origin,
+                channel=channel,
+                sender_id=sender_id,
+                kind=VOICE_TURN if surface == "voice" else "",
+            ),
         )
 
     def claim(self, command: Command, *, sender_id: str) -> Claimed | None:

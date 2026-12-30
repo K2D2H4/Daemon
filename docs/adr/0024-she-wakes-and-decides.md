@@ -262,6 +262,10 @@ saying. A prompt or persona change is re-run through the replay before and after
   service, and a wake steered by text somebody else wrote could put the owner's
   words in it. Only the 80-character limit on a query and the cap of 3 searches a
   wake bound that.
+- **Following a result's redirect is a request to a host the page chose.** It goes
+  only where every address the host resolves to is public, checked before each hop,
+  with no query, key or cookie and a deadline on the whole chain. A name that changes
+  its answer between that check and the connection (DNS rebinding) is not caught.
 - A call to a name the wake's registry does not hold is answered "there is no tool
   called ..." by the runner and leaves no audit row, as on every other turn: rule 12
   is about calls that were decided, and nothing was. A registered tool outside the

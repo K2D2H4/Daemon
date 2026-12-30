@@ -23,6 +23,7 @@ from daemon.tools.policy import (
     ANY_CHANNEL,
     APPROVAL_TTL,
     MODES,
+    VOICE_TURN,
     WAKE_ONLY_TOOLS,
     WAKE_OUTCOME_TOOLS,
     WAKE_SWITCHED_TOOLS,
@@ -1029,3 +1030,25 @@ async def test_web_search_is_the_one_wake_name_an_owner_turn_may_also_run(
     assert off.decide(tool, {}, origin="owner").verdict == "deny"
     for origin in ("untrusted", "agent", "system"):
         assert policy(store, mode=mode).decide(tool, {}, origin=origin).verdict == "deny"
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_a_voice_turn_cannot_run_web_search_by_naming_it(
+    store: StubStore, mode: str
+) -> None:
+    """A voice session is not offered `web_search`, and a model can name a tool it
+    was not offered. On that path a search would hold the turn silent for seconds
+    and nothing counts searches per turn, so the policy refuses it and says where
+    to take the request instead."""
+    store.grants["web_search"] = [ANY_CHANNEL]
+    tool = named("web_search", risk="safe")
+
+    decided = policy(store, mode=mode).decide(tool, {}, origin="owner", turn_kind=VOICE_TURN)
+
+    assert decided.verdict == "deny"
+    assert "voice" in decided.reason and "delegate_task" in decided.reason
+    # The kind closes that one name and nothing else on a voice turn.
+    other = named("system_state", risk="safe")
+    assert policy(store, mode=mode).decide(
+        other, {}, origin="owner", turn_kind=VOICE_TURN
+    ).verdict == "allow"
