@@ -462,6 +462,17 @@ async def test_a_point_is_compared_with_the_pictures_the_model_was_given(given):
     assert len(it.driver.clicks) == given
 
 
+async def test_a_name_and_a_point_are_not_settled_on_pictures_the_model_was_not_given():
+    """The first request went, and the second 수락 is where the first was."""
+    it = await shown(on_page("수락", 700, 300), on_page("수락", 700, 430))
+    it.driver.found = [on_page("수락", 700, 300)]
+    await it.tool.look_for_speech()
+    out = await it.tool.run(at(720, 320, "수락"))
+    assert it.driver.acts() == [] and "newer pictures of the screens" in out.content
+    assert out.images and out.content.endswith("Choose again from these pictures.")
+    assert "Sent: pressed '수락'" in (await it.tool.run(at(720, 320, "수락"))).content
+
+
 async def test_the_pictures_in_a_result_are_given_and_a_new_session_was_given_none():
     it = await painted(*requests())
     it.driver.on["chord"] = removed(it)
@@ -524,7 +535,7 @@ async def test_a_named_point_on_nothing_listed_is_compared_too_and_a_control_is_
     it.driver.ink[(700, 600, 100, 100)] = (255, 0, 0)
     it.driver.ink[(550, 210, 100, 60)] = (255, 0, 0)
     assert CHANGED in (await it.tool.run(at(750, 650, "파란 원"))).content
-    await it.tool.look_for_speech()
+    it.tool.look_given(await it.tool.look_for_speech())
     it.driver.ink.clear()
     assert "Sent: pressed '요청 0'" in (await it.tool.run(at(600, 230, "요청 0"))).content
 

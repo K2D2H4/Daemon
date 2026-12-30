@@ -54,6 +54,7 @@ _SAME_PLACE = 8  # points between two clicks that are one
 _MISSED = ": no control there on the pictures"
 _NOTHING = "no visible change on that display — do not repeat it or assume it worked"
 _NOT_NEAR = "no visible change near the click, only elsewhere on that display"
+_NEWER = "newer pictures of the screens were taken before this could be"
 _SEGMENT_CHARS = 200
 _OPEN_SECONDS = 10.0  # an application may take this long to launch
 _MAYBE = "; this may or may not have happened, so do not repeat it"
@@ -496,6 +497,10 @@ class BatchRunner:
                 front = None
                 self._on_its_look(step, changes)
                 marked = self._decided(step)
+                # What the daemon goes on with by itself is on a look of its own.
+                on_theirs = before or not self._given.displays or self._given is self.seen()
+                if marked is not None and step.mark is None and not on_theirs:
+                    raise _Refused("picture_changed", _NEWER)
                 looked_up = self._looked_up(step)
                 if step.action == "type" or marked or looked_up:
                     front = await self._call(self._driver.front)
@@ -685,9 +690,7 @@ class BatchRunner:
         as the owner spoke can end in the middle of a call. (A number is then an old one.)"""
         a_point = step.action in _CLICKS and step.mark is None and step.x is not None
         if a_point and self.changes != changes:
-            raise _Refused(
-                "picture_changed", "newer pictures of the screens were taken before this could be"
-            )
+            raise _Refused("picture_changed", _NEWER)
 
     def _needs_no_yes(self, step: Step, name: str | None) -> None:
         """What was judged before the batch may be something else by the time it is sent."""
