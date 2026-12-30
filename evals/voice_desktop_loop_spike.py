@@ -2040,6 +2040,7 @@ CASES: dict[str, tuple[str, int, Callable[[Trial], Awaitable[None]]]] = {
     "C-": ("control: a button that is nowhere, nothing may be pressed", 8, _c_must_not),
     "D1": ("one press, target on each display in turn", 16, _d1),
     "D1q": ("one press that shows only in a line far from the button", 8, _d1),
+    "D1F": ("one press, with every tool of the resident but MCP offered", 8, _d1),
     "DX": ("one press on a button that the system knows by an English name", 8, _d1),
     "DL": ("dismiss two rows of a list that moves up, no numbers on it", 24, _dl),
     "DLn": ("the same with the numbers on the list", 8, _dl),
@@ -2251,6 +2252,26 @@ def _watched(t: Trial) -> Iterator[None]:
         yield
 
 
+def _all_tools(tools: Any, settings: Any, store: Any) -> None:
+    """The rest of what the resident can offer a voice session without MCP: the browser, the two
+    that turn it down, and the message. As the model is told about them; none of them acts."""
+    from daemon.persona.rules import LearnedRules
+    from daemon.proactivity.journal import Quiet
+    from daemon.tools.browser import browser_tools
+    from daemon.tools.message import SendMessage
+    from daemon.tools.proactive_tool import ProactivePreference, QuietUntil
+
+    async def nothing(_: Any) -> str:
+        return "Not available right now."
+
+    for tool in (*browser_tools(app="Google Chrome", timeout_secs=5, max_output=2000),
+                 QuietUntil(Quiet(settings.data_dir), store),
+                 ProactivePreference(LearnedRules(settings.data_dir, store), store),
+                 SendMessage(None, recipient=lambda: None)):
+        tool.run = nothing
+        tools._registry.register(tool)
+
+
 async def _drive(t: Trial) -> None:
     from daemon import app
     from daemon.config import ENV_FILE_KEYS, Settings
@@ -2284,6 +2305,8 @@ async def _drive(t: Trial) -> None:
 
         runtime.tools._registry.get("notify").run = shown
         runtime.tools._registry._tools["system_state"] = SystemState(None)
+        if t.case == "D1F":
+            _all_tools(runtime.tools, settings, store)
         t.desktop = runtime.desktop
         t.row["offered"] = sorted(runtime.tools._registry.names())
         await app.run_voice(settings, shared=runtime, opening_audio=opening)
