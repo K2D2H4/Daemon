@@ -399,7 +399,8 @@ owner's decision: the model sees every connected display, at the least delay.*
   of a call. A click on a point is not sent then, with or without a name: what it is on, and
   whether that needs a yes (§5), was judged on the look before. The same after a yes, when a
   look has come since the question, and for a named point that is on a control of a look the
-  model was not given. And what a click is on is judged once more as it is sent.
+  model was not given. What needs a yes is not asked about then: the model first gets new
+  pictures. And what a click is on is judged once more as it is sent.
 - **Nothing is sent when nothing changed**: a look whose pixels equal the last one
   sent is dropped. (A 64×36 thumbnail misses a changed label; compare the pictures.)
   One exception, `controls_coming`: for up to 5 s after an Electron or Chromium

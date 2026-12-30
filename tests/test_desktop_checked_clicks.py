@@ -636,6 +636,35 @@ async def test_a_named_point_that_waited_is_not_settled_on_such_pictures_either(
     assert "1 more step waited for these pictures" in out.content
 
 
+@pytest.mark.parametrize("name", ["삭제", None])
+async def test_the_owner_is_asked_once_and_on_pictures_the_model_was_given(name):
+    """It was asked about first, and refused for its pictures after the yes."""
+    it = await painted(on_page("삭제", 700, 300), on_page("삭제", 700, 430))
+    it.driver.found = [on_page("삭제", 700, 300)]
+    await it.tool.look_for_speech()
+    call = at(720, 320, name)
+    out = await it.tool.run(call)
+    assert not it.tool.confirmation_pending() and "Ask the owner" not in out.content
+    assert out.content == (
+        "Not sent: newer pictures of the screens were taken before this could be."
+        f"\n{NOTE}\nChoose again from these pictures."
+    )
+    assert out.images and out.images_in_result and it.driver.acts() == []
+    assert "Ask the owner" in (await it.tool.run(call)).content
+    it.tool.new_request()
+    await it.tool.run(confirmed(call))
+    assert len(it.driver.acts()) == 1
+
+
+async def test_nor_is_the_owner_asked_when_a_look_lands_while_the_front_is_read():
+    it = rig(driver=Painted())
+    it.driver.found = [on_page("삭제", 700, 470)]
+    await it.tool.look_for_speech()  # and none was ever given
+    it.driver.on["front"] = looked(it, on_page("모두 삭제", 700, 470))
+    out = await it.tool.run(at(720, 480))
+    assert not it.tool.confirmation_pending() and "newer pictures" in out.content
+
+
 async def test_the_pictures_in_a_result_are_given_and_a_new_session_was_given_none():
     it = await painted(*requests())
     it.driver.on["chord"] = removed(it)

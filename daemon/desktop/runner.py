@@ -235,6 +235,15 @@ class BatchRunner:
                 return refused.args[1]
         return ""
 
+    def not_on_theirs(self, steps: Sequence[Step], changes: int) -> str:
+        """Why a click on a point among these is not to be asked about, or "": the newest look is
+        not the one it was decided on, by `changes` or because the model was not given it."""
+        given = not self._given.displays or self._given is self.seen()
+        points = any(
+            step.action in _CLICKS and step.mark is None and step.x is not None for step in steps
+        )
+        return _NEWER if points and not (given and self.changes == changes) else ""
+
     def wrong_number(self, step: Step, seen: Seen) -> str:
         """Why a click by a number on that look is not to be sent, or "": for one that waited,
         before `aim_again` gives it the number and the name of the control."""

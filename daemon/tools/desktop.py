@@ -236,6 +236,15 @@ class DesktopTool:
             if self._runner.has_old_number(steps):
                 self._last_sent = None
                 return await self._old_number(Report((), "stale_picture", len(steps)))
+            # Nor a point on other pictures than the model has: the yes would be wasted.
+            if asks and (why_not := self._runner.not_on_theirs(steps, decided_on)):
+                self._last_sent = None
+                look = await self._looker.look(force=True)
+                shown = self._shown(f"Not sent: {why_not}.", look)
+                if look is None:
+                    return shown
+                text = f"{shown.content}\n{_CHOOSE_AGAIN}"
+                return replace(shown, content=text, images_in_result=True)
             # Nor one the pictures do not bear out.
             if asks and (why_not := self._runner.misaimed(steps)):
                 self._last_sent = None
