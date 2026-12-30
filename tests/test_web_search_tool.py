@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -14,16 +15,24 @@ from daemon.tools import turn, web_search
 from daemon.tools.base import Registry, ToolError
 from daemon.tools.policy import ToolPolicy
 from daemon.tools.runner import ToolRunner, TurnContext
-from daemon.tools.web_search import MAX_SEARCHES_PER_TURN, SearchResult, WebSearch
+from daemon.tools.web_search import (
+    MAX_SEARCHES_PER_TURN,
+    SearchResult,
+    SearchUnavailable,
+    WebSearch,
+)
 
 
 class FakeSearcher:
     def __init__(self, *results: SearchResult) -> None:
         self.results = list(results)
         self.queries: list[str] = []
+        self.unavailable = False
 
     async def search(self, query: str) -> list[SearchResult]:
         self.queries.append(query)
+        if self.unavailable:
+            raise SearchUnavailable("HTTP 429")
         return list(self.results)
 
 
@@ -76,6 +85,55 @@ async def test_no_results_is_an_answer_that_says_not_to_guess() -> None:
     out = await WebSearch(FakeSearcher()).run({"query": "MuseTalk"})
 
     assert "No results" in out and "guess" in out
+    assert "unavailable" not in out
+
+
+async def test_a_search_that_could_not_run_says_so_and_is_not_no_results() -> None:
+    """A quota 429, an outage, a timeout: she is told the search is unavailable, not
+    that nothing was found."""
+    searcher = FakeSearcher(HIT)
+    searcher.unavailable = True
+
+    with pytest.raises(ToolError) as told:
+        await WebSearch(searcher).run({"query": "MuseTalk"})
+
+    assert "unavailable right now" in str(told.value)
+    assert "No results" not in str(told.value) and "429" not in str(told.value)
+
+
+async def test_a_failed_search_is_audited_as_failed_and_not_counted(
+    db: sqlite3.Connection,
+) -> None:
+    """The admin card counts `Store.tool_runs_since`, which reads `ok = 1`. A search
+    that found nothing ran and is counted; one that could not run is not."""
+    store = Store(db)
+    searcher = FakeSearcher()
+    registry = Registry()
+    registry.register(WebSearch(searcher))
+    runner = ToolRunner(registry, ToolPolicy(store, mode="full"), store)
+    owner = TurnContext(origin="owner", channel="telegram", sender_id="1")
+    call = [ToolCall(id="1", name="web_search", arguments={"query": "MuseTalk"})]
+    since = datetime.now(UTC) - timedelta(minutes=1)
+
+    empty = await runner.execute(call, owner)
+    searcher.unavailable = True
+    failed = await runner.execute(call, owner)
+
+    assert empty.results[0].ok and not failed.results[0].ok
+    assert "unavailable right now" in failed.results[0].content
+    assert [row["ok"] for row in store.recent_tool_calls()] == [0, 1]
+    assert store.tool_runs_since("web_search", since=since) == 1
+
+
+async def test_a_redirect_address_from_any_searcher_is_not_shown() -> None:
+    leaked = SearchResult(
+        "제목", "https://vertexaisearch.cloud.google.com/grounding-api-redirect/abc", "요약"
+    )
+
+    out = await WebSearch(FakeSearcher(leaked)).run({"query": "MuseTalk"})
+
+    assert "- 제목 | 요약\n" in out
+    assert "vertexaisearch" not in out
 
 
 async def test_at_most_five_results_reach_her() -> None:

@@ -25,7 +25,7 @@ from daemon.proactivity.wake_tools import (
 from daemon.tools.base import Registry, ToolError
 from daemon.tools.policy import WAKE_SWITCHED_TOOLS, WAKE_TURN, ToolPolicy
 from daemon.tools.runner import ToolRunner, TurnContext
-from daemon.tools.web_search import SearchResult
+from daemon.tools.web_search import SearchResult, SearchUnavailable
 
 NOW = datetime(2026, 8, 3, 9, 0).astimezone()
 NONCE = "ab12cd34"
@@ -70,9 +70,12 @@ class FakeSearcher:
     def __init__(self, *rows: tuple[str, str, str]) -> None:
         self.results = [SearchResult(t, u, c) for t, u, c in rows]
         self.queries: list[str] = []
+        self.unavailable = False
 
     async def search(self, query: str) -> list[SearchResult]:
         self.queries.append(query)
+        if self.unavailable:
+            raise SearchUnavailable("HTTP 429")
         return list(self.results)
 
 
@@ -357,7 +360,6 @@ async def test_snippet_cannot_close_the_fence(session: WakeSession) -> None:
 
 
 async def test_a_search_that_found_nothing_is_an_answer(session: WakeSession) -> None:
-    """A `Searcher` never raises: a failed search and an empty one are both `[]`."""
     tool = WebSearch(FakeSearcher(), session)
     for _ in range(2):
         out = await tool.run({"query": "MuseTalk"})
@@ -365,7 +367,43 @@ async def test_a_search_that_found_nothing_is_an_answer(session: WakeSession) ->
         assert_fenced(out)
         assert "결과가 없다" in out
     assert session.hits == {}
-    assert session.searches == 2, "a search that failed still left the machine"
+    assert session.searches == 2
+
+
+async def test_a_search_that_could_not_run_is_not_no_results(session: WakeSession) -> None:
+    """A quota error read as "nothing new" would have her stay quiet for the wrong
+    reason. She is told the search is unavailable, in code's own words."""
+    searcher = FakeSearcher(("제목", "https://example.com/a", "본문"))
+    searcher.unavailable = True
+
+    with pytest.raises(ToolError) as told:
+        await WebSearch(searcher, session).run({"query": "MuseTalk"})
+
+    assert "unavailable right now" in str(told.value)
+    assert "결과가 없다" not in str(told.value)
+    assert session.hits == {}
+    assert session.searches == 1, "a search that failed still left the machine"
+    assert session.looked == ["web_search: MuseTalk"]
+
+
+async def test_a_redirect_address_is_never_stored_whatever_the_searcher_returns(
+    session: WakeSession,
+) -> None:
+    """`say` may send a cited hit's exact address, so what is stored must be a page's
+    own. That does not rest on one `Searcher` getting it right."""
+    redirect = "https://vertexaisearch.cloud.google.com/grounding-api-redirect/abc"
+    searcher = FakeSearcher(
+        ("새어 나온 것", redirect, "요약"),
+        ("대문자", "https://VertexAISearch.Cloud.Google.com./x", ""),
+        ("하위 도메인", "https://eu.vertexaisearch.cloud.google.com/x", ""),
+        ("진짜", "https://example.com/a", ""),
+    )
+
+    out = await WebSearch(searcher, session).run({"query": "MuseTalk"})
+
+    assert [hit.url for hit in session.hits.values()] == ["", "", "", "https://example.com/a"]
+    assert "vertexaisearch" not in out.lower()
+    assert "새어 나온 것 | 요약\n" in out
 
 
 async def test_a_result_without_an_address_is_still_a_ground(session: WakeSession) -> None:

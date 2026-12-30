@@ -44,8 +44,11 @@ from daemon.tools.web_search import (
     MAX_RESULTS,
     MAX_SNIPPET_CHARS,
     MAX_TITLE_CHARS,
+    UNAVAILABLE,
     Searcher,
+    SearchUnavailable,
     checked_query,
+    page_address,
 )
 
 logger = logging.getLogger(__name__)
@@ -469,13 +472,18 @@ class WebSearch:
         session.searches += 1
         session.looked.append(f"web_search: {query}")
 
-        results = await self._searcher.search(query)
+        try:
+            results = await self._searcher.search(query)
+        except SearchUnavailable:
+            raise ToolError(UNAVAILABLE) from None
         lines = []
         for result in results[:MAX_RESULTS]:
             hit = SearchHit(
                 session.journal.next_hit_id(session.now),
                 _flat(result.title, MAX_TITLE_CHARS),
-                result.url,
+                # Whatever the searcher is, a grounding redirect address is never
+                # stored: a stored address is one `say` may send.
+                page_address(result.url),
                 _flat(result.snippet, MAX_SNIPPET_CHARS),
             )
             session.hits[hit.id] = hit
@@ -484,7 +492,7 @@ class WebSearch:
         if not lines:
             return fence(
                 "웹 검색을 했다.",
-                "(결과가 없다. 검색이 안 됐거나, 찾은 것이 없는 것이다.)",
+                "(결과가 없다. 검색은 됐고, 찾은 것이 없다.)",
                 session.nonce,
             )
         return fence(

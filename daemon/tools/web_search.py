@@ -17,6 +17,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
+from urllib.parse import urlsplit
 
 from daemon.llm.base import ToolSpec
 from daemon.proactivity.judge import has_url
@@ -47,11 +48,46 @@ class SearchResult:
     snippet: str
 
 
+class SearchUnavailable(Exception):
+    """The search could not run: refused (a quota included), unreachable, too slow.
+
+    Distinct from an empty list, which means it ran and found nothing. The message is
+    a short reason for the log, never the query or an upstream body.
+    """
+
+
 class Searcher(Protocol):
     async def search(self, query: str) -> list[SearchResult]:
-        """Results for `query`, or `[]` for anything that went wrong. Never raises,
-        and never logs the query: it is the model's wording and may quote the owner."""
+        """Results for `query`; `[]` when the search ran and found nothing.
+
+        Raises `SearchUnavailable`, and nothing else, when it could not run. Never
+        logs the query: it is the model's wording and may quote the owner."""
         ...
+
+
+GROUNDING_REDIRECT_HOST = "vertexaisearch.cloud.google.com"
+
+
+def is_grounding_redirect(url: str) -> bool:
+    """Whether `url` is one of grounding's redirect addresses rather than a page's."""
+    try:
+        host = (urlsplit(url).hostname or "").rstrip(".").lower()
+    except ValueError:
+        return False
+    return host == GROUNDING_REDIRECT_HOST or host.endswith("." + GROUNDING_REDIRECT_HOST)
+
+
+def page_address(url: str) -> str:
+    """`url`, or "" for a grounding redirect address. Both tools pass every result
+    through this, so that no redirect address is shown, stored or sent whichever
+    `Searcher` produced it."""
+    return "" if is_grounding_redirect(url) else url
+
+
+UNAVAILABLE = (
+    "Search is unavailable right now, so nothing was looked up. Say that you could "
+    "not check, rather than guessing; do not retry in this turn."
+)
 
 
 def checked_query(arguments: Mapping[str, Any]) -> str:
@@ -80,7 +116,8 @@ def checked_query(arguments: Mapping[str, Any]) -> str:
 
 
 def result_line(result: SearchResult) -> str:
-    tail = "".join(f" | {part}" for part in (result.snippet, result.url) if part)
+    parts = (result.snippet, page_address(result.url))
+    tail = "".join(f" | {part}" for part in parts if part)
     return f"{result.title}{tail}"
 
 
@@ -124,12 +161,14 @@ class WebSearch:
             )
         # Counted before the call: a search that fails has still left the machine.
         turn.add(NAME)
-        results = (await self._searcher.search(query))[:MAX_RESULTS]
+        try:
+            results = (await self._searcher.search(query))[:MAX_RESULTS]
+        except SearchUnavailable:
+            # A `ToolError`, so the audit row says the call failed and the admin's
+            # count of searches leaves it out.
+            raise ToolError(UNAVAILABLE) from None
         if not results:
-            return (
-                "(No results. The search did not run, or found nothing. Say so "
-                "rather than guessing.)"
-            )
+            return "(No results: the search ran and found nothing. Say so rather than guessing.)"
         lines = "\n".join(f"- {result_line(result)}" for result in results)
         return fence(
             "Search results, one per line: title | excerpt | address.\n" + lines,
