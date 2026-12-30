@@ -158,7 +158,7 @@ def requests() -> list[Control]:
     return [on_page(f"요청 {i}", 500, 200 + i * 200, w=500, h=120) for i in range(2)]
 
 
-CHANGED = "is not what the pictures showed any more."
+CHANGED = "is not what the pictures showed any more"
 CHOOSE = f"\n{NOTE}\nChoose again from these pictures."
 
 
@@ -181,7 +181,8 @@ async def test_a_point_where_the_list_has_moved_away_is_not_clicked():
     out = await it.tool.run(at(750, 430))
     assert it.driver.clicks == [(750, 230, 1, "left")]
     assert out.content == (
-        f"Not sent: the screen at (496, 438) {CHANGED}\n"
+        f"Not sent: the screen at (496, 438) {CHANGED}: '요청 1' (button) was there, and "
+        "nothing is now.\n"
         "Stopped: step 1 was not sent. 0 of 1 steps were sent; 0 were not tried."
         f"{CHOOSE}"
     )
@@ -275,20 +276,21 @@ async def test_an_area_that_never_stops_is_clicked_the_third_time():
     turn = iter(range(100))
 
     def flicker() -> None:
-        it.driver.ink[(700, 200, 100, 60)] = (next(turn) * 40 % 256, 200, 0)
+        it.driver.ink[(1100, 700, 100, 60)] = (next(turn) * 40 % 256, 200, 0)
 
+    # Where no control is listed: on one, the control is the proof and the click goes at once.
     it.driver.on["capture"] = flicker
     for _ in range(2):
-        assert CHANGED in (await it.tool.run(at(750, 230))).content
-    out = await it.tool.run(at(750, 230))
+        assert CHANGED in (await it.tool.run(at(1150, 730))).content
+    out = await it.tool.run(at(1150, 730))
     assert len(it.driver.clicks) == 1
     assert out.content.startswith(
-        "Sent: clicked at (496, 234) on '요청 0' (button) (that part of the screen keeps changing)"
+        "Sent: clicked at (761, 743) (that part of the screen keeps changing)"
     )
-    assert CHANGED in (await it.tool.run(at(750, 240))).content, "in a row"
+    assert CHANGED in (await it.tool.run(at(1150, 740))).content, "in a row"
     it.tool.new_request()
     for _ in range(2):
-        assert CHANGED in (await it.tool.run(at(750, 230))).content
+        assert CHANGED in (await it.tool.run(at(1150, 730))).content
 
 
 async def test_steps_before_the_point_are_reported_and_those_after_it_wait():

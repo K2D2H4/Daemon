@@ -166,8 +166,12 @@ async def test_a_click_that_waited_goes_when_the_screen_around_it_is_as_the_mode
 
 async def test_a_click_that_waited_is_handed_back_when_the_screen_there_has_changed():
     it = await painted(*field_and_button())
-    changes(it, "type_text", (200, 490, 120, 60))  # something came up over the button
-    it.driver.on["click"] = lambda: it.driver.ink.setdefault((200, 190, 400, 4), (0, 0, 200))
+    field, _ = it.driver.found
+
+    def covered() -> None:  # something came up over the button
+        it.driver.found[:] = [field, on_page("취소", 200, 490, w=120, h=60)]
+
+    it.driver.on["type_text"] = covered
     out = await it.tool.run(fill_in(at(250, 520)))
     assert it.driver.acts() == ["click", "type_text"]
     assert out.content.endswith(
