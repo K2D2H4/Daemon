@@ -32,6 +32,52 @@ def test_array_property_is_not_flat():
     )
 
 
+def test_a_list_of_scalars_is_flat():
+    """Slack's searches take `keywords: array<string>`, and withholding them left a
+    spoken "슬랙에서 멘션 찾아줘" with nothing to call (2026-12-30). Measured before
+    relaxing it: evals/voice_array_args_spike.py."""
+    assert is_flat_schema(
+        {
+            "type": "object",
+            "properties": {
+                "keywords": {"type": "array", "items": {"type": "string"}},
+                "filters": {"type": "string"},
+            },
+        }
+    )
+    assert is_flat_schema(
+        {"type": "object", "properties": {"ids": {"type": "array", "items": {"type": "integer"}}}}
+    )
+
+
+def test_a_list_of_structures_is_still_not_flat():
+    """The relaxation is one list of scalars. A list of objects is the nesting the
+    model fakes (notion-create-pages' `pages`), and an untyped list says nothing the
+    model could fill."""
+    assert not is_flat_schema(
+        {
+            "type": "object",
+            "properties": {
+                "columns": {
+                    "type": "array",
+                    "items": {"type": "object", "properties": {"name": {"type": "string"}}},
+                }
+            },
+        }
+    )
+    assert not is_flat_schema(
+        {
+            "type": "object",
+            "properties": {
+                "grid": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}}
+            },
+        }
+    )
+    assert not is_flat_schema(
+        {"type": "object", "properties": {"x": {"type": "array", "items": {"$ref": "#/defs/T"}}}}
+    )
+
+
 def test_composed_schema_is_not_flat():
     assert not is_flat_schema(
         {"type": "object", "properties": {"x": {"type": "string"}},
