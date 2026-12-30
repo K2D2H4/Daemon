@@ -294,6 +294,9 @@ def _settings(data_dir: Path, **changes: Any) -> Settings:
 async def test_the_engine_is_absent_without_its_files_and_says_so(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
+    # Without the `face` extra the motion module does not import, and that is the
+    # other degradation - a logged exception - not the one this test is about.
+    pytest.importorskip("scipy")
     with caplog.at_level("INFO"):
         assert _build_talkinghead(_settings(tmp_path), FaceBus()) is None
     assert "face_talkinghead_prepare" in caplog.text, "an absent engine has to say what builds it"
