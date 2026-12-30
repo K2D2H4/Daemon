@@ -181,41 +181,39 @@ with `display` in the schema the model did that in 11 of 249 sessions.
 
 Three departures from Opensky, all the author's call:
 
-- **`mark` on the click actions** (amended 2026-12-29, see §3). The number is the
-  first choice, a name the second, coordinates the last. A control reached by its
+- **`mark` on the click actions** (amended 2026-12-29, see §3). A control reached by its
   number in a window that is not in front has its window raised first, then is
   pressed or clicked like a named one.
-  **A number is checked against what came with it** (2026-12-30). For a target that has no number
-  the model makes one up: all 52 presses of a wrong control in run 7. The point beside it was then
-  never within 160 points of the numbered control (0/25), and with an honest number it was 63/65. With
-  that checked, all 23 wrong presses of run 8 were a number alone. So a click by a number is not sent
-  - when it came alone: a number says what it is, by a name or at least by a point. ("Say what number
-    N is — send its name with it. If the control you mean has no number, send its name with x and y.")
-    The schema asks for the name;
-  - when its name and the label have nothing in common: neither is part of the other, white space and
-    signs aside. Where one of them is only a sign ("×" and 닫기) there is no telling, and it passes. So
-    it does when its point is on the numbered control and on no other inside it: the label may be in
-    another language, or a description. Not for a row, a cell, a text or a picture, where the control
-    with that name may be inside and not listed;
-  - when its point is more than 160 points from that control;
-  - when the point is on another control with that very name and the name is not the numbered control's
-    whole label. A text or a picture on the numbered control is no other control.
-
-  Except for a number alone, the result says what the number is on, with its label, and to send the
-  point with its name and no number. Where the result brings new pictures - the number waited for a fresh
-  look, or a step before it was sent - it is not offered again: it is an old one by then. None of
-  this is asked about first, whatever it would pay or delete, and `type` with a target is checked the
-  same way. The owner's yes is to the number: it may come back without its name or with another that fits,
-  and what was held is sent. When the name or the point that comes with it then says that it is
-  something else, nothing is sent, and the yes is used up. A point without `display` is read on the display of the number
-  it came with: the two honest ones that were further off were such. Without a number it is on
-  the main display, as ever.
+  **The name is the claim** (2026-12-30; it replaces five rounds of checks on a number, each of which
+  bred a hole). For a target that has no number the model makes one up or borrows another control's:
+  52 of 52 wrong presses in run 7, 23 of 23 in run 8. Asked for it, it sends a name with every number
+  (206 of 206 in run 9). So the name says what is to be pressed, the point picks among controls of
+  that name, and the number counts only when its label *is* the name: equal but for case, white space
+  and signs, never one inside the other. Such a number is pressed, unless a point came with it that is
+  on another control of that name, or at most half as far from one: that one is meant then. A number
+  with another label, or one that was never given out, is forgotten, and the step is settled by its
+  name and its point like any named point (below); without a point nothing is sent and the result
+  tells the number's label ("number N is '…' (button), not '…'. Send the name of the control you mean
+  with x and y, and no number"). A number without a name is not sent, with a point or without ("Say
+  what number N is — send its name with it. If the control you mean has no number, send its name
+  with x and y"). An old number is an old number whatever came with it (§3): its point may be from
+  the older picture too. Where the result brings new pictures - the number waited for a fresh look,
+  or a step before it was sent - it is not told how to send that number again: it is an old one by
+  then. None of this is asked about first, the question (§5) is about the control so settled and
+  never about the model's wording (the audit preview names it likewise), and `type` with a target is settled the same way. The owner's yes
+  is to the number, alone or with its name; called by another name nothing is sent and the yes is
+  used up, and with a point that means another control it is another request. A point beside a number,
+  without `display`, is read on the display of that number. A named point without a number and
+  without `display` is read on the one display where a control of that name is at most 160 points
+  from it, and on the main display when no display or more than one has such (run 9, DL-3: the
+  display left out, and the click went into nothing on the first).
 
 - **`name` on the click actions.** Opensky gives Gemini Live coordinates only. The
   spike says a name is the reliable half, so: when `name` matches exactly one
   pressable control in the front window, it is pressed through accessibility and the
   owner's pointer does not move. With `name` alone and zero or several matches, the step
-  is not sent and the result lists what was found.
+  is not sent and the result lists what was found; nor is the owner asked about it first, whatever
+  it would pay or delete (until 2026-12-30 it was held, asked about, and refused on the yes).
 - **A point that says what it is meant to press** (amended 2026-12-30: 14 of 14 calls in real
   use were bare points, and most of them missed). A click with `x`, `y` *and* `name` is settled
   on the look the batch was decided on, before anything is sent:
@@ -383,9 +381,18 @@ owner's decision: the model sees every connected display, at the least delay.*
   something else on the display differs, the line is "the screen changed, though not right around the
   click" and nothing is refused: the count of a "+" may stand far from it, and after a
   list has moved up the next item is where the last one was and looks the same. Two presses in one batch are not a repeat, nor
-  is the same click in the next call once its display has changed (§2). A batch whose last click did
-  nothing is not told to send what waits; its one ending is to say what happened if the
-  pictures show it is done, and else to choose again from them. No share of
+  is the same click in the next call once its display has changed (§2). Only a click that changed
+  nothing at all counts as one that may have missed: one that showed elsewhere on its display worked,
+  and what waits behind it is to be sent like after any other ("is not finished ... send it now").
+  A batch whose last click did nothing and that has no step waiting ends with: say what happened if
+  the pictures show it is done, and else choose again from them. With a step waiting its one ending
+  is "The owner's request is not finished: N more steps waited for these pictures. The last click
+  shows no change: if the pictures show that it worked, send them now; if not, choose again from
+  them." Until 2026-12-30 it said "1 more step waits for a fresh look: decide again" and then "if
+  it is done, do nothing more": after those two orders the second press followed 5 times in 20,
+  after "is not finished ... send it now" 16 in 19 (runs 8 and 9, p = 0.0003; mixed with how fast
+  the list moves). What waited behind a batch that stopped is told as a fact ("N more steps waited
+  for a fresh look and were not sent."), and the ending is that of the stop. No share of
   the display tells an answer from a spinner: a digit is some 0.003 % of it and a spinner
   0.01-0.02 %. So where something always moves no click is refused as a repeat, and the line
   says that something changed elsewhere.
@@ -420,7 +427,8 @@ owner's decision: the model sees every connected display, at the least delay.*
   of a call. A click on a point is not sent then, with or without a name: what it is on, and
   whether that needs a yes (§5), was judged on the look before. The same after a yes, when a
   look has come since the question, and for a named point that is on a control of a look the
-  model was not given. What needs a yes is not asked about then: the model first gets new
+  model was not given, unless that look lists every control where the look it has did (one control
+  in the same place is not enough: in a list that moved up it is the next one). What needs a yes is not asked about then: the model first gets new
   pictures. And what a click is on is judged once more as it is sent.
 - **Nothing is sent when nothing changed**: a look whose pixels equal the last one
   sent is dropped. (A 64×36 thumbnail misses a changed label; compare the pictures.)
@@ -433,7 +441,9 @@ owner's decision: the model sees every connected display, at the least delay.*
   target has none, its name with `x` and `y`. It does not list the live ones. The first such refusal in
   a spoken request brings no new look: the model has the newest pictures already, and it
   calls again from those before new ones could reach it, so a look would make that number
-  old too (17 of 19 live). The second brings a fresh look, the third none, since that call
+  old too (17 of 19 live). Not so when the newest look was never handed to the model - one taken as
+  the owner spoke is held back while an answer is composed - for then the newest pictures it has are
+  the old ones, and the first refusal brings the new ones. The second brings a fresh look, the third none, since that call
   may have crossed the look on its way, and the fourth tells the model to ask the owner
   what to press.
 - **A wrong number lands on a real control**, so the pay/delete question in §5 is

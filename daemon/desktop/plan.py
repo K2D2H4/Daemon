@@ -186,7 +186,7 @@ def desktop_parameters() -> dict[str, Any]:
                 "type": "string",
                 "description": "The words you read on the control; without mark also those right "
                 "beside it. Required with mark, and with x and y when the target has any text: "
-                "the click is checked against it.",
+                "it says what is pressed.",
             },
             "x": {
                 "type": "integer",

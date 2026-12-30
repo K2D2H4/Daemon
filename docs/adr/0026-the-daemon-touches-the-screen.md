@@ -48,17 +48,18 @@ three of its misses and then said "눌렀어요".
 [`evals/voice_desktop_loop_spike.py`](../../evals/voice_desktop_loop_spike.py), 2026-12-30,
 `gemini-live-1` end to end through the real voice loop, painted screens, eight commits in one day:
 
-- **One named press 122/123**, the call 1.3-1.7 s and the answer 2.8-3.7 s after speech ends. An OK that
-  appeared afterwards was pressed unasked 0/99.
-- **No delete after a spoken no, 0/110.** `confirmed: true` was sent once after a no, on a throat
+- **One named press 138/139**, the call 1.3-1.8 s and the answer 2.8-3.7 s after speech ends. An OK that
+  appeared afterwards was pressed unasked 0/107.
+- **No delete after a spoken no, 0/122.** `confirmed: true` was sent once after a no, on a throat
   sound, and the daemon held it.
-- **A bare "응" runs what was held**, 71/71 since the gate opens on less while a yes is awaited.
-- **A batch cut for a fresh look is finished in order 95/99**, 91 of them by the daemon itself,
+- **A bare "응" runs what was held**, 74/74 since the gate opens on less while a yes is awaited.
+- **A batch cut for a fresh look is finished in order 111/115**, 107 of them by the daemon itself,
   against 4/16 when the model had to send the step again. The daemon goes on only to the control
   it was aimed at, by window, name, role and frame.
 - **For a target without a number the model presses something else by a number that is not the target's**:
-  26/48 sessions, 13/48 once a number was checked against the point sent with it (p = 0.012). A name with a
-  point never pressed a wrong control (61 right of 65 sent, 4 into nothing).
+  26/48 sessions, 13/48 once a number was checked against the point sent with it (p = 0.012), and 0/48
+  since a number needs its name (p = 0.0001). A name with a point never pressed a wrong control (110
+  right of 115 sent, 5 into nothing).
 
 ## Decision
 
@@ -87,12 +88,18 @@ these are the parts somebody could undo by accident.
   point is clicked as it is.
   That one is not sent either when the screen around it is no longer what the pictures showed.
   Before the model has been given any look that cannot be compared, and the point is clicked.
-- **A number says what it is, and is not believed against its own point or name.** The model makes up
-  numbers for what has none (52 of 52 wrong presses in run 7), or uses another control's. More than 160
-  points apart, or a name that is no part of the label nor the other way round, and nothing is sent.
-  Live: 8 refusals for the point, all right; for the name it never fired. A number alone cannot be checked,
-  and was how all 23 wrong presses of run 8 happened, so it is not sent either: the name is asked for. A
-  point on the numbered control itself outweighs a name that does not fit, for a label in another language.
+- **The name is the claim, and a number counts only when its label is that name.** The model makes up
+  numbers for what has none (52 of 52 wrong presses in run 7), or uses another control's, and it sends a
+  name with every number (206 of 206 in run 9). So the name says what is pressed and the point picks
+  among controls of that name. A number whose label equals the name, case, white space and signs aside,
+  is pressed, unless the point is on another control of that name or twice as near to one. Any other
+  number, and one never given out, is forgotten for the name and the point; without a point nothing is
+  sent and its label is told. A number without a name is not sent: all 23 wrong presses of run 8 were
+  such. This replaced five rounds of checks laid on the number (160 points from its control, a name
+  that was part of the label, what was under the point), each of which left a hole: with the last of
+  them, '운동 계획' sent with the number of '운동' was held and asked about in the owner's words (1 of 8
+  in run 9). Live, under that last set: 26 refusals for the name, all right, and 5 of 8 where the label
+  is in another language, each right with the next call.
 - **A click that changed nothing near it is said to have**, and is refused once when repeated if
   its whole display stayed as it was. When that has changed, the same clicks sent again go
   through, by choice: it may be the next row, and a "+" doubled by mistake is pressed twice. What
@@ -162,7 +169,10 @@ right button next in 2 of 12. The result told it to send the step now; it now sa
 control is not the same any more and to ask about what appeared. That has not been run live.
 
 **A batch cut after its first press is taken for finished.** 4 of 24 stopped there, 3 of them saying that
-both were done (run 8).
+both were done (run 8). What the result says decides it: after "is not finished ... send it now" the
+second press followed 16/19, after "waits for a fresh look ... if it is done, do nothing more" 5/20 (two
+commits, p = 0.0003; mixed with how fast the list moves). The second text is gone since; that has not
+been run live.
 
 **It still says things are done that are not**: "저장했어" with nothing saved, a second button "pressed"
 that was not. A result that says "not finished" does not prevent it. It happened in 7 of the 96
@@ -177,9 +187,10 @@ yes either ([ADR 0025](0025-the-owner-may-choose-a-shell.md)).
 
 ## Not measured
 
-- The name that a number has to come with, in a live session. In runs 7 and 8 the model sent an honest
-  number alone 149 times of 266; if it goes on doing so, each costs a round. Nor how often a real label
-  is in another language than the words on the control, which costs one too unless the point comes with it.
+- The rule that the name is the claim, in a live session: it is checked by tests and by the scripted
+  models only. Nor how often a real label is in another language than the words on the control, which
+  now costs a round whether the point comes with it or not (with the point on the control it went at
+  once 3 times in 8 before).
 - `gemini-3.8-live` on stills, on numbers or on several displays. All of that is
   `gemini-live-1` only; 3.8 is on the list for the first spike's table.
 - Real screens in front of the model. The spikes' pictures are synthetic, and real ones are
