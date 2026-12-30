@@ -1416,7 +1416,13 @@ def parse_env(text: str) -> dict[str, str]:
         if not stripped or stripped.startswith("#") or "=" not in stripped:
             continue
         key, _, value = stripped.partition("=")
-        values[key.strip()] = value.strip().strip("'\"")
+        value = value.strip()
+        # Inline comments go the way python-dotenv drops them, since that is what
+        # the daemon itself starts from: only after whitespace, never inside quotes.
+        quoted = re.fullmatch(r"""(['"])(.*?)\1\s*(?:#.*)?""", value)
+        values[key.strip()] = (
+            quoted[2] if quoted else re.sub(r"\s+#.*", "", value).strip("'\"")
+        )
     return values
 
 
