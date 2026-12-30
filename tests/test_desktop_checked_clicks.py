@@ -427,6 +427,21 @@ async def test_a_number_that_is_on_something_else_is_not_pressed(call, why, labe
         assert "send it now" not in out.content and "just sent" not in out.content
 
 
+@pytest.mark.parametrize("name", ["저장", " 저장 "])
+async def test_a_number_does_not_win_over_a_name_and_a_point_that_mean_its_neighbour(name):
+    it = await shown(on_page("저장 안 함", 700, 470), on_page("저장", 830, 470))
+    out = await it.tool.run(numbered(1, 860, 480, name=name))
+    assert it.driver.acts() == []
+    assert out.content.startswith(
+        "Not sent: number 1 is '저장 안 함' (button), but the point (569, 489) is on '저장'."
+    )
+    # On its own label, or on nothing of that very name, the number is good.
+    for point in ((720, 480), (820, 480)):
+        fresh = await shown(on_page("저장 안 함", 700, 470), on_page("저장", 830, 470))
+        await fresh.tool.run(numbered(1, *point, name=name))
+        assert fresh.driver.pressed == ["저장 안 함"]
+
+
 @pytest.mark.parametrize(
     "call",
     [

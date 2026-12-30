@@ -1096,6 +1096,8 @@ def _not_that(step: Step, control: Control, seen: Seen) -> str:
         point = _point_of(replace(there, display=display or _display_of(step, seen)), seen)
         if point is None or _away(control, point) > _NEAR:
             wrong = f"but the point {_where(there)} is somewhere else"
+        elif name != label and any(_label(each.name) == name for each in _under(point, seen)):
+            wrong = f"but the point {_where(there)} is on '{_shown(step.name or '')}'"
     if not wrong:
         return ""
     return f"{its}, {wrong}. {instead}. Choose again from the pictures"
