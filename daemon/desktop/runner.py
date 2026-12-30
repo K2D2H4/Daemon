@@ -1078,9 +1078,15 @@ def _not_that(step: Step, control: Control, seen: Seen) -> str:
     Its name may be part of the label or hold it: nothing is chosen by it here."""
     label, name = _label(control.name), _label(step.name or "")
     its = f"number {step.mark} is '{_shown(control.name)}' ({control.role})"
-    wrong = ""
+    wrong, instead = "", (
+        "If the target has no number on the pictures, send the point with its name and no number"
+    )
     if label and name and label not in name and name not in label:
         wrong = f"not '{_shown(step.name or '')}'"
+        instead = (
+            f"If you mean number {step.mark}, send it without the name. If not, send the name "
+            "with its point and no number"
+        )
     elif step.beside is not None:
         x, y, display = step.beside
         there = Step(step.action, "none", x=x, y=y, display=display)
@@ -1090,10 +1096,7 @@ def _not_that(step: Step, control: Control, seen: Seen) -> str:
             wrong = f"but the point {_where(there)} is somewhere else"
     if not wrong:
         return ""
-    return (
-        f"{its}, {wrong}. If the target has no number on the pictures, send the point with its "
-        "name and no number. Choose again from the pictures"
-    )
+    return f"{its}, {wrong}. {instead}. Choose again from the pictures"
 
 
 def _under(point: tuple[int, int], seen: Seen) -> list[Control]:

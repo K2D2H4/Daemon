@@ -191,7 +191,7 @@ Three departures from Opensky, all the author's call:
   a click by a number is not sent when its point is more than 160 points from that control, or when
   its name and the label have nothing in common (neither is part of the other; a control without a
   label passes). The result says what the number is on, and to send the point with its name and no
-  number. It is not asked about first, whatever it would pay or delete, and `type` with a
+  number, or, when it was the name that did not fit, the number without it. It is not asked about first, whatever it would pay or delete, and `type` with a
   target is checked the same way. A point without `display` is read on the display of the number
   it came with: the two honest ones that were further off were such. Without a number it is on
   the main display, as ever.

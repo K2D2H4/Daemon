@@ -394,6 +394,10 @@ def numbered(number: int, *point: int, **fields: Any) -> dict:
     return {"steps": [step]}
 
 
+NOT_CALLED = (
+    " If you mean number 1, send it without the name. If not, send the name with its point and no "
+    "number. Choose again from the pictures."
+)
 NOT_THAT = (
     " If the target has no number on the pictures, send the point with its name and no number. "
     "Choose again from the pictures."
@@ -418,7 +422,7 @@ async def test_a_number_that_is_on_something_else_is_not_pressed(call, why, labe
     for _ in range(2):
         out = await it.tool.run(call)
         assert out.content.startswith(f"Not sent: number 1 is '{label}' (button), {why}")
-        assert out.content.split("\n")[0].endswith(NOT_THAT)
+        assert out.content.split("\n")[0].endswith(NOT_THAT if "point" in why else NOT_CALLED)
         assert it.driver.acts() == [] and not it.tool.confirmation_pending()
         assert "send it now" not in out.content and "just sent" not in out.content
 
