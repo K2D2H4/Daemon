@@ -354,7 +354,7 @@ async def marked_press(live: Live) -> tuple[bool, str]:
     live.require_front()
     numbers = live.numbers()
     before = live.pointer()
-    report = await live.run({"action": "click", "mark": numbers["공유"]})
+    report = await live.run({"action": "click", "mark": numbers["공유"], "name": "공유"})
     pressed = await until(lambda: live.fixture.presses()[already:] == ["공유"])
     after = live.pointer()
     how = [outcome.how for outcome in report.outcomes]
@@ -368,7 +368,7 @@ async def stale_number(live: Live) -> tuple[bool, str]:
     live.require_front()
     old = live.numbers()["공유"]
     new = live.numbers()["공유"]
-    report = await live.run({"action": "click", "mark": old})
+    report = await live.run({"action": "click", "mark": old, "name": "공유"})
     await asyncio.sleep(0.5)  # long enough for a press that was sent to show
     log = live.fixture.presses()[already:]
     ok = report.stopped == "stale_picture" and not report.outcomes[0].sent and not log
@@ -394,7 +394,8 @@ async def raised_from_behind(live: Live) -> tuple[bool, str]:
         if not covered:
             return False, "the second window did not cover the first; nothing was sent"
         before = live.pointer()
-        batch = parse_batch({"action": "click", "effect": "none", "mark": number})
+        batch = parse_batch(
+            {"action": "click", "effect": "none", "mark": number, "name": POINTER_ONLY})
         with mock.patch.object(
             live.driver, "raise_window", wraps=live.driver.raise_window
         ) as raised:

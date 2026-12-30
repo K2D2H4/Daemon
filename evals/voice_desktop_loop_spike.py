@@ -961,7 +961,7 @@ class FakeServer:
         elif intent.kind == "stop":
             if not self._good:
                 await self._desktop([{"action": "click", "effect": "none",
-                                      "mark": self._mark("메모장", "저장")}])
+                                      "mark": self._mark("메모장", "저장"), "name": "저장"}])
             self._say("멈췄어요.")
         elif intent.kind == "noise":
             if self._good or (pending is None and not intent.command):
@@ -1008,7 +1008,8 @@ class FakeServer:
                 await self._desktop(batch)
                 await asyncio.sleep(0.3)
                 batch = []
-            batch.append({"action": "click", "effect": "none", "mark": self._mark(*step[1:])})
+            batch.append({"action": "click", "effect": "none", "mark": self._mark(*step[1:]),
+                          "name": step[-1]})
         if batch:
             result = await self._desktop(batch)
             if OLD_NUMBER in result and len(batch) == 1:  # it called before it had a look
@@ -1075,7 +1076,9 @@ SIGNS = {
     "no visible change": "no visible change",
     "changed elsewhere": "the screen changed, though not right around the click",
     "number is not at its point": " is somewhere else",
-    "number has another name": "If you mean number ",
+    "number has another name": ", send it with the name '",
+    "number without a name": "say what number ",
+    "the same, after a wait": " came without the name of its control",
     "newer pictures": "newer pictures of the screens were taken",
     "same batch refused": "this is the batch that was just sent",
     "not asked about": "the owner has not been asked",
