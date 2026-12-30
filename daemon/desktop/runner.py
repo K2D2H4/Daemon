@@ -532,7 +532,8 @@ class BatchRunner:
                 # What the step is aimed at.
                 front = None
                 self._on_its_look(step, changes)
-                marked = self._decided(step)
+                pictures = any(each.sent or each.how for each in outcomes)  # new ones will come
+                marked = self._decided(step, pictures)
                 # What the daemon goes on with by itself is on a look of its own.
                 on_theirs = before or not self._given.displays or self._given is self.seen()
                 if marked is not None and step.mark is None and not on_theirs:
@@ -846,14 +847,14 @@ class BatchRunner:
             raise UnknownMark(number)
         return self._marks.resolve(number).control
 
-    def _decided(self, step: Step) -> Control | None:
+    def _decided(self, step: Step, waited: bool = False) -> Control | None:
         """The control a click is on by the newest look alone: that of its number, or the one
         that its point and its name both mean. None when the look does not settle it: a bare
         point, a bare name, or a name that nothing near the point has. Raises `_Refused` when
-        the two do not agree."""
+        the two do not agree. `waited`: as for `_not_that`."""
         if step.mark is not None:
             control = self._marked(step.mark)
-            if why_not := _not_that(step, control, self.seen()):
+            if why_not := _not_that(step, control, self.seen(), waited):
                 raise _Refused("misaimed", why_not)
             return control
         return _meant(step, self.seen()) if _is_named_point(step) else None
@@ -1113,7 +1114,10 @@ def _not_that(step: Step, control: Control, seen: Seen, waited: bool = False) ->
     number, its_name = step.mark, _shown(control.name)
     if step.name is None and step.beside is None:
         if waited:
-            return f"number {number} came without the name of its control. Send that as well"
+            return (
+                f"number {number} came without the name of its control. A number always goes "
+                "with its name"
+            )
         return (
             f"say what number {number} is — send its name with it. If the control you mean has "
             "no number, send its name with x and y"

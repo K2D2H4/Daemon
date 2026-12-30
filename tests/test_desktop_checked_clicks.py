@@ -527,7 +527,10 @@ async def test_a_number_alone_that_waited_is_not_pressed_either():
     it = await shown(on_page("열기", 200, 200), on_page("날씨", 700, 470))
     out = await it.tool.run({"steps": [*mark(1)["steps"], *numbered(2)["steps"]]})
     assert it.driver.pressed == ["열기"] and out.images
-    assert "\nNot sent: number 2 came without the name of its control. Send" in out.content
+    assert (
+        "\nNot sent: number 2 came without the name of its control. A number always goes with its "
+        "name.\n"
+    ) in out.content
 
 
 async def test_an_old_number_alone_is_an_old_number_first():
@@ -662,6 +665,15 @@ async def test_a_point_in_a_container_does_not_speak_for_its_number(role, name):
     out = await it.tool.run(numbered(1, 960, 280, name=name))
     assert out.content.startswith(f"Not sent: number 1 is '김철수 요청' ({role}), not '{name}'.")
     assert it.driver.acts() == [] and not it.tool.confirmation_pending()
+
+
+@pytest.mark.parametrize("before", [{"action": "wait"}, {"action": "move", "x": 1, "y": 1}])
+@pytest.mark.parametrize("wrong", [numbered(1), numbered(1, name="신고"), numbered(1, 100, 900)])
+async def test_a_number_is_not_offered_again_beside_new_pictures(before, wrong):
+    it = await shown(on_page("날씨", 700, 470))
+    out = await it.tool.run({"steps": [{"effect": "none", **before}, *wrong["steps"]]})
+    assert out.images and "\nNot sent: number 1 " in out.content and it.driver.pressed == []
+    assert "If you mean" not in out.content and "say what number" not in out.content
 
 
 async def on_the_second_display() -> Rig:
