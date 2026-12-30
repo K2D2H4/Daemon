@@ -59,7 +59,7 @@ BLOCK_CHARS = {
 with `CONVERSATION_FLOOR` and the joints they fit `CONTEXT_CHAR_BUDGET`.
 
 Sized from what each holds on the owner's data (2026-12-30: 15 facts in about
-1,500 characters, a 2,400-character `USER.md`, 18 names) with room to grow, and
+1,100 characters, a 2,400-character `USER.md`, 18 names) with room to grow, and
 from what it is for. The search block is the largest because it is what stops a
 second search of the same topic, and it is the one that overran before: 30 results
 at up to 390 characters each. `지금` and the day are not lists - every line in them
