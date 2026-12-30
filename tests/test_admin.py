@@ -1819,3 +1819,38 @@ def test_a_failed_load_leaves_neither_hold_button_clickable(tmp_path: Path) -> N
 
     assert "#pro-pause" in catch and "#pro-resume" in catch
     assert "style.display='none'" in catch
+
+
+def test_an_inline_comment_in_env_does_not_block_an_unrelated_save(tmp_path):
+    """The daemon starts on `KEY=700  # why`, so the admin must be able to save beside it."""
+    from daemon.admin.settings_io import apply_patch
+
+    env = tmp_path / ".env"
+    line = "DAEMON_VOICE_SILENCE_DURATION_MS=700  # 2026-12-29 1000->700"
+    env.write_text(f"DAEMON_PROVIDER=ollama\n{line}\n", encoding="utf-8")
+
+    result = apply_patch({"gemini_live_voice": "Kore"}, env)
+
+    assert result.candidate.voice_silence_duration_ms == 700
+    written = env.read_text(encoding="utf-8")
+    assert line in written
+    assert "DAEMON_GEMINI_LIVE_VOICE=Kore" in written
+
+
+def test_parse_env_reads_comments_and_quotes_as_dotenv_does():
+    import io
+
+    from dotenv import dotenv_values
+
+    from daemon.setup import parse_env
+
+    text = "\n".join((
+        "A=700  # why",
+        "B=ab#cd",
+        "C='x # y'",
+        'D="x # y"  # why',
+        "E=plain",
+        "F=",
+        "G=a,b\t# tab",
+    ))
+    assert parse_env(text) == dotenv_values(stream=io.StringIO(text))
