@@ -606,6 +606,54 @@ async def test_a_yes_to_a_number_is_a_yes_however_it_is_called(said):
     assert it.driver.pressed == ["삭제"]
 
 
+@pytest.mark.parametrize(
+    "said",
+    [
+        numbered(1, name="취소"),
+        numbered(1, 720, 450, name="취소"),
+        numbered(1, 720, 600),
+        numbered(1, 100, 900, name="삭제"),
+    ],
+    ids=["another name", "and its point", "a far point", "the name and a far point"],
+)
+async def test_a_yes_that_says_the_number_is_something_else_presses_nothing(said):
+    it = await shown(on_page("삭제", 700, 300), on_page("취소", 700, 430))
+    await it.tool.run(numbered(1, name="삭제"))
+    it.tool.new_request()
+    out = await it.tool.run(confirmed(said))
+    assert out.content.startswith("Not sent: number 1 is '삭제' (button), ")
+    assert it.driver.acts() == [] and not it.tool.confirmation_pending()
+    # The yes is used up: the owner is asked again.
+    out = await it.tool.run(confirmed(numbered(1, name="삭제")))
+    assert out.content.startswith("Not sent. This would") and it.driver.acts() == []
+
+
+async def test_a_yes_with_a_point_on_another_control_of_that_very_name_presses_nothing():
+    it = await shown(on_page("모두 삭제", 700, 300), on_page("삭제", 700, 400))
+    await it.tool.run(numbered(1, name="삭제"))
+    it.tool.new_request()
+    out = await it.tool.run(confirmed(numbered(1, 720, 420, name="삭제")))
+    assert it.driver.acts() == [] and "is on '삭제'" in out.content
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        numbered(1),
+        numbered(1, name="쓰레기통"),
+        numbered(1, 722, 481, name="쓰레기통"),
+        numbered(1, name="Delete"),
+        numbered(1, 720, 480),
+    ],
+)
+async def test_a_yes_need_not_prove_again_what_a_point_proved_before_the_question(said):
+    it = await shown(on_page("Delete", 700, 470))
+    await it.tool.run(numbered(1, 720, 480, name="쓰레기통"))
+    it.tool.new_request()
+    await it.tool.run(confirmed(said))
+    assert it.driver.pressed == ["Delete"]
+
+
 async def on_the_second_display() -> Rig:
     it = rig(driver=Painted())
     it.driver.screens.append((1512, 0, 1000, 800))
