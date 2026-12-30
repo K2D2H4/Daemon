@@ -28,6 +28,22 @@ reloaded token comes back looking like one that never expires. `token_expiry` an
 sends a corpse, 401s, and escalates to a full re-authorization the owner has to click
 through on every restart, refresh token in hand.
 
+A server with no dynamic registration (Slack) takes a client the owner registered
+themselves. Nothing about the flow above changes for it except where the client
+comes from: `FileTokenStorage.get_client_info` answers with the owner's client id
+and secret, and the SDK only registers when that answer is None. The pair lives in
+its own 0600 file beside the tokens (`<name>.client.json`), is never logged, and
+never travels back to the page. The endpoints and scopes still come from the
+server's metadata. Slack answers a refused token request with HTTP 200 and
+`{"ok": false, "error": ...}`, which the SDK would parse as a malformed token;
+`_refusal_of` turns it into one line naming who refused and why.
+
+The owner is a person. The connect is suspended in `callback_handler` for as long
+as the consent screen takes, up to `CALLBACK_TIMEOUT`, and the bridge is told so
+(`waiting_on_owner`) so that its thirty-second startup ceiling does not run
+meanwhile. A flow still pending holds the bridge's lock for that one server, which
+is why starting over or removing the server ends it first (`abandon_pending_flows`).
+
 The `mcp` SDK is imported lazily (inside `_build_provider` and `FileTokenStorage`'s
 methods) so importing this module - which the admin router does at process start -
 never requires the optional `mcp` extra; a flow is only ever *started* when MCP is
@@ -39,6 +55,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -46,7 +63,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from daemon.fs import write_private_replace
-from daemon.mcp_catalog import CatalogEntry
+from daemon.mcp_catalog import CatalogEntry, lookup
 from daemon.tools.mcp import ServerConfig, save_server, server_config_from_catalog
 
 logger = logging.getLogger(__name__)
@@ -80,6 +97,102 @@ class OAuthError(RuntimeError):
     the client - it names the failure, never a token."""
 
 
+CALLBACK_PATH = "/admin/api/mcp/oauth/callback"
+
+PREREGISTERED_TOKEN_AUTH = "client_secret_post"
+"""How a pre-registered (confidential) client presents its secret at the token
+endpoint. The one method Slack's authorization-server metadata advertises
+(`token_endpoint_auth_methods_supported: ["client_secret_post"]`, read live
+2026-12-30) - and Slack is the one pre-registered entry there is."""
+
+
+def oauth_redirect_uri(name: str, host: str, port: int) -> str:
+    """The redirect URI this server's flow uses - the string the owner registers.
+
+    A server that registers its client dynamically accepts whatever we tell it, so
+    it gets the address the admin is bound to, as it always has. A pre-registered
+    client's redirect must equal one the owner typed into the provider's app
+    settings, character for character, and `localhost` is the form a provider is
+    sure to accept (Slack may refuse a bare `127.0.0.1`). One function, so the page
+    that shows the string, the flow that sends it and the startup reconnect cannot
+    disagree."""
+    entry = lookup(name)
+    if entry is not None and entry.oauth_client == "preregistered":
+        host = "localhost"
+    return f"http://{host}:{port}{CALLBACK_PATH}"
+
+
+def _token_path(data_dir: Path, name: str) -> Path:
+    return Path(data_dir) / TOKENS_DIRNAME / f"{name}.json"
+
+
+def _client_path(data_dir: Path, name: str) -> Path:
+    return Path(data_dir) / TOKENS_DIRNAME / f"{name}.client.json"
+
+
+def load_client_credentials(data_dir: Path, name: str) -> tuple[str, str] | None:
+    """The owner's own OAuth client for this server as `(client_id, client_secret)`,
+    or None when there is not a complete one on disk."""
+    try:
+        raw = json.loads(_client_path(data_dir, name).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(raw, dict):
+        return None
+    client_id, client_secret = raw.get("client_id"), raw.get("client_secret")
+    if not (isinstance(client_id, str) and client_id):
+        return None
+    if not (isinstance(client_secret, str) and client_secret):
+        return None
+    return client_id, client_secret
+
+
+def update_client_credentials(
+    data_dir: Path, name: str, client_id: object, client_secret: object
+) -> None:
+    """Save the client the owner typed, keeping whatever a blank field leaves alone.
+
+    The secret is never sent back to the page, so "keep the saved one" can only be
+    said by leaving the field empty - the rule the settings page has for its keys.
+    Raises `OAuthError` (and writes nothing) unless the result is a complete pair.
+    The file is 0600 beside the tokens: it is a secret, so it does not belong in
+    `mcp.json`, and it is not daemon configuration, so it does not belong in `.env`.
+    """
+    saved = load_client_credentials(data_dir, name) or ("", "")
+    new_id = str(client_id).strip() if client_id is not None else ""
+    new_secret = str(client_secret).strip() if client_secret is not None else ""
+    final_id, final_secret = new_id or saved[0], new_secret or saved[1]
+    missing = [
+        label
+        for label, value in (("Client ID", final_id), ("Client Secret", final_secret))
+        if not value
+    ]
+    if missing:
+        raise OAuthError(f"{name} needs your app's {' and '.join(missing)}")
+    if (final_id, final_secret) == saved:
+        return
+    write_private_replace(
+        _client_path(data_dir, name),
+        json.dumps({"client_id": final_id, "client_secret": final_secret}, indent=2) + "\n",
+    )
+    if saved[0] and final_id != saved[0]:
+        # The stored token was issued to the app being replaced. Kept, it would
+        # connect straight away - green, on the old app, the new one never used.
+        # After the write, so a failed write does not cost a working token. A new
+        # secret for the same id is the same app, and keeps it.
+        _token_path(data_dir, name).unlink(missing_ok=True)
+
+
+def forget_authorization(data_dir: Path, name: str) -> None:
+    """Delete this server's stored token and the owner's client for it.
+
+    For Remove. Left behind, the token is a live credential for the owner's account
+    and the client file is their app's secret, both for a server the page says is
+    gone - and adding it back would connect on the old token without asking."""
+    _token_path(data_dir, name).unlink(missing_ok=True)
+    _client_path(data_dir, name).unlink(missing_ok=True)
+
+
 @dataclass
 class OAuthStart:
     """The outcome of `start_oauth_flow`, distinguishing the two success shapes.
@@ -106,7 +219,9 @@ class FileTokenStorage:
     """
 
     def __init__(self, data_dir: Path, name: str) -> None:
-        self._path = Path(data_dir) / TOKENS_DIRNAME / f"{name}.json"
+        self._data_dir = Path(data_dir)
+        self._name = name
+        self._path = _token_path(data_dir, name)
 
     def _read(self) -> dict[str, Any]:
         try:
@@ -171,6 +286,21 @@ class FileTokenStorage:
     async def get_client_info(self) -> Any:
         from mcp.shared.auth import OAuthClientInformationFull
 
+        # The owner's own app, when there is one. The SDK registers a client only
+        # if this returns None, so answering here is what skips a registration the
+        # server would refuse - on the first authorize and on every later refresh,
+        # because both read the client from this one place. Read from its own file
+        # each time rather than copied into the token file: one home for the secret.
+        # `redirect_uris` is None because the SDK sends the redirect from the client
+        # metadata it was built with, never from here.
+        client = load_client_credentials(self._data_dir, self._name)
+        if client is not None:
+            return OAuthClientInformationFull(
+                client_id=client[0],
+                client_secret=client[1],
+                redirect_uris=None,
+                token_endpoint_auth_method=PREREGISTERED_TOKEN_AUTH,
+            )
         raw = self._read().get("client_info")
         return OAuthClientInformationFull.model_validate(raw) if raw else None
 
@@ -195,6 +325,10 @@ class PendingFlow:
     authorize_url: str = ""
     error: Exception | None = None
     task: asyncio.Task[None] | None = None
+    waiting_on_owner: bool = False
+    """True exactly while the connect is parked in `callback_handler`. The bridge
+    reads it to stop its startup ceiling for that long: thirty seconds is a hung
+    server, not a person reading a consent screen."""
 
 
 _FLOWS: dict[str, PendingFlow] = {}
@@ -208,6 +342,61 @@ def _state_of(url: str) -> str | None:
     the callback will arrive with, so it is how the flow is registered."""
     values = parse_qs(urlsplit(url).query).get("state")
     return values[0] if values else None
+
+
+async def abandon_pending_flows(name: str | None = None) -> None:
+    """End every authorization still waiting on the owner for this server - or, with
+    no name, for every server, which is what shutdown wants: the bridge's `aclose`
+    only closes connections that finished, and one parked on a consent screen has
+    not.
+
+    A pending connect holds the bridge's lock for this server until the owner
+    answers or `CALLBACK_TIMEOUT` passes. So pressing Connect again after closing
+    the consent tab, or pressing Remove, would queue behind it for up to five
+    minutes. Whoever is about to do either calls this first. Cancelling the task
+    releases the lock and closes the connection it had open; the abandoned tab, if
+    it ever comes back, is told its request is no longer pending."""
+    for state, flow in list(_FLOWS.items()):
+        if name is not None and flow.name != name:
+            continue
+        _FLOWS.pop(state, None)
+        flow.error = flow.error or OAuthError(
+            f"{flow.name}: this authorization was replaced by a newer attempt, or "
+            "the server was removed"
+        )
+        if flow.task is not None and not flow.task.done():
+            flow.task.cancel()
+            await asyncio.wait({flow.task})
+
+
+_REFUSAL_CODE = re.compile(r"[A-Za-z0-9_.:-]{1,80}")
+"""What a refusal's `error` must look like to be shown. Slack's are identifiers
+(`bad_client_secret`); the text lands on an HTML page, so anything else is not
+passed through."""
+
+
+def _refusal_of(host: str, content: bytes) -> str | None:
+    """One line for a token endpoint that said no with HTTP 200, or None.
+
+    Slack answers a refused exchange with status 200 and `{"ok": false, "error":
+    "invalid_client_id"}`. The SDK only treats a non-200 as a refusal, so it went on
+    to parse that body as a token and reported four lines of pydantic with the
+    reason inside an `input_value=` repr. Only the server's own `error` code is
+    used, and the request - which carries the client secret - is never consulted.
+    """
+    try:
+        body = json.loads(content)
+    except ValueError:
+        return None
+    if not isinstance(body, dict) or body.get("ok") is not False:
+        return None
+    code = body.get("error")
+    reason = (
+        code
+        if isinstance(code, str) and _REFUSAL_CODE.fullmatch(code)
+        else "(no readable reason given)"
+    )
+    return f"{host} refused the token exchange: {reason}"
 
 
 def _build_provider(
@@ -224,6 +413,30 @@ def _build_provider(
     from mcp.client.auth import OAuthClientProvider
     from mcp.shared.auth import OAuthClientMetadata
 
+    # The one-line refusal is a nicety and must never be what stops an
+    # authorization. `mcp>=1.9` is allowed and 1.9 has no `OAuthTokenError`; an
+    # unconditional import here broke every OAuth server on it, Notion included.
+    # Without the name there is nothing to raise, so the SDK's own provider is used
+    # as it is and a refusal reads the SDK's longer way.
+    provider_class: Any = OAuthClientProvider
+    try:
+        from mcp.client.auth import OAuthTokenError
+    except ImportError:
+        pass
+    else:
+
+        class Provider(OAuthClientProvider):
+            # The one hook between the token endpoint's reply and the SDK parsing
+            # it. A private method, so an SDK that renames it simply stops calling
+            # this, with the same fallback as above.
+            async def _handle_token_response(self, response: Any) -> Any:
+                refusal = _refusal_of(response.request.url.host, await response.aread())
+                if refusal is not None:
+                    raise OAuthTokenError(refusal)
+                return await super()._handle_token_response(response)
+
+        provider_class = Provider
+
     metadata = OAuthClientMetadata(
         client_name="Daemon admin",
         redirect_uris=[redirect_uri],  # type: ignore[list-item]  # pydantic coerces str -> AnyUrl
@@ -231,7 +444,7 @@ def _build_provider(
         response_types=["code"],
         token_endpoint_auth_method="none",
     )
-    return OAuthClientProvider(
+    return provider_class(
         server_url=server_url,
         client_metadata=metadata,
         storage=storage,
@@ -331,6 +544,9 @@ async def start_oauth_flow(
     """
     build = build_provider or _build_provider
     config = server_config_from_catalog(entry)
+    # Starting over replaces whatever was pending: the earlier connect is parked on
+    # a callback that may never come and would hold this server's lock until it does.
+    await abandon_pending_flows(entry.name)
     # Persist before connecting, exactly as the key path does (routes.py
     # `mcp_connect`): the entry survives a failed or abandoned flow, so it reads as
     # configured-but-not-connected and reconnects on the next start.
@@ -358,12 +574,15 @@ async def start_oauth_flow(
         # would otherwise suspend this connect on `flow.future` forever, holding its
         # connection and its `_FLOWS` entry. On timeout the connect below fails and its
         # `finally` evicts the registry entry, so the flow cleans itself up.
+        flow.waiting_on_owner = True
         try:
             return await asyncio.wait_for(flow.future, timeout=CALLBACK_TIMEOUT)
         except TimeoutError as exc:
             raise OAuthError(
                 f"{entry.name}: timed out waiting for the authorization callback"
             ) from exc
+        finally:
+            flow.waiting_on_owner = False
 
     provider = build(config.url, redirect_uri, storage, redirect_handler, callback_handler)
     # Same restart amnesia as the reconnect path: an owner pressing Connect on a
@@ -373,7 +592,11 @@ async def start_oauth_flow(
 
     async def connect() -> None:
         try:
-            await bridge.connect_server(config, auth=provider)
+            # `CALLBACK_TIMEOUT` above is the wait for the person; the bridge's own
+            # startup ceiling covers everything else and must not run during it.
+            await bridge.connect_server(
+                config, auth=provider, waiting_on_owner=lambda: flow.waiting_on_owner
+            )
         except Exception as exc:  # noqa: BLE001 - surfaced to whichever request is waiting
             flow.error = flow.error or exc
             logger.error("MCP OAuth connect for %r failed: %s", entry.name, exc)
@@ -436,9 +659,12 @@ async def complete_oauth_flow(code: str, state: str) -> str:
     if not flow.future.done():
         flow.future.set_result((code, state))
     if flow.task is not None:
-        # connect() swallows its own exception into flow.error, so awaiting it here
-        # cannot raise; it just lets the token exchange and 0600 persist complete.
-        await flow.task
+        # connect() swallows its own exception into flow.error, so this cannot raise
+        # for a failed connect; it just lets the token exchange and 0600 persist
+        # complete. `wait` rather than `await`: a flow replaced or removed while the
+        # exchange is in flight is *cancelled*, and that must reach this request as
+        # the flow's error, not as a cancellation of the request itself.
+        await asyncio.wait({flow.task})
     if flow.error is not None:
         raise OAuthError(str(flow.error)) from flow.error
     return flow.name

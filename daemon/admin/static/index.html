@@ -2045,6 +2045,23 @@ function mcpCard(c){
     const hint=c.oauth_verified?'':' title="experimental - not yet verified against a live flow"';
     const tag=c.oauth_verified?'':' <span class="cap">(experimental)</span>';
     action=`<button class="btn pri" data-oauth="${esc(c.name)}"${hint}>Connect with OAuth</button>${tag}`;
+    if(c.client){
+      // A server with no client registration: the owner makes an app with the
+      // provider and brings its id and secret. The redirect URL is shown exactly as
+      // the flow will send it, because the provider compares the two byte for byte.
+      // The secret is never sent back - only whether one is saved.
+      // Wrapped text rather than an input: a narrow card would clip an input, and a
+      // URL the owner can only see half of is one they will mistype.
+      action=`<div class="field"><span class="n">Redirect URL to register in your app</span>
+          <div data-redirect="${esc(c.name)}" style="font-size:12px;word-break:break-all;user-select:all">${esc(c.client.redirect_uri)}</div></div>
+        <p class="desc" data-scopes="${esc(c.name)}" style="margin-top:10px">Your app must hold every scope the server advertises:
+          <a href="${esc(c.client.scopes_url)}" target="_blank" rel="noopener">see its scopes_supported list</a>.</p>
+        <label class="field" style="margin-top:10px"><span class="n">Client ID</span>
+          <input type="text" data-cid="${esc(c.name)}" value="${esc(c.client.client_id)}" placeholder="not set" autocomplete="off"></label>
+        <label class="field" style="margin-top:10px"><span class="n">Client Secret ${c.client.secret_saved?'· saved':'· not set'}</span>
+          <input type="password" data-csec="${esc(c.name)}" placeholder="${c.client.secret_saved?'leave blank to keep':'not set'}" autocomplete="off"></label>
+        <div style="margin-top:10px">${action}</div>`;
+    }
   }else if(c.needs_key){
     action=`<input type="password" data-key="${esc(c.name)}" placeholder="API key">
       <button class="btn pri" data-connect="${esc(c.name)}" style="margin-top:10px">Connect</button>`;
@@ -2099,7 +2116,13 @@ async function connectServer(name,secret){
 }
 async function oauthConnect(name){
   mcpNote('Starting OAuth for '+name+'…',true);
-  try{const r=await api('/admin/api/mcp/oauth/start',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name})});
+  try{const body={name};
+    // Only a card with a bring-your-own client has these two fields; a blank one is
+    // sent as blank, which the server reads as "keep what is saved".
+    const cid=$(`[data-cid="${name}"]`,$('#view-mcp')),csec=$(`[data-csec="${name}"]`,$('#view-mcp'));
+    if(cid)body.client_id=cid.value.trim();
+    if(csec)body.client_secret=csec.value.trim();
+    const r=await api('/admin/api/mcp/oauth/start',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
     if(r.authorize_url){
       // The provider's page finishes at our own callback route, which tells the user
       // to return here; a poll picks the new connection up.
@@ -2113,8 +2136,9 @@ async function oauthConnect(name){
 }
 async function removeServer(name){
   // A destructive one-click that used to fire with no guard: a stray click dropped a
-  // configured server (and orphaned its OAuth token) with nothing to undo it.
-  if(!confirm('Remove '+name+'? It stops until you reconnect. Any stored OAuth token is kept.'))return;
+  // configured server with nothing to undo it. For an OAuth server the removal also
+  // deletes its stored token and client secret, so the prompt has to say so.
+  if(!confirm('Remove '+name+'? It stops until you reconnect. Its stored OAuth token and client secret are deleted.'))return;
   try{await api('/admin/api/mcp/servers/'+encodeURIComponent(name),{method:'DELETE'});
     mcpNote(name+' removed.',true);await loadMcp();
   }catch(e){mcpNote(e.message,false);}

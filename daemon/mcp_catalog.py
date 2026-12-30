@@ -17,15 +17,20 @@ Each entry is enough to build a `daemon.tools.mcp.ServerConfig` (see
                     the name, so the config file stays shareable.
   * `auth`       -> how the secret is presented: `none`, an API `key` (a bearer
                     header for url servers, one env var for stdio), or `oauth`.
-  * `oauth_verified` -> True only for a server we have actually confirmed supports
-                    dynamic client registration (RFC 7591) and a localhost redirect.
-                    False until 2b earns it - a premature True would one-click-expose
-                    a flow that then fails.
+  * `oauth_verified` -> True only for a server whose whole flow we have actually
+                    completed against the live service, localhost redirect included.
+                    False until then - a premature True would one-click-expose a
+                    flow that then fails.
+  * `oauth_client` -> where the OAuth client comes from. `dynamic` registers one on
+                    the spot (RFC 7591). `preregistered` is for a server that refuses
+                    registration: the owner creates an app with the provider and types
+                    its client id and secret into the admin, which keeps them 0600
+                    under `mcp_tokens/` - never here, never in `mcp.json`.
   * `pin_mcp`     -> whether to launch a uvx server with the daemon's own `mcp`
                     pinned in (`--with mcp==<version>`). True for the reference
                     servers, which under-constrain `mcp` and die on a resolved-too-new
                     one. False for a server that brings its own resolved stack - a
-                    `fastmcp`-based server (workspace, slack) needs a newer `mcp` than
+                    `fastmcp`-based server (workspace) needs a newer `mcp` than
                     the daemon pins, and the pin would make it fail to resolve.
   * `env_passthrough` -> NAMES of environment variables a stdio server may read from
                     Daemon's own environment. The stdio child sees an allowlist, not
@@ -42,6 +47,7 @@ from typing import Literal
 
 Kind = Literal["uvx", "url"]
 Auth = Literal["none", "key", "oauth"]
+OAuthClient = Literal["dynamic", "preregistered"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,6 +61,7 @@ class CatalogEntry:
     key_env: str | None = None
     auth: Auth = "none"
     oauth_verified: bool = False
+    oauth_client: OAuthClient = "dynamic"
     pin_mcp: bool = True
     env_passthrough: tuple[str, ...] = ()
     env: tuple[tuple[str, str], ...] = ()
@@ -161,19 +168,23 @@ CATALOG: tuple[CatalogEntry, ...] = (
         # secret, so the daemon sets it rather than making the owner discover it.
         env=(("OAUTHLIB_INSECURE_TRANSPORT", "1"),),
     ),
-    # --- a fastmcp stdio server, authenticated with a Slack bot token ----------
-    # Slack's hosted server (mcp.slack.com) has no dynamic client registration
-    # either, so this stdio server takes a bot token (xoxb-...) as an env secret.
-    # `pin_mcp=False` for the same fastmcp reason as `google`.
+    # --- Slack's own hosted server, over OAuth, as the owner -------------------
+    # A user token, not a bot token: a bot sees only the channels it was invited
+    # to, no DMs, and posts under its own name. Slack has no dynamic client
+    # registration, so the owner brings an app of their own (internal to their
+    # workspace, user scopes only) and its client id and secret. The endpoints
+    # and the token auth method come from the server's metadata at connect time.
     CatalogEntry(
         name="slack",
-        kind="uvx",
-        description="Slack channels and messages, via a bot token.",
-        command="uvx",
-        args=("--from", "workos-slack-mcp-server", "slack-mcp-server"),
-        key_env="SLACK_BOT_TOKEN",
-        auth="key",
-        pin_mcp=False,
+        kind="url",
+        description=(
+            "Slack as you: your channels, DMs, search and posting. Needs a Slack "
+            "app of your own (client ID and secret)."
+        ),
+        url="https://mcp.slack.com/mcp",
+        auth="oauth",
+        oauth_client="preregistered",
+        # Stays False until the owner has completed a real flow.
     ),
     # --- an OAuth server (verified against the live DCR + localhost flow) ------
     CatalogEntry(
