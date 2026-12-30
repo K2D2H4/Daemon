@@ -201,8 +201,9 @@ Three departures from Opensky, all the author's call:
   - when the point is on another control with that very name and the name is not the numbered control's
     whole label. A text or a picture on the numbered control is no other control.
 
-  The result says what the number is on, with its label, and to send the point with its name and no
-  number. A number that waited for a fresh look is not offered again: it is an old one by then. None of
+  Except for a number alone, the result says what the number is on, with its label, and to send the
+  point with its name and no number. Where the result brings new pictures - the number waited for a fresh
+  look, or a step before it was sent - it is not offered again: it is an old one by then. None of
   this is asked about first, whatever it would pay or delete, and `type` with a target is checked the
   same way. The owner's yes is to the number: it may come back without its name or with another that fits,
   and what was held is sent. When the name or the point that comes with it then says that it is
