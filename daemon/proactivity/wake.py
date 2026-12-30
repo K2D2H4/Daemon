@@ -107,8 +107,7 @@ WAKE_SYSTEM = """지금은 유저가 말을 건 게 아니라, 네가 혼자 깨
 
 WAKE_WITHOUT_TOOLS = """지금은 도구가 꺼져 있어서 찾아보는 도구(`recall`, `web_search` 등)와 \
 `hold`가 없다. 그러니 위에서 말한 조용히 있을 두 이유 대신, 아래 글을 읽고 따져 본 것이 \
-이유가 된다(무엇을 읽었는지 적는다). 말할 값이 있는데 지금이 때가 아닌 것은 미뤄 둘 수 \
-없으니, 그때에 맞춰 `next_wake_in`을 잡고 거기에 무엇을 말하려 했는지 적어 둔다."""
+이유가 된다(무엇을 읽었는지 `stay_quiet`에 적는다)."""
 """Added after `WAKE_SYSTEM` when `hold` is not among the tools she is offered, which
 is `DAEMON_TOOLS_ENABLED=false`: that prompt allows silence only after looking with a
 tool or after `hold`, and here she has neither. With tools on the prompt is unchanged,

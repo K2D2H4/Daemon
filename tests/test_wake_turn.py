@@ -589,8 +589,20 @@ async def test_tools_switched_off_says_what_silence_then_rests_on(world: World) 
 
     system = world.provider.calls[0][0].content
     assert system.endswith(f"{WAKE_SYSTEM}\n\n{WAKE_WITHOUT_TOOLS}")
-    for word in ("hold", "recall", "next_wake_in"):
+    for word in ("hold", "recall", "stay_quiet"):
         assert word in WAKE_WITHOUT_TOOLS
+    # Nothing a later wake is shown carries a `next_wake_in` reason.
+    assert "next_wake_in" not in WAKE_WITHOUT_TOOLS
+
+
+async def test_tools_switched_on_leaves_the_prompt_as_it_was_calibrated(world: World) -> None:
+    wake = world.wake([quiet()])
+
+    await wake.run("scheduled", now=NOW)
+
+    system = world.provider.calls[0][0].content
+    assert system.endswith(WAKE_SYSTEM)
+    assert WAKE_WITHOUT_TOOLS not in system
 
 
 async def test_an_unoffered_tool_call_is_refused_and_audited(world: World) -> None:
