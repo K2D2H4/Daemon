@@ -86,7 +86,8 @@ def _is_primitive(schema: Mapping[str, Any]) -> bool:
 
 def is_flat_schema(parameters: Mapping[str, Any]) -> bool:
     """True if every argument is one value the audio model can fill - no nested
-    object or array, no composition, though a scalar that may be omitted counts.
+    object, no list of structures, no composition, though a scalar that may be
+    omitted and a list of scalars both count.
 
     The top level is stricter than a property: a composer *on the schema itself*
     ("exactly one of these two argument sets") describes the shape of the call
@@ -101,5 +102,23 @@ def is_flat_schema(parameters: Mapping[str, Any]) -> bool:
     if not isinstance(properties, dict):
         return False
     return all(
-        isinstance(schema, dict) and _is_primitive(schema) for schema in properties.values()
+        isinstance(schema, dict) and (_is_primitive(schema) or _is_scalar_list(schema))
+        for schema in properties.values()
+    )
+
+
+def _is_scalar_list(schema: Mapping[str, Any]) -> bool:
+    """A list of scalars - `keywords: ["예산", "회의"]` - is one value the audio model
+    writes, not a structure it has to assemble. Slack's four searches take their terms
+    this way, and withholding them left a spoken "슬랙에서 멘션 찾아줘" with nothing to
+    call (2026-12-30). Measured before this was relaxed, on `gemini-live-1` over the
+    audio path (evals/voice_array_args_spike.py): a topic search called and well formed
+    **20/20**, and all 31 calls that carried `keywords` filled it as a real list. A
+    list of objects or lists, or an untyped list,
+    stays out - that is the nesting the wall was measured on."""
+    items = schema.get("items")
+    return (
+        schema.get("type") == "array"
+        and isinstance(items, dict)
+        and _is_primitive(items)
     )
