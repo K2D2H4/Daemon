@@ -155,7 +155,7 @@ directory and `confirmed`. Whether they said yes is the model's judgement; no wo
   a command that was not held before runs in it at once. Not so on voice when the microphone
   opened by the shorter rule for an answer
   ([spec](../superpowers/specs/2026-12-29-desktop-control-design.md) §5): that may have been a
-  noise, so it can answer what was asked but leaves the turn marked, and any other command waits.
+  noise, so it can answer what was asked but leaves a marked turn marked, and any other command waits.
 
 Any other turn runs commands at once, with no extra model call, except one labelled `delete`.
 

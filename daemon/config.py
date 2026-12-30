@@ -697,6 +697,8 @@ class Settings(BaseSettings):
     `full` is the default, and it is a deliberate choice with real teeth: a guarded
     tool - `run_command`, `write_file`, `open_path` - runs without asking, so the
     model can `rm -rf` a directory or overwrite a file on the strength of one turn.
+    With the shell on, a command the model labels `delete` waits for the owner's yes
+    first; nothing checks the label.
     The reason it is still the default is the same argument `tools_enabled` makes one
     line down: this is a companion that lives on the owner's own machine, and one
     that stops to ask permission before every single action it takes there is the
