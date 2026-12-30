@@ -486,7 +486,7 @@ textarea[disabled]{opacity:.5}
       </div>
       <div style="display:flex;flex-direction:column;gap:20px">
         <div class="card pad" style="display:flex;flex-direction:column;gap:12px">
-          <span class="card-title">PROACTIVE BUDGET</span>
+          <span class="card-title" id="budget-title">PROACTIVE BUDGET</span>
           <div class="bars" id="budget-bars"></div>
           <span class="cap" id="budget-cap">—</span>
           <div class="kv" id="budget-kv"></div>
@@ -930,14 +930,20 @@ function renderToday(t){
     `<span style="left:${h/24*100}%">${String(h).padStart(2,'0')}</span>`).join('');
 
   const refl=(t.reflections||[]).slice(-1)[0];
+  const reflText=refl?('reflection '+new Date(refl.ts).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})+' '+refl.status)
+        :'no reflection yet';
   $('#today-summary').textContent=[
-    t.rounds+' rounds', t.spoke+' spoke', t.tool_calls+' tool calls',
-    refl?('reflection '+new Date(refl.ts).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})+' '+refl.status)
-        :'no reflection yet'].join(' \u00b7 ');
+    t.rounds+' rounds', t.spoke+' spoke', t.tool_calls+' tool calls',reflText].join(' \u00b7 ');
   const seen=new Set((t.marks||[]).map(m=>m.kind));
   $('#legend').innerHTML=MARKS.filter(([k])=>seen.has(k)).map(([k,c,label])=>
     `<span class="item"><i class="sw" style="background:${c}"></i>${label}</span>`).join('')
     +(q?`<span class="item push">quiet hours ${esc(q.label)}</span>`:'');
+
+  // In wake mode the pipeline's budget, quiet hours, cooldown and gate do not
+  // apply, so the card and the summary show what does.
+  $('#budget-title').textContent=t.wake?'PROACTIVE WAKES':'PROACTIVE BUDGET';
+  $('#budget-bars').style.display=t.wake?'none':'';
+  if(t.wake){renderWakeOverview(t,reflText);if(!PINNED)clearSelection();return;}
 
   const total=Math.max(0,t.budget.total),used=Math.min(t.budget.used,total);
   $('#budget-bars').innerHTML=Array.from({length:total},(_,i)=>
@@ -953,6 +959,26 @@ function renderToday(t){
   ].map(([k,v,cls])=>`<span class="k">${esc(k)}</span><span class="v ${cls||''}">${esc(v)}</span>`).join('');
   $('#c-proactive').textContent=t.budget.used+'/'+t.budget.total;
   if(!PINNED)clearSelection();
+}
+// `outcome` is a phrase the server builds from counts; the hold's reason is text
+// the owner or a model wrote, and goes through esc with the rest.
+function renderWakeOverview(t,reflText){
+  const w=t.wake,f=w.fuses,q=w.quiet,last=w.last;
+  $('#today-summary').textContent=[
+    f.wakes.used+' wakes',f.messages.used+' messages',t.tool_calls+' tool calls',reflText].join(' \u00b7 ');
+  $('#budget-cap').textContent=(last?`last wake ${clock(last.at)} \u00b7 ${last.outcome}`:'no wake yet today')
+    +(t.enabled?'':' \u00b7 proactivity is off');
+  const hold=!q?'none':(q.until?`until ${stamp(q.until)} (by ${q.by})`:'in force (unreadable)');
+  const full=x=>x.used>=x.max?'warn':'';
+  $('#budget-kv').innerHTML=[
+    ['mode','wake'],
+    ['last wake',last?`${clock(last.at)} \u00b7 ${last.trigger} \u00b7 ${last.outcome}`:'none today',
+      last&&last.outcome.includes('failed')?'warn':''],
+    ['messages today',`${f.messages.used}/${f.messages.max}`,full(f.messages)],
+    ['wakes today',`${f.wakes.used}/${f.wakes.max}`,full(f.wakes)],
+    ['quiet hold',hold+(q&&q.why?` \u00b7 ${q.why}`:''),q?'warn':''],
+  ].map(([k,v,cls])=>`<span class="k">${esc(k)}</span><span class="v ${cls||''}">${esc(v)}</span>`).join('');
+  $('#c-proactive').textContent=f.messages.used+'/'+f.messages.max;
 }
 function restorePin(track){
   if(!PINNED)return;
@@ -1603,6 +1629,15 @@ const EXPLAIN={
   voice_barge_in:'Let your voice cut it off mid-answer. Off is half-duplex: answers always finish, and you talk in the gaps.',
   proactive_enabled:'Let it speak first, inside the budget and quiet hours on the Overview.',
   proactive_judge_local:'Run the proactive judge on Ollama instead of the hosted provider - it fires every few minutes, so the hosted cost adds up.'};
+// What the same switches mean while the process runs in wake mode, where there is
+// no budget, no quiet-hours window and no judge.
+const EXPLAIN_WAKE={
+  proactive_enabled:'Let her wake on her own and decide whether to speak. What holds her back is on the Overview: the quiet hold and the two daily fuses.',
+  proactive_judge_local:'Pipeline mode only. A wake runs on the hosted provider.'};
+function explain(name){
+  const wake=HEALTH&&HEALTH.proactive_mode==='wake';
+  return (wake&&EXPLAIN_WAKE[name])||EXPLAIN[name]||'';
+}
 // A field whose `.env` value differs from the running one shows the saved value and
 // says so. The alternative - showing what the process is running - made a reload
 // after a save look exactly like a save that was lost.
@@ -1638,7 +1673,7 @@ function fieldSecret(name,val){const set=val==='set';
 function fieldToggle(name,running){
   const v=val(name,running);
   return `<div class="toggle"><span class="txt"><span class="tn">${name}${pend(name)?' <em class="pending">· pending restart</em>':''}</span>
-    <span class="td">${esc(EXPLAIN[name]||'')}</span></span>
+    <span class="td">${esc(explain(name))}</span></span>
     <span class="sw" role="switch" tabindex="0" data-f="${name}" data-v="${v?'true':'false'}" aria-checked="${v?'true':'false'}"><i></i></span></div>`;
 }
 // Provider-aware voice block. Renders the SELECTED provider's own model id, voice
