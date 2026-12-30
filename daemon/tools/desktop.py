@@ -356,7 +356,9 @@ class DesktopTool:
     async def _look_after(self, report: Report) -> tuple[Look | None, bool]:
         """A look once the screen is at rest, and whether it came to that."""
         action, display = self._runner.acted_on(report)
-        rested = await self._looker.settle(display, _REST_CEILING.get(action, _KEYS_CEILING))
+        ceiling = _REST_CEILING.get(action, _KEYS_CEILING)
+        # Who has just spoken is not kept waiting for a screen that goes on moving.
+        rested = await self._looker.settle(display, ceiling, lambda: self._owner_spoke)
         return await self._looker.look(force=True), rested
 
     def _shown(self, text: str, look: Look | None) -> ToolOutput:

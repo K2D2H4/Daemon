@@ -44,9 +44,13 @@ class FakeLooker:
         self.settling = 0.0  # seconds
         self.rests = True
         self.settled: list[tuple[int | None, float]] = []
+        self.should_stop: Callable[[], bool] = lambda: False  # as given to the last settle
 
-    async def settle(self, display: int | None, ceiling: float) -> bool:
+    async def settle(
+        self, display: int | None, ceiling: float, should_stop: Callable[[], bool]
+    ) -> bool:
         self.settled.append((display, ceiling))
+        self.should_stop = should_stop
         await asyncio.sleep(self.settling)
         return self.rests
 
@@ -185,6 +189,17 @@ async def test_what_was_sent_last_says_which_display_is_watched_and_how_long(
     await it.tool.look_for_speech()
     out = await it.tool.run({"steps": [{"effect": "none", **step} for step in steps]})
     assert "Stopped" not in out.content and it.looker.settled == [(display, ceiling)]
+
+
+async def test_the_owner_speaking_ends_the_wait_for_the_screen():
+    it = rig("내보내기")
+    heard = []
+    it.looker.on_look = lambda: heard.append(it.looker.should_stop())
+    await it.tool.run(click("내보내기"))
+    it.driver.on["press"] = it.tool.owner_spoke
+    it.tool.new_request()
+    await it.tool.run(click("내보내기"))
+    assert heard == [False, True]
 
 
 @pytest.mark.parametrize("rests", [True, False])

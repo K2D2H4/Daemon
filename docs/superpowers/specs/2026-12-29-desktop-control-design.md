@@ -364,7 +364,8 @@ owner's decision: the model sees every connected display, at the least delay.*
   of them are. A screen that has changed and is calm gets its look at about 0.3 s. One on
   which nothing has changed gets it at 0.35 s, as before: the answer may only be late. At most
   1.2 s after a click, 1.0 s after a key and 2.0 s after `open` the look is taken all the same,
-  and the result says "The screen was still changing when these pictures were taken."
+  and the result says "The screen was still changing when these pictures were taken." When
+  the owner speaks the wait ends at the next capture.
 - **A bare point is not pressed on a picture that has changed** (2026-12-30). Just before a
   click on a point that is on no control the daemon could name (§2), the 240 x 108 points around
   it are captured and compared with the same patch of the newest look, which is kept, one look

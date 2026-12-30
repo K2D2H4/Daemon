@@ -427,6 +427,18 @@ async def test_a_screen_that_never_rests_is_looked_at_when_the_time_is_up():
     assert not rest and 0.45 <= took < 0.72
 
 
+@pytest.mark.parametrize("spoke_at", [0.1, 0.4])
+async def test_the_wait_ends_when_the_owner_speaks(spoke_at):
+    """Nor is a screen said to be changing that has been captured once at most."""
+    it = looker(Moving(GREY, *reds(20)), long_edge=256)
+    await it.look()
+    clock = asyncio.get_running_loop().time
+    began = clock()
+    rest = await it.settle(1, 1.2, should_stop=lambda: clock() - began > spoke_at)
+    assert spoke_at <= clock() - began < spoke_at + 0.2
+    assert rest is (spoke_at == 0.1)
+
+
 async def test_a_video_on_another_display_does_not_hold_the_look_back():
     driver = Moving(*reds(20), where=3)
     rest, took = await settled(driver, display=1)

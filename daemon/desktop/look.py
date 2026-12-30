@@ -78,11 +78,17 @@ class Looker:
             log.warning("desktop: the look failed", exc_info=True)
         return None
 
-    async def settle(self, display: int | None, ceiling: float) -> bool:
+    async def settle(
+        self,
+        display: int | None,
+        ceiling: float,
+        should_stop: Callable[[], bool] = lambda: False,
+    ) -> bool:
         """Waits, from the last input on, until two pictures in a row of that display (None:
-        of all of them) are alike; at most `ceiling` seconds. False when they never were."""
+        of all of them) are alike; at most `ceiling` seconds, and no longer once `should_stop`.
+        False when it was seen to go on changing until then."""
         clock = asyncio.get_running_loop().time
-        began = clock()
+        began, changing = clock(), False
         try:
             async with asyncio.timeout(ceiling + self._timeout), self._one_at_a_time:
                 seen = self._marks.seen.pictures
@@ -92,10 +98,11 @@ class Looker:
                 while True:
                     await asyncio.sleep(polled + _BETWEEN_POLLS - clock())
                     polled = clock()
-                    if polled - began > ceiling:
-                        return False
+                    if polled - began > ceiling or should_stop():
+                        return not changing
                     now = await self._call(self._shots, display)
-                    if last is not None and await self._call(_at_rest, last, now):
+                    changing = last is not None and not await self._call(_at_rest, last, now)
+                    if last is not None and not changing:
                         break
                     last = now
                 if before and not await self._call(_at_rest, before, now):
