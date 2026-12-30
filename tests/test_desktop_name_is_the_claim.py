@@ -251,6 +251,29 @@ async def test_a_yes_with_the_point_of_another_control_is_another_request():
     assert it.driver.pressed == ["취소"]
 
 
+@pytest.mark.parametrize("role", ["image", "text"])
+@pytest.mark.parametrize("by_number", [False, True])
+async def test_a_picture_inside_a_button_that_asks_is_held_and_told_as_that_button(role, by_number):
+    """The pointer goes to the middle of 'xmark', and what it presses there is 삭제."""
+    icon = on_page("xmark", 900, 215, role=role, w=30, h=30, pressable=False)
+    it = await shown(on_page("삭제", 880, 210, w=80), icon)
+    call = numbered(2, name="xmark") if by_number else at(910, 225, "xmark")
+    out = await it.tool.run(call)
+    assert it.driver.acts() == [] and it.tool.confirmation_pending()
+    assert '"삭제"' in out.content.split(". ")[1]
+    it.tool.new_request()
+    out = await it.tool.run(confirmed(call))
+    assert it.driver.acts() == ["click_control"]
+    assert out.content.startswith("Sent: clicked '삭제'")
+
+
+async def test_a_picture_inside_a_button_that_does_not_ask_is_clicked_as_itself():
+    icon = on_page("xmark", 900, 215, role="image", w=30, h=30, pressable=False)
+    it = await shown(on_page("닫기", 880, 210, w=80), icon)
+    out = await it.tool.run(at(910, 225, "xmark"))
+    assert out.content.startswith("Sent: clicked 'xmark'")
+
+
 # --- the display of a named point --------------------------------------------------
 
 

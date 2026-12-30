@@ -219,7 +219,7 @@ class BatchRunner:
             except (StaleMark, UnknownMark, _Refused):  # it will not be sent
                 return None
             if control is not None:
-                return control.name
+                return _taken(control, self.seen())
             return _judged_at(step, self.seen()) if step.action in _CLICKS else None
 
         return tuple(map(name, steps))
@@ -843,8 +843,8 @@ class BatchRunner:
     ) -> tuple[str, Callable[[], Any] | None, str]:
         """As `_prepare`, for a click on a control that has been found."""
         driver = self._driver
-        name = _shown(control.name)
-        self._needs_no_yes(step, control.name)
+        name = _shown(_taken(control, self.seen()))
+        self._needs_no_yes(step, _taken(control, self.seen()))
         self._aimed(step, control.centre, control)
         if step.action == "click" and control.pressable:
             return "accessibility", partial(self._call, driver.press, control), f"pressed '{name}'"
@@ -1244,6 +1244,21 @@ def _under(point: tuple[int, int], seen: Seen) -> list[Control]:
     """What that look shows at the point and has a name for, the smallest first."""
     there = [each for each in seen.controls if each.name.strip() and _shows_at(each, point)]
     return sorted(there, key=_area)
+
+
+def _taken(control: Control, seen: Seen) -> str:
+    """The name a click on a settled control is judged and told by: its own, or, for a text or
+    a picture that the pointer goes to the middle of, that of what takes the click there when
+    that asks first."""
+    if control.pressable or control.role not in ("text", "image"):
+        return control.name
+    takes = (
+        each.name
+        for each in _under(control.centre, seen)
+        if each.pressable or each.role not in ("text", "image")
+    )
+    name = next(takes, control.name)
+    return name if _asks(name) else control.name
 
 
 def _judged_at(step: Step, seen: Seen) -> str | None:
