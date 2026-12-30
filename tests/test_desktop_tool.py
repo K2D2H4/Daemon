@@ -255,7 +255,8 @@ async def test_a_cut_batch_that_stopped_early_is_not_told_to_go_on():
         *click("저장")["steps"],
     ]
     out = await it.tool.run({"steps": steps})
-    assert "Stopped: " in out.content and "1 more step waits for a fresh look" in out.content
+    assert "Stopped: " in out.content
+    assert "1 more step waited for a fresh look and was not sent." in out.content
     assert out.content.endswith("do nothing more unless the owner asked for more.")
     assert "is not finished" not in out.content
 
@@ -275,7 +276,7 @@ async def test_words_after_the_last_step_keep_a_cut_batch_from_being_told_to_go_
         it.looker.on_look = it.tool.owner_spoke
     out = await it.tool.run({"steps": [*click("내보내기")["steps"], *click("저장")["steps"]]})
     assert it.driver.pressed == ["내보내기"]
-    assert "1 more step waits for a fresh look" in out.content
+    assert "1 more step waited for a fresh look and was not sent." in out.content
     assert out.content.endswith("do nothing more unless the owner asked for more.")
     assert "is not finished" not in out.content
 
@@ -284,7 +285,7 @@ async def test_a_cut_batch_without_a_look_does_not_speak_of_pictures():
     it = rig("내보내기", "저장")
     it.looker.answers = False
     out = await it.tool.run({"steps": [*click("내보내기")["steps"], *click("저장")["steps"]]})
-    assert "1 more step waits for a fresh look" in out.content
+    assert "1 more step waited for a fresh look and was not sent." in out.content
     assert "these pictures" not in out.content
 
 

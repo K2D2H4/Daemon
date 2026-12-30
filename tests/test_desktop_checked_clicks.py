@@ -772,7 +772,7 @@ async def test_steps_before_the_point_are_reported_and_those_after_it_wait():
     it.driver.on["move"] = removed(it)
     out = await it.tool.run({"steps": [move, *at(750, 430)["steps"], *at(750, 230)["steps"]]})
     assert it.driver.clicks == [] and "Sent: moved the pointer" in out.content
-    assert "1 more step waits for a fresh look" in out.content
+    assert "1 more step waited for a fresh look and was not sent." in out.content
     assert out.content.endswith(CHOOSE)
 
 
@@ -868,7 +868,9 @@ async def test_a_change_far_from_the_click_is_not_one_near_it(size):
     for y in (230, 231):  # it may well be what the click did, so another is no repeat
         out = await it.tool.run(at(750, y))
         assert NOT_NEAR in out.content and "do not repeat" not in out.content
-        assert out.content.endswith(OR_CHOOSE)
+        # It worked, for all the daemon can tell: the ending is that of any batch.
+        assert out.content.endswith("say what happened and do nothing more.")
+        assert "send the next step from these pictures" in out.content
     assert len(it.driver.clicks) == 2
 
 
@@ -1024,13 +1026,34 @@ async def test_a_screen_that_cannot_be_compared_does_not_let_the_same_batch_thro
     assert "that was just sent" in (await it.tool.run(click("더하기"))).content
 
 
-async def test_a_batch_that_waits_after_a_click_that_did_nothing_is_not_told_to_go_on():
+async def test_a_batch_that_waits_after_a_click_that_did_nothing_has_one_ending():
+    """Live, "1 more step waits ... decide again" beside "if it is done ... do nothing more" was
+    followed by the second press 5 times in 20, "is not finished ... send it now" 16 in 19."""
     it = await painted(*requests())
     steps = [*at(750, 230)["steps"], *at(750, 430)["steps"]]
     out = await it.tool.run({"steps": steps})
-    assert len(it.driver.clicks) == 1 and "is not finished" not in out.content
-    assert "1 more step waits for a fresh look" in out.content
-    assert out.content.endswith(OR_CHOOSE)
+    assert len(it.driver.clicks) == 1 and NOTHING in out.content
+    assert out.content.endswith(
+        "\nThe owner's request is not finished: 1 more step waited for these pictures. The last "
+        "click shows no change: if the pictures show that it worked, send it now; if not, choose "
+        "again from them."
+    )
+    assert "do nothing more" not in out.content and "fresh look" not in out.content
+
+
+async def test_a_press_that_showed_only_elsewhere_worked_and_what_waits_is_to_be_sent():
+    """Two alike in a list that moves up at once: the daemon does not press the second itself."""
+    rows = [on_page("건너뛰기", 860, 200 + i * 110, w=170, h=50) for i in range(3)]
+    it = await painted(*rows)
+    it.driver.on["press"] = lambda: it.driver.found.pop()
+    steps = [*at(900, 220, "건너뛰기")["steps"], *at(900, 330, "건너뛰기")["steps"]]
+    out = await it.tool.run({"steps": steps})
+    assert it.driver.pressed == ["건너뛰기"] and NOT_NEAR in out.content
+    assert out.content.endswith(
+        "\nThe owner's request is not finished: 1 more step waited for these pictures, so send "
+        "it now, with what the pictures show."
+    )
+    assert "do nothing more" not in out.content and "fresh look" not in out.content
 
 
 async def test_two_presses_of_one_button_in_one_batch_both_go():

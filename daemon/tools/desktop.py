@@ -76,8 +76,16 @@ _NOT_THE_SAME = (
     "the owner what appeared and ask what to do. Press only if they plainly show what the owner "
     "asked for."
 )
+# Beside "1 more step waits: decide again" and "if it is done, do nothing more" the second press
+# followed 5 times in 20, after "is not finished: send it now" 16 in 19. So one order, and never
+# "do nothing more" while a step waits that nothing has stopped.
+_NOT_SURE = (
+    "The owner's request is not finished: {steps} waited for these pictures. The last click shows "
+    "no change: if the pictures show that it worked, send {them} now; if not, choose again from "
+    "them."
+)
 _CHOOSE_AGAIN = "Choose again from these pictures."
-# "Near the click" is not everywhere: a press may well have shown somewhere else.
+# Not one pixel of its display: the press may well have shown on another.
 _OR_CHOOSE_AGAIN = (
     "These are the owner's screens now. If they show that what the owner asked for is done, say "
     "what happened and do nothing more; if not, choose again from them."
@@ -339,13 +347,13 @@ class DesktopTool:
         # The report knows only of words that kept a step from being sent; what is said after
         # the last one, while the screens settle or are looked at, stops the rest as well.
         idle = bool(report.outcomes) and report.outcomes[-1].did_nothing
-        go_on = waiting and look is not None and not (report.stopped or self._owner_spoke)
+        unstopped = waiting and look is not None and not (report.stopped or self._owner_spoke)
         # Not on top of a click that may have missed, unless the daemon can say what changed.
-        go_on = go_on and (changed is not None or not idle)
-        if waiting and not go_on:
+        go_on = unstopped and (changed is not None or not idle)
+        if waiting and not unstopped:  # told, and no order: the ending is the one there is
             text += (
-                f"\n{waiting} more step{'s wait' if waiting > 1 else ' waits'} for a fresh "
-                "look: decide again on the new pictures."
+                f"\n{waiting} more step{'s' if waiting > 1 else ''} waited for a fresh look and "
+                f"{'were' if waiting > 1 else 'was'} not sent."
             )
         if not show:
             return ToolOutput(text)
@@ -354,14 +362,15 @@ class DesktopTool:
         shown = self._shown(text, look)
         if not shown.images:
             return shown
-        if go_on:
+        if unstopped:
             steps_left, them = ("1 more step", "it") if waiting == 1 else (
                 f"{waiting} more steps", "them")
             if changed is not None:
                 what = describe(Step(rest[0].action, "none", name=changed.name))
                 note = _NOT_THE_SAME.format(steps=steps_left, what=what)
             else:
-                note = _NOT_FINISHED.format(steps=steps_left, them=them)
+                ending = _NOT_FINISHED if go_on else _NOT_SURE
+                note = ending.format(steps=steps_left, them=them)
         elif self._owner_spoke and any(outcome.sent for outcome in report.outcomes):
             note = _AFTER_SPEECH
         elif report.stopped in _CHOOSES_AGAIN and not self._owner_spoke:

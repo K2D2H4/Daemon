@@ -324,5 +324,6 @@ async def test_no_form_of_a_click_presses_what_it_did_not_name_or_asks_too_late(
         # (iii) One thing to do next, whenever the click did not go out.
         if len(driver.acts()) == int(waits):
             assert sum(text.count(order) for order in ORDERS) == 1, (cell, text)
+            assert "do nothing more" not in text, (cell, text)
         if it.tool.confirmation_pending():
             assert asks and "삭제" in text.split("This would ")[1].split(". Ask")[0], (cell, text)

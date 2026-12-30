@@ -88,7 +88,7 @@ class StepOutcome:
     # `how` on an outcome that was not sent: the input was handed to the driver and
     # no answer came back, so it may have arrived.
     aim: _Aim | None = None  # of a click, until `judged`
-    did_nothing: bool = False  # near where it went, by the look after it
+    did_nothing: bool = False  # anywhere on its display, by the look after it
 
 
 @dataclass(frozen=True, slots=True)
@@ -328,7 +328,8 @@ class BatchRunner:
             if same:
                 note = outcome.note
                 joined = f"{note}, and " if _MISSED in note else f"{note}: "
-                outcome = replace(outcome, note=f"{joined}{same}", did_nothing=True)
+                # A change somewhere else on the display is a press that worked.
+                outcome = replace(outcome, note=f"{joined}{same}", did_nothing=same == _NOTHING)
             if same == _NOTHING and self._idle_on is seen.pictures:  # or a new request began
                 self._idle_now.append(replace(aim, before=b""))
             outcomes.append(outcome)
