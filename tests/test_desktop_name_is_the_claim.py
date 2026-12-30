@@ -5,10 +5,12 @@ and the tool are real."""
 from __future__ import annotations
 
 import itertools
+from dataclasses import replace
 from typing import Any
 
 import pytest
 
+from daemon.desktop.driver import Front
 from tests.test_desktop_checked_clicks import (
     Painted,
     at,
@@ -368,6 +370,56 @@ async def test_a_number_of_another_name_does_not_lend_its_display(where, display
     assert [args[0] for name, args in it.driver.calls if name == "press"] == (
         [CLOSE[pressed]] if pressed else []
     )
+
+
+# --- a click at the model's own point, and what follows it ---------------------------
+
+ABOVE, BELOW = ((0, 0, 1512, 500),), ((0, 500, 1512, 482),)  # what shows of windows 7 and 8
+
+
+def a_memo_behind() -> list[Any]:
+    return [
+        on_page("확인", 700, 100, shown=ABOVE),  # in the window in front
+        on_page("제목", 300, 600, role="field", w=400, window=8, shown=BELOW),
+        on_page("저장", 700, 700, window=8, shown=BELOW),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("first", "on"),
+    [
+        (at(350, 620, "제목 입력란"), "(231, 631)."),  # live, run 10 (D2-4)
+        (numbered(2, 350, 620, name="제목 필드"), "(231, 631)."),  # D2-7
+        (at(350, 620), "(231, 631)."),
+        (at(1200, 900, "메모"), ": no control there on the pictures"),  # in that window too
+    ],
+)
+async def test_a_text_after_a_click_at_a_point_goes_into_the_window_the_click_was_in(first, on):
+    """The click brought the window forward, and the text stopped as "what the steps were aimed
+    at changed": the batch was still aimed at the window that had been in front."""
+    it = await shown(*a_memo_behind())
+    it.driver.on["click"] = lambda: setattr(it.driver, "window", Front(1, "", 8))
+    typed = {"action": "type", "effect": "none", "text": "회의록"}
+    out = await it.tool.run({"steps": [*first["steps"], typed]})
+    assert it.driver.acts() == ["click", "type_text"]
+    assert out.content.split("\n")[0].startswith("Sent: clicked at (") and on in out.content
+    assert "Stopped" not in out.content
+
+
+async def test_but_not_into_a_window_that_nothing_is_known_of():
+    it = await shown(*a_memo_behind())
+    it.driver.found = [replace_shown(each) for each in it.driver.found]
+    it.tool.look_given(await it.tool.look_for_speech())
+    it.driver.on["click"] = lambda: setattr(it.driver, "window", Front(2, "", 9))
+    typed = {"action": "type", "effect": "none", "text": "회의록"}
+    out = await it.tool.run({"steps": [*at(1200, 900, "메모")["steps"], typed]})
+    assert it.driver.acts() == ["click"]
+    assert "Stopped: what the steps were aimed at changed." in out.content
+
+
+def replace_shown(control: Any) -> Any:
+    """With nothing of its window known to show below the fold."""
+    return replace(control, shown=((0, 0, 1512, 800),) if control.window == 8 else ABOVE)
 
 
 # --- the small ones ------------------------------------------------------------------

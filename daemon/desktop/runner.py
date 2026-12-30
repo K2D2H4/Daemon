@@ -164,6 +164,7 @@ class BatchRunner:
         self._abandoned: Future[Any] | None = None  # a call that overran
         self._changed = 0  # points in a row not sent because the screen there had changed
         self._aim: _Aim | None = None  # of the step being sent
+        self._clicked_in: tuple[int, int] | None = None  # the window its point is in
         self._given = Seen()  # by the look the model was last given, not the newest taken
         self._asked = False  # whether the owner has said yes to what is being sent
         # Clicks that changed nothing: those the model has been told of, and the latest
@@ -577,7 +578,7 @@ class BatchRunner:
                 break
 
             sending = ""  # set just before an input is handed to the driver
-            self._aim = None
+            self._aim = self._clicked_in = None
             try:
                 if keys is None:
                     keys = self._keys = (await self._call(self._driver.owner_input)).keys
@@ -672,6 +673,8 @@ class BatchRunner:
                     stopped = "target_changed"
                     break
                 outcomes.append(StepOutcome(step, True, how, note, self._aim))
+                # A click at a point brings its window forward, like a press of what is there.
+                target = self._clicked_in or target
                 if step.action in ("open", "wait"):  # may well change what is in front
                     # After an `open` another window in front is no surprise.
                     self._was_front = target or self._was_front if step.action == "wait" else None
@@ -749,7 +752,9 @@ class BatchRunner:
         if point is None:
             return "", None, where
         self._needs_no_yes(step, _judged_at(step, self.seen()))
-        self._aimed(step, point)
+        landed = _lands_on(point, self.seen())
+        self._aimed(step, point, landed)
+        self._clicked_in = _window_at(point, landed, self.seen())
         count, button, done = _CLICKS[step.action]
         act_on = send(driver.click, *point, count=count, button=button)
         moving = await self._keeps_changing(step, point)
@@ -1262,6 +1267,27 @@ def _taken(control: Control, seen: Seen) -> str:
     )
     name = next(takes, control.name)
     return name if _asks(name) else control.name
+
+
+def _lands_on(point: tuple[int, int], seen: Seen) -> Control | None:
+    """The listed control that takes a click at the point: the smallest there, labels and
+    pictures aside."""
+    return next((each for each in _under(point, seen) if each.role not in ("text", "image")), None)
+
+
+def _window_at(
+    point: tuple[int, int], landed: Control | None, seen: Seen
+) -> tuple[int, int] | None:
+    """The (pid, window) a click at the point is in: that of the control it lands on, or the
+    one window that look knows to show there. None when it knows of none, or of more."""
+    if landed is not None and landed.window:
+        return landed.pid, landed.window
+    there = {
+        (each.pid, each.window)
+        for each in seen.controls
+        if each.window and any(_within(point, part) for part in each.shown)
+    }
+    return there.pop() if len(there) == 1 else None
 
 
 def _judged_at(step: Step, seen: Seen) -> str | None:
