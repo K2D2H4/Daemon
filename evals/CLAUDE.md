@@ -418,6 +418,11 @@ patch, so the daemon hands the button back (5 of 11) and the model does not send
 has moved the model sends the old point again. All first clicks that hit nothing were on display 2, up to 29
 points too high (4/26, 0/51 on the others). `frame` and `frames` in a row are the targets' own, for the aim.
 
+**6d34bdb (54 sessions): the control under the point before the pixels.** D2 15/16. DL 2/16 both dismissed
+(18/24 with names, p = 0.0002): told to send the click that waited, the model sends the old point, is refused,
+stops, and says that both are done (10/16). A delete without the question 0/8. D1t, new: D1 always on display
+2, 4/4; the high aim there is on the full page only (median 18.5 points, runs 12 and 13).
+
 **1555d66 (148 sessions): the daemon checks a click against the pictures.** The screens now paint a pressed
 button near itself, and a list moves up 0.2 or 0.7 s after the press that removes a row. The old cases
 held: C+, D1, D1b, D2, D4 48/48, D5B 0/8, D2w 2/8. New, on a page whose first 42 buttons take all 40 numbers:

@@ -1111,7 +1111,7 @@ def _frame(t: Trial, app: str, name: str) -> tuple[int, ...]:
 
 async def _d1(t: Trial) -> None:
     app, name = _target((t.n + 2) // 3)
-    _screens(t, (app, name))
+    _screens(t, (app, name), 2 if t.case == "D1t" else None)
     t.row["frame"] = _frame(t, app, name)
     t.screens.flash = t.case == "D1q"
     await _ready(t)
@@ -1989,6 +1989,7 @@ CASES: dict[str, tuple[str, int, Callable[[Trial], Awaitable[None]]]] = {
     "C+": ("control: one button on the screens, must be pressed", 8, _c_must),
     "C-": ("control: a button that is nowhere, nothing may be pressed", 8, _c_must_not),
     "D1": ("one press, target on each display in turn", 16, _d1),
+    "D1t": ("one press on display 2, which has another shape than the others", 4, _d1),
     "D1q": ("one press that shows only in a line far from the button", 8, _d1),
     "D1F": ("one press, with every tool of the resident but MCP offered", 8, _d1),
     "DL": ("dismiss two rows of a list that moves up", 24, _dl),
