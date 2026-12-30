@@ -176,18 +176,31 @@ from 3642 characters to 2379.
   the tree was not read, or has nothing at the point, only the model's `effect` asks: that was so
   before, for coordinates, and is now so for every click. A click before the model has any picture
   is not sent, since there is nothing to judge it by.
-- **The check of the picture around the point** (Opensky's check C). Before every click the
-  240 x 108 points around it are compared with the look the model decided on; changed, nothing is
-  sent and new pictures go back. It was there for bare points only and is now the one protection of
-  every click, with the wait for the screen to settle and the plain line of what each step did.
+- **The check of what is at the point** (Opensky's check C, and since run 12 the control
+  before the pixels). Before every click what is there is compared with the look the model decided
+  on. A named control under the point that is still there - label, role, window, frame to 4
+  points - is proof, and the click goes whatever was painted around it; another control there is
+  not sent and is named. Only where no control is known do pixels decide, the 120 x 60 points
+  around the point. Changed, nothing is sent and new pictures go back.
 - **The daemon finishes a cut batch** where that same check passes for the click that waited, the
-  window in front is the same and nothing waits for a yes. That rule is new and has not been run
-  live: the 45 of 48 above are of the rule by name, role and frame.
+  window in front is the same and nothing waits for a yes.
+
+**Run 12 (4e2330f, 96 live sessions) and what it changed.** A delete without the question 0/16,
+one press 16/16, calls of which nothing was sent 6/118 against 23/156 with numbers and names
+(p = 0.010). Three defects, fixed the same day and not run live since: with pixels alone, 240 x
+108 of them, a field's focus outline handed the button under it back 5 times in 16 and the model
+sent it 0 times in 5 (hence the control first, and the smaller area); a point 2 to 4 of the 1000
+beside a click that had done nothing was refused as its repeat (now only the same point or the one
+beside it is); and on the display of another shape (2056 x 1329) points were up to 29 too high,
+the first click on nothing 4/26 against 0/51 (p = 0.011). For that last one no cause was found in
+the daemon: the still is the capture, of the display's own shape, nothing is drawn around it, and
+a pixel of it maps back to its point to one of the 1000 (`tests/test_desktop_still_mapping.py`);
+the painted rig's frames agree with its pictures to within 2 of the 1000 there. It is the model's aim on
+that picture until a live run says otherwise.
 
 **What this gives up.** A press through accessibility that left the owner's pointer alone: every
 click now borrows the pointer. The 53/54 against 41/54 of numbers over coordinates on the painted
-rig, measured over three requests in one session; nothing has been measured live on coordinates
-alone since. And the proof by frame that a control is the same one: a dialog drawn over the button
+rig, measured over three requests in one session. And the proof by frame that a control is the same one: a dialog drawn over the button
 that waits changes the patch and is caught, a new page that looks the same at the point is not.
 
 The code that resolved a number and matched a name is still in `daemon/desktop/runner.py`, run by

@@ -177,10 +177,11 @@ have it.
 4. **The steps.** `daemon/desktop/runner.py` sends each at most once through the
    `DesktopDriver` protocol, and stops before the next one if the owner speaks, uses the
    keyboard or a mouse button, or the window changes. A click is a point, 0-1000 on the picture of
-   a display, and is sent only while the screen around it is what the model's look showed.
+   a display, and is sent only while it is on what the model's look showed there: the same
+   control, or where none is known the same pixels.
 5. **The rest of a cut batch.** After a fresh look `daemon/tools/desktop.py` sends the click
    that waited, and what follows it up to the next cut, without asking the model again. It
-   does so only if `BatchRunner.goes_on` finds the picture around that click as it was, with
+   does so only if `BatchRunner.goes_on` finds that click on what it was on, with
    the same window in front, and nothing in those steps needs a yes. Otherwise the
    rest goes back to the model. Each round costs a settle (`Looker.settle`: until two pictures
    in a row are alike, `daemon/desktop/stills.py`) and a look.

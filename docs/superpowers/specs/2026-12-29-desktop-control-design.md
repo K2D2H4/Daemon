@@ -214,19 +214,22 @@ their phases; a call that uses one is rejected as an unknown action.
   off along with everything after it: that click has to be decided on a new picture.
   The daemon takes that picture itself and goes on from there, without the model, when for
   every step up to the next cut: none needs the owner's yes (§5); the window in front is the one
-  the batch was in; and, for a click, the 240 x 108 points of picture around its point are on the
-  fresh look what they were on the look the model decided on (at most 0.3 % of them differ).
+  the batch was in; and, for a click, its point is on the fresh look still on what the model
+  decided on (§3, "No click is made on a screen that has changed": the same control, or where
+  none is known the same pixels).
   A `type` or `press` that waited goes when the window is the same. The next click gets
   another look, and so on. Where that is not so the rest goes back to the model with the fresh
   pictures: the result says how many steps ran and that the others wait ("is not finished ...
-  send it now"). The owner's voice or keyboard ends all of it, and it is one call with one audit
+  send it now"). A click handed back so that comes again at its old point, within 8 points, is
+  refused once when the pictures the model then has show another control there, and both are
+  named (run 12, 4e2330f: after a list had moved the old point was on another button, 2/16). The owner's voice or keyboard ends all of it, and it is one call with one audit
   row. (Until 2026-12-30 the daemon went on only for a control it could prove the same by
   window, name, role, place and size: 45 of 48 finished so, against 4 of 16 when the model was
   asked to choose again. Those numbers are of that rule, not of this one.)
-- **Known and accepted:** what looks the same at the point is taken for the same. A wizard's
-  계속 and then 계속 in the same place is pressed without the model having seen the new page,
-  and in a list that has moved up by exactly one row of the same look, the row that came to the
-  point is clicked. Each click the daemon goes on with costs a settle and a look.
+- **Known and accepted:** a control of the same label, role and frame in the same window is
+  taken for the same, whatever is drawn over or beside it. A wizard's 계속 and then 계속 in the
+  same place is pressed without the model having seen the new page, and in a list that has moved
+  up by exactly one row, a row with the same label where the last one was is clicked. Each click the daemon goes on with costs a settle and a look.
 - One call at a time; an identical batch repeated immediately is skipped once, except one of
   clicks alone (and `wait`) on a display that has changed by a pixel or more since the look it was
   decided on: that is the next press, of the row that came to the same place. So a "+" that the model presses
@@ -320,7 +323,10 @@ owner's decision: the model sees every connected display, at the least delay.*
   "no visible change on that display — do not assume it worked" (the line is a fact; what to do
   is in the ending, once). That click, at the
   same place to 8 points and of the same kind, is then refused once in the same request ("Not
-  sent: this click was just sent and changed nothing. …"), as long as the display stays so. When
+  sent: this click was just sent and changed nothing. …"), as long as the display stays so.
+  (Since run 12 the same place is the same point of the 1000 or the one beside it, and no longer
+  8 points: the model's correction after a near miss, 2 to 4 away, was refused and it gave up
+  twice.) When
   something else on the display differs, the line is "the screen changed, though not right around the
   click" and nothing is refused: the count of a "+" may stand far from it, and after a
   list has moved up the next item is where the last one was and looks the same. Two presses in one batch are not a repeat, nor
@@ -352,16 +358,32 @@ owner's decision: the model sees every connected display, at the least delay.*
   1.2 s after a click, 1.0 s after a key and 2.0 s after `open` the look is taken all the same,
   and the result says "The screen was still changing when these pictures were taken." When
   the owner speaks the wait ends at the next capture.
-- **No click is made on a picture that has changed** (2026-12-30; every click since the model
-  sends points alone). Just before a click the 240 x 108 points around it are captured and
-  compared with the same patch of the look the model was last given, in a result or as the owner
-  spoke. Not the newest one taken: a voice session holds a look back while an answer is being
-  composed, and drops it when a result brings newer pictures. When more than 0.3 % of the patch
-  differs nothing is sent, the batch stops, and the result has new pictures: "Not sent: the
-  screen at (x, y) is not what the pictures showed any more. … Choose again from these
-  pictures." At most twice in a row for one request; the third time the click goes and the
-  result says that that part keeps changing. It costs about 30 ms, and a screen that cannot be
-  captured stops nothing.
+- **No click is made on a screen that has changed** (2026-12-30; every click since the model
+  sends points alone; the control first since run 12). Just before a click, and before the
+  daemon goes on with one that waited, what the model decided on is compared with what is there:
+  - **The control under the point is the first proof.** Where the look the model was given has
+    a named control under the point (the smallest, texts and pictures aside) and one of the same
+    label and role is there now, in the same window, its frame at most 4 points off, the click
+    goes, whatever the pixels around it did. Where another is there, or one came or went, nothing
+    is sent, the result names both ("… is not what the pictures showed any more: '건너뛰기'
+    (button) was there, and '열기' (button) is now") and brings new pictures. In run 12 a
+    field's focus outline, 47 to 54.5 points above the button that waited, handed that button
+    back 5 times in 16, and the model then sent it 0 times in 5.
+  - **Where neither look has a control there, the pixels decide**: the 120 x 60 points around
+    the point, against the same of the look the model was last given (not the newest one taken:
+    a voice session holds a look back while an answer is being composed). 240 x 108 were
+    compared until run 12; the outlines above were inside that and are outside this, and a list
+    row, 20 points high or more, that has come under the point is all inside. The limit is the
+    same number of pixels as before (0.3 % of the old patch, 1.2 % of this one), so a blinking
+    caret is still less. Over it nothing is sent, the batch stops, and the result has new
+    pictures: "Not sent: the screen at (x, y) is not what the pictures showed any more. …
+    Choose again from these pictures." At most twice in a row for one request; the third time
+    the click goes and the result says that that part keeps changing.
+  - The capture costs about 30 ms. The controls are read again (up to 0.35 s) only before a
+    first click whose pixels differ and whose look had a control there; for a click that waited
+    the fresh look has them already. A screen that cannot be captured stops nothing, and one
+    whose controls cannot be read is judged by its pixels. A window that was not listed to the
+    end proves nothing by what is missing from it.
 - **A point belongs to one look.** The look that began as the owner spoke can end in the middle
   of a call. A click on a point is not sent then: what it is on, and
   whether that needs a yes (§5), was judged on the look before. The same after a yes, when a
