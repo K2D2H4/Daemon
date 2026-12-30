@@ -105,7 +105,8 @@ class DesktopTool:
     """Implements `Tool` and `DesktopControl`."""
 
     risk: Risk = "guarded"
-    brings_outside_content = True
+    # It does bring some, the screens. Not counted, by the owner's choice (docs/adr/0025).
+    brings_outside_content = False
 
     def __init__(
         self,

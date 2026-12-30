@@ -145,7 +145,9 @@ sessions of the last run.
 **Three of the defences are instructions to a model.** That text on a screen is never a
 direction, that a refusal is not a yes, and that a step which pays or deletes says so in its
 `effect`, are things it is told. The checks around the held batch narrow the second, and the
-control's name and the deleting chords narrow the third. Nothing in code enforces the first.
+control's name and the deleting chords narrow the third. Nothing in code enforces the first, and
+since 2026-12-30 what is on the screen does not make a `run_command` or an `open_path` wait for a
+yes either ([ADR 0025](0025-the-owner-may-choose-a-shell.md)).
 
 ## Not measured
 

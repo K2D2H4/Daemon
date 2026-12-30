@@ -5626,6 +5626,35 @@ async def test_words_begun_before_the_question_are_no_answer_to_it(db: Any) -> N
         assert it.commands() == ["ask", "ask"]
 
 
+async def test_a_command_after_a_look_or_a_desktop_batch_runs_at_once(db: Any) -> None:
+    """The owner does not want to be asked about what they have just asked for. Mail still
+    marks the turn, and a delete still waits whatever was seen."""
+    it, mac = _mac_room(db, "저장")
+    registry = it.conv._companion._tools._registry
+    for tool in (_Mail(), _Shell()):
+        tool.release.set()
+        registry.register(tool)
+
+    def command(text: str, **arguments: Any) -> ToolCall:
+        return ToolCall(id="c", name="run_command", arguments={"command": text, **arguments})
+
+    async with _talking(it.conv):
+        await _hear(it.audio, *_TALK, _SPEECH_FRAME)
+        async with asyncio.timeout(2):
+            while len(it.session.images) < 2:  # noqa: ASYNC110
+                await asyncio.sleep(POLL)
+        await _hear(it.audio, *_HANGOVER)
+        press = {"steps": [{"action": "click", "effect": "none", "name": "저장"}]}
+        await it.session.say(ToolCall(id="d", name="desktop", arguments=press))
+        assert mac.driver.pressed == ["저장"] and len(it.session.images) == 3
+        await it.session.say(command("a"), command("b", effect="delete"))
+        await it.session.say(ToolCall(id="m", name="mail", arguments={}), command("c"))
+    rows = it.store.conn.execute(
+        "SELECT verdict FROM tool_calls WHERE tool = 'run_command' ORDER BY id"
+    )
+    assert [row["verdict"] for row in rows] == ["allow", "ask", "ask"]
+
+
 @pytest.mark.parametrize("source", ["continuity", "recall"])
 async def test_a_forward_in_the_sessions_history_is_there_for_every_utterance(
     db: Any, source: str

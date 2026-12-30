@@ -508,7 +508,7 @@ measurements are in the documents named; nothing here adds to them.
   line, with a required `effect` that holds a `delete` for a yes. ADR 0025, CONTRACTS 13.
 - **The command gate** (`daemon/tools/command_gate.py`): `run_command`, and `open_path` on
   anything but a web address, wait for a yes once something that is not the owner's has been
-  read. ADR 0025, CONTRACTS 10.
+  read. What `desktop` shows does not count. ADR 0025, CONTRACTS 10.
 - **Voice-loop fixes**: the microphone held for the whole of a tool, the idle budget that waits
   for a tool, the look inside the function result, and the shorter gate while a yes is awaited
   (§3, §5). ADR 0025 and

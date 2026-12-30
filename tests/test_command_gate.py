@@ -514,7 +514,8 @@ async def test_every_tool_the_app_registers_declares_whether_it_brings_outside_c
     tmp_path: Path, store: Store
 ) -> None:
     """Over what `_build_tools` registers with everything on, twice because `desktop` takes
-    the place of the screen tools. MCP tools are all one class."""
+    the place of the screen tools. MCP tools are all one class. `desktop` shows the screens
+    and does not count, by the owner's choice (docs/adr/0025)."""
     import asyncio
 
     from daemon.app import _build_tools
@@ -542,11 +543,11 @@ async def test_every_tool_the_app_registers_declares_whether_it_brings_outside_c
     assert McpTool.brings_outside_content is True
     assert {name for name, value in brings.items() if value} == {
         "read_file", "fetch_page", "list_tabs", "read_page", "see_screen",
-        "start_screen_share", "desktop",
+        "start_screen_share",
     }
     assert {name for name, value in brings.items() if not value} == {
         "list_dir", "run_command", "write_file", "open_path", "notify", "system_state",
-        "stop_screen_share", "send_message", "delegate_task", "correct_memory",
+        "stop_screen_share", "desktop", "send_message", "delegate_task", "correct_memory",
         "quiet_until", "proactive_preference",
     }
 

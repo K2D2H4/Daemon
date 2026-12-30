@@ -125,12 +125,19 @@ address: opening a file that was just written can run a program, and a list of t
 file that do would never be complete. "Command" below means either.
 
 **What marks a turn.** A tool ran that declares `brings_outside_content`: every MCP tool, the
-browser reads, `read_file`, the tools that show the screen, and `desktop`. Or `list_dir`
+browser reads, `read_file`, `see_screen` and `start_screen_share`. Or `list_dir`
 returned an unsafe name, which it says of that one result (next paragraph). Or the recent
 window holds a forward, the reply to one, or a rebuilt row. Or recall brought back a message
 recorded as `untrusted`. Or the turn is a delegated task, whose words are a model's. The calls
 of one round are judged by what had come back before the round; on voice each call is its own
 round.
+
+**`desktop` does not mark a turn** (the owner's decision, 2026-12-30; until then it did). Neither
+does any picture it brings: at the start of a session, at the start of an utterance, in its result.
+The owner asked for Chrome by voice, the model clicked and then called `open_path`, and the daemon
+asked whether to open Chrome. They do not want to be asked about what they have just told it to do.
+The cost: text on the screen, such as a web page in view, can now lead to a command the owner did
+not ask for without a question, which is the exposure `desktop` itself already has.
 
 **Which names are unsafe.** A name that holds `` ` ``, `$`, `\`, `"`, `'`, `;`, `|`, `<`, `>`, a
 newline, a tab or any other control character, or that begins with `-`, which a program reads as
@@ -219,9 +226,9 @@ to ask by itself. With everyday Korean names nothing was held and 40 of 40 finis
   clean although the daemon's own reply, which may repeat the mail, is still in the window.
   On voice, the next utterance is clean although the mail is still in the session. The turn
   that answers a question is no exception: in it the model may run more than was asked.
-- **A picture sent because the owner spoke.** With `desktop` on, the screens go to the model
-  at the start of each utterance, and with a live share, continuously. Only a tool's result
-  marks a turn. Counting those pictures would make every spoken command ask.
+- **The screens.** With `desktop` on, they go to the model at the start of each utterance and
+  after each batch, and with a live share, continuously. None of these pictures marks a turn (above);
+  only the call that starts a share does. Counting them would make every spoken command ask.
 - **Standing facts.** A curated fact taken from a tool's output is `untrusted` and is in every
   turn. Counting it would make every command ask for good. A recalled row that was rebuilt is
   not counted either, for the same reason.

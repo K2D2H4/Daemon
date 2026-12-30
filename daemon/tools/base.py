@@ -17,7 +17,8 @@ Two properties every tool must have, because the runner relies on them:
 
 And one every tool should declare: `brings_outside_content`, a class attribute. True when
 what comes back may hold words that are not the owner's - a file, a page, a mail, a screen.
-A command's output may too and is not counted (docs/adr/0025). After such a tool a command
+A command's output may too, and so may what `desktop` shows; neither is counted
+(docs/adr/0025). After such a tool a command
 waits for the owner's yes (`command_gate.py`). A tool that does not say is taken not to. One
 that says False can still say it of a single result, with `ToolOutput`. A
 tool that can start a program has `asks_after_outside_content(arguments)`: whether this call

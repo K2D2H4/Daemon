@@ -23,6 +23,7 @@ call's* specifics — the command, the path — because it is what the approval 
 the `tool_calls` row records. Declare `brings_outside_content` as well: True if what comes back can hold words that are not the
 owner's, and a command after it then waits for their yes (`tools/command_gate.py`). If only some
 results do, declare False and return `ToolOutput(..., brings_outside_content=True)` for those.
+`desktop` shows the screens and declares False: the owner's decision, not a pattern to copy (ADR 0025).
 A tool that can start a program also needs `asks_after_outside_content(arguments)` and a `confirmed` argument.
 **Do not decide anything about permission inside the tool**:
 `tools/policy.py` owns that, makes no model calls, and its origin gate refuses every call on a turn
