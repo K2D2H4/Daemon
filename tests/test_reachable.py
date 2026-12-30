@@ -82,6 +82,17 @@ PENDING_WIRING = {
     # `mark_stopped` was here through Part 2 Task 9 and is gone now: the
     # `quiet_until` tool the owner's "그만" reaches calls it
     # (`daemon/tools/proactive_tool.py`).
+    #
+    # A click by the number or the name of a control. Since 2026-12-30 the model sends a
+    # point and nothing else (docs/adr/0026): `parse_batch` drops `mark` and `name`, so no
+    # step that reaches `BatchRunner` has a number, and what resolves one, checks a name
+    # against it or looks a control up by its name is run by the runner's own tests alone.
+    # `_not_that` stands for all of it: it is what refused a number whose name did not fit.
+    "_not_that": (
+        "M1c desktop control - left in place when the model's side went to coordinates only; "
+        "delete it, or wire numbers back in, on the next change to the runner",
+        {"runner.py"},
+    ),
 }
 """Built, tested, and called by nothing - declared the way PENDING_CLASSES declares
 an unbuilt class, because these are functions and that dict only holds types.

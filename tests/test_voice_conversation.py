@@ -5015,6 +5015,9 @@ def _mac_room(db: Any, *names: str, **kwargs: Any) -> tuple[_Room, Any]:
     return _Room(mac.tool, session, audio, conv, store), mac
 
 
+_ON_THE_BUTTON = {"x": 99, "y": 122}  # the middle of the first button of `rig`, as a model points
+
+
 def _delete(call_id: str, step: dict[str, Any], *, confirmed: bool = False) -> ToolCall:
     arguments: dict[str, Any] = {"steps": [{"action": "click", "effect": "delete", **step}]}
     if confirmed:
@@ -5032,34 +5035,29 @@ def _result(it: _Room) -> str:
     return it.session.tool_responses[-1][0].content
 
 
-@pytest.mark.parametrize("by", ["name", "number"])
-async def test_a_confirmed_call_runs_only_once_the_owner_has_spoken_again(
-    db: Any, by: str
-) -> None:
+async def test_a_confirmed_call_runs_only_once_the_owner_has_spoken_again(db: Any) -> None:
     it, mac = _mac_room(db, "삭제")
     async with _talking(it.conv):
         await _hear(it.audio, *_TALK, *_HANGOVER)  # "이 파일 지워 줘", and a look
-        step = {"name": "삭제"}
-        if by == "number":
-            step["mark"] = mac.looker._marks._highest
+        step = _ON_THE_BUTTON
         await it.session.say(_delete("d1", step))
         assert _result(it).startswith("Not sent. This would")
 
         # In the same breath as its own question: nobody has answered.
         await it.session.say(_delete("d2", step, confirmed=True), _said("이 파일 지워 줘"))
-        assert _result(it).startswith("Not sent. This would") and mac.driver.pressed == []
+        assert _result(it).startswith("Not sent. This would") and mac.driver.landed == []
         assert it.desktop.confirmation_pending()
 
         await _question(it)
         looks = len(mac.looker.looks)
         await _hear(it.audio, *_TALK, *_HANGOVER)  # "응"
-        assert len(mac.looker.looks) == looks, "a look would make the held number an old one"
+        assert len(mac.looker.looks) == looks, "a look would move what the held point is on"
         await it.session.say(_said("응"), it.session.END)
-        assert mac.driver.pressed == [], "the daemon does not take the word for it"
+        assert mac.driver.landed == [], "the daemon does not take the word for it"
 
         await it.session.say(_delete("d3", step, confirmed=True))
-        assert mac.driver.pressed == ["삭제"] and not it.desktop.confirmation_pending()
-        assert "Sent: pressed '삭제'" in _result(it)
+        assert mac.driver.landed == ["삭제"] and not it.desktop.confirmation_pending()
+        assert "Sent: clicked at (99, 122) on '삭제' (button)" in _result(it)
         assert it.session.order[-2:] == ["response", "images"]
         assert it.session.texts == []
         assert not any("desktop" in text for text in it.session.contexts)
@@ -5084,14 +5082,14 @@ async def test_a_bare_yes_reaches_the_model_and_confirms(db: Any, barge_in: bool
     it, mac = _mac_room(db, "삭제", barge_in=barge_in)
     async with _talking(it.conv):
         await _hear(it.audio, *_TALK, *_HANGOVER)
-        await it.session.say(_delete("d1", {"name": "삭제"}))
+        await it.session.say(_delete("d1", _ON_THE_BUTTON))
         await _question(it)
         it.session.sent.clear()
         await _hear(it.audio, *[_ROOM] * 3, *_SHORT, *_HANGOVER)
         heard = _frames(it.session.sent)
         assert [frame for frame in heard if frame == _SPEECH_FRAME] == _SHORT
-        await it.session.say(_delete("d2", {"name": "삭제"}, confirmed=True))
-        assert mac.driver.pressed == ["삭제"]
+        await it.session.say(_delete("d2", _ON_THE_BUTTON, confirmed=True))
+        assert mac.driver.landed == ["삭제"]
 
 
 async def test_the_tail_of_the_question_is_not_the_answer(
@@ -5102,7 +5100,7 @@ async def test_the_tail_of_the_question_is_not_the_answer(
     it, _ = _mac_room(db, "삭제")
     async with _talking(it.conv):
         await _hear(it.audio, *_TALK, *_HANGOVER)
-        await it.session.say(_delete("d1", {"name": "삭제"}))
+        await it.session.say(_delete("d1", _ON_THE_BUTTON))
         await _question(it)
         it.session.sent.clear()
         await _hear(it.audio, _ROOM, *_SHORT, _ROOM)
@@ -5120,12 +5118,12 @@ async def test_a_noise_after_the_answer_takes_it_back_and_it_is_asked_for_again(
     it, mac = _mac_room(db, "삭제")
     async with _talking(it.conv):
         await _hear(it.audio, *_TALK, *_HANGOVER)
-        await it.session.say(_delete("d1", {"name": "삭제"}))
+        await it.session.say(_delete("d1", _ON_THE_BUTTON))
         await _question(it)
         await _hear(it.audio, _ROOM, *_SHORT, *_HANGOVER)
         await _hear(it.audio, *_SHORT, *_HANGOVER)
-        await it.session.say(_delete("d2", {"name": "삭제"}, confirmed=True))
-        assert _result(it).endswith(ASK_AGAIN) and mac.driver.pressed == []
+        await it.session.say(_delete("d2", _ON_THE_BUTTON, confirmed=True))
+        assert _result(it).endswith(ASK_AGAIN) and mac.driver.landed == []
 
 
 async def test_a_noise_before_the_answer_is_the_one_utterance_and_the_next_ends_the_hold(
@@ -5135,14 +5133,14 @@ async def test_a_noise_before_the_answer_is_the_one_utterance_and_the_next_ends_
     it, mac = _mac_room(db, "삭제")
     async with _talking(it.conv):
         await _hear(it.audio, *_TALK, *_HANGOVER)
-        await it.session.say(_delete("d1", {"name": "삭제"}))
+        await it.session.say(_delete("d1", _ON_THE_BUTTON))
         await _question(it)
         await _hear(it.audio, _ROOM, *_SHORT, *_HANGOVER)
         assert it.desktop.confirmation_pending()
         await _hear(it.audio, *_TALK, *_HANGOVER)
         assert not it.desktop.confirmation_pending()
-        await it.session.say(_delete("d2", {"name": "삭제"}, confirmed=True))
-        assert _result(it).startswith("Not sent. This would") and mac.driver.pressed == []
+        await it.session.say(_delete("d2", _ON_THE_BUTTON, confirmed=True))
+        assert _result(it).startswith("Not sent. This would") and mac.driver.landed == []
 
 
 @pytest.mark.parametrize("answer", [_TALK, _SHORT], ids=["응, 그래", "응"])
@@ -5152,19 +5150,19 @@ async def test_a_yes_lost_to_a_noise_is_asked_for_again_and_a_bare_one_then_runs
     it, mac = _mac_room(db, "삭제")
     async with _talking(it.conv):
         await _hear(it.audio, *_TALK, *_HANGOVER)
-        await it.session.say(_delete("d1", {"name": "삭제"}))
+        await it.session.say(_delete("d1", _ON_THE_BUTTON))
         await _question(it)
         await _hear(it.audio, _ROOM, *_SHORT, *_HANGOVER)  # the noise
         it.session.sent.clear()
         await _hear(it.audio, *answer, *_HANGOVER)
         assert _frames(it.session.sent).count(_SPEECH_FRAME) == len(answer), "it is heard"
-        await it.session.say(_delete("d2", {"name": "삭제"}, confirmed=True))
+        await it.session.say(_delete("d2", _ON_THE_BUTTON, confirmed=True))
         assert _result(it).startswith("Not sent. This would") and _result(it).endswith(ASK_AGAIN)
-        assert mac.driver.pressed == [] and it.desktop.confirmation_pending()
+        assert mac.driver.landed == [] and it.desktop.confirmation_pending()
         await _question(it)
         await _hear(it.audio, _ROOM, *_SHORT, *_HANGOVER)  # "응"
-        await it.session.say(_delete("d3", {"name": "삭제"}, confirmed=True))
-        assert mac.driver.pressed == ["삭제"]
+        await it.session.say(_delete("d3", _ON_THE_BUTTON, confirmed=True))
+        assert mac.driver.landed == ["삭제"]
 
 
 @pytest.mark.parametrize("barge_in", [True, False])
@@ -5175,7 +5173,7 @@ async def test_the_daemons_own_question_does_not_open_the_microphone(
     it, mac = _mac_room(db, "삭제", barge_in=barge_in)
     async with _talking(it.conv):
         await _hear(it.audio, *_TALK, *_HANGOVER)
-        await it.session.say(_delete("d1", {"name": "삭제"}))
+        await it.session.say(_delete("d1", _ON_THE_BUTTON))
         if when == "generating":  # between two chunks of it, the first already heard
             await it.session.say(b"\0" * 48)
             await asyncio.sleep(0.01)
@@ -5188,8 +5186,8 @@ async def test_the_daemons_own_question_does_not_open_the_microphone(
             await _question(it)
         await asyncio.sleep(0.2)
         await _hear(it.audio, *[_ROOM] * 3, *_SHORT, *_HANGOVER)  # now it is the owner
-        await it.session.say(_delete("d2", {"name": "삭제"}, confirmed=True))
-        assert mac.driver.pressed == ["삭제"]
+        await it.session.say(_delete("d2", _ON_THE_BUTTON, confirmed=True))
+        assert mac.driver.landed == ["삭제"]
 
 
 async def test_a_turn_that_ends_before_the_question_is_spoken_does_not_shorten_the_rule(
@@ -5199,15 +5197,15 @@ async def test_a_turn_that_ends_before_the_question_is_spoken_does_not_shorten_t
     it, mac = _mac_room(db, "삭제")
     async with _talking(it.conv):
         await _hear(it.audio, *_TALK, *_HANGOVER)
-        await it.session.say(_delete("d1", {"name": "삭제"}), it.session.END)
+        await it.session.say(_delete("d1", _ON_THE_BUTTON), it.session.END)
         await asyncio.sleep(0.06)
         it.session.sent.clear()
         await _hear(it.audio, _ROOM, *_SHORT, *_HANGOVER)
         assert set(_frames(it.session.sent)) == {_SILENCE}
         await _question(it)
         await _hear(it.audio, _ROOM, *_SHORT, *_HANGOVER)
-        await it.session.say(_delete("d2", {"name": "삭제"}, confirmed=True))
-        assert mac.driver.pressed == ["삭제"]
+        await it.session.say(_delete("d2", _ON_THE_BUTTON, confirmed=True))
+        assert mac.driver.landed == ["삭제"]
 
 
 async def test_the_shorter_rule_ends_with_the_hold(db: Any) -> None:
@@ -5216,7 +5214,7 @@ async def test_the_shorter_rule_ends_with_the_hold(db: Any) -> None:
     mac.tool._confirmations._now = lambda: now[0]
     async with _talking(it.conv):
         await _hear(it.audio, *_TALK, *_HANGOVER)
-        await it.session.say(_delete("d1", {"name": "삭제"}))
+        await it.session.say(_delete("d1", _ON_THE_BUTTON))
         await _question(it)
         await _hear(it.audio, _ROOM)
         assert it.conv._speech_gate._open_after == 6
@@ -5263,10 +5261,10 @@ async def test_words_still_being_said_when_a_batch_is_held_are_not_its_answer(
     async with _talking(it.conv):
         if began == "before the call":
             await _hear(it.audio, *_TALK, _SPEECH_FRAME)
-            await it.session.say(_delete("d1", {"name": "삭제"}))
+            await it.session.say(_delete("d1", _ON_THE_BUTTON))
         else:
-            mac.driver.on["controls"] = wait  # while the names are looked up
-            it.session.wire.put_nowait(_delete("d1", {"name": "삭제"}))
+            mac.driver.on["front"] = wait  # while the window in front is read
+            it.session.wire.put_nowait(_delete("d1", _ON_THE_BUTTON))
             await asyncio.wait_for(started.wait(), 5)
             await _hear(it.audio, *_TALK, _SPEECH_FRAME)
             release.set()
@@ -5275,13 +5273,13 @@ async def test_words_still_being_said_when_a_batch_is_held_are_not_its_answer(
         assert _result(it).startswith("Not sent. This would")
         await _hear(it.audio, _SPEECH_FRAME, *_HANGOVER)  # the rest of those words
 
-        await it.session.say(_delete("d2", {"name": "삭제"}, confirmed=True))
-        assert _result(it).startswith("Not sent. This would") and mac.driver.pressed == []
+        await it.session.say(_delete("d2", _ON_THE_BUTTON, confirmed=True))
+        assert _result(it).startswith("Not sent. This would") and mac.driver.landed == []
 
         await _question(it)
         await _hear(it.audio, *_TALK, *_HANGOVER)  # "응"
-        await it.session.say(_delete("d3", {"name": "삭제"}, confirmed=True))
-        assert mac.driver.pressed == ["삭제"]
+        await it.session.say(_delete("d3", _ON_THE_BUTTON, confirmed=True))
+        assert mac.driver.landed == ["삭제"]
 
 
 @pytest.mark.parametrize("barge_in", [True, False])
@@ -5301,7 +5299,7 @@ async def test_words_begun_before_the_question_never_answer_it_however_they_were
             await _hear(it.audio, *_TALK, *_HANGOVER, *[_SPEECH_FRAME] * 5)  # under 384 ms
         else:
             await _hear(it.audio, *_TALK, _SPEECH_FRAME)
-        await it.session.say(_delete("d1", {"name": "삭제"}))
+        await it.session.say(_delete("d1", _ON_THE_BUTTON))
         assert _result(it).startswith("Not sent. This would")
         if cut == "by another tool":
             await it.session.say(ToolCall(id="m", name="set_mood", arguments={"mood": "happy"}))
@@ -5311,13 +5309,13 @@ async def test_words_begun_before_the_question_never_answer_it_however_they_were
         await _hear(it.audio, *_TALK, _SPEECH_FRAME, *_HANGOVER)  # and the words go on
         assert it.desktop.confirmation_pending()
 
-        await it.session.say(_delete("d2", {"name": "삭제"}, confirmed=True))
-        assert _result(it).startswith("Not sent. This would") and mac.driver.pressed == []
+        await it.session.say(_delete("d2", _ON_THE_BUTTON, confirmed=True))
+        assert _result(it).startswith("Not sent. This would") and mac.driver.landed == []
 
         await _question(it)
         await _hear(it.audio, *_TALK, *_HANGOVER)  # "응"
-        await it.session.say(_delete("d3", {"name": "삭제"}, confirmed=True))
-        assert mac.driver.pressed == ["삭제"], "an utterance begun after the question is"
+        await it.session.say(_delete("d3", _ON_THE_BUTTON, confirmed=True))
+        assert mac.driver.landed == ["삭제"], "an utterance begun after the question is"
 
 
 @pytest.mark.parametrize("barge_in", [True, False])
@@ -5329,14 +5327,14 @@ async def test_the_request_ending_while_the_microphone_is_held_does_not_cost_the
     it, mac = _mac_room(db, "삭제", barge_in=barge_in)
     async with _talking(it.conv):
         await _hear(it.audio, *_TALK, *[_ROOM] * 5)
-        await it.session.say(_delete("d1", {"name": "삭제"}))
+        await it.session.say(_delete("d1", _ON_THE_BUTTON))
         sent = len(it.session.sent)
         await _hear(it.audio, *_HANGOVER)
         assert len(it.session.sent) == sent, "dropped: the answer to the call is owed"
         await _question(it)
         await _hear(it.audio, *_TALK, *_HANGOVER)  # "응"
-        await it.session.say(_delete("d2", {"name": "삭제"}, confirmed=True))
-        assert mac.driver.pressed == ["삭제"]
+        await it.session.say(_delete("d2", _ON_THE_BUTTON, confirmed=True))
+        assert mac.driver.landed == ["삭제"]
 
 
 async def test_the_request_ending_under_the_daemons_question_does_not_cost_the_answer(
@@ -5346,15 +5344,15 @@ async def test_the_request_ending_under_the_daemons_question_does_not_cost_the_a
     it, mac = _mac_room(db, "삭제", barge_in=False)
     async with _talking(it.conv):
         await _hear(it.audio, *_TALK, *[_ROOM] * 5)
-        await it.session.say(_delete("d1", {"name": "삭제"}), b"\0" * 9600)  # 200 ms of it
+        await it.session.say(_delete("d1", _ON_THE_BUTTON), b"\0" * 9600)  # 200 ms of it
         sent = len(it.session.sent)
         await _hear(it.audio, *_HANGOVER)
         assert len(it.session.sent) == sent, "dropped: the daemon is speaking"
         await it.session.say(it.session.END)
         await asyncio.sleep(0.21)
         await _hear(it.audio, *_TALK, *_HANGOVER)  # "응"
-        await it.session.say(_delete("d2", {"name": "삭제"}, confirmed=True))
-        assert mac.driver.pressed == ["삭제"]
+        await it.session.say(_delete("d2", _ON_THE_BUTTON, confirmed=True))
+        assert mac.driver.landed == ["삭제"]
 
 
 async def test_after_a_refusal_the_next_request_gets_its_look_and_the_hold_is_over(
@@ -5365,7 +5363,7 @@ async def test_after_a_refusal_the_next_request_gets_its_look_and_the_hold_is_ov
     it, mac = _mac_room(db, "삭제")
     async with _talking(it.conv):
         await _hear(it.audio, *_TALK, *_HANGOVER)
-        await it.session.say(_delete("d1", {"name": "삭제"}))
+        await it.session.say(_delete("d1", _ON_THE_BUTTON))
         await _question(it)
         looks, shown = len(mac.looker.looks), len(it.session.images)
         await _hear(it.audio, *_TALK, *_HANGOVER)  # "아니"
@@ -5380,8 +5378,8 @@ async def test_after_a_refusal_the_next_request_gets_its_look_and_the_hold_is_ov
         assert not it.desktop.confirmation_pending()
         await _hear(it.audio, *_HANGOVER)
 
-        await it.session.say(_delete("d2", {"name": "삭제"}, confirmed=True))
-        assert _result(it).startswith("Not sent. This would") and mac.driver.pressed == []
+        await it.session.say(_delete("d2", _ON_THE_BUTTON, confirmed=True))
+        assert _result(it).startswith("Not sent. This would") and mac.driver.landed == []
 
 
 async def test_the_hold_runs_from_the_pictures_and_not_from_the_response(
@@ -5796,9 +5794,9 @@ async def test_a_command_after_a_look_or_a_desktop_batch_runs_at_once(db: Any) -
             while len(it.session.images) < 2:  # noqa: ASYNC110
                 await asyncio.sleep(POLL)
         await _hear(it.audio, *_HANGOVER)
-        press = {"steps": [{"action": "click", "effect": "none", "name": "저장"}]}
+        press = {"steps": [{"action": "click", "effect": "none", **_ON_THE_BUTTON}]}
         await it.session.say(ToolCall(id="d", name="desktop", arguments=press))
-        assert mac.driver.pressed == ["저장"] and len(it.session.images) == 3
+        assert mac.driver.landed == ["저장"] and len(it.session.images) == 3
         await it.session.say(command("a"), command("b", effect="delete"))
         await it.session.say(ToolCall(id="m", name="mail", arguments={}), command("c"))
     rows = it.store.conn.execute(
@@ -5874,7 +5872,7 @@ async def test_one_yes_with_two_things_waiting_runs_only_what_is_confirmed(
     for tool in (mail, shell):
         tool.release.set()
         registry.register(tool)
-    delete = {"name": "삭제"}
+    delete = _ON_THE_BUTTON
 
     def ran() -> int:
         rows = it.store.recent_tool_calls(limit=20)
@@ -5892,14 +5890,14 @@ async def test_one_yes_with_two_things_waiting_runs_only_what_is_confirmed(
         await _hear(it.audio, *_TALK, *_HANGOVER)  # "응"
         if first == "desktop":
             await it.session.say(_delete("d2", delete, confirmed=True))
-            assert mac.driver.pressed == ["삭제"] and ran() == 0
+            assert mac.driver.landed == ["삭제"] and ran() == 0
             await it.session.say(command("c2"))
             assert ran() == 0, "the command was not confirmed by it"
         else:
             await it.session.say(command("c2", confirmed=True))
-            assert ran() == 1 and mac.driver.pressed == []
+            assert ran() == 1 and mac.driver.landed == []
             await it.session.say(_delete("d2", delete))
-            assert mac.driver.pressed == [], "the batch was not confirmed by it"
+            assert mac.driver.landed == [], "the batch was not confirmed by it"
 
 
 # --- the door: a session is judged when it ends (daemon/memory/quality.py) -----

@@ -1,20 +1,19 @@
-"""One look at the desktop: a still of every display, with a number on what can be pressed.
-docs/superpowers/specs/2026-12-29-desktop-control-design.md §3; how it is drawn is what
-`evals/voice_multi_display_spike.py` measured (its `marks` arm)."""
+"""One look at the desktop: a still of every display for the model, and beside them, for the
+daemon alone, what can be pressed on them.
+docs/superpowers/specs/2026-12-29-desktop-control-design.md §3."""
 
 from __future__ import annotations
 
 import asyncio
 import io
 import logging
-import math
 from collections.abc import Callable, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
 
 from daemon.desktop.driver import DesktopDriver, Display
-from daemon.desktop.marks import Mark, Marks, Seen
+from daemon.desktop.marks import Marks, Seen
 from daemon.desktop.stills import REST_SHARE, difference, one_picture
 
 log = logging.getLogger(__name__)
@@ -23,16 +22,16 @@ _FONT_PATH = "/System/Library/Fonts/AppleSDGothicNeo.ttc"
 _JPEG_QUALITY = 85
 # In pixels of a picture whose long edge is `_MEASURED_PX`, and larger with a larger one.
 _MEASURED_PX = 1024
-_MARK_FONT, _MARK_HEIGHT, _LABEL_FONT = 13, 14, 26
+_LABEL_FONT = 26
 _FIRST_POLL, _BETWEEN_POLLS = 0.15, 0.1  # seconds after the last input, and from one to the next
 _AT_LEAST = 0.35  # a calm screen gets this too: the answer may be late, or a highlight first
 
 
 @dataclass(frozen=True, slots=True)
 class Look:
-    pictures: tuple[bytes, ...]  # one JPEG per display, the numbers drawn on
+    pictures: tuple[bytes, ...]  # one JPEG per display, its label drawn on
     note: str  # which picture is which display
-    seen: Seen = Seen()  # what it found, and the pictures without their numbers
+    seen: Seen = Seen()  # what it found, and the pictures as they were captured
 
 
 class Looker:
@@ -57,7 +56,7 @@ class Looker:
         self._abandoned: Future[Any] | None = None  # a call that overran
 
     def reset(self) -> None:
-        """For a new voice session: numbers from 1, and nothing seen yet."""
+        """For a new voice session: nothing seen yet."""
         self._marks.reset()
 
     def close(self) -> None:
@@ -67,8 +66,8 @@ class Looker:
         self._driver.close()
 
     async def look(self, *, force: bool = False) -> Look | None:
-        """None when the screens are what the last look returned showed, whose numbers then
-        stay live; `force` looks anyway. Also None, never an exception, when the Mac does
+        """None when the screens are what the last look returned showed, and what it found
+        stays what is known; `force` looks anyway. Also None, never an exception, when the Mac does
         not give one within `timeout`."""
         try:
             async with asyncio.timeout(self._timeout), self._one_at_a_time:
@@ -124,7 +123,7 @@ class Looker:
             raise RuntimeError(f"{len(pictures)} pictures of {len(displays)} displays")
         if not force and self._last == (displays, pictures, self._marks.changes):
             return None
-        # Compared before the listing, not after: a new one ends the old numbers' controls.
+        # Compared before the listing, not after: a new one replaces what the old one found.
         self._last = None
         controls = await self._call(
             self._driver.visible_controls, limit_seconds=self._list_seconds
@@ -133,10 +132,10 @@ class Looker:
         unread = getattr(self._driver, "windows_unread", frozenset())
         if self._marks.changes != before:
             return None  # a new session began meanwhile, and 1 is for its own first look
-        # Here and not on the thread: a call given up on must not issue numbers later.
-        marks = self._marks.issue(controls, displays, unread, pictures)
+        # Here and not on the thread: a call given up on must not replace what was seen later.
+        self._marks.issue(controls, displays, unread, pictures)
         changes, seen = self._marks.changes, self._marks.seen
-        drawn = await self._call(_draw_all, pictures, displays, marks)
+        drawn = await self._call(_draw_all, pictures, displays)
         if not coming:  # or the controls on their way would wait for the screen to change
             self._last = (displays, pictures, changes)
         return Look(drawn, _note(displays), seen)
@@ -169,18 +168,13 @@ def _note(displays: Sequence[Display]) -> str:
     return f"D{', '.join(names)[1:]}, in that order."
 
 
-def _draw_all(
-    pictures: Sequence[bytes], displays: Sequence[Display], marks: Sequence[Mark]
-) -> tuple[bytes, ...]:
-    return tuple(
-        _draw(picture, display, [mark for mark in marks if mark.display == display.index])
-        for picture, display in zip(pictures, displays, strict=True)
-    )
+def _draw_all(pictures: Sequence[bytes], displays: Sequence[Display]) -> tuple[bytes, ...]:
+    return tuple(map(_draw, pictures, displays))
 
 
-def _draw(picture: bytes, display: Display, marks: Sequence[Mark]) -> bytes:
-    """The display's label in the top left corner and a yellow tag on every marked
-    control with room for one."""
+def _draw(picture: bytes, display: Display) -> bytes:
+    """The display's label in the top left corner, and nothing on the controls: a point is a
+    share of this picture, and the model finds it by itself."""
     from PIL import Image, ImageDraw
 
     image = Image.open(io.BytesIO(picture)).convert("RGB")
@@ -193,79 +187,9 @@ def _draw(picture: bytes, display: Display, marks: Sequence[Mark]) -> bytes:
     draw.rectangle((0, 0, right, (_LABEL_FONT + 10) * size), fill=(0, 0, 0))
     draw.text((8 * size, 4 * size), label, font=font, fill=(255, 255, 0))
 
-    scale = image.width / display.w
-    font, height = _font(_MARK_FONT * size), round(_MARK_HEIGHT * size)
-    for mark in marks:
-        text = str(mark.number)
-        width = round(draw.textlength(text, font=font)) + round(5 * size)
-        spot = _spot(mark, display, scale, size, (width, height))
-        if spot is None:
-            continue  # too little of it shows, and a number beside it would be another's
-        x, y = spot
-        draw.rounded_rectangle(
-            (x, y, x + width, y + height),
-            radius=3 * size,
-            fill=(255, 221, 0),
-            outline=(0, 0, 0),
-        )
-        # Centred on the digits' own ink: the font's line box is taller than its digits.
-        left, top, right, bottom = draw.textbbox((0, 0), text, font=font)
-        at = (x + (width - left - right) / 2, y + (height - top - bottom) / 2)
-        draw.text(at, text, font=font, fill=(0, 0, 0))
-
     out = io.BytesIO()
     image.save(out, format="JPEG", quality=_JPEG_QUALITY)
     return out.getvalue()
-
-
-def _spot(
-    mark: Mark, display: Display, scale: float, size: float, tag: tuple[int, int]
-) -> tuple[int, int] | None:
-    """The top left of the tag, in pixels: its bottom left meets the control's top left, as
-    it was measured, unless part of the tag would then be outside `Control.shown`. Then the
-    nearest place against an edge that is inside and still on the control, if any."""
-    control = mark.control
-    x = max(0, round((control.x - display.x) * scale) - round(5 * size))
-    y = max(0, round((control.y - display.y) * scale) - round(10 * size))
-    # Pixels, and the drawn rectangle includes its last one.
-    across, down = tag[0] + 1, tag[1] + 1
-    whole = _in_pixels((control.x, control.y, control.w, control.h), display, scale)
-    parts = [_in_pixels(part, display, scale) for part in control.shown]
-
-    def on_it(x: int, y: int) -> float:
-        return _shared((x, y, across, down), whole)
-
-    def is_inside(x: int, y: int) -> bool:
-        shared = sum(_shared((x, y, across, down), part) for part in parts)
-        return shared > across * down - 0.01
-
-    if not parts or is_inside(x, y):
-        return x, y
-    # Level with where it was, or against an edge of what shows or of the control itself.
-    columns, rows = {x}, {y}
-    for left, top, w, h in (*parts, whole):
-        columns |= {math.ceil(left), math.floor(left + w) - across}
-        rows |= {math.ceil(top), math.floor(top + h) - down}
-    enough = on_it(x, y) / 2
-    places = sorted(
-        ((left, top) for left in columns for top in rows if on_it(left, top) >= enough),
-        key=lambda place: (place[0] - x) ** 2 + (place[1] - y) ** 2,
-    )
-    return next((place for place in places if is_inside(*place)), None)
-
-
-def _in_pixels(frame: Sequence[float], display: Display, scale: float) -> tuple[float, ...]:
-    x, y, w, h = frame
-    return (x - display.x) * scale, (y - display.y) * scale, w * scale, h * scale
-
-
-def _shared(one: Sequence[float], other: Sequence[float]) -> float:
-    """The area two rectangles have in common."""
-    across = min(one[0] + one[2], other[0] + other[2]) - max(one[0], other[0])
-    down = min(one[1] + one[3], other[1] + other[3]) - max(one[1], other[1])
-    return max(across, 0) * max(down, 0)
-
-
 def _font(size: float) -> Any:
     from PIL import ImageFont
 

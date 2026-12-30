@@ -148,17 +148,21 @@ async def test_desktop_is_registered_on_live_1_with_the_grant(
     async with _runtime(_voice_settings(tmp_path)) as runtime:
         assert DESKTOP_TOOL_NAME in _names(runtime)
         assert runtime.desktop is not None
-        # The numbered stills are how it sees; any other picture breaks the aim.
+        # The stills are how it sees; any other picture breaks the aim.
         assert not SCREEN_TOOLS & _names(runtime)
         assert runtime.screen_share is None
-        # The same numbers for the looker that draws them and the runner that presses.
+        # What the looker finds is what the runner judges a point by.
         runtime.desktop._looker._marks.issue(
-            [Control(0, "button", "저장", 5, 5, 9, 9, pid=1, window=7)],
+            [Control(0, "button", "삭제", 5, 5, 9, 9, pid=1, window=7)],
             [Display(1, 0, 0, 1512, 982)],
         )
-        step = {"action": "click", "effect": "none", "mark": 1, "name": "저장"}
-        await runtime.desktop.run({"steps": [step]})
-        assert drivers[0].pressed == ["저장"]
+        runtime.desktop._runner.given(runtime.desktop._looker._marks.seen)
+        step = {"action": "click", "effect": "none", "x": 6, "y": 10}
+        out = await runtime.desktop.run({"steps": [step]})
+        assert 'click "삭제"' in out.content and drivers[0].clicks == []
+        runtime.desktop.new_request()
+        await runtime.desktop.run({"steps": [step], "confirmed": True})
+        assert drivers[0].clicks == [(9, 10, 1, "left")]
     assert drivers[0].closed == 1  # with the tool layer, at shutdown
     assert [r.message for r in caplog.records].count("desktop: accessibility trusted=True") == 1
 

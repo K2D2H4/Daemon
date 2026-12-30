@@ -88,50 +88,42 @@ def test_the_corners_are_inside_the_picture():
     assert (_one(action="click", x=0, y=1000).x, _one(action="click", x=0, y=1000).y) == (0, 1000)
 
 
-def test_a_click_needs_a_name_or_a_point():
+def test_a_click_needs_a_point():
     for action in ("click", "double_click", "right_click"):
-        _rejected(action=action)
+        assert "needs x and y" in _rejected(action=action)
     _rejected(action="click", x=1)
-    _rejected(action="click", name="저장", y=1)
-    _rejected(action="click", name="  ")
+    _rejected(action="click", y=1)
 
 
-def test_a_click_may_carry_both_name_and_point():
-    step = _one(action="click", name="내보내기", x=630, y=700)
-    assert step == Step("click", "none", name="내보내기", x=630, y=700)
+def test_a_name_says_nothing_and_is_left_out():
+    """It was asked for until 2026-12-30, so a call that still has one is not malformed."""
+    point = Step("click", "none", x=630, y=700)
+    assert _one(action="click", name="내보내기", x=630, y=700) == point
+    assert _one(action="click", name="  ", x=630, y=700) == point
+    assert _one(action="click", name=7, x=630, y=700) == point
+    assert not asks_first(_one(action="click", name="삭제", x=630, y=700), None)
+    assert "needs x and y" in _rejected(action="click", name="저장")
 
 
-def test_a_click_with_only_a_mark_is_valid():
-    for action in ("click", "double_click", "right_click"):
-        assert _one(action=action, mark=7) == Step(action, "none", mark=7)
-
-
-def test_the_model_is_told_not_to_make_up_a_number():
-    from daemon.companion import DESKTOP_CONTRACT
-
-    step = desktop_parameters()["properties"]["steps"]["items"]["properties"]
-    for text in (step["mark"]["description"], DESKTOP_CONTRACT):
-        assert "Many controls have no number" in text and "never guess" in text
-        assert "lways with" in text and "name" in text
-
-
-def test_what_comes_with_a_mark_neither_rejects_nor_moves_the_click():
-    step = _one(action="click", mark=7, name="삭제", x=5000, y=1)
-    assert (step.mark, step.x, step.y) == (7, None, None)
-    assert asks_first(step, "확인")  # the name still counts there
-    assert _one(action="click", mark=7, name=" ").name is None
-
-
-@pytest.mark.parametrize("mark", [0, -1, 1.5, True, "7", None])
-def test_a_mark_is_a_number_from_one(mark):
-    _rejected(action="click", mark=mark, name="저장")
+def test_a_number_beside_a_point_is_left_out_and_one_alone_is_refused_plainly():
+    assert _one(action="click", mark=7, name="삭제", x=500, y=1) == Step(
+        "click", "none", x=500, y=1
+    )
+    for action in ("click", "double_click", "right_click", "type"):
+        refused = _rejected(action=action, mark=7, text="a")
+        assert refused == (
+            "step 1: numbers are not used; send x and y, 0-1000 on the display's picture"
+        )
+    # Where a number never meant anything it is left out like a name.
+    assert _one(action="move", x=1, y=1, mark=2) == Step("move", "none", x=1, y=1)
+    assert _one(action="scroll", dy=300, mark=3) == Step("scroll", "none", dy=300)
+    assert _one(action="press", text="enter", mark=3) == Step("press", "none", text="enter")
 
 
 @pytest.mark.parametrize("display", [0, 9, 1.5, True, "2", None])
 def test_display_out_of_range_rejects_the_batch(display):
     _rejected(action="click", x=1, y=1, display=display)
     _rejected(action="move", x=1, y=1, display=display)
-    _rejected(action="click", mark=1, display=display)
 
 
 def test_display_goes_with_clicks_move_and_scroll_only():
@@ -139,7 +131,6 @@ def test_display_goes_with_clicks_move_and_scroll_only():
     assert _one(action="right_click", x=1, y=1, display=1).display == 1
     assert _one(action="click", x=1, y=1).display is None
     assert _one(action="scroll", dy=1, x=1, y=1, display=2).display == 2
-    _rejected(action="move", x=1, y=1, mark=2)
 
 
 def test_scroll_takes_a_point_and_its_display():
@@ -148,7 +139,6 @@ def test_scroll_takes_a_point_and_its_display():
     )
     assert _one(action="scroll", dy=300, display=2).x is None
     _rejected(action="scroll", dy=300, x=500)
-    _rejected(action="scroll", dy=300, mark=3)
 
 
 def test_wait_and_open_drop_what_says_nothing():
@@ -157,7 +147,7 @@ def test_wait_and_open_drop_what_says_nothing():
     assert _one(action="open", text="메모", display=2, x=1, y=1) == Step(
         "open", "none", text="메모"
     )
-    _rejected(action="open", text="메모", name="메모")
+    assert _one(action="open", text="메모", name="메모") == Step("open", "none", text="메모")
 
 
 def _batch(*steps: dict[str, object]) -> tuple[Step, ...]:
@@ -167,73 +157,50 @@ def _batch(*steps: dict[str, object]) -> tuple[Step, ...]:
 @pytest.mark.parametrize(
     ("target", "click"),
     [
-        ({"mark": 7}, Step("click", "none", mark=7)),
-        ({"mark": 7, "x": 491, "y": 142, "display": 1}, Step("click", "none", mark=7)),
-        ({"name": "주소창"}, Step("click", "none", name="주소창")),
-        (
-            {"x": 5, "y": 6, "display": 2},
-            Step("click", "none", x=5, y=6, display=2),
-        ),
+        ({"x": 5, "y": 6}, Step("click", "none", x=5, y=6)),
+        ({"x": 5, "y": 6, "display": 2}, Step("click", "none", x=5, y=6, display=2)),
+        ({"mark": 7, "name": "주소창", "x": 5, "y": 6}, Step("click", "none", x=5, y=6)),
     ],
 )
-def test_type_with_a_target_clicks_it_first(target, click):
+def test_type_with_a_point_clicks_there_first(target, click):
     typed = Step("type", "send", text="회의록")
     assert _batch({"action": "type", "effect": "send", "text": "회의록", **target}) == (
         click,
         typed,
     )
+    assert _batch({"action": "type", "effect": "send", "text": "회의록", "name": "주소창"}) == (
+        typed,
+    )
 
 
-def test_type_on_the_control_just_clicked_does_not_click_it_again():
-    """A second click would wait for a new picture, and the text with it."""
-    click = {"action": "click", "mark": 7, "x": 1, "y": 2}
-    typed = {"action": "type", "text": "회의록", "mark": 7}
-    steps = _batch(click, typed)
-    assert steps == (Step("click", "none", mark=7), Step("type", "none", text="회의록"))
-    assert cut_for_fresh_look(steps) == (steps, 0)
-    # Another control, or something in between, and it is clicked.
-    assert len(_batch(click, {**typed, "mark": 8})) == 3
-    # A name the click did not have is not lost: it is judged like that of any click.
-    (_, named, _) = _batch(click, {**typed, "name": "삭제"})
-    assert asks_first(named, None)
-    assert len(_batch({**click, "name": "제목"}, {**typed, "name": "제목"})) == 2
-    assert len(_batch(click, {"action": "press", "text": "tab"}, typed)) == 4
-
-
-def test_type_at_the_point_the_click_before_it_gave_does_not_click_it_again():
-    """The point beside a number is dropped from the click, and need not be on the control:
-    in run 4 it was in 1 of 5. Whether the text can go to that control is for
-    `same_control` to say, which is told that the point is the same."""
+def test_type_at_the_point_just_clicked_does_not_click_it_again():
+    """A second click would wait for a new picture, and the text with it. Whether another
+    point is on the same control is for `same_control` to say."""
     at = {"x": 80, "y": 140, "display": 3}
     typed = {"action": "type", "text": "회의록", **at}
 
-    def count(click, text, same=lambda click, target, same_point: same_point):
+    def count(click, text, same=lambda click, target: False):
         steps = [{"effect": "none", **step} for step in (click, text)]
         return len(parse_batch({"steps": steps}, same))
 
-    for target in ({"mark": 144}, {"name": "제목"}):
-        clicked = {"action": "click", **target, **at}
-        assert count(clicked, typed) == 2
-        assert count(clicked, typed, lambda *_: False) == 3
-    clicked = {"action": "click", "mark": 144, **at}
+    clicked = {"action": "click", **at}
+    assert count(clicked, typed) == 2
+    steps = _batch(clicked, typed)
+    assert cut_for_fresh_look(steps) == (steps, 0)
     assert count(clicked, {**typed, "x": 81}) == 3
+    assert count(clicked, {**typed, "x": 81}, lambda click, target: True) == 2
     assert count(clicked, {**typed, "display": 2}) == 3
-    assert count(clicked, {**typed, "name": "삭제"}) == 3
     assert count({**clicked, "action": "right_click"}, typed) == 3
-    main = {"action": "click", "mark": 144, "x": 80, "y": 140}
+    # Without a display it is the main one.
+    main = {"action": "click", "x": 80, "y": 140}
     assert count(main, {**typed, "display": 1}) == 2
-    # A click on nothing but that point needs no look to say so.
-    bare = {"action": "click", "x": 80, "y": 140}
-    assert count(bare, {**typed, "display": 1}, lambda *_: False) == 2
+    # Something in between, and it is clicked.
+    assert len(_batch(clicked, {"action": "press", "text": "tab"}, typed)) == 4
 
 
-def test_a_target_of_type_is_checked_like_that_of_a_click():
-    for wrong in ({"mark": 0}, {"name": " "}, {"x": 1}, {"x": 1, "y": 1001}):
+def test_a_point_of_type_is_checked_like_that_of_a_click():
+    for wrong in ({"x": 1}, {"x": 1, "y": 1001}, {"x": 1, "y": 1, "display": 9}):
         assert "step 1" in _rejected(action="type", text="x", **wrong)
-
-
-def test_a_target_of_type_named_like_delete_asks():
-    assert asks_first(_batch({"action": "type", "text": "x", "name": "삭제"})[0], None)
 
 
 @pytest.mark.parametrize("action", ["type", "press"])
@@ -245,17 +212,17 @@ def test_a_display_without_a_target_changes_nothing(action):
 
 def test_the_same_display_on_every_step_is_one_batch():
     steps = _batch(
-        {"action": "click", "mark": 108, "x": 835, "y": 153, "display": 1},
+        {"action": "click", "x": 835, "y": 153, "display": 1},
         {"action": "type", "text": "회의록", "display": 1},
-        {"action": "click", "mark": 111, "x": 905, "y": 207, "display": 1},
+        {"action": "click", "x": 905, "y": 207, "display": 1},
     )
     assert cut_for_fresh_look(steps) == (steps[:2], 1)
 
 
 def test_a_flat_step_is_a_batch_of_one():
-    assert parse_batch({"action": "click", "effect": "none", "mark": 7})[0].mark == 7
+    assert parse_batch({"action": "click", "effect": "none", "x": 7, "y": 8})[0].x == 7
     with pytest.raises(PlanError):
-        parse_batch({"action": "click", "mark": 7})  # as strict as any other step
+        parse_batch({"action": "click", "x": 7, "y": 8})  # as strict as any other step
     with pytest.raises(PlanError):
         parse_batch({"steps": [{"action": "wait", "effect": "none"}], "action": "wait"})
 
@@ -295,7 +262,6 @@ def test_open_needs_text():
     _rejected(action="open")
     _rejected(action="open", text="")
     _rejected(action="open", text="  ")
-    _rejected(action="open", name="메모")
     assert _one(action="open", text="메모").text == "메모"
     assert describe(_one(action="open", text="메모")) == 'open "메모"'
 
@@ -310,12 +276,10 @@ def test_press_needs_a_chord_that_parses():
     "step",
     [
         {"action": "wait", "button": "left"},
-        {"action": "press", "text": "enter", "mark": 3},
-        {"action": "scroll", "dy": 1, "mark": 3},
-        {"action": "open", "text": "메모", "name": "메모"},
-        {"action": "click", "name": "저장", "button": "left"},
-        {"action": "click", "name": "저장", "text": "저장"},
-        {"action": "click", "mark": 3, "text": "저장", "dy": 1},
+        {"action": "press", "text": "enter", "dy": 3},
+        {"action": "scroll", "dy": 1, "text": "x"},
+        {"action": "click", "x": 1, "y": 2, "button": "left"},
+        {"action": "click", "x": 1, "y": 2, "dy": 1},
     ],
 )
 def test_a_field_the_action_does_not_take_is_rejected(step):
@@ -323,11 +287,10 @@ def test_a_field_the_action_does_not_take_is_rejected(step):
 
 
 @pytest.mark.parametrize("action", ["click", "double_click", "right_click"])
-@pytest.mark.parametrize("at", [{"mark": 3}, {"x": 1, "y": 2}, {}])
-def test_the_text_of_a_click_is_the_name_of_its_control(action, at):
-    """8 of 76 live sessions put it there, and the call was refused."""
-    assert _one(action=action, text="저장", **at) == _one(action=action, name="저장", **at)
-    _rejected(action=action, text=" ", x=1, y=2)
+def test_the_text_of_a_click_says_nothing_and_is_left_out(action):
+    """8 of 76 live sessions put the words on the control there, and the call was refused."""
+    assert _one(action=action, text="저장", x=1, y=2) == Step(action, "none", x=1, y=2)
+    assert _one(action=action, text=" ", x=1, y=2) == Step(action, "none", x=1, y=2)
 
 
 def test_chord_aliases():
@@ -376,8 +339,8 @@ def test_a_click_after_an_input_waits_for_a_fresh_look():
     steps = parse_batch(
         {
             "steps": [
-                {"action": "click", "effect": "none", "name": "파일"},
-                {"action": "click", "effect": "none", "name": "저장"},
+                {"action": "click", "effect": "none", "x": 10, "y": 10},
+                {"action": "click", "effect": "none", "x": 10, "y": 40},
                 {"action": "type", "effect": "none", "text": "x"},
             ]
         }
@@ -604,9 +567,7 @@ def test_the_schema_says_what_the_parser_accepts():
     assert item["required"] == ["action", "effect"]
     assert item["properties"]["action"]["enum"] == list(ACTIONS)
     assert item["properties"]["effect"]["enum"] == list(EFFECTS)
-    assert set(item["properties"]) == {
-        *("action", "effect", "mark", "name", "x", "y", "display", "dy", "text")
-    }
+    assert set(item["properties"]) == {"action", "effect", "x", "y", "display", "dy", "text"}
     assert not is_flat_schema(schema), "nested: Task 6 admits it to voice by name"
 
 
@@ -621,10 +582,10 @@ def test_confirmed_is_an_optional_flag_beside_the_steps_and_no_business_of_the_p
             parse_batch(arguments)
 
 
-def test_mark_and_display_are_in_the_schema():
+def test_the_display_is_in_the_schema_as_gemini_gets_it():
     fields = gemini_schema(desktop_parameters())["properties"]["steps"]["items"]["properties"]
-    mark, display = fields["mark"], fields["display"]
-    assert (mark["type"], mark["minimum"]) == ("integer", 1)
+    display = fields["display"]
+    assert "mark" not in fields and "name" not in fields
     assert (display["type"], display["minimum"], display["maximum"]) == ("integer", 1, 8)
 
 
