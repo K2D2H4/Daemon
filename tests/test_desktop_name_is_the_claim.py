@@ -77,6 +77,29 @@ async def test_the_label_is_the_name_whatever_the_case_the_spaces_and_the_signs(
     )
 
 
+@pytest.mark.parametrize(
+    ("label", "name"),
+    [("A+", "A-"), ("1", "-1"), ("1.5", "15"), ("저장…", "저장")],
+)
+async def test_a_label_that_differs_by_a_sign_is_not_the_name_when_another_has_that_name(
+    label, name
+):
+    """Sign-less the two are one, and the number of the one pressed the other."""
+    one, other = on_page(label, 700, 470), on_page(name, 900, 470)
+    it = await shown(one, other)
+    out = await it.tool.run(numbered(1, name=name))
+    assert it.driver.pressed == []
+    assert out.content.startswith(f"Not sent: number 1 is '{label}' (button), not '{name}'.")
+    await it.tool.run(numbered(1, 920, 480, name=name))  # by the name and the point
+    await it.tool.run(numbered(1, 720, 480, name=name))  # the point on the number's: neither
+    assert it.driver.pressed == [name]
+    # By its own label it is pressed, and alone on the screen the name is its label, as before.
+    for found, called in (((one, other), label), ((one,), name)):
+        again = await shown(*found)
+        await again.tool.run(numbered(1, name=called))
+        assert again.driver.pressed == [label]
+
+
 async def test_a_number_with_another_name_is_forgotten_for_the_name_and_the_point():
     """#1 "저장 안 함" sent as "저장", with a 저장 beside it: never 저장 안 함."""
     for point, pressed in (((860, 480), ["저장"]), ((820, 480), ["저장"]), ((720, 480), [])):

@@ -269,7 +269,7 @@ class BatchRunner:
         on_its = point
         if display is None and (its := _display_of(step, seen)) != 1:
             on_its = replace(point, display=its)  # on the picture with the number
-        if _same(control.name, step.name):
+        if _is_called(control, step.name, seen):
             return on_its if _picks_another(on_its, control, seen) else step
         # A number of another name lends its display only where that name is, or nowhere is.
         near = _where_named(point, seen)
@@ -300,7 +300,7 @@ class BatchRunner:
         """Why a click by a number on that look is not to be sent, or "": for one that waited,
         before `aim_again` gives it the number and the name of the control."""
         control = _aimed_at(step, seen) if step.mark is not None else None
-        return "" if control is None else _not_that(step, control, waited=True)
+        return "" if control is None else _not_that(step, control, self.seen(), waited=True)
 
     def has_old_number(self, steps: Sequence[Step]) -> bool:
         """Whether a step names a number that is not on the newest look."""
@@ -922,7 +922,7 @@ class BatchRunner:
         name do not agree. `waited`: as for `_not_that`."""
         if step.mark is not None:
             control = self._marked(step.mark)
-            if why_not := _not_that(step, control, waited):
+            if why_not := _not_that(step, control, self.seen(), waited):
                 raise _Refused("misaimed", why_not)
             return control
         return _meant(step, self.seen()) if _is_named_point(step) else None
@@ -1166,6 +1166,16 @@ def _same(one: str, other: str) -> bool:
     return one == other or (bool(letters) and letters == others)
 
 
+def _is_called(control: Control, name: str, seen: Seen) -> bool:
+    """Whether `name` is the label of the control with the number. A sign apart it is not,
+    when another listed control has exactly that name: "A+" beside an "A-", "1" beside "-1"."""
+    if _label(control.name) == _label(name):
+        return True
+    return _same(control.name, name) and not any(
+        _label(each.name) == _label(name) for each in seen.controls
+    )
+
+
 def _picks_another(step: Step, control: Control, seen: Seen) -> bool:
     """Whether the point of `step` is on another control of `control`'s name, or clearly nearer
     to one, as `_the_nearest` has it."""
@@ -1206,7 +1216,7 @@ def _where_named(step: Step, seen: Seen) -> list[int]:
     ]
 
 
-def _not_that(step: Step, control: Control, waited: bool = False) -> str:
+def _not_that(step: Step, control: Control, seen: Seen, waited: bool = False) -> str:
     """Why `control`, which has the step's number, is not pressed for it, or "". For a target
     without a number the model makes one up, and the name beside it is right: so the number
     counts only when the label is that name, and a number alone says nothing. `waited`: by the
@@ -1222,7 +1232,7 @@ def _not_that(step: Step, control: Control, waited: bool = False) -> str:
             f"say what number {number} is — send its name with it. If the control you mean has "
             "no number, send its name with x and y"
         )
-    if _same(step.name, control.name):
+    if _is_called(control, step.name, seen):
         return ""
     its = f"number {number} is '{_shown(control.name)}' ({control.role}), not '{_shown(step.name)}'"
     if waited:
