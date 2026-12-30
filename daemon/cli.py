@@ -32,7 +32,9 @@ from typing import Any
 
 from daemon import __version__
 from daemon.config import (
+    DESKTOP_VOICE_MODELS,
     ENV_FILE,
+    ENV_FILE_KEYS,
     OLLAMA,
     OPENAI_COMPATIBLE,
     VERTEX_LIVE_MODELS,
@@ -42,6 +44,8 @@ from daemon.config import (
 from daemon.fs import DIR_MODE
 from daemon.proactivity.base import Reading
 from daemon.service import Service, ServiceAction, ServiceError, ServiceStatus, service_for
+from daemon.tasks import Task
+from daemon.tools.schema import DESKTOP_TOOL_NAME
 
 OK = 0
 PROBLEM = 1
@@ -359,8 +363,10 @@ def build_parser() -> argparse.ArgumentParser:
     tools_sub.add_parser("list", help="the tools that are loaded, and the policy in force")
     tools_sub.add_parser("log", help="recent tool calls, including the refused ones")
     tools_sub.add_parser("pending", help="approvals waiting on an answer")
-    forget = tools_sub.add_parser("forget", help="drop a standing approval granted with 'always'")
-    forget.add_argument("pattern", help="the command pattern to stop trusting, e.g. 'git status'")
+    forget = tools_sub.add_parser("forget", help="drop a standing approval or a tool's grant")
+    forget.add_argument(
+        "pattern", help="the command pattern or tool to stop trusting, e.g. 'git status'"
+    )
 
     parser.epilog = _grouped_commands(groups)
     # Read by `daemon help <command>` and by the test that checks no command
@@ -918,7 +924,8 @@ def _load_env_secrets() -> None:
         logging.getLogger(__name__).warning("could not read %s for its secrets: %s", path, exc)
         return
     for key, value in loaded.items():
-        os.environ.setdefault(key, value)
+        if os.environ.setdefault(key, value) == value:
+            ENV_FILE_KEYS.add(key)
 
 
 def _serve(settings: Settings) -> int:
@@ -1185,6 +1192,7 @@ def _tools(settings: Settings, args: Any) -> int:
                 roots=settings.tools_roots,
                 timeout_secs=settings.tools_timeout_secs,
                 max_output=settings.tools_max_output,
+                shell=settings.tools_shell,
             )
             if settings.browser_enabled:
                 # Listed here too, or this command answers "what may it do" with
@@ -1225,6 +1233,8 @@ def _tools(settings: Settings, args: Any) -> int:
             for row in rows:
                 ran = "ran" if row["ran"] else row["verdict"]
                 mark = "" if row["ok"] in (1, None) else " FAILED"
+                if row["ran"] and row["ok"] is None:
+                    mark = " (outcome unknown)"
                 print(f"  {row['ts']}  {ran:<6}{mark}  {row['preview']}")
                 if not row["ran"]:
                     print(f"                                    {row['reason']}")
@@ -1242,14 +1252,26 @@ def _tools(settings: Settings, args: Any) -> int:
             print("\nApprovals are answered in the conversation, not here: reply /approve <code>.")
             return OK
 
+        if store.remove_tool_grant(args.pattern):
+            print(f"forgotten. The tool {args.pattern!r} is no longer granted.")
+            if (
+                args.pattern == DESKTOP_TOOL_NAME
+                and settings.desktop_enabled
+                and settings.tools_mode in ("allowlist", "ask")
+            ):
+                print("Restart Daemon: until then a voice session still sends its pictures.")
+            return OK
         removed = store.remove_tool_allowlist_entry(args.pattern)
         if not removed:
             standing = store.all_tool_allowlist()
+            grants = store.all_tool_grants()
             print(f"daemon: nothing standing matches {args.pattern!r}", file=sys.stderr)
-            if standing:
+            if standing or grants:
                 print("granted:", file=sys.stderr)
                 for row in standing:
                     print(f"  {row['pattern']}  ({row['tool']})", file=sys.stderr)
+                for row in grants:
+                    print(f"  {row['tool']}  (the whole tool)", file=sys.stderr)
             return USAGE
         print(f"forgotten. {args.pattern!r} will be asked about again.")
         return OK
@@ -1649,7 +1671,9 @@ def _doctor() -> int:
             _persona_check(settings),
             _proactivity_check(settings),
             _tools_check(settings),
+            _shell_check(settings),
             _screen_check(settings),
+            _desktop_check(settings),
             *_ollama_checks(settings),
         ]
         admin = _admin_url(settings)
@@ -1758,20 +1782,47 @@ def _tools_check(settings: Settings) -> Check:
         # The allowlist is what runs without a prompt under `ask`/`allowlist`. Under
         # `full` *everything* does, so naming the (usually empty) allowlist there
         # reads as the exact opposite of the truth.
-        allowed = ", ".join(settings.tools_allowlist) or "nothing"
+        from daemon.setup import granted_tools
+
+        # `off` refuses a granted tool as well.
+        granted = granted_tools(settings) if settings.tools_mode != "off" else []
+        allowed = ", ".join((*settings.tools_allowlist, *granted)) or "nothing"
         detail += f" runs-without-asking={allowed}"
     if extras:
         detail += " " + " ".join(extras)
-    # `full` is the default (config.py) and the one setting where nothing but the
-    # origin gate is left, so it passes - marking the default as a failed check
-    # would make every fresh install's doctor read as broken - but the detail names
-    # the posture plainly rather than letting it be skimmed past. Use `ask` or
-    # `allowlist` for a prompt before anything changes.
+    # `full` is the default (config.py) and the one setting where only the origin gate
+    # and the wait after a read (tools/command_gate.py) are left, so it passes -
+    # marking the default as a failed check would make every fresh install's doctor
+    # read as broken - but the detail names the posture plainly rather than letting it
+    # be skimmed past. Use `ask` or `allowlist` for a prompt before anything changes.
     if settings.tools_mode == "full":
         return Check(
-            "tools", True, detail + " - runs everything without asking; only the origin gate holds"
+            "tools",
+            True,
+            detail + " - runs without asking, except that a command, or opening something on "
+            "this computer, waits for a yes after content that is not yours was read",
         )
     return Check("tools", True, detail)
+
+
+def _shell_check(settings: Settings) -> Check:
+    """Whether `run_command` is a shell. Its own line because it is the one switch that
+    puts back a class of attack the default removes (docs/adr/0025)."""
+    if not settings.tools_shell:
+        return Check("shell", True, "off (DAEMON_TOOLS_SHELL=true to turn it on)")
+    if settings.tools_mode != "full":
+        # `Settings` refuses to load this pair, so doctor normally says it on the
+        # config line. Kept for a `Settings` that did not come through the validator.
+        return Check(
+            "shell", False, f"on but the tool mode is not full (mode={settings.tools_mode})"
+        )
+    if not settings.tools_enabled:
+        return Check("shell", True, "off (DAEMON_TOOLS_ENABLED is off, so no tool runs)")
+    from daemon.tools.builtin import SHELL
+
+    if not os.access(SHELL, os.X_OK):
+        return Check("shell", False, f"on, but {SHELL} is not here, so every command would fail")
+    return Check("shell", True, f"on - run_command is a {SHELL} command line")
 
 
 def _screen_check(settings: Settings) -> Check:
@@ -1822,6 +1873,87 @@ def _screen_check(settings: Settings) -> Check:
             "Settings > Privacy & Security > Screen Recording, then restart me",
         )
     return Check("screen", True, "on, Screen Recording granted")
+
+
+def _desktop_check(settings: Settings) -> Check:
+    """Whether Daemon may control the desktop: the switch, the platform, voice
+    and the wake word on, a voice provider and live model that can drive it, a local
+    speech gate, a tool mode that lets it run, and the Accessibility grant - which macOS
+    otherwise withholds without an error, so this is where it gets said. What the
+    resident itself asks before it registers the tool is `app._build_desktop`.
+
+    The grant is read for the process running doctor, usually a terminal, and not
+    for the resident; the wording must not claim more than that.
+    """
+    if not settings.desktop_enabled:
+        return Check("desktop", True, "off (DAEMON_DESKTOP_ENABLED=true to turn it on)")
+    if platform.system() != "Darwin":
+        return Check("desktop", False, "on, but desktop control is macOS-only")
+    if not (settings.voice_enabled and settings.wake_enabled):
+        return Check(
+            "desktop",
+            False,
+            "on, but nothing offers it - desktop control needs voice and the wake word both "
+            f"on: DAEMON_VOICE_ENABLED={str(settings.voice_enabled).lower()} "
+            f"DAEMON_WAKE_ENABLED={str(settings.wake_enabled).lower()}",
+        )
+    # The resolved route, like the resident: DAEMON_ROUTE_OVERRIDES can move voice.
+    provider = settings.route_for(Task.CHAT_VOICE).provider
+    if provider != "gemini":
+        return Check(
+            "desktop",
+            False,
+            "on, but desktop control needs the Gemini voice provider - "
+            f"voice is routed to {provider}",
+        )
+    if settings.gemini_live_model not in DESKTOP_VOICE_MODELS:
+        return Check(
+            "desktop",
+            False,
+            f"on, but DAEMON_GEMINI_LIVE_MODEL={settings.gemini_live_model or '<unset>'} "
+            f"cannot drive it - use one of {', '.join(sorted(DESKTOP_VOICE_MODELS))}",
+        )
+
+    from daemon.app import _speech_vad
+    from daemon.desktop.access import accessibility_trusted
+    from daemon.setup import desktop_granted
+
+    if _speech_vad() is None:
+        return Check(
+            "desktop",
+            False,
+            "on, but there is no local voice activity detection, so you could neither stop "
+            "it by voice nor say yes to a delete - install the voice extra",
+        )
+    # Before Accessibility, whose answer is only this process's and would hide this one.
+    if settings.tools_mode != "full" and (
+        settings.tools_mode == "off" or not desktop_granted(settings)
+    ):
+        why = f"DAEMON_TOOLS_MODE={settings.tools_mode}"
+        fix = ""
+        if settings.tools_mode != "off":
+            why += " and `desktop` is not granted"
+            fix = ". `daemon setup` offers the grant; restart Daemon after it"
+        return Check(
+            "desktop",
+            False,
+            f"on, but refused by the tool mode ({why}), so it is not offered and no "
+            "pictures are sent for it" + fix,
+        )
+    if not accessibility_trusted():
+        return Check(
+            "desktop",
+            False,
+            "on, but Accessibility not yet granted - add Daemon in System "
+            "Settings > Privacy & Security > Accessibility, then restart me "
+            "(this is the answer for the process running doctor)",
+        )
+    return Check(
+        "desktop",
+        True,
+        "on, Accessibility granted to this process "
+        "(the resident logs its own answer when it starts)",
+    )
 
 
 def _proactivity_check(settings: Settings) -> Check:

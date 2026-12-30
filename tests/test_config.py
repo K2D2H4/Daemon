@@ -1176,6 +1176,34 @@ def test_screen_enabled_requires_tools() -> None:
         )
 
 
+def test_desktop_defaults_off() -> None:
+    settings = make_settings(provider="ollama", ollama_model="gemma3:4b")
+    assert settings.desktop_enabled is False
+
+
+def test_desktop_enabled_requires_screen() -> None:
+    """Desktop control acts on what it sees; without the screen it is blind."""
+    with pytest.raises(ConfigError, match="DAEMON_DESKTOP_ENABLED.*DAEMON_SCREEN_ENABLED"):
+        make_settings(
+            provider="ollama",
+            ollama_model="gemma3:4b",
+            DAEMON_TOOLS_ENABLED=True,
+            DAEMON_SCREEN_ENABLED=False,
+            DAEMON_DESKTOP_ENABLED=True,
+        )
+
+
+def test_desktop_enabled_requires_tools() -> None:
+    with pytest.raises(ConfigError, match="DAEMON_DESKTOP_ENABLED.*DAEMON_TOOLS_ENABLED"):
+        make_settings(
+            provider="ollama",
+            ollama_model="gemma3:4b",
+            DAEMON_TOOLS_ENABLED=False,
+            DAEMON_SCREEN_ENABLED=True,
+            DAEMON_DESKTOP_ENABLED=True,
+        )
+
+
 def test_a_chromium_relative_can_be_named() -> None:
     """Brave, Arc and Edge share Chrome's AppleScript dictionary, so one setting
     covers the family."""
@@ -1242,6 +1270,26 @@ def test_openai_compatible_base_url_must_be_http() -> None:
             _env_file=None,
             **{**COMPAT_ENV, "DAEMON_OPENAI_COMPATIBLE_BASE_URL": "api.deepseek.com"},
         )
+
+
+# --- DAEMON_TOOLS_SHELL ------------------------------------------------------
+
+
+def test_the_shell_is_off_by_default_and_on_with_full_mode() -> None:
+    base = dict(provider="ollama", ollama_model="gemma3:4b")
+    assert make_settings(**base).tools_shell is False
+    assert make_settings(**base, DAEMON_TOOLS_SHELL="true").tools_shell is True
+
+
+@pytest.mark.parametrize("mode", ["off", "allowlist", "ask"])
+def test_shell_needs_full_mode(mode: str) -> None:
+    base = dict(provider="ollama", ollama_model="gemma3:4b", DAEMON_TOOLS_MODE=mode)
+    assert make_settings(**base).tools_shell is False
+    with pytest.raises(ConfigError) as caught:
+        make_settings(**base, DAEMON_TOOLS_SHELL="true")
+    message = str(caught.value)
+    assert "DAEMON_TOOLS_SHELL" in message and f"DAEMON_TOOLS_MODE is {mode!r}" in message
+    assert "argv" in message, "the message has to say why, not only that"
 
 
 def test_owner_fields_default_empty() -> None:

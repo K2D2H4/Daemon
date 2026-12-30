@@ -36,7 +36,7 @@ from fastapi.testclient import TestClient
 
 from daemon.admin import mcp_oauth
 from daemon.app import create_app
-from daemon.config import Settings
+from daemon.config import ENV_FILE_KEYS, Settings
 from daemon.mcp_catalog import lookup
 from daemon.tools.mcp import ServerConfig, load_config, save_server, server_config_from_catalog
 
@@ -813,6 +813,7 @@ def test_connect_writes_passthrough_credentials_and_makes_them_effective_now(
     assert os.environ["GOOGLE_OAUTH_CLIENT_ID"] == "written-id", (
         "the child reads this from os.environ; a file-only write is invisible until reboot"
     )
+    assert "GOOGLE_OAUTH_CLIENT_ID" in ENV_FILE_KEYS, "a shell command would be handed it"
 
 
 def test_connect_refuses_a_variable_the_entry_does_not_declare(tmp_path: Path) -> None:

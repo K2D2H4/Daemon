@@ -116,14 +116,22 @@ _END_SENSITIVITY = {name: f"END_SENSITIVITY_{name.upper()}" for name in SENSITIV
 # --- tool calling -------------------------------------------------------------
 # https://ai.google.dev/gemini-api/docs/live-tools
 #
-# Two knobs, both **off by default**, and the default is the load-bearing part.
+# Two knobs, `behavior` and `scheduling`, and what this file wants from both is the
+# same on every model: a **blocking** call, where the model asks, stops, and waits
+# for the answer.
 #
-# A declaration with no `behavior` is a *blocking* function call: the model asks,
-# stops, and waits for the answer. Then `scheduling` on the response means nothing
-# - it is documented only for `NON_BLOCKING`, where the model kept talking and has
-# to be told what to do with an answer that arrived late. So sending neither field
-# is not a timid default, it is the only coherent one for a blocking call, and it
-# is why `INTERRUPT` is not the default: there is nothing here for it to schedule.
+# What a declaration with no `behavior` means depends on the model
+# (aistudio.google.com/docs/live-api/tools, read 2026-12-29).
+# `gemini-3.1-flash-live-preview` only ever blocked, so nothing is sent to it. On
+# `ASYNC_BY_DEFAULT_MODELS` it means `NON_BLOCKING`, so `BLOCKING` has to be asked
+# for. Measured 2026-12-29 on gemini-live-1: two explicit-`BLOCKING` arms, 8/8
+# correct calls each, against a tool that answered in 0 ms (recorded in the
+# docstring of `evals/voice_desktop_control_spike.py`).
+#
+# `scheduling` on the response means nothing for a blocking call - it is
+# documented only for `NON_BLOCKING`, where the model kept talking and has to be
+# told what to do with an answer that arrived late. So it is not sent, and that is
+# why `INTERRUPT` is not the default: there is nothing here for it to schedule.
 #
 # **Measured**, `evals/m1c_voice_tools_spike.py`, 2026-08-05,
 # gemini-3.1-flash-live-preview, one session per configuration. The reason to care
@@ -163,18 +171,27 @@ _END_SENSITIVITY = {name: f"END_SENSITIVITY_{name.upper()}" for name in SENSITIV
 # schedule" fit the same numbers. Both point one way, which is why the default is
 # not a compromise between them: **a field the server accepts and then ignores is
 # worse than one it rejects**, because a rejection fails loudly and this fails while
-# looking configured. So neither field is sent, `_warn_about_tool_behavior` says so
-# to anyone who sets one, and re-measuring is one spike run.
+# looking configured. So `NON_BLOCKING` is never sent unasked,
+# `_warn_about_tool_behavior` says so to anyone who sets it, and re-measuring is
+# one spike run.
 
-TOOL_BEHAVIORS = ("NON_BLOCKING",)
-"""What a caller may ask for, beyond the default of not sending the field.
+TOOL_BEHAVIORS = ("NON_BLOCKING", "BLOCKING")
+"""What a caller may ask for. Empty leaves it to the model: `BLOCKING` on
+`ASYNC_BY_DEFAULT_MODELS`, no field anywhere else.
 
-Only one value, because the other one *is* the absent field: the API's default
-behaviour is blocking, and `"BLOCKING"` is not a spelling it documents.
+`NON_BLOCKING` is still accepted although it was measured inert on 3.1 (above),
+because the way to find out that it has started working is to set it and run the
+spike again. It is not reachable from configuration - only from code - and setting
+it logs a warning."""
 
-Still accepted although it was measured inert (above), because the way to find out
-that it has started working is to set it and run the spike again. It is not
-reachable from configuration - only from code - and setting it logs a warning."""
+ASYNC_BY_DEFAULT_MODELS = frozenset({"gemini-live-1", "gemini-4-live", "gemini-3.8-live"})
+"""Bare model ids where a declaration with no `behavior` is `NON_BLOCKING`."""
+
+IMAGES_IN_TOOL_RESULT_MODELS = frozenset({"gemini-live-1"})
+"""Bare model ids measured reading pictures in `functionResponses[].parts`
+(`evals/voice_look_delivery_spike.py`: one uncut answer 50/50, and it used the new picture
+20/20 where asked, against one answer 35/50 for pictures sent after the response). Nothing
+else goes in before it is measured: a field a model does not take closes the socket 1007."""
 
 TOOL_SCHEDULING = ("INTERRUPT", "WHEN_IDLE", "SILENT")
 """What to do with a `NON_BLOCKING` answer: cut the model off, wait for it to
@@ -351,7 +368,7 @@ def _warn_about_tool_behavior(behavior: str, scheduling: str) -> None:
     reconnect attempt and a warning on every ordinary one is a warning nobody
     reads.
     """
-    if behavior:
+    if behavior == "NON_BLOCKING":
         logger.warning(
             "gemini-live: tool_behavior=%s was measured accepted-and-inert on "
             "gemini-3.1-flash-live-preview - the tool answer produced no further "
@@ -359,7 +376,7 @@ def _warn_about_tool_behavior(behavior: str, scheduling: str) -> None:
             "evals/m1c_voice_tools_spike.py before relying on it",
             behavior,
         )
-    if scheduling and not behavior:
+    if scheduling and behavior != "NON_BLOCKING":
         # Not refused - see `TOOL_SCHEDULING`. Said out loud, because a null result
         # from the spike would otherwise be indistinguishable from the server
         # ignoring a field that needs a companion it did not get.
@@ -459,6 +476,9 @@ class GeminiLiveSession:
             )
         _warn_about_tool_behavior(tool_behavior, tool_scheduling)
         self._tools = tuple(tools)
+        self.images_in_tool_result = (
+            self._model.rsplit("/", 1)[-1] in IMAGES_IN_TOOL_RESULT_MODELS
+        )
         self._tool_behavior = tool_behavior
         self._tool_scheduling = tool_scheduling
         self._connect = connect if connect is not None else websockets.connect
@@ -597,13 +617,15 @@ class GeminiLiveSession:
             }
         )
 
-    async def send_images(self, jpegs: Sequence[bytes], note: str) -> None:
+    async def send_images(
+        self, jpegs: Sequence[bytes], note: str, *, turn_complete: bool = True
+    ) -> None:
         """The captured JPEGs as `clientContent` image parts, one turn, with their
         framing in the same turn. See `daemon.voice.base.VoiceSession.send_images`
         for the measurements that fix the transport, its position in the exchange,
         and why every image belongs in a single turn.
 
-        `turnComplete: true`, unlike `send_context`: the point is for the model to
+        `turnComplete: true` by default, unlike `send_context`: the point is for the model to
         answer the question it is already holding, now that it can see. The
         interrupt that makes `clientContent` dangerous for recall is what makes it
         right here - it replaces an answer composed from a caption alone. It is
@@ -623,7 +645,12 @@ class GeminiLiveSession:
             # for the turn, not once per image - the framing is about the turn.
             parts.append({"text": note})
         await self._send(
-            {"clientContent": {"turns": [{"role": "user", "parts": parts}], "turnComplete": True}}
+            {
+                "clientContent": {
+                    "turns": [{"role": "user", "parts": parts}],
+                    "turnComplete": turn_complete,
+                }
+            }
         )
 
     async def send_context(self, text: str) -> None:
@@ -732,6 +759,16 @@ class GeminiLiveSession:
                 # Must be an object, never a bare string.
                 "response": {"result" if result.ok else "error": result.content},
             }
+            if result.images and self.images_in_tool_result:
+                answer["parts"] = [
+                    {
+                        "inlineData": {
+                            "mimeType": image.media_type,
+                            "data": base64.b64encode(image.data).decode(),
+                        }
+                    }
+                    for image in result.images
+                ]
             if self._tool_scheduling:
                 answer["scheduling"] = self._tool_scheduling
             answers.append(answer)
@@ -1005,6 +1042,11 @@ class GeminiLiveSession:
         killed every voice session. `llm/providers/gemini.py` narrows the REST path
         the same way through the same helper.
         """
+        behavior = self._tool_behavior
+        # The last path segment: the id arrives bare, as `models/..`, or as a
+        # Vertex project-qualified path.
+        if not behavior and self._model.rsplit("/", 1)[-1] in ASYNC_BY_DEFAULT_MODELS:
+            behavior = "BLOCKING"
         declarations: list[dict[str, Any]] = []
         for spec in self._tools:
             declared: dict[str, Any] = {
@@ -1012,8 +1054,8 @@ class GeminiLiveSession:
                 "description": spec.description,
                 "parameters": gemini_schema(spec.parameters),
             }
-            if self._tool_behavior:
-                declared["behavior"] = self._tool_behavior
+            if behavior:
+                declared["behavior"] = behavior
             declarations.append(declared)
         return declarations
 

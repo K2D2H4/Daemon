@@ -1215,9 +1215,9 @@ $('#pro-resume').addEventListener('click',()=>setQuiet(null));
 // the origin of the turn that asked for it. A turn that is not the owner's own
 // words never reaches a tool (CONTRACTS 10), and this column is the evidence.
 function toolRow(r){
-  const cls=r.verdict==='deny'?'v-refused':(r.ok===false?'v-err':(r.ran?'v-ok':'v-blocked'));
+  const cls=r.verdict==='deny'?'v-refused':(r.ok===false?'v-err':(r.ok?'v-ok':'v-blocked'));
   const outcome=r.verdict==='deny'?('refused · '+(r.reason||'policy'))
-    :(!r.ran?'waiting':(r.ok?('ok'+(r.duration_ms!=null?` · ${r.duration_ms}ms`:'')):'failed'));
+    :(!r.ran?'waiting':r.ok===null?'started, outcome unknown':(r.ok?('ok'+(r.duration_ms!=null?` · ${r.duration_ms}ms`:'')):'failed'));
   return `<div class="trow"><span class="t">${stamp(r.ts)}</span>
     <span class="chip k-${r.verdict==='deny'?'refused':'tool'}">${esc(r.tool.split('__').pop())}</span>
     <span class="x" title="${esc(r.arguments||r.preview)}">${esc(r.preview||r.tool)}</span>
@@ -1616,13 +1616,15 @@ $('#chat-in').addEventListener('keydown',e=>{if(e.key==='Enter')sendChat();});
 
 // --- settings ---------------------------------------------------------------
 let SETTINGS=null, PENDING=null;
-const BOOLS=['voice_enabled','mcp_enabled','browser_enabled','tools_enabled',
-  'screen_enabled','wake_enabled','voice_barge_in','proactive_enabled','proactive_judge_local'];
+const BOOLS=['voice_enabled','mcp_enabled','browser_enabled','tools_enabled','tools_shell',
+  'screen_enabled','desktop_enabled','wake_enabled','voice_barge_in','proactive_enabled','proactive_judge_local'];
 const SECRETS=['anthropic_api_key','openai_api_key','gemini_api_key','telegram_bot_token','openai_compatible_api_key'];
 const EXPLAIN={
   tools_enabled:'The master switch for PC control. Off means no tool runs, whatever the mode says.',
+  tools_shell:'Make run_command a real command line: pipes, redirection, control of this Mac. Needs tools_mode full. The risk: text it reads and copies into a command can become a command.',
   browser_enabled:'Give the model fetch_page, list_tabs and read_page.',
   screen_enabled:'Let it see the screen: see_screen, and screen sharing during a voice call.',
+  desktop_enabled:'Let it work this Mac by voice: open, click, type. Needs screen_enabled and the Accessibility permission. While a voice session is open, a picture of every connected display is sent to Google each time you start speaking and after each action.',
   mcp_enabled:'Let this page install MCP servers. Their tools still pass the origin gate.',
   voice_enabled:'Hold spoken conversations. The realtime endpoint needs its own model id.',
   wake_enabled:'Listen for the wake phrase. Needs at least one alias below.',
@@ -1842,7 +1844,7 @@ function renderSettings(){
     +fieldStr('assistant_name',e.assistant_name)+'</div>'
     +'<p class="cap" style="margin:12px 0 0">Your name and what to call you, told to chat, voice and '
     +'unprompted messages alike. An empty address form means your name followed by \u201c\ub2d8\u201d.</p>');
-  h+=card('CAPABILITIES',toggles(['tools_enabled','browser_enabled','screen_enabled','mcp_enabled','proactive_enabled'])
+  h+=card('CAPABILITIES',toggles(['tools_enabled','tools_shell','browser_enabled','screen_enabled','desktop_enabled','mcp_enabled','proactive_enabled'])
     +'<div class="grid2" style="margin-top:16px">'+fieldStr('tools_mode',e.tools_mode,o.tool_modes)
     +fieldCombo('calendar_email',e.calendar_email,o.calendar_accounts)
     +fieldStr('proactive_mode',e.proactive_mode,o.proactive_modes)

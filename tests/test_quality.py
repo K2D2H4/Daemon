@@ -601,10 +601,15 @@ async def test_reindex_restores_labels_and_owner_flips(data_dir: Path) -> None:
     try:
         assert reindex(data_dir, rebuilt) == 5
         assert _labels(rebuilt) == before
-        # And what the labels are for still holds on the rebuilt mirror.
-        assert [row["content"] for row in rebuilt.messages_for_day("2026-08-03")] == [
-            "내일 병원 가야 해.", "la la", "그래.",
+        # And what the labels are for still holds on the rebuilt mirror. Asked of the
+        # keyword lane: reflection reads no rebuilt row at all, whatever its label
+        # (`Store.messages_for_day`).
+        assert [row["content"] for row, _ in rebuilt.search_fts('"병원"', 5)] == [
+            "내일 병원 가야 해."
         ]
+        assert [row["content"] for row, _ in rebuilt.search_fts('"la"', 5)] == ["la la"]
+        assert rebuilt.search_fts('"अल्लाह"', 5) == []
+        assert rebuilt.messages_for_day("2026-08-03") == []
         # Running it again changes nothing.
         assert reindex(data_dir, rebuilt) == 0
         assert _labels(rebuilt) == before

@@ -43,7 +43,12 @@ daemon/
                       `system_state` delegates to proactivity/presence.py - one
                       implementation of the machine probes, not two.
     mcp.py            MCP client; the only file that imports the `mcp` package
-    runner.py         ToolRunner: decide -> execute -> audit, in that order
+    desktop.py        the `desktop` tool: voice only, nested by name (below)
+    command_gate.py   CommandGate: a command waits for a yes after a read (rule 10)
+    runner.py         ToolRunner: decide -> open the audit row -> execute -> complete it
+  desktop/            the engine under tools/desktop.py: takes a checked batch, returns
+                      what happened. Knows nothing of the model, the voice session or
+                      the tool registry. Only app.py imports macos.py, the real driver.
   tui.py              terminal presentation: colours, boxes, CJK-aware widths
   memory/
     schema.sql        storage contract. FROZEN.
@@ -74,11 +79,42 @@ silent. Both directions measured; the numbers are in
 `evals/screen_frame_arrival_spike.py` reproduces them. `send_frame` stays: it is the
 live-share pump's transport, which has no tool round in it.
 
+`send_images` has since gained **`turn_complete=`**, keyword-only and `True` by default, so earlier
+callers are unchanged. `False` puts the pictures in the history without asking for an answer: it
+is how a look goes out while the owner is still speaking.
+
+`daemon/memory/base.py`'s `LoggedMessage` has gained **`reindexed`**, `False` by default. It is only
+ever read back: the row was rebuilt from the markdown, so its `origin` is a guess from the role.
+
+**`VoiceSession.images_in_tool_result`**, additive too, says whether a session carries a
+result's images inside the `toolResponse`. It is true only for the models in
+`daemon/voice/gemini_live.py:IMAGES_IN_TOOL_RESULT_MODELS`, which were measured reading them
+there (`evals/voice_look_delivery_spike.py`), and only the look after a `desktop` batch goes
+that way. A second model or tool needs its own measurement.
+
+**A voice session is offered flat tool schemas only, with one exception: `desktop`**
+([ADR 0026](adr/0026-the-daemon-touches-the-screen.md)). `Companion.specs` filters with
+`daemon/tools/schema.py:is_flat_schema`, because a live model has been measured faking a
+nested call instead of making it. Whether it does depends on the model and on the tool, so
+the exception is admitted by name and registered only on the models in
+`DESKTOP_VOICE_MODELS`, which were measured filling Opensky's one-step form of it. A second
+one needs its own measurement on its own schema. (`delegate_task` is admitted by name too, but it is flat:
+its name is there to keep it off the text surface.)
+
+A voice session that has `desktop` is not offered `see_screen`, `start_screen_share` or
+`stop_screen_share`, and no frame pump is built for it: any different picture earlier in the
+session costs coordinates their aim, and a second feed only adds more of them.
+
 ## Non-negotiables
 
 1. **Markdown is the source of truth. SQLite is a rebuildable index.**
    Deleting the sqlite file must never lose user data. Every write path writes
    the markdown first, then mirrors into sqlite.
+
+   **What a rebuild does cost, stated 2026-12-30.** The messages come back and are searchable, but
+   whose words they were does not, so reflection does not read a rebuilt row (`reindexed = 1`),
+   neither nightly (`Store.messages_for_day`) nor weekly (`Store.owner_rows_since`). A day that had
+   not been reflected on before the file was deleted teaches nothing afterwards.
 
 2. **Recall Lane 1 makes zero LLM calls.** It is on the voice latency path. If
    you find yourself wanting a model call there, stop and flag it.
@@ -155,6 +191,40 @@ live-share pump's transport, which has no tool round in it.
     The offering side lives with the capability rather than in an endpoint so that a
     second endpoint getting tools cannot get them ungated. If you find yourself
     needing an exception, stop and flag it.
+
+    **What it does not cover, stated 2026-12-30**
+    ([ADR 0025](adr/0025-the-owner-may-choose-a-shell.md)). The gate judges where a turn
+    came from, not what is in front of the model during it.
+    - **Voice trusts the room.** A spoken turn is recorded as `owner` without asking who
+      spoke. The speech gate tells a voice from noise, not one person from another, so a
+      guest, a television or a video call heard during an open session gets what the
+      owner gets. That includes `desktop`, the spoken yes it waits for before it
+      deletes or pays ([ADR 0026](adr/0026-the-daemon-touches-the-screen.md)), and the
+      one a held command waits for (below).
+    - **A forward is still in the window on the owner's next turn**, and that turn is
+      offered tools. An `untrusted` row is therefore replayed inside a nonce-marked
+      `relayed-message` block that says it is not the owner's own words
+      (`daemon/companion.py:replayed`). A voice session's summary of the conversation so
+      far uses an inline label instead of the block (`render_continuity`). A label is
+      something the model reads, not a gate.
+    - **What the model reads during an owner's turn** - mail, calendar, MCP results, web
+      pages, files and their names - does not change whose turn it is. For every tool but
+      `run_command` and `open_path` it is not gated at all. ADR 0025 lists this and the
+      other open holes.
+
+    **Extended 2026-12-30, for `run_command` and `open_path` only** (ADR 0025): once
+    something that is not the owner's words has been read, a command, or opening anything
+    but a web address, is held until the owner says yes on a later turn
+    (`daemon/tools/command_gate.py`, asked by `ToolRunner` after `decide`). What was held
+    stays so until that yes, also on turns that read nothing. It holds in every mode and has
+    no setting. With the shell on, a command the model labels `effect: delete` is held the same
+    way on any turn. That label is the model's judgement: a delete labelled `none` is not held. What was read is known by structure and never by its
+    words: a tool declares `brings_outside_content`, a row has an origin, a delegated task
+    is one. A command's own output does not count, nor do the screens that `desktop` shows (the
+    owner's decision), and a `list_dir` listing counts only when
+    a name in it could act inside quotes or end them (ADR 0025).
+    **A new tool must declare which it is**; one that does not is taken to bring
+    nothing, and `tests/test_command_gate.py` fails for a built-in that is silent.
 
     **One exception, 2026-12-30** ([ADR 0024](adr/0024-she-wakes-and-decides.md)):
     a proactive **wake** - a turn with `origin='agent'` *and* kind `proactive_wake`,
@@ -253,6 +323,11 @@ live-share pump's transport, which has no tool round in it.
     owner's ground-truth record of what touched the machine, readable with `daemon
     tools log`; a tool that ran without one is a defect, which is why `ToolRunner`
     owns decide, execute and audit together instead of exposing them separately.
+    The row is written before the tool runs, as `ran = 1` with `ok` NULL, and completed
+    when it returns (2026-12-30). One still NULL is a tool still running, one that took
+    the daemon down with it, or one whose completing write failed. A tool whose
+    first write fails does not run. A command held for a yes has a row too: verdict
+    `ask`, `ran = 0`.
     **Split 2026-08-26** ([ADR 0018](adr/0018-a-declared-expression-is-not-a-tool-call.md)):
     that sentence is unchanged, and what is carved out is what counts as a tool call.
     **A value the model declares which touches nothing outside this process is not
@@ -273,8 +348,11 @@ live-share pump's transport, which has no tool round in it.
     voice, because narrating every call reads as clutter and the audit is the record
     that cannot be omitted or misrepresented by the model's prose. Tools are **on**
     by default, and the mode is **`full`** - a guarded
-    tool runs without asking. The safety is not the mode and not the switch: it is
-    rule 10, the origin gate, which no mode can turn off. `full` is the default
+    tool runs without asking. What no mode can turn off is rule 10, the origin gate, and
+    it covers only what rule 10 says it covers: in `full`, nothing in code stands between
+    what the model reads on an owner's turn and a tool, except that a command, or
+    opening something on this computer, then waits for a yes. (A shell command the model
+    labels as deleting waits too, whatever was read.) `full` is the default
     because a companion that stops to ask before every action on the owner's own
     machine is the "chat with extra steps" this product exists not to be; `ask` and
     `allowlist` remain for anyone who wants a prompt before the machine changes. So
@@ -289,12 +367,27 @@ live-share pump's transport, which has no tool round in it.
     values travel as `argv`:
     - `notify`'s AppleScript (a title with a quote in it would be AppleScript),
     - `read_page`'s JavaScript (it runs in a logged-in session),
-    - `run_command` (there is no shell, so an argv vector, never a string).
+    - `run_command` (by default there is no shell, so an argv vector, never a string).
 
-    **There must be no tool that runs model-supplied code in the browser.** Not
+    **Reversed behind a switch 2026-12-30**
+    ([ADR 0025](adr/0025-the-owner-may-choose-a-shell.md)), for `run_command` only: this
+    used to read "there is no shell", with no exception. With `DAEMON_TOOLS_SHELL=true`
+    the owner has chosen one, and the command is a string a login shell reads. The
+    injection class this rule removed is then back for every turn that counts as the
+    owner's - text the model copies into a command can become a command. Rule 10 keeps a
+    forwarded message's own turn away from it, makes a command wait for a yes once such text
+    has been read, and does not cover what rule 10 says it does not cover. The switch is off by default and refused with any mode but `full`,
+    because the other modes judge an argv and a shell string cannot be judged that way.
+    `notify` and `read_page` still run constant scripts.
+
+    **There must be no browser tool that runs model-supplied code.** Not
     `execute_javascript`, not an `eval` parameter, not a `script` argument. The
-    owner's browser holds their sessions; a page's author must never reach it
-    through us. `tests/test_browser.py` asserts this and is meant to.
+    owner's browser holds their sessions, and a page's author should not reach them
+    through us. `tests/test_browser.py` asserts this of the browser tools and is meant to.
+    **It is not true of `run_command`.** `osascript` can run JavaScript in a logged-in
+    Chrome tab when "Allow JavaScript from Apple Events" is on, which is the setting
+    `read_page` asks the owner to turn on. `osascript` could be run without the shell
+    too; with the shell on, the instruction recommends it.
 
 ## Testing (required, not optional)
 
@@ -384,6 +477,10 @@ And **M1c — PC control**, pulled forward from post-M4 (docs/PLAN.md 8.2, §10)
 
 > It can read a file, run a command it has been allowed to run, and ask before
 > anything else - and a forwarded message can do none of it.
+
+That was the milestone's gate, and it describes mode `ask`. The default has since become
+`full`, which asks only about a command after a read (rules 10 and 12), and a forwarded message can do none of it only
+on the turn it arrives on (rule 10).
 
 One piece: `daemon/tools/`, plus tool calling in the provider contract and four
 tables in `daemon/memory/schema.sql`. Both frozen files were extended additively; nothing that

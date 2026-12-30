@@ -713,29 +713,58 @@ class Store:
         Written for refused calls as well as executed ones. A denial that leaves no
         trace is the same as no policy at all when someone later asks what happened.
         """
-        cursor = self.conn.execute(
-            "INSERT INTO tool_calls (ts, tool, arguments, preview, verdict, mode, reason, "
-            "origin, channel, sender_id, ran, ok, output_excerpt, elapsed_ms) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                utc_iso(now or datetime.now(UTC)),
-                tool,
-                arguments,
-                preview,
-                verdict,
-                mode,
-                reason,
-                origin,
-                channel,
-                sender_id,
-                1 if ran else 0,
-                None if ok is None else (1 if ok else 0),
-                output_excerpt,
-                elapsed_ms,
-            ),
-        )
-        self.conn.commit()
+        # `with`, for the rollback: a write that met another connection's lock leaves its
+        # transaction open, the next read pins that snapshot, and then every later write
+        # is "locked" until a restart. Same in `finish_tool_call` and `insert_message`.
+        with self.conn:
+            cursor = self.conn.execute(
+                "INSERT INTO tool_calls (ts, tool, arguments, preview, verdict, mode, reason, "
+                "origin, channel, sender_id, ran, ok, output_excerpt, elapsed_ms) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    utc_iso(now or datetime.now(UTC)),
+                    tool,
+                    arguments,
+                    preview,
+                    verdict,
+                    mode,
+                    reason,
+                    origin,
+                    channel,
+                    sender_id,
+                    1 if ran else 0,
+                    None if ok is None else (1 if ok else 0),
+                    output_excerpt,
+                    elapsed_ms,
+                ),
+            )
         return int(cursor.lastrowid or 0)
+
+    def finish_tool_call(
+        self,
+        row_id: int,
+        *,
+        ok: bool,
+        output_excerpt: str,
+        elapsed_ms: int,
+        now: datetime | None = None,
+    ) -> None:
+        """Complete the row a tool's start left behind.
+
+        Until this runs the row says `ran = 1, ok = NULL`: it started, and nobody saw
+        it end. `ts` moves to the end as well, which is what it has always meant."""
+        with self.conn:
+            self.conn.execute(
+                "UPDATE tool_calls SET ts = ?, ok = ?, output_excerpt = ?, elapsed_ms = ? "
+                "WHERE id = ?",
+                (
+                    utc_iso(now or datetime.now(UTC)),
+                    1 if ok else 0,
+                    output_excerpt,
+                    elapsed_ms,
+                    row_id,
+                ),
+            )
 
     def recent_tool_calls(self, limit: int = 20) -> list[sqlite3.Row]:
         return self.conn.execute(
@@ -1049,26 +1078,26 @@ class Store:
         (`daemon/memory/quality.py`). They default to what the schema defaults to;
         a caller passes them only when it already knows better than "ok" at the
         moment of the insert."""
-        cursor = self.conn.execute(
-            _INSERT_MESSAGE,
-            (
-                utc_iso(message.ts),
-                message.role,
-                message.content,
-                message.origin,
-                message.session_kind,
-                message.modality,
-                message.channel,
-                message.sender_id,
-                log_file,
-                external_id,
-                1 if reindexed else 0,
-                quality,
-                quality_reason,
-                quality_by,
-            ),
-        )
-        self.conn.commit()
+        with self.conn:
+            cursor = self.conn.execute(
+                _INSERT_MESSAGE,
+                (
+                    utc_iso(message.ts),
+                    message.role,
+                    message.content,
+                    message.origin,
+                    message.session_kind,
+                    message.modality,
+                    message.channel,
+                    message.sender_id,
+                    log_file,
+                    external_id,
+                    1 if reindexed else 0,
+                    quality,
+                    quality_reason,
+                    quality_by,
+                ),
+            )
         return int(cursor.lastrowid or 0)
 
     # --- the door: quality labels (daemon/memory/quality.py) ----------------
@@ -2317,12 +2346,15 @@ class Store:
         three columns reflection's evidence rule reads (`reflection._usable`),
         applied in the query so that nothing else is even shown: `role='user'`,
         `origin='owner'`, `quality='ok'`, in a session the owner was part of.
+        Nor a row rebuilt from the markdown (`reindexed`), for the reason
+        `messages_for_day` gives: its `owner` is a guess from the role.
         A range over `ts` rather than `log_file`, unlike `messages_for_day`:
         "the last seven days" is a duration, not a set of local days.
         """
         rows = self.conn.execute(
             "SELECT * FROM messages WHERE session_kind IN ('interactive', 'voice') "
-            "AND role = 'user' AND origin = 'owner' AND quality = 'ok' AND ts >= ? "
+            "AND role = 'user' AND origin = 'owner' AND reindexed = 0 "
+            "AND quality = 'ok' AND ts >= ? "
             "ORDER BY ts DESC, id DESC LIMIT ?",
             (utc_iso(since), limit),
         ).fetchall()
@@ -2687,6 +2719,18 @@ class Store:
         excluded, because their content is the daemon's own speech and letting
         that become evidence is the self-amplifying loop the rule blocks.
 
+        A forward is excluded too, and the reply to it (2026-12-30; `loop.handle`
+        records both as `untrusted`). Reflection labels a line by who typed it, so
+        one read as the owner speaking, and what it concludes has nowhere
+        to say otherwise: notes and observations carry no origin, and an observation
+        can become a persona rule. Same reasoning as the tool digest
+        (`reflection._clean_tool_facts`): what cannot be marked is not written.
+
+        So is a row rebuilt from the markdown (`reindexed`). Its origin is a guess from the
+        role, and the rebuild runs at every start, so a lost row used to bring a forward
+        back as the owner's. The price: a day whose rows were rebuilt before it was
+        reflected on teaches nothing.
+
         **Rule 2 used to be here too and is not any more** (2026-08-05). It
         excluded `recalled = 1` - rows recall had put in front of the model - and
         the exclusion was permanent. Two things measured on one real day of use:
@@ -2718,6 +2762,7 @@ class Store:
         return self.conn.execute(
             "SELECT * FROM messages WHERE log_file = ? "
             "AND session_kind IN ('interactive', 'voice') "
+            "AND origin != 'untrusted' AND reindexed = 0 "
             "AND quality = 'ok' "
             "ORDER BY ts ASC, id ASC",
             (f"memory/log/{date}.md",),

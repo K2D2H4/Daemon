@@ -28,6 +28,7 @@ class DelegateTask:
     """Implements the `Tool` protocol in daemon/tools/base.py."""
 
     risk = "safe"
+    brings_outside_content = False
 
     def __init__(
         self, enqueue: Callable[[str], int], *, notify: Callable[[], None] | None = None

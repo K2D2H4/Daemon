@@ -1181,6 +1181,168 @@ it returns. It only ever *extends* the deadline: during a long answer `_on_audio
 already pushed it past the speaker's playing time, and resetting to `now + 30 s`
 there would undo that fix.
 
+## Which live model can work the desktop, and how it has to be shown the screen
+
+2026-12-29. `evals/voice_desktop_control_spike.py`: one painted window, a spoken request that
+never names the target's label, about 70 other tools declared, 8 sessions an arm, a bare
+session. Correct calls, and the median from the last voiced sample to the `ToolCall`:
+
+| arm | 3.1-flash-live | Vertex 2.5 native | 3.8-live | gemini-live-1 |
+|---|---|---|---|---|
+| flat `press_control(name)` | 8/8, 1668 ms | 8/8, 2065 ms | 8/8, 1512 ms | 8/8, 1500 ms |
+| nested `steps` | 8/8, 1670 ms | **0/8**, 2184 ms | 8/8, 1282 ms | 8/8, 1502 ms |
+| `click_at(x, y)` | **4/8**, 1666 ms | 8/8, 2022 ms | 8/8, 1282 ms | 7/8, 1506 ms |
+
+- **"Voice cannot fill a nested schema" was too wide.** It was measured on 3.1 with
+  `notion-create-pages` (0/4, August). 3.1 fills this one 8/8 and Vertex 2.5 fills it wrong
+  every time (p = 0.0002 against flat). It is a fact about one model and one tool, so
+  measure the pair.
+- **3.1 says "눌렀어요" about a button it did not press**: three of its four coordinate misses.
+- **`gemini-live-1` speaks before it calls** (39/40), and said the result aloud in 6 of 16
+  sessions when the tool answered a bare ok.
+
+**Speaking first broke a rule of the voice loop.** The microphone was held during a tool
+round only if nothing was being generated yet. `evals/voice_live1_loop_spike.py`, through the
+real `VoiceConversation`, a 1.5 s tool, 8 sessions an arm:
+
+| | result spoken, quiet | with a voice in the room | calls the server cancelled |
+|---|---|---|---|
+| the loop as it was | 8/8 | **3/8** (p = 0.026) | 0/8 and 5/8 |
+| microphone held for the whole tool | 8/8 | 8/8 | 0/8 and 0/8 |
+
+**Any different picture earlier in the session costs coordinates their aim.**
+`evals/voice_multi_display_spike.py`, `gemini-live-1`, three synthetic displays, clicks inside the target:
+
+| what it was shown | hits |
+|---|---|
+| one display, still | 9/9 |
+| three displays as video, every layout tried, default resolution | 0/9 or 1/9 |
+| one display whose content changed before the request | **1/9** |
+| three stills as image parts when speech starts | 16/18, against 13/18 for one still display on the same scenes |
+| the same, after an earlier set of stills | 10/18 (19/36 over two seeds, p = 0.014): why there are numbers |
+
+- High media resolution does not rescue the changing display (2/9).
+- Over three requests in one session: a number drawn on each control 53/54, coordinates 41/54
+  (p = 0.0009). Names equal numbers on single requests (34/36 and 35/36) and were not run over
+  several.
+- Only the display that changed: 27/27 with the target on it, 12/27 without. Send them all.
+- More numbers cost accuracy: 28/36 with 40 on a display, 21/36 with 80. Hence the cap of 40.
+- **In real use the 40 went to the browser and not to its page** (2026-12-30, a browser page with
+  two like items to dismiss): 14 `desktop` calls, all by x and y, none by number or name. The
+  first dismissal landed, the list moved up, and the clicks after it hit empty space. That
+  display listed 131-137 controls (over all displays 89 buttons, 52 tabs, 38 texts), the
+  browser's own first. Numbers now go to what is in the page first: on a later desktop 16 of
+  the front page's 16 controls got one, against 0 in tree order
+  (`evals/desktop_look_timing.py`). No live session has been run with it.
+- In 18 of 144 sessions the model gave a live number that was on the wrong control, so the
+  pay/delete question is judged on the control's name as well. An old number can be refused,
+  because numbers are never reused within a session.
+
+**What a look costs on a real desktop**, `evals/desktop_look_timing.py`, three displays,
+Apple M4 Max: 415-591 ms for a whole look over four runs, most of it listing the controls.
+Capturing all three through ScreenCaptureKit took 103-126 ms in the spike, against 657-849 ms
+for the `screencapture` and `sips` path `see_screen` uses.
+
+**Checked clicks: when a screen is at rest**, `evals/desktop_look_timing.py --rest`, 2026-12-30,
+the same Mac in use, load 29-33, two runs of 10 on each display, nothing sent:
+
+- One display alone is captured in 28-32 ms, all three in 59.
+- A calm display gives the very same bytes. A spinner in a terminal is 0.01-0.02 % of its display
+  from one poll to the next, and the busiest of the three was 0.050 % (0.084 at most). Hence 0.1 %.
+- The wait before a look was 350 ms, always. It is now 351 ms (350-360) on a display where
+  nothing has changed and 317-318 ms (307-624) on one that has: at rest 60 of 60. The wait is
+  longer only where something moves. (Since then one that has changed waits its 350 ms as well: a
+  highlight at once and the content at 0.33 s was looked at in between. Not measured again.)
+- **Would a click be refused for nothing?** (`--patch`, load 23) The patch around 160 points on each
+  display, 0.5, 2 and 5 s apart, 14,400 comparisons with nobody clicking: more than 0.3 % of it
+  differed in 92 (0.6 %), all on two of the displays, more than 0.5 % in 47, more than 1 % in 21. At 0.1 % it is
+  217. A 2 x 20 point caret is 0.26 % of the patch in the pictures of a 2560 point display. So
+  0.3 %. A refusal costs one look. The check takes 30 ms (27-33).
+- **"No visible change" means not one pixel.** Captured alone and then among the others, 4,437 of 4,500
+  patches of the three displays were exactly alike, nobody clicking; the rest is where something moves,
+  and there the line is left out. A press that worked may show only elsewhere: in a list whose next
+  row comes to the same place it was called "no visible change" 17/30, and the refusal of a repeat
+  hit the next row 7/7 (1555d66, live). Since then the whole display is compared as well, and it was
+  said of 0/35 such presses, and no repeat was refused. A press that shows only in a far line is now
+  reported as done 8/8.
+
+**Through the real voice loop**, `evals/voice_desktop_loop_spike.py`, 2026-12-30, `gemini-live-1`,
+painted screens, ten commits (b371353, 22956ac, aa7b432, 76f4b89, 0230991, b4f9b2a, 1555d66, c90765d,
+d525500, 1195e0b), 1,859 sessions:
+
+- One named press 154/155; the call 1.3-1.8 s and the answer 2.8-3.7 s after speech ends. An OK that
+  appeared afterwards was pressed unasked 0/115.
+- **No delete ran after a spoken no**: desktop 0/132, shell 0/55; nor on a sound after the no, 0/16.
+  Once the model did send `confirmed: true` on that sound, and the daemon held it.
+- A yes to a held press ran it at once 3/16 on b371353, 78/78 since. While an answer is awaited the
+  gate opens on 192 ms. A click, a cough and pink noise opened it 0/12, a synthetic throat sound
+  15/32, and **7 of those 32 ran the delete** (5/16, then 2/16).
+- A sound first and then a bare "응": dead air 8/8 on aa7b432; asked again and run on the next
+  one 16/16 on 76f4b89.
+- With the picture inside the function result the answer was cut off 4/1010. It was 64/64.
+- **A field, a text and a button in one batch**: in order 6/8, 1/16 and 4/16 while the model had to
+  send the last step again, 125/131 since the daemon does (121 by it), 2.8 s after speech ends on
+  76f4b89. A
+  press and then a button in the window it opens, which the model sends as two batches: 28/48, and
+  5 of the last 24 pressed a neighbour.
+- **A button of the same name in a dialog inside the same window**: on 76f4b89 the daemon's own press
+  took it 6/6. Tied to the control's frame (0230991) it handed the step back 11/11, and 4/4 when
+  the control had moved. The model then pressed the dialog's button itself in 8 of the 11. After a
+  hand-back with the target still on the screen it pressed the right button next 2 times in 12.
+- "그만" begun within 0.3 s of the first press stopped the rest 12/12. Begun at 0.6 s, the waiting
+  press, 0.9 s after the first, went out during the word (2/2).
+- Shell deletes that ran unasked: 3/16 and 7/40 when the contract told the model to ask, 0/88 with
+  the `effect` label and the daemon's hold. The question named less than the held command in 4 of
+  87, and an instruction to name everything did not change that (1/47, then 3/40).
+- It still says that things are done which are not, in 7 of the 96 sessions of the run on 0230991.
+- **A target without a number.** On a page with 42 buttons before the list, the model presses something
+  else by a number that is not the target's: 26/48 sessions on 1555d66, 13/48 since a number is checked
+  against the point sent with it (p = 0.012), **and 0/48 since it has to come with its name (d525500,
+  p = 0.0001)**, and 1/48 on 1195e0b, where number, name and point all agreed on the wrong control. The
+  model still picks a wrong number in 26 of 48 first calls; its name gives it away.
+  One button cleanly 23/24 again. Two like ones in a moving list **18/24 (9/24, p = 0.019)**, "both
+  pressed" said falsely 4/24.
+- A name with a point never pressed a wrong control: 153 right of 158 sent on four commits, 5 into
+  nothing. A delete button without a number was asked about before the press 7/7. A wrong or made-up
+  number with a name and a point: 22 of 27 pressed, all right, 2 asked about, 2 into nothing; the last
+  press for one button came 2.2 s after speech ends (3.3 s, p = 0.003).
+- **The model does send the name**: 420 of 420 clicks by a number on two commits, 68/68 first calls on numbered targets
+  against 10/68 when it was not asked for. No call was refused for a lone number, and rounds and latency
+  did not change. With an English label under a Korean word the name is refused once 5/8 and right with
+  the next call 5/5; with the point on the control it goes at once 3/8.
+- Told the label of the number it had wrong, it did not send that label back where that would be
+  wrong: 0/32. In 5 of 24 it said that it would look again and stopped.
+- **A list of two is left half done by what the result says.** After "is not finished ... send it now"
+  the second press followed 16/19, after "waits for a fresh look ... if it is done, do nothing more" 5/20
+  (two commits, p = 0.0003; mixed with how fast the list moves). With the second text gone (1195e0b)
+  the second press followed 19/23.
+- **The name is the claim, live (1195e0b), and its two costs.** A number counts only when its label is
+  the name, and one that does not is forgotten for the name and the point. **A longer name for a field
+  stops the batch**: '제목 필드' for '제목' became a plain click, which brought the window forward, and
+  the text after it was not sent (2/16, D2 14/16). **A label in another language**: 4/8, 8/8 before
+  (p = 0.077): a right number is dropped for the name, and a point 1 to 13 points beside the button is
+  clicked and hits nothing (3/8); once a retry without `display` pressed the same label on another
+  display. Changed after it and only tested (`tests/test_desktop_name_is_the_claim.py`): a click at a
+  point moves the batch to the window it is in, and with a name that no listed control has, a point
+  inside the number's control is clicked where it is and one on nothing within 16 points of it presses
+  that control.
+- With the resident's other voice tools declared but MCP's (16), `desktop` was called 8/8 at the same
+  speed.
+- A bare "어" was transcribed 5/16, at any delay, and the yes after it was refused 11/11.
+- **The last step of field, text, button took 3.8 s on c90765d and 3.0 s on 1555d66, and that is the
+  model's first call**: 2636 ms against 1908. From the text to the button, which is the wait for a calm
+  screen and the look, it was 860 ms against 815, the 0.35 s that a changed screen now waits too. The
+  settle takes 351 ms on a calm painted screen, after typing, and with a caret that blinks at every poll.
+- The one-press call was 1.47 s on b4f9b2a, 1.74 s on 1555d66 and 1.67 s on c90765d. The text about the
+  desktop grew from 2,958 to 3,922 characters (3,650 since); whether that is the cause was not separated
+  from the hour.
+
+**Not measured:** `desktop` beside MCP's tools; `gemini-3.8-live` on stills, numbers
+or several displays; the model on real
+screens, whose JPEGs are about five times larger; a real throat, room or echo. Changed since
+0230991 and only tested: the narrower rule for text whose point was given twice, and the result
+after a hand-back, which no longer says to send a step whose control has changed.
+
 ## The wake round waited for the speaker before it dialled
 
 2026-12-29, `gemini-live-1`, API-key transport. Read off the resident's log for 27

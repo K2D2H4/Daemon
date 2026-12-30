@@ -27,6 +27,9 @@ class LoggedMessage:
     channel: str
     sender_id: str | None = None
     external_id: str | None = None
+    reindexed: bool = False
+    """Read back only: `messages.reindexed`. The row was rebuilt from the markdown, which
+    keeps no origin, so `origin` here is a guess from the role."""
 
 
 @dataclass(frozen=True, slots=True)

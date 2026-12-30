@@ -31,6 +31,9 @@ DELEGATE_TOOL_NAME = "delegate_task"
 """The one non-flat-work tool a voice session gets. Defined once; consumed by
 `Companion.specs(surface="voice")` and by the tool itself."""
 
+DESKTOP_TOOL_NAME = "desktop"
+"""The desktop-control tool: nested by design, so admitted to voice by name."""
+
 VOICE_DELEGATED_TOOL_NAMES = frozenset({"web_search"})
 """Flat-schema tools a voice session is still not offered, because the wall there
 is time and not structure: a web search is a model request and several redirects,

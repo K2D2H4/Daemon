@@ -8,6 +8,7 @@ keeps "every executed call is audited" true by construction rather than by revie
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -17,7 +18,16 @@ from typing import Any, Protocol
 
 from daemon.face import FaceBus
 from daemon.llm.base import ImageBlock, ToolCall, ToolSpec
-from daemon.tools.base import Registry, Tool, ToolError, ToolOutput, ToolResult, canonical_arguments
+from daemon.tools.base import (
+    Executable,
+    Registry,
+    Tool,
+    ToolError,
+    ToolOutput,
+    ToolResult,
+    canonical_arguments,
+)
+from daemon.tools.command_gate import ASK_AGAIN, ASK_FIRST, DELETES, NAME_ALL, CommandGate
 from daemon.tools.policy import VOICE_TURN, Approval, Claimed, Command, ToolPolicy
 from daemon.tools.schema import VOICE_DELEGATED_TOOL_NAMES
 
@@ -27,6 +37,11 @@ AUDIT_EXCERPT = 500
 """Characters of tool output kept in the audit row. Enough to recognise what
 happened; the full output was already given to the model and, when it mattered,
 shown to the owner."""
+
+
+STARTED = "started; how it ended was not recorded"
+"""The excerpt of a row whose tool has not come back. It stays when the tool took the
+daemon down with it."""
 
 
 class AuditStore(Protocol):
@@ -51,6 +66,16 @@ class AuditStore(Protocol):
         now: datetime | None = None,
     ) -> int: ...
 
+    def finish_tool_call(
+        self,
+        row_id: int,
+        *,
+        ok: bool,
+        output_excerpt: str,
+        elapsed_ms: int,
+        now: datetime | None = None,
+    ) -> None: ...
+
 
 @dataclass(frozen=True, slots=True)
 class TurnContext:
@@ -59,6 +84,9 @@ class TurnContext:
     origin: str
     channel: str
     sender_id: str | None
+    commands: CommandGate | None = None
+    """What this conversation has read, and the command waiting for a yes. `Companion`
+    always gives one."""
     kind: str = ""
     """What sort of turn this is, when that changes what may run:
     `policy.WAKE_TURN` or `policy.VOICE_TURN`. It is not written to the audit row,
@@ -76,6 +104,8 @@ class Outcome:
     record of every executed call is the `tool_calls` audit row (`daemon tools log`),
     not a line folded into the model's prose. `_run` writes that row for every call.
     """
+    brought_outside: bool = False
+    """A tool ran whose result may not be the owner's words."""
 
 
 class ToolRunner:
@@ -155,6 +185,9 @@ class ToolRunner:
                 )
                 continue
             outcome.results.append(await self._one(tool, call, context, outcome))
+        # After the round: the model wrote these calls before it saw any of the results.
+        if outcome.brought_outside and context.commands is not None:
+            context.commands.read_outside()
         return outcome
 
     async def _one(
@@ -234,9 +267,46 @@ class ToolRunner:
                 ok=False,
             )
 
-        return await self._run(
+        why = ""
+        confirmed = call.arguments.get("confirmed") is True
+        if (
+            context.commands is not None
+            and hasattr(tool, "asks_after_outside_content")
+            and _would_start(tool, call.arguments)
+            and tool.asks_after_outside_content(call.arguments)
+        ):
+            destroys = hasattr(tool, "destroys") and tool.destroys(call.arguments)
+            why = context.commands.must_wait(preview, confirmed=confirmed, destroys=destroys)
+        if why:
+            self._audit.record_tool_call(
+                tool=call.name,
+                arguments=canonical_arguments(call.arguments),
+                preview=preview,
+                verdict="ask",
+                mode=self._policy.mode,
+                reason=f"held for a yes: {why}",
+                origin=context.origin,
+                channel=context.channel,
+                sender_id=context.sender_id,
+            )
+            ask = ASK_FIRST.format(what=preview, tool=call.name, why=why)
+            if why == DELETES:
+                ask = f"{ask} {NAME_ALL}"
+            return ToolResult(
+                call_id=call.id,
+                name=call.name,
+                content=f"{ask} {ASK_AGAIN}" if confirmed else ask,
+                ok=False,
+            )
+
+        result = await self._run(
             tool, call.id, call.name, call.arguments, decision.reason, context
         )
+        # A failure too: its message can be the other side's. Not a command that never began.
+        brings = result.brings_outside_content or getattr(tool, "brings_outside_content", False)
+        if brings and _would_start(tool, call.arguments):
+            outcome.brought_outside = True
+        return result
 
     async def resume(self, claimed: Claimed, context: TurnContext) -> ToolResult:
         """Run a call the owner has just approved.
@@ -284,13 +354,32 @@ class ToolRunner:
         reason: str,
         context: TurnContext,
     ) -> ToolResult:
+        # Before the tool, not after: a command can kill this process or lock the
+        # database, and then the one run worth asking about was the one with no row.
+        # If this raises, nothing has run.
+        row_id = self._audit.record_tool_call(
+            tool=name,
+            arguments=canonical_arguments(arguments),
+            preview=_preview(tool, arguments),
+            verdict="allow",
+            mode=self._policy.mode,
+            reason=reason,
+            origin=context.origin,
+            channel=context.channel,
+            sender_id=context.sender_id,
+            ran=True,
+            output_excerpt=STARTED,
+        )
         started = perf_counter()
         ok = True
         images: tuple[ImageBlock, ...] = ()
+        inside = outside = False
+        cancelled: asyncio.CancelledError | None = None
         try:
             raw = await tool.run(arguments)
             if isinstance(raw, ToolOutput):
                 content, images = raw.content, raw.images
+                inside, outside = raw.images_in_result, raw.brings_outside_content
             else:
                 content, images = raw, ()
         except ToolError as exc:
@@ -303,27 +392,34 @@ class ToolRunner:
             # traceback for whoever has to fix it.
             logger.exception("tool %s raised", name)
             ok, content = False, f"{name} failed unexpectedly: {exc}"
+        except asyncio.CancelledError as exc:
+            # Shutdown, or a session that ended while the tool ran. What it had already
+            # done to the machine is done, so the row is written before this goes on.
+            cancelled = exc
+            ok = False
+            content = f"cancelled; part of it may have happened. {exc}".rstrip()
         elapsed_ms = int((perf_counter() - started) * 1000)
 
-        self._audit.record_tool_call(
-            tool=name,
-            arguments=canonical_arguments(arguments),
-            preview=_preview(tool, arguments),
-            verdict="allow",
-            mode=self._policy.mode,
-            reason=reason,
-            origin=context.origin,
-            channel=context.channel,
-            sender_id=context.sender_id,
-            ran=True,
-            ok=ok,
-            output_excerpt=content[:AUDIT_EXCERPT],
-            elapsed_ms=elapsed_ms,
+        # A file name that is not UTF-8 arrives as a lone surrogate, which sqlite refuses.
+        excerpt = content[:AUDIT_EXCERPT].encode("utf-8", "backslashreplace").decode()
+        self._audit.finish_tool_call(
+            row_id, ok=ok, output_excerpt=excerpt, elapsed_ms=elapsed_ms
         )
         logger.info("tool.ran tool=%s ok=%s ms=%d", name, ok, elapsed_ms)
+        if cancelled is not None:
+            raise cancelled
         return ToolResult(
-            call_id=call_id, name=name, content=content, ok=ok, elapsed_ms=elapsed_ms, images=images
+            call_id=call_id, name=name, content=content, ok=ok, elapsed_ms=elapsed_ms,
+            images=images, images_in_result=inside, brings_outside_content=outside,
         )
+
+
+def _would_start(tool: Tool, arguments: Mapping[str, Any]) -> bool:
+    """False for a command its own tool refuses, which is told so rather than asked about."""
+    try:
+        return not isinstance(tool, Executable) or bool(tool.argv(arguments))
+    except ToolError:
+        return False
 
 
 def _preview(tool: Tool, arguments: Mapping[str, Any]) -> str:

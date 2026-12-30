@@ -293,6 +293,21 @@ def test_reflection_reads_a_row_recall_has_surfaced(store: Store) -> None:
     assert [row["id"] for row in rows] == [fresh, surfaced]
 
 
+def test_reflection_never_reads_a_row_rebuilt_from_the_log(store: Store) -> None:
+    """Its origin was inferred from who typed the line, and a forward is typed by the
+    owner's account too."""
+    _record(store, message("그때 기록된 말"))
+    store.insert_message(
+        message("다시 만든 줄"), log_file="memory/log/2026-08-03.md", reindexed=True
+    )
+
+    rows = store.messages_for_day("2026-08-03")
+    assert [row["content"] for row in rows] == ["그때 기록된 말"]
+    # Nor does the weekly pass, which has a query of its own.
+    rows = store.owner_rows_since(NOW - timedelta(days=7))
+    assert [row["content"] for row in rows] == ["그때 기록된 말"]
+
+
 def test_the_day_filter_is_the_log_file_not_a_timestamp_range(store: Store) -> None:
     """Days split locally, timestamps are UTC. A KST log file legitimately holds
     records whose UTC date is the day before, so a BETWEEN on `ts` would reflect a

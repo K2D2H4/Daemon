@@ -24,7 +24,7 @@ import pytest
 from websockets.exceptions import ConnectionClosedError, ConnectionClosedOK, InvalidStatus
 from websockets.frames import Close
 
-from daemon.llm.base import ToolCall, ToolSpec, call_name
+from daemon.llm.base import ImageBlock, ToolCall, ToolSpec, call_name
 from daemon.tools.base import ToolResult
 from daemon.voice import gemini_live, vertex
 from daemon.voice.base import Interrupted, Transcript, VoiceSession
@@ -894,6 +894,17 @@ async def test_send_images_emits_one_clientContent_turn_with_the_pixels_and_the_
     assert connection.messages("realtimeInput") == [], "not the live-share transport"
 
 
+async def test_send_images_can_leave_the_turn_open() -> None:
+    """The look sent while the owner is speaking: the turn is theirs to end."""
+    connection = FakeConnection(SETUP_COMPLETE)
+    async with session(connection) as live:
+        await live.send_images([b"\xff\xd8one"], "display 1", turn_complete=False)
+
+    (client,) = connection.messages("clientContent")
+    assert client["turnComplete"] is False
+    assert len(client["turns"][0]["parts"]) == 2
+
+
 async def test_every_display_is_one_part_of_one_turn_not_a_turn_each() -> None:
     """`turnComplete: true` asks for an answer, so a turn per monitor is an answer
     per monitor with each interrupting the last. `all_displays` on two screens has
@@ -1528,6 +1539,52 @@ async def test_non_blocking_is_expressible_for_the_spike_that_measures_it() -> N
     assert declared["behavior"] == "NON_BLOCKING"
 
 
+async def declared_behaviors(model: str, **kwargs: Any) -> list[str | None]:
+    """The `behavior` of each declaration in the setup `model` was sent, `None`
+    where the field is absent."""
+    other = ToolSpec(name="notify", description="Say something.", parameters={})
+    connection = FakeConnection(SETUP_COMPLETE)
+    async with GeminiLiveSession(
+        KEY, model, connect=connector(connection), tools=[READ_FILE, other], **kwargs
+    ):
+        pass
+
+    (group,) = connection.messages("setup")[0]["tools"]
+    return [d.get("behavior") for d in group["functionDeclarations"]]
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        "gemini-live-1",
+        "models/gemini-4-live",
+        "projects/p/locations/us-central1/publishers/google/models/gemini-3.8-live",
+    ],
+)
+async def test_an_async_by_default_model_declares_every_tool_blocking(model: str) -> None:
+    """No `behavior` means NON_BLOCKING on these, so blocking has to be asked for."""
+    assert await declared_behaviors(model) == ["BLOCKING", "BLOCKING"]
+
+
+async def test_3_1_still_sends_no_behavior_field() -> None:
+    assert await declared_behaviors("models/gemini-3.1-flash-live-preview") == [None, None]
+
+
+async def test_an_explicit_behavior_wins_on_live_1() -> None:
+    declared = await declared_behaviors("gemini-live-1", tool_behavior="NON_BLOCKING")
+
+    assert declared == ["NON_BLOCKING", "NON_BLOCKING"]
+
+
+def test_blocking_is_an_accepted_value_and_warns_about_nothing(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level(logging.WARNING):
+        GeminiLiveSession(KEY, "gemini-live-1", tools=[READ_FILE], tool_behavior="BLOCKING")
+
+    assert caplog.text == ""
+
+
 def test_asking_for_non_blocking_says_it_was_measured_inert(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -1543,6 +1600,15 @@ def test_asking_for_non_blocking_says_it_was_measured_inert(
     assert "m1c_voice_tools_spike" in caplog.text
 
 
+def test_scheduling_on_an_explicitly_blocking_call_is_announced(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level(logging.WARNING):
+        GeminiLiveSession(KEY, MODEL, tool_behavior="BLOCKING", tool_scheduling="WHEN_IDLE")
+
+    assert "WHEN_IDLE" in caplog.text
+
+
 def test_the_default_configuration_warns_about_nothing(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -1554,7 +1620,7 @@ def test_the_default_configuration_warns_about_nothing(
     assert caplog.text == ""
 
 
-@pytest.mark.parametrize("behavior", ["non_blocking", "BLOCKING", "nonsense"])
+@pytest.mark.parametrize("behavior", ["non_blocking", "blocking", "nonsense"])
 def test_an_unknown_behavior_is_refused_at_construction(behavior: str) -> None:
     """Checked here rather than left to the server, for the reason the
     sensitivities are: the server's answer is a 1007 close, classified permanent,
@@ -1716,6 +1782,43 @@ async def test_a_result_goes_back_as_a_function_response() -> None:
     assert answered["id"] == "fc_1"
     assert answered["name"] == "read_file"
     assert answered["response"] == {"result": "안녕"}
+
+
+@pytest.mark.parametrize(
+    ("model", "inside"),
+    [
+        ("gemini-live-1", True),
+        ("models/gemini-live-1", True),
+        ("gemini-3.8-live", False),
+        ("gemini-3.1-flash-live-preview", False),
+    ],
+)
+async def test_pictures_go_inside_the_function_response_on_a_measured_model_only(
+    model: str, inside: bool
+) -> None:
+    """A field a model does not take closes the socket 1007."""
+    connection = FakeConnection(SETUP_COMPLETE)
+    live = GeminiLiveSession(KEY, model, connect=connector(connection), tools=[READ_FILE])
+    pictures = (ImageBlock(b"\xff\xd8one", "image/jpeg"), ImageBlock(b"\xff\xd8two", "image/jpeg"))
+    async with live:
+        assert live.images_in_tool_result is inside
+        await live.send_tool_response(
+            [
+                ToolResult(call_id="fc_1", name="desktop", content="Sent.", images=pictures),
+                ToolResult(call_id="fc_2", name="read_file", content="a"),
+            ]
+        )
+
+    shown, plain = connection.messages("toolResponse")[0]["functionResponses"]
+    assert shown["response"] == {"result": "Sent."}
+    assert "parts" not in plain
+    if not inside:
+        assert "parts" not in shown
+        return
+    assert [part["inlineData"]["mimeType"] for part in shown["parts"]] == ["image/jpeg"] * 2
+    assert [base64.b64decode(part["inlineData"]["data"]) for part in shown["parts"]] == [
+        b"\xff\xd8one", b"\xff\xd8two"
+    ]
 
 
 async def test_a_failed_tool_says_so_rather_than_returning_its_error_as_a_result() -> None:

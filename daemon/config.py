@@ -139,6 +139,9 @@ A constant rather than a probe: the admin's model lists authenticate with an API
 key, and this catalogue is not visible to one. `gemini-3.5-transcribe-live-preview`
 is deliberately absent - it transcribes and does not speak."""
 
+DESKTOP_VOICE_MODELS = frozenset({"gemini-live-1", "gemini-3.8-live"})
+"""Live models desktop control is offered on; `daemon doctor` names any other."""
+
 VERTEX_LIVE_LOCATIONS = ("us-central1", "us-east1", "us-east4", "us-west1", "europe-west4")
 """Regions that listed a live model on 2026-09-02. asia-northeast1,
 asia-northeast3 (Seoul) and asia-southeast1 listed none, so a Korean self-hoster's
@@ -161,6 +164,12 @@ ENV_FILE = ".env"
 secrets and only points at the directory holding this file (daemon/service.py),
 which is also why `daemon setup` writes here and reads nothing from the shell
 environment: launchd and systemd would not have it."""
+
+ENV_FILE_KEYS: set[str] = set()
+"""Names in `os.environ` whose value came from `ENV_FILE` rather than from whoever
+started the process. Filled by whatever copies them across (daemon/cli.py at boot,
+daemon/admin/routes.py on a connect), read by the shell in daemon/tools/builtin.py,
+which does not hand them to a command (docs/adr/0025)."""
 
 
 SERVICE_LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
@@ -703,7 +712,8 @@ class Settings(BaseSettings):
     The switch is not what makes it safe. The default `tools_mode` is `full`, so a
     guarded tool runs without asking (see that field for the trade and how to make it
     cautious again); the boundary that always holds is the origin gate - no tool at
-    all runs on a turn that is not the owner's own words (tools/policy.py). The one
+    all runs on a turn that is not recorded as the owner's (tools/policy.py), which says
+    nothing about what the model reads during one that is (docs/adr/0025). The one
     capability that reads an authenticated session the owner never named - the
     browser group - stays off behind its own switch; MCP has its own switch too but
     defaults on, because it launches nothing until the owner has configured a server.
@@ -718,19 +728,31 @@ class Settings(BaseSettings):
     `full` is the default, and it is a deliberate choice with real teeth: a guarded
     tool - `run_command`, `write_file`, `open_path` - runs without asking, so the
     model can `rm -rf` a directory or overwrite a file on the strength of one turn.
+    With the shell on, a command the model labels `delete` waits for the owner's yes
+    first; nothing checks the label.
     The reason it is still the default is the same argument `tools_enabled` makes one
     line down: this is a companion that lives on the owner's own machine, and one
     that stops to ask permission before every single action it takes there is the
     "chat window with extra steps" the product exists not to be. The boundary that
     stays is the one that cannot be configured off - **no tool runs on a turn that
-    is not the owner's own words** (tools/policy.py's origin gate), so a forward, an
-    inline-bot result or anything recall dug up still reaches nothing.
+    is not recorded as the owner's** (tools/policy.py's origin gate), so a forward or an
+    inline-bot result starts nothing on the turn it arrives on. What the model reads
+    during an owner's turn, recall included, is not gated (docs/adr/0025).
 
     The cautious settings are one line away and `daemon doctor` prints which is in
     force: `ask` asks about anything that changes the machine (each request carries a
     one-shot code), `allowlist` runs only named commands and refuses the rest, `off`
     refuses every guarded tool. Pick one of those if unattended `rm -rf` is a risk
     worth a prompt to you."""
+
+    tools_shell: bool = Field(default=False, alias="DAEMON_TOOLS_SHELL")
+    """Whether `run_command` is a zsh command line (docs/adr/0025).
+
+    Off, it runs one program from an argv vector and a pipe is refused. On, the command
+    is a string `/bin/zsh -lc` reads, so pipes, `&&` and `$(...)` work, and so does
+    anything a hostile filename manages to smuggle into one. Only with
+    `tools_mode=full`: the other modes judge an argv vector, and a shell string has
+    none to judge."""
 
     tools_allowlist: Annotated[tuple[str, ...], NoDecode] = Field(
         default=(), alias="DAEMON_TOOLS_ALLOWLIST"
@@ -815,6 +837,11 @@ class Settings(BaseSettings):
     screen_dedup_threshold: int = Field(default=6, alias="DAEMON_SCREEN_DEDUP_THRESHOLD")
     """Maximum dhash Hamming distance for two frames to count as duplicates and be
     skipped, so an unchanging screen does not resend the same frame every tick."""
+
+    desktop_enabled: bool = Field(default=False, alias="DAEMON_DESKTOP_ENABLED")
+    """Whether Daemon may control the owner's desktop. Its own switch for the reason
+    DAEMON_SCREEN_ENABLED is one: acting on the screen is a further decision than
+    seeing it."""
 
     face_lipsync_enabled: bool = Field(default=False, alias="DAEMON_FACE_LIPSYNC_ENABLED")
     """Whether the face's mouth is rendered from the audio it is speaking.
@@ -1200,6 +1227,12 @@ class Settings(BaseSettings):
                 f"unknown DAEMON_TOOLS_MODE {self.tools_mode!r}; expected one of "
                 f"{', '.join(TOOL_MODES)}"
             )
+        if self.tools_shell and self.tools_mode != "full":
+            problems.append(
+                f"DAEMON_TOOLS_SHELL is on but DAEMON_TOOLS_MODE is {self.tools_mode!r}; "
+                "the shell needs `full`, because the other modes judge a command by its "
+                "argv and a shell string cannot be judged that way"
+            )
         if self.gemini_thinking_level not in THINKING_LEVELS:
             problems.append(
                 f"unknown DAEMON_GEMINI_THINKING_LEVEL {self.gemini_thinking_level!r}; "
@@ -1239,6 +1272,16 @@ class Settings(BaseSettings):
             problems.append(
                 "DAEMON_SCREEN_ENABLED is on but DAEMON_TOOLS_ENABLED is off; the "
                 "screen tools are tools, so nothing would register them"
+            )
+        if self.desktop_enabled and not self.tools_enabled:
+            problems.append(
+                "DAEMON_DESKTOP_ENABLED is on but DAEMON_TOOLS_ENABLED is off; the "
+                "desktop tools are tools, so nothing would register them"
+            )
+        if self.desktop_enabled and not self.screen_enabled:
+            problems.append(
+                "DAEMON_DESKTOP_ENABLED is on but DAEMON_SCREEN_ENABLED is off; desktop "
+                "control has to see the screen it acts on"
             )
         if not SERVICE_LABEL_RE.match(self.service_label):
             problems.append(

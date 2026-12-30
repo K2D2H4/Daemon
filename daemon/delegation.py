@@ -93,12 +93,15 @@ def build_run_request(
 
     A fresh CaptureChannel and companion per call: the loop records and answers as
     the text path does, and the captured reply is what gets delivered. Origin is the
-    owner (`authored_by_sender=True`) - the request came from the owner by voice.
+    owner (`authored_by_sender=True`) - the request came from the owner by voice. Its words
+    are the voice model's, which may have read anything first, so a command in it waits for
+    the owner's yes (`delegated`), and there is no next turn here to give it in: the reply
+    carries the question to the owner.
     """
 
     async def run_request(request: str) -> str:
         capture = CaptureChannel()
-        loop = ConversationLoop(capture, gateway, companion_factory())
+        loop = ConversationLoop(capture, gateway, companion_factory(), delegated=True)
         await loop.handle(
             InboundMessage(
                 text=request,

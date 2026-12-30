@@ -10,7 +10,7 @@ and each one is a different kind of wrong:
      ending voice mode rather than by failing a setting.
   2. **Is `behavior: NON_BLOCKING` accepted on this model.** The docs say
      asynchronous function calling is *not* supported on Gemini 3.1 Flash Live,
-     which is the model this repo runs (`m0_voice_spike.RECOMMENDED_MODEL`). If
+     which was the model this repo ran (`m0_voice_spike.RECOMMENDED_MODEL` then). If
      that is current, `scheduling` is unreachable here and question 4 is moot. The
      brief that asked for this work named `gemini-live-2.5-flash-preview` instead -
      an id `m0_voice_spike` already recorded as shut down - so the two facts have

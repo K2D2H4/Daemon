@@ -125,6 +125,7 @@ class WebSearch:
     """The owner-turn tool. `safe` like `fetch_page`: it reads, and changes nothing."""
 
     risk: Risk = "safe"
+    brings_outside_content = True
     spec = ToolSpec(
         name=NAME,
         description=(

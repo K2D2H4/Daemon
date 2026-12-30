@@ -62,7 +62,7 @@ from collections import deque
 from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, get_args
+from typing import TYPE_CHECKING, Any, get_args
 
 from daemon import clock
 
@@ -78,6 +78,7 @@ from daemon.face import MOOD_TOOL, FaceBus, Mood, SpeechClock
 from daemon.llm.base import ToolCall
 from daemon.memory.base import LoggedMessage, RecalledItem
 from daemon.tools.base import ToolResult
+from daemon.tools.schema import DESKTOP_TOOL_NAME
 from daemon.voice.base import (
     AudioIO,
     Interrupted,
@@ -89,6 +90,10 @@ from daemon.voice.preopen import PreOpenedSession
 from daemon.voice.screen_share import ScreenShareController, ScreenSharePump
 from daemon.voice.speech_gate import SpeechGate
 from daemon.voice.timing import VoiceTimeline
+
+if TYPE_CHECKING:
+    from daemon.desktop.look import Look
+    from daemon.tools.desktop import DesktopControl
 
 logger = logging.getLogger(__name__)
 
@@ -104,6 +109,12 @@ is the same channel (docs/PLAN.md 6.5 keeps two providers behind one seam)."""
 IDLE_TIMEOUT_SECONDS = 30.0
 """How long a session may hear nothing before it is closed. Billing is per
 minute, so silence is spending."""
+
+TOOL_LIMIT_SECONDS = 600.0
+"""The idle budget while a tool runs. Not what ends a tool: `run_command` stops at 120 s
+and an MCP call at 60. It is for one with no end of its own, such as `fetch_page` on a
+server that sends a byte at a time, which would otherwise hold a billed session open for
+good."""
 
 EMPTY_TURNS_ALLOWED = 1
 """How many turns in a row may yield nothing before the session is treated as
@@ -327,6 +338,24 @@ number serves the opening and an ordinary turn alike. It was chosen against the
 opening, where the session handshake is included; nothing has measured an ordinary
 turn's own compose time, so here it is inherited rather than fitted."""
 
+TOOL_ANSWER_HOLD_SECONDS = 1.5
+"""How long after a tool response the microphone stays dropped, unless the model speaks
+first. In that gap the server hears the room as the owner interrupting and cancels the
+answer it owes. The bound is for an answer that does not come."""
+
+ANSWER_MARGIN_SECONDS = 0.1
+"""How long after its question has been played the daemon takes a short sound for the answer.
+A block from the microphone is about 100 ms, so one that arrives sooner may hold the end of
+the question. That covers the block only: no tail of the speaker beyond it was measured."""
+
+STOP_SPEECH_SECONDS = 5.0
+"""How much of what the owner says during a `desktop` batch is kept for the model, the
+newest last. The batch stops before its next step, so it is rarely this long."""
+
+OPENING_LOOK_SECONDS = 0.6
+"""How long after the opening audio a look may still go out. The server takes about 800 ms of
+silence for the end of the owner's turn and then composes, and a picture cuts that off."""
+
 PLAYBACK_BYTES_PER_FRAME = 2
 """16-bit mono, which is what every `AudioIO` here plays (daemon/voice/audio.py).
 Only used to turn a byte count into seconds for the session report."""
@@ -415,6 +444,7 @@ class VoiceConversation:
         pcm_sink: Callable[[bytes, float], None] | None = None,
         playback_delay: float = 0.0,
         vad: VoiceActivityDetector | None = None,
+        desktop: DesktopControl | None = None,
         cue: asyncio.Future[float] | None = None,
         timeline: VoiceTimeline | None = None,
     ) -> None:
@@ -588,10 +618,41 @@ class VoiceConversation:
         self._budget: Any = None
         """The live idle-budget handle while `_receive` is running, so the owner
         talking can extend it (`_note_owner_speaking`). None outside that."""
+        self._budget_seconds = idle_timeout  # what `_budget` was last given
         self._speech_gate = SpeechGate(vad) if vad is not None else None
         """Only a person talking reaches the model; the room goes out as digital
         silence (daemon/voice/speech_gate.py). None when no local VAD was handed in,
         and the microphone then reaches the model ungated, as it did before."""
+        self._mic_dropped = ""
+        self._rule_was = "nothing is asked"
+        self._gate_opened_at: int | None = None
+        """What was last logged: why the microphone is dropped, why the short-answer rule is
+        off ("" when it is on), and `SpeechGate.heard` when the gate opened, None while shut.
+        Only for the log, which had nothing between a question and the hang-up after it."""
+        self._desktop = desktop
+        """Desktop control (daemon/tools/desktop.py), or None. All of it below hangs on the
+        speech gate: without a VAD there is no look when the owner speaks, no stopping by
+        voice, and no yes that counts."""
+        self._look: asyncio.Task[None] | None = None
+        self._unsent_look: Look | None = None
+        """A look that was ready when it could not be sent. Its numbers are the live ones,
+        and the next look is None while the screens stay as they are, so it is kept."""
+        self._look_until = float("inf")
+        """Until when a look may go out with the gate shut: the utterance that opens the
+        session never passes the gate. Over once the owner speaks into the microphone."""
+
+        self._batch_running = False
+        """Whether the microphone is listened to for the owner stopping a batch: from the
+        call until its result and pictures have gone out."""
+        self._spoke_over = False
+        """Whether they did, until they finish speaking."""
+        self._stop_speech = bytearray()
+        self._batch_out_at = 0
+        """`SpeechGate.heard` when the last `desktop` batch's result and pictures had gone
+        out. An utterance that began by then is not an answer to what that result asks."""
+        self._result_out_at = 0
+        """The same for any tool's result, which may ask about a command."""
+
         self._playback_until = 0.0
         """Loop-clock instant the speaker runs dry, so the idle budget can start
         counting silence when the room actually falls silent (see `_on_audio`)."""
@@ -648,6 +709,20 @@ class VoiceConversation:
         followed milliseconds later by `gemini-live: the server cancelled tool
         calls [...]` on every single tool call, and the daemon opened Finder and
         said nothing about it."""
+
+        self._tool_running = False
+        """Whether a tool is running right now: set just before `run_tools` is awaited,
+        cleared once `send_tool_response` has returned or either has failed.
+
+        Narrower than `_answering_tool`, which lasts until the turn ends, and needed
+        beside it because gemini-live-1 speaks *before* it calls: `_generating` is
+        then already set, so it cannot stand for "the answer has begun"."""
+
+        self._tool_hold_until: float | None = None
+        """Loop-clock deadline of `TOOL_ANSWER_HOLD_SECONDS`, from a tool response going out
+        until the first audio after it. A turn boundary does not clear it: the answer to a
+        tool round can come in a later turn. Once it has passed, `_generating` and
+        `_answering_tool` no longer hold the microphone for that round."""
 
         self._deferred: list[RecalledItem] | None = None
         """Recall that arrived mid-answer and is waiting for the turn to end."""
@@ -736,9 +811,13 @@ class VoiceConversation:
                 # the pump needs a live session to send frames on, and binding it
                 # here (rather than earlier) is what gives a reconnect a fresh pump
                 # for its fresh session. Not started - `start_screen_share` does
-                # that, and only if the owner asks.
+                # that, and only if the owner asks. Never here for desktop control:
+                # a second kind of picture in the session breaks its aim.
                 if self._screen_share is not None and self._screen_pump_factory is not None:
                     self._screen_share.bind(self._screen_pump_factory(session))
+                if self._desktop is not None and self._speech_gate is not None:
+                    # First, so that it has the best chance to be there for the opening.
+                    self._look = asyncio.create_task(self._look_now(session), name="voice-look")
                 # Before the opening audio: the tail of the conversation this wake
                 # word interrupted, so a fresh session does not greet an amnesiac's
                 # greeting. Safe to send here and only here - nothing is generating
@@ -818,6 +897,7 @@ class VoiceConversation:
                         self._face.set_activity("idle")
                     await _aclose(microphone)
                     await self._cancel_speculative()
+                    await self._cancel_look()
                     # Reached on cancellation too, which is the point: the transcript
                     # is the only record voice mode produces, and a shutdown arriving
                     # before `turnComplete` would otherwise drop the utterance from
@@ -832,6 +912,7 @@ class VoiceConversation:
             # outlive the conversation - which is the thing this line exists to stop.
             if getattr(self._audio, "on_playback_idle", None) == self._speaker_ran_dry:
                 self._audio.on_playback_idle = None  # the device outlives this conversation
+            await self._cancel_look()  # a session that failed before its first turn
             # A share must never outlive its session: reached on every exit path,
             # including cancellation and a session that never finished opening (in
             # which case `bind` never ran and this is a no-op).
@@ -857,8 +938,10 @@ class VoiceConversation:
         """
         try:
             if self._opening_audio:
+                self._look_until = asyncio.get_running_loop().time() + OPENING_LOOK_SECONDS
                 await session.send_audio(self._opening_audio)
             elif self._opening_text:
+                self._look_until = 0.0
                 # A prompt, so the model answers it - which is the point: being
                 # called by name deserves an answer, not silence.
                 await session.send_text(self._opening_text)
@@ -965,7 +1048,7 @@ class VoiceConversation:
                         self.ended = "the session stopped producing turns"
                         logger.info("voice: %s", self.ended)
         except TimeoutError:
-            self.ended = f"nothing heard for {self._idle_timeout:.0f}s"
+            self.ended = f"nothing heard for {self._budget_seconds:.0f}s"
             logger.info("voice: %s; closing a session that bills per minute", self.ended)
         finally:
             self._budget = None
@@ -982,12 +1065,13 @@ class VoiceConversation:
         methods this module calls are, `ended` is not.
         """
         loop = asyncio.get_running_loop()
-        produced = False
+        produced = answered = False
         stream = session.receive()
         try:
             async for item in stream:
                 produced = True
                 if isinstance(item, bytes):
+                    answered = True
                     starts_a_turn = not self._generating
                     self._generating = True
                     # Answered. Anything after this is the ordinary empty-turn rule's
@@ -1031,6 +1115,7 @@ class VoiceConversation:
                 elif isinstance(item, Interrupted):
                     await self._barge_in(session)
                 elif isinstance(item, ToolCall):
+                    answered = False
                     await self._run_tool_call(session, item)
                 else:
                     await self._on_transcript(session, item)
@@ -1059,6 +1144,8 @@ class VoiceConversation:
         # thing the *owner* got an answer to would vanish from the log instead.
         self._skip_opening_record = False
         await self._flush_deferred(session)
+        if answered:
+            await self._send_look(session)
         self.ended = getattr(session, "ended", None)
         if produced:
             self.turns += 1
@@ -1069,7 +1156,10 @@ class VoiceConversation:
     ) -> None:
         try:
             async for chunk in microphone:
-                if self._answering_tool and not self._generating:
+                if self._batch_running:
+                    self._listen_for_stop(chunk)
+                    continue
+                if self._tool_running or self._owes_tool_answer():
                     # The floor belongs to the tool. Between "the model asked" and
                     # its first audio back, the server's activity detection reads
                     # any mic sound - a breath, a mumble, the room - as the user
@@ -1081,8 +1171,14 @@ class VoiceConversation:
                     # queued. The moment audio flows, `_generating` is set and the
                     # microphone resumes - barge-in over the spoken result works
                     # exactly as before.
-                    if self._speech_gate is not None:
-                        self._speech_gate.reset()
+                    #
+                    # `_tool_running` covers the model that speaks first: on
+                    # gemini-live-1 `_generating` is already set when the call
+                    # arrives, and room sound during a 1.5 s tool cost the answer in
+                    # 5 of 5 such sessions (evals/voice_live1_loop_spike.py). While a
+                    # tool runs the owner cannot barge in either; that is the price.
+                    # Except over a `desktop` batch, above: stopping it is the point.
+                    self._drop_chunk(chunk, "a tool has the floor")
                     continue
                 if (
                     self._answer_hold_until
@@ -1109,9 +1205,11 @@ class VoiceConversation:
                     # Bound reached: the model is not answering, so the microphone
                     # goes back to the owner rather than staying held.
                     self._answer_hold_until = 0.0
-                if not self._barge_in_enabled and (
-                    self._generating
-                    or self._answering_tool
+                if not self._barge_in_enabled and not self._spoke_over and (
+                    (
+                        self._tool_hold_until is None
+                        and (self._generating or self._answering_tool)
+                    )
                     or asyncio.get_running_loop().time() < self._playback_until
                 ):
                     # Half-duplex, by the owner's choice (DAEMON_VOICE_BARGE_IN=false):
@@ -1134,9 +1232,9 @@ class VoiceConversation:
                     # parroted its own last sentence back. `_playback_until` already
                     # tracked when the speaker runs dry for the idle budget; the
                     # microphone gate needed the same number.
-                    if self._speech_gate is not None:
-                        self._speech_gate.reset()
+                    self._drop_chunk(chunk, "the daemon is speaking")
                     continue
+                self._note_microphone("")
                 if self._face is not None and not (
                     asyncio.get_running_loop().time() < self._playback_until
                     or self._face.state.activity == "thinking"
@@ -1164,25 +1262,30 @@ class VoiceConversation:
                     # activity detection then sees silence instead of -57 dBFS of
                     # room and the canceller's leaks, which 2.5 answers as if the
                     # owner had spoken (daemon/voice/speech_gate.py).
+                    self._speech_gate.await_answer(self._awaiting_yes())
+                    self._note_rule()
                     was_open = self._speech_gate.open
                     chunk = self._speech_gate.feed(chunk)
+                    self._note_gate("quiet")
                     if self._speech_gate.open:
                         # A person is talking, whether or not the server has said so
                         # yet: the local VAD knows 30 frames before the transcript
                         # does. Called while it stays open too, which costs one
                         # comparison a frame and keeps a long request alive.
                         if not was_open:
-                            logger.debug("voice: speech gate open; the owner is talking")
                             if self._first_audio_at is not None:
                                 # Only once her opening line has begun: speech in
                                 # the room before that is not an answer to it.
                                 self._owner_spoke = True
+                            self._owner_began(session)
                         self._defer_idle_close()
-                    elif was_open:
-                        # Closed by its own hangover - the owner stopped - rather
-                        # than by a `reset` from one of the gates above. The zero
-                        # for this turn's `voice timing: turn first audio` line.
-                        self._gate_closed_at = time.monotonic()
+                    else:
+                        self._spoke_over = False
+                        if was_open:
+                            # Closed by its own hangover - the owner stopped - rather
+                            # than by a `drop` from one of the gates above. The zero
+                            # for this turn's `voice timing: turn first audio` line.
+                            self._gate_closed_at = time.monotonic()
                     if not chunk:
                         continue
                 await session.send_audio(chunk)
@@ -1194,6 +1297,75 @@ class VoiceConversation:
             # dying does not replace the error the caller needs to see.
             logger.exception("voice: stopped feeding the session")
 
+    def _awaiting_yes(self) -> bool:
+        """Whether the owner has been asked to confirm something and heard the question to its
+        end. The first utterance after it may have been a noise, so it ends nothing here.
+        Which of the two kinds of hold makes no difference."""
+        return not self._no_yes_yet()
+
+    def _no_yes_yet(self) -> str:
+        """Why not, or "" when they have."""
+        if not (
+            self._companion.commands.awaiting_answer()
+            or (self._desktop is not None and self._desktop.confirmation_pending())
+        ):
+            return "nothing is asked"
+        if self._tool_hold_until is not None:  # it has not spoken since the result
+            return "tool hold"
+        if self._generating:
+            return "generating"
+        if self._answering_tool:
+            return "answering tool"
+        if asyncio.get_running_loop().time() < self._playback_until + ANSWER_MARGIN_SECONDS:
+            return "playback margin"
+        return ""
+
+    def _drop_chunk(self, chunk: bytes, why: str) -> None:
+        self._note_microphone(why)
+        if self._speech_gate is not None:
+            self._speech_gate.drop(chunk)
+            self._note_gate("the microphone was dropped")
+            self._note_rule()
+
+    # Called for every block from the microphone; each logs only a change.
+
+    def _note_microphone(self, dropped: str) -> None:
+        if dropped != self._mic_dropped:
+            self._mic_dropped = dropped
+            logger.info("voice: microphone %s", f"dropped: {dropped}" if dropped else "restored")
+
+    def _note_rule(self) -> None:
+        assert self._speech_gate is not None
+        off = ""
+        if not self._speech_gate.for_answer:
+            off = self._no_yes_yet() or "words already being said"
+        if off != self._rule_was:
+            self._rule_was = off
+            logger.info("voice: short-answer rule %s", f"off: {off}" if off else "on")
+
+    def _note_gate(self, closed_by: str) -> None:
+        gate, opened_at = self._speech_gate, self._gate_opened_at
+        assert gate is not None
+        if gate.open and opened_at is None:
+            self._gate_opened_at = gate.heard
+            frames = 0 if gate.onset is None else gate.heard - gate.onset + 1
+            rule = "short-answer" if gate.for_answer else "usual"
+            logger.info(
+                "voice: speech gate open after %d frame(s), by the %s rule", frames, rule
+            )
+        elif not gate.open and opened_at is not None:
+            self._gate_opened_at = None
+            logger.info(
+                "voice: speech gate closed after %d more frame(s): %s",
+                gate.heard - opened_at, closed_by,
+            )
+
+    def _owes_tool_answer(self) -> bool:
+        """Whether the microphone is still held for the answer to a tool round."""
+        if self._tool_hold_until is not None:
+            return asyncio.get_running_loop().time() < self._tool_hold_until
+        return self._answering_tool and not self._generating
+
     def _defer_idle_close(self) -> None:
         """Something is happening, so the silence budget starts over.
 
@@ -1201,7 +1373,8 @@ class VoiceConversation:
         daemon *working*: a tool the model asked for is awaited inside the receive
         loop, and the budget is only rescheduled once the item has been handled - so
         a tool that runs longer than the budget's remainder is cancelled by it, with
-        no audit row and nothing said. Measured on the owner's machine 2026-09-04:
+        nothing said (its audit row is written all the same).
+        Measured on the owner's machine 2026-09-04:
         last server event 11:03:20.698, a tool began at 11:03:33 (the face went to
         `working`), and `nothing heard for 30s` fired at 11:03:50.698 - to the
         millisecond, 30 s after that last event. The image search they had asked for
@@ -1232,6 +1405,13 @@ class VoiceConversation:
             # otherwise cancel and re-arm the loop's timer for a 20 ms gain.
             return
         budget.reschedule(target)
+
+    def _idle_close_in(self, seconds: float) -> None:
+        """Set the budget outright. Around a tool it is moved out and then back in, and
+        `_defer_idle_close` only ever extends."""
+        if self._budget is not None:
+            self._budget_seconds = seconds
+            self._budget.reschedule(asyncio.get_running_loop().time() + seconds)
 
     async def _play_held(self, at: float) -> None:
         """Hand the held audio to the speaker at `at`, then get out of the way.
@@ -1348,6 +1528,10 @@ class VoiceConversation:
         self._played_bytes += size
         # The answer has started, so the microphone goes back to the room.
         self._answer_hold_until = 0.0
+        self._tool_hold_until = None
+        # And the tool round with it. Left to the end of the turn, it held the microphone
+        # while that turn was written down and embedded, after the speaker had gone quiet.
+        self._answering_tool = False
         first_chunk = self._first_audio_at is None
         if first_chunk:
             self._first_audio_at = at
@@ -1655,6 +1839,7 @@ class VoiceConversation:
             return
         self._deferred = None
         self._offered = identity
+        self._companion.note_recalled(items, lasting=True)
         try:
             await session.send_context(self._companion.recall_block(items))
         except Exception:
@@ -1780,6 +1965,7 @@ class VoiceConversation:
         # the whole answer (see `_forward_microphone`). v0.1.70 skipped this on the
         # reasoning that answering is instant. Answering is; being answered is not.
         self._answering_tool = True
+        self._tool_hold_until = None
         asked = call.arguments.get("mood")
         if asked in _MOODS and self._face is not None:
             # Published now, not held for the audio. That 1.7s gap is the expression's
@@ -1796,6 +1982,7 @@ class VoiceConversation:
         await session.send_tool_response(
             [ToolResult(call_id=call.id, name=call.name, content='{"ok": true}')]
         )
+        self._hold_for_answer()
 
     async def _run_tool_call(self, session: VoiceSession, call: ToolCall) -> None:
         """Run one tool the model asked for and hand the result back on the socket.
@@ -1813,15 +2000,16 @@ class VoiceConversation:
         row (docs/CONTRACTS.md 12) - `receive()` yields the neutral `ToolCall`
         precisely so there is one tool path, not a voice-shaped copy of it.
 
-        `origin='owner'` without asking who is speaking: a microphone has no relay
-        path, so a spoken turn is the owner's own words (see `_record`). The one
+        `origin='owner'` without asking who is speaking: there is no check to make, so
+        whoever the microphone hears counts as the owner (CONTRACTS 10). The one
         exception is a session opened to speak a proactive line, which is
         `origin='agent'` until the owner has spoken (`_owner_spoke`) - the policy
         refuses those calls and the refusal goes back like any other result. The gate in
-        `daemon/companion.py` only offered these tools because it agreed, and
-        `daemon/app.py` pins voice to `allowlist` mode - so the runner either runs
-        the call or refuses it with a reason the model can speak, and never parks it
-        for an approval nobody is watching a spoken turn to give.
+        `daemon/companion.py` offered these tools on the same assumption, and
+        `daemon/app.py` runs voice in the configured mode with `ask` lowered to
+        `allowlist` - so the runner either runs the call or refuses it with a reason
+        the model can speak, and never parks it for an approval nobody is watching a
+        spoken turn to give.
 
         Answered from inside `receive()`'s loop because a blocking call waits: the
         tool call arrives before any audio and the model generates nothing until the
@@ -1839,33 +2027,182 @@ class VoiceConversation:
             await self._set_mood(session, call)
             return
         self._answering_tool = True
-        outcome = await self._companion.run_tools(
-            [call],
-            origin="owner" if self._owner_spoke else "agent",
-            channel=self._channel,
-            sender_id=None,
-            surface="voice",
-        )
+        self._tool_hold_until = None
+        self._spoke_over = False
+        if self._desktop is None or call.name != DESKTOP_TOOL_NAME:
+            await self._run_and_answer(session, call)
+            return
+        async with self._batch(session):
+            await self._run_and_answer(session, call)
+
+    async def _run_and_answer(self, session: VoiceSession, call: ToolCall) -> None:
+        self._tool_running = True
+        self._idle_close_in(TOOL_LIMIT_SECONDS)
+        try:
+            outcome = await self._companion.run_tools(
+                [call],
+                origin="owner" if self._owner_spoke else "agent",
+                channel=self._channel,
+                sender_id=None,
+                surface="voice",
+            )
+            self._idle_close_in(self._idle_timeout)
+            # Response first, THEN the pixels. Both halves are measured (see
+            # `VoiceSession.send_image`): a `clientContent` image arriving while the
+            # call is still pending cancels it and the session goes silent, and the
+            # `realtimeInput.video` frame this used to send before the response never
+            # entered the prompt at all. So the call is unblocked first and the image
+            # follows as its own turn, which is also the turn that carries its framing.
+            # The exception is the look after a batch, inside its result on a model
+            # measured reading it there: nothing then cuts off the answer.
+            inside = session.images_in_tool_result and all(
+                result.images_in_result for result in outcome.results
+            )
+            await session.send_tool_response(
+                outcome.results if inside else _caption_only(outcome.results)
+            )
+            if self._speech_gate is not None:
+                self._result_out_at = self._speech_gate.heard
+        finally:
+            self._tool_running = False
         # What ran is not narrated back - not spoken, and no longer logged here
         # either (docs/CONTRACTS.md 12). The owner's ground-truth record is the
         # `tool_calls` audit row the runner writes for every executed call
         # (`daemon tools log`); the runner also logs each run at INFO. A spoken turn
         # has no reply line to fold a notice into, and reading raw commands aloud is
         # exactly the clutter this removal is about.
-        # Response first, THEN the pixels. Both halves are measured (see
-        # `VoiceSession.send_image`): a `clientContent` image arriving while the
-        # call is still pending cancels it and the session goes silent, and the
-        # `realtimeInput.video` frame this used to send before the response never
-        # entered the prompt at all. So the call is unblocked first and the image
-        # follows as its own turn, which is also the turn that carries its framing.
-        await session.send_tool_response(_caption_only(outcome.results))
         # The answer to a tool round arrives in a later turn, with boundaries in
         # between (ANSWER_PATIENCE_SECONDS).
         self._awaiting_since = asyncio.get_running_loop().time()
-        await self._deliver_images(session, outcome.results)
+        self._hold_for_answer()
+        if not inside:
+            # After a stop the pictures ask for nothing: the owner's words follow them.
+            await self._deliver_images(
+                session, outcome.results, turn_complete=not self._spoke_over
+            )
+        if any(result.images for result in outcome.results):
+            self._unsent_look = None  # these are newer
+            if not inside and not self._spoke_over:
+                self._hold_for_answer()  # they ask for it, and the upload took its time
+
+    def _hold_for_answer(self) -> None:
+        self._tool_hold_until = asyncio.get_running_loop().time() + TOOL_ANSWER_HOLD_SECONDS
+
+    # --- desktop control ------------------------------------------------------
+
+    def _owner_began(self, session: VoiceSession) -> None:
+        """A new utterance, outside a tool: a new request, or the answer to a question.
+
+        Not at its final transcript, which arrives after the tool calls it caused."""
+        assert self._speech_gate is not None
+        onset = self._speech_gate.onset
+        if onset is None or onset > self._result_out_at:
+            self._companion.commands.new_request(maybe_noise=self._speech_gate.for_answer)
+        if self._desktop is None:
+            return
+        if onset is not None and onset <= self._batch_out_at:
+            # The gate was shut in the middle of these words - by a batch, a tool that had
+            # the floor, the daemon speaking - and this is the rest of them.
+            self._desktop.owner_spoke()
+        self._desktop.new_request()
+        self._look_until = 0.0
+        if self._look is None or self._look.done():
+            self._look = asyncio.create_task(self._look_now(session), name="voice-look")
+
+    async def _cancel_look(self) -> None:
+        if self._look is not None:
+            self._look.cancel()
+            await asyncio.gather(self._look, return_exceptions=True)
+
+    async def _look_now(self, session: VoiceSession) -> None:
+        """Show the model the screens while the owner is still speaking. Its own task: a
+        look takes about half a second and the microphone does not wait for it."""
+        assert self._desktop is not None and self._speech_gate is not None
+        try:
+            look = await self._desktop.look_for_speech()
+        except Exception:
+            logger.exception("voice: could not look at the screens")
+            return
+        if look is not None:
+            self._unsent_look = look
+        # With the gate shut the owner has been quiet for 800 ms and the answer is being
+        # composed, unheard. Pictures would cut that off, or a pending call.
+        opening = asyncio.get_running_loop().time() < self._look_until
+        if (self._speech_gate.open or opening) and not (
+            self._generating
+            or self._answering_tool
+            or self._tool_running
+            or self._batch_running
+        ):
+            await self._send_look(session)
+
+    async def _send_look(self, session: VoiceSession) -> None:
+        look = self._unsent_look
+        if look is None or self._desktop is None or self._desktop.confirmation_pending():
+            return
+        self._unsent_look = None
+        try:
+            await session.send_images(look.pictures, look.note, turn_complete=False)
+            self._desktop.look_given(look)
+        except Exception:
+            logger.exception("voice: could not hand over a look at the screens")
+
+    @contextlib.asynccontextmanager
+    async def _batch(self, session: VoiceSession) -> AsyncIterator[None]:
+        """Around a `desktop` batch: the owner speaking stops it, and what they said
+        reaches the model once the result has."""
+        assert self._desktop is not None
+        gate = self._speech_gate
+        self._batch_running = gate is not None
+        if gate is not None and gate.speaking:
+            self._stop_batch()
+        elif gate is not None and gate.open:
+            # The request has ended and only the hangover is open. Shut, so that a sound in
+            # the room does not count as more of it.
+            gate.reset()
+            self._note_gate("a batch began")
+        try:
+            yield
+            while self._stop_speech:
+                # Until it is empty: the microphone adds to it while this is sent.
+                said = bytes(self._stop_speech)
+                self._stop_speech.clear()
+                await session.send_audio(said)
+        finally:
+            self._batch_running = False
+            self._stop_speech.clear()
+            if gate is not None:
+                self._batch_out_at = gate.heard
+            if self._spoke_over:
+                # Those words are the next request, and they need the microphone at once:
+                # the rest of them, or the silence that ends them.
+                self._desktop.new_request()
+                self._tool_hold_until = 0.0
+
+    def _listen_for_stop(self, chunk: bytes) -> None:
+        assert self._speech_gate is not None
+        self._speech_gate.await_answer(False)
+        heard = self._speech_gate.feed(chunk)
+        self._note_gate("quiet")
+        if not self._speech_gate.open:
+            return
+        if not self._spoke_over:
+            self._stop_batch()
+        self._stop_speech.extend(heard)
+        most = int(STOP_SPEECH_SECONDS * self._audio.sample_rate) * 2  # 16-bit
+        del self._stop_speech[:-most]
+
+    def _stop_batch(self) -> None:
+        assert self._desktop is not None
+        self._spoke_over = True
+        self._desktop.owner_spoke()
 
     async def _deliver_images(
-        self, session: VoiceSession, results: Sequence[ToolResult]
+        self,
+        session: VoiceSession,
+        results: Sequence[ToolResult],
+        *,
+        turn_complete: bool = True,
     ) -> None:
         """Put what a tool captured in front of the model, after its caption.
 
@@ -1910,13 +2247,15 @@ class VoiceConversation:
         the next person to run the regression measurement gets an `AttributeError`
         from inside this file with nothing pointing at the edit that caused it.
         """
-        from daemon.tools.screen import screen_note
+        from daemon.tools.screen import after_desktop_note, screen_note
 
         jpegs = [image.data for result in results for image in result.images]
         if not jpegs:
             return
+        after_batch = any(result.name == DESKTOP_TOOL_NAME for result in results)
+        note = after_desktop_note() if after_batch else screen_note("the owner's screen")
         try:
-            await session.send_images(jpegs, screen_note("the owner's screen"))
+            await session.send_images(jpegs, note, turn_complete=turn_complete)
         except Exception:
             logger.exception("voice: could not hand over %d captured image(s)", len(jpegs))
 

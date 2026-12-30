@@ -50,9 +50,10 @@ import sys
 import time
 from typing import Any
 
-RECOMMENDED_MODEL = "gemini-3.1-flash-live-preview"
-"""Google's own skill names this one as current. The spike tries the configured
-id first and falls back to this, reporting which worked."""
+RECOMMENDED_MODEL = "gemini-live-1"
+"""What `daemon setup` suggests. The spike tries the configured id first and falls back
+to this, reporting which worked. Until 2026-12-30 it was `gemini-3.1-flash-live-preview`,
+which is what the numbers in the older spikes were taken on."""
 
 PROMPT = "안녕? 오늘 좀 피곤한데 짧게 한마디만 해줘."
 

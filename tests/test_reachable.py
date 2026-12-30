@@ -23,6 +23,7 @@ also fails, because a stale PENDING is how this file would quietly stop working.
 
 from __future__ import annotations
 
+import ast
 import pathlib
 import re
 
@@ -48,12 +49,12 @@ PENDING_TASKS = {
 PENDING_CLASSES: dict[str, str] = {
     # Empty from `LocalSpeaker` (closed at M3b: the thing that speaks at the
     # machine now exists and `app.build_proactive_tick` constructs it) through the
-    # tool-grant work below - worth writing down because that work *is*
-    # unreachable and this dict cannot say so on its own: it is not a class. A
+    # tool-grant work - worth writing down because that work *was*
+    # unreachable and this dict could not say so on its own: it is not a class. A
     # grant is rows plus methods on `Store`, which `app.py` already constructs -
     # so `_constructed` finds it and reports the whole thing wired. The
-    # `tool_grant` entries in `PENDING_WIRING` below are the both-directions
-    # declaration instead. Same blind spot `WakeGate`'s comment describes: this
+    # `tool_grant` entries `PENDING_WIRING` held until they were wired were the
+    # both-directions declaration instead. Same blind spot `WakeGate`'s comment describes: this
     # file asks whether something *calls* a name, never with what.
     #
     # The voice tool frame was the other half of that, until PR-2b. `send_tool_response`
@@ -75,34 +76,9 @@ PENDING_WIRING = {
     # `daemon/voice/conversation.py` calls it, and `test_declared_wiring_gaps_are_still_gaps`
     # failing on it was the reminder to delete the entry. That is the file working.
     #
-    # The three write/read surfaces of the grant table, none of them called from
-    # daemon/ yet. `tool_grants` (the read the policy makes) is deliberately absent:
-    # it *is* wired, through `policy.py:_granted`, which is the point of the both-
-    # directions check. All three below are built and tested (test_tools.py) and
-    # reachable from nothing, which is exactly the state this dict exists to name -
-    # tracking only the write path would have been the same inconsistency, one layer
-    # down, that PENDING_CLASSES' comment warns about.
-    "add_tool_grant": (
-        "M1c+ / PR-2b - the surface an owner grants a whole tool through. M1c",
-        ("store.py",),
-    ),
-    "remove_tool_grant": (
-        "M1c+ / PR-2b - revocation, the `daemon tools forget` of grants. M1c",
-        ("store.py",),
-    ),
-    "all_tool_grants": (
-        # This is the one the reviewer was right to single out. CONTRACTS rule 12:
-        # a capability reported nowhere is the silent state this project keeps being
-        # bitten by, and `_tools_check` in cli.py reads config only - so once
-        # something writes a grant, a granted tool runs without asking while
-        # `daemon doctor` still says runs-without-asking=nothing. `all_tool_grants`
-        # is *how* doctor would show them, so leaving it untracked is how PR-2b could
-        # wire `add_tool_grant` and forget visibility with every test still green.
-        # Tracked here so wiring the write path and wiring the view are two conscious
-        # acts, not one that silently drops the other.
-        "M1c+ / PR-2b - the read `daemon doctor` needs so a grant is visible (rule 12). M1c",
-        ("store.py",),
-    ),
+    # The grant table's write, view and revocation were here until 2026-12-30:
+    # `daemon setup` writes one for `desktop`, `daemon doctor` lists them and
+    # `daemon tools forget` removes them.
     # `mark_stopped` was here through Part 2 Task 9 and is gone now: the
     # `quiet_until` tool the owner's "그만" reaches calls it
     # (`daemon/tools/proactive_tool.py`).
@@ -245,6 +221,14 @@ WIRED_CLASSES = (
     # runtime does).
     "SendMessage",
 
+    # Desktop control by voice: `_build_voice_runtime` assembles all six when the
+    # switch, the live model and the Accessibility grant allow it.
+    "MacDesktopDriver",
+    "Marks",
+    "BatchRunner",
+    "Looker",
+    "Confirmations",
+    "DesktopTool",
     # How the owner turns her down, up or off in words (`_build_tools`, beside
     # `correct_memory`, when `DAEMON_PROACTIVE_MODE=wake`): the hold a wake obeys
     # and the rules about speaking first that it reads.
@@ -528,6 +512,20 @@ def test_the_voice_path_reads_its_tool_rules_through_the_companion() -> None:
         "app.py imports TOOL_CONTRACT - the voice path is one edit from the bare "
         "constant again, which is how it lost the Google account hint"
     )
+
+
+def test_every_companion_the_app_builds_is_told_about_the_shell() -> None:
+    """Text, delegated work and voice each build their own `Companion`. One built without
+    `shell=` offers the command line and still says to prefer read_file over it."""
+    tree = ast.parse((DAEMON / "app.py").read_text(encoding="utf-8"))
+    built = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "Companion"
+    ]
+    assert len(built) == 3
+    for call in built:
+        assert "shell" in {keyword.arg for keyword in call.keywords}, f"app.py:{call.lineno}"
 
 
 def test_every_declared_wiring_gap_names_a_real_seam() -> None:

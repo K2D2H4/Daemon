@@ -1236,6 +1236,28 @@ def test_the_calendar_field_is_a_click_open_select_not_a_datalist(tmp_path: Path
     assert "calendar_accounts" in html[opts : html.index("\nfunction ", opts + 1)]
 
 
+def test_the_shell_switch_is_on_the_settings_page_and_needs_full_mode(tmp_path: Path) -> None:
+    from daemon.admin import settings_io
+
+    assert settings_io.BOOL_FIELDS["tools_shell"] == "DAEMON_TOOLS_SHELL"
+    page = _served_index(tmp_path)
+    assert "toggles(['tools_enabled','tools_shell'," in page
+    (explained,) = re.findall(r"tools_shell:'([^']*)'", page)
+    assert "can become a command" in explained, "the switch does not name its risk"
+
+
+def test_the_desktop_switch_is_on_the_settings_page_and_says_what_it_sends(
+    tmp_path: Path,
+) -> None:
+    from daemon.admin import settings_io
+
+    assert settings_io.BOOL_FIELDS["desktop_enabled"] == "DAEMON_DESKTOP_ENABLED"
+    page = _served_index(tmp_path)
+    assert "'screen_enabled','desktop_enabled'," in page.split("card('CAPABILITIES'")[1]
+    (explained,) = re.findall(r"desktop_enabled:'([^']*)'", page)
+    assert "every connected display is sent to Google" in explained
+
+
 # --- the door: labelled messages, and the owner overruling a label ------------
 # docs/design/2026-12-29-memory-foundation-design.md section 1. Every label has to
 # be visible to be reversible, and a flip has to outlive the database it was made

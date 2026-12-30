@@ -136,6 +136,7 @@ class RecallTool:
     """Her own memory: curated facts and earlier conversation."""
 
     risk: Risk = "safe"
+    brings_outside_content = True
     spec = ToolSpec(
         name="recall",
         description=(
@@ -200,6 +201,7 @@ class CalendarRead:
     setting and the endpoint is `agenda`'s: she chooses two instants and nothing else."""
 
     risk: Risk = "safe"
+    brings_outside_content = True
     spec = ToolSpec(
         name="calendar_read",
         description=(
@@ -302,6 +304,7 @@ class NotesRead:
     """
 
     risk: Risk = "safe"
+    brings_outside_content = True
     spec = ToolSpec(
         name="notes_read",
         description=(
@@ -436,6 +439,7 @@ class WebSearch:
     """
 
     risk: Risk = "safe"
+    brings_outside_content = True
     spec = ToolSpec(
         name="web_search",
         description=(
@@ -736,6 +740,7 @@ class _Message:
 
 class Say(_Message):
     kind: SentKind = "say"
+    brings_outside_content = False
     spec = ToolSpec(
         name="say",
         description=(
@@ -752,6 +757,7 @@ class Offer(_Message):
     (docs/adr/0024), so no argument chosen on a wake is ever run on their authority."""
 
     kind: SentKind = "offer"
+    brings_outside_content = False
     spec = ToolSpec(
         name="offer",
         description=(
@@ -768,6 +774,7 @@ class Hold:
     message fuse do not apply - but it is about something real or it is not kept."""
 
     risk: Risk = "safe"
+    brings_outside_content = False
     spec = ToolSpec(
         name="hold",
         description=(
@@ -835,6 +842,7 @@ class StayQuiet:
     silent wake, so it is not optional."""
 
     risk: Risk = "safe"
+    brings_outside_content = False
     spec = ToolSpec(
         name="stay_quiet",
         description="Say nothing this time. Give the reason in `why`.",
@@ -866,6 +874,7 @@ class NextWakeIn:
     hours); the last call in a wake wins."""
 
     risk: Risk = "safe"
+    brings_outside_content = False
     spec = ToolSpec(
         name="next_wake_in",
         description=(

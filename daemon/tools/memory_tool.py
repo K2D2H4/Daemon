@@ -75,6 +75,8 @@ class CorrectMemory:
     risk = "safe"
     """See the module docstring: no approval round by the owner's decision, and
     bounded by what the tool can do rather than by asking."""
+    brings_outside_content = False
+    """It returns the fact it was given the number of, which was in the prompt already."""
 
     def __init__(
         self,

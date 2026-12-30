@@ -254,6 +254,7 @@ class OpenAIRealtimeSession:
     """Implements the `VoiceSession` protocol in daemon/voice/base.py."""
 
     name = "openai-realtime"
+    images_in_tool_result = False
 
     def __init__(
         self,
@@ -413,7 +414,9 @@ class OpenAIRealtimeSession:
             )
             self._warned_no_video = True
 
-    async def send_images(self, jpegs: Sequence[bytes], note: str) -> None:
+    async def send_images(
+        self, jpegs: Sequence[bytes], note: str, *, turn_complete: bool = True
+    ) -> None:
         """No-op, for the same reason `send_frame` is: no image input on this
         provider. Shares that method's warn-once flag rather than adding a second
         one - the owner-facing fact is one fact ("this provider cannot see").

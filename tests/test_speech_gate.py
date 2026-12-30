@@ -11,7 +11,7 @@ the input shape 2.5 was measured to answer fastest and most reliably on.
 
 from __future__ import annotations
 
-from daemon.voice.speech_gate import SpeechGate
+from daemon.voice.speech_gate import ANSWER_OPEN_FRAMES, SpeechGate
 from daemon.voice.vad import FRAME_BYTES
 
 ROOM = b"\x01\x00" * (FRAME_BYTES // 2)
@@ -171,3 +171,154 @@ def test_open_reports_the_state_for_the_caller() -> None:
     assert g.open is True
     feed_all(g, [ROOM] * 3)
     assert g.open is False
+
+
+def test_speaking_ends_with_the_speech_and_not_with_the_hangover() -> None:
+    g = gate()
+    feed_all(g, [SPEECH] * 3)
+    assert g.speaking is False
+    feed_all(g, [SPEECH])
+    assert g.speaking is True
+    feed_all(g, [ROOM])
+    assert g.open is True and g.speaking is False
+
+
+
+def test_an_utterance_begins_with_the_speech_that_would_open_the_gate() -> None:
+    g = gate()
+    feed_all(g, [ROOM] * 3 + [SPEECH] * 3)
+    assert g.onset is None and g.heard == 6, "three frames may be the daemon's own voice"
+    feed_all(g, [SPEECH])
+    assert g.onset == 4, "and it began with the first of the four"
+    feed_all(g, [SPEECH] * 2 + [ROOM] * 9 + [SPEECH] * 4)
+    assert g.onset == 4, "a pause shorter than the hangover is inside the utterance"
+    feed_all(g, [ROOM] * 10)
+    assert g.onset is None
+    feed_all(g, [SPEECH] * 3)
+    assert g.onset is None
+    feed_all(g, [SPEECH])
+    assert g.onset == 33
+
+
+def test_bursts_too_short_to_open_the_gate_are_nobody_talking() -> None:
+    g = gate()
+    feed_all(g, ([SPEECH] * 3 + [ROOM]) * 10)
+    assert g.onset is None
+    feed_all(g, [ROOM] * 25 + [SPEECH] * 4)
+    assert g.onset == 66, "and they are not the start of what is said after them"
+
+
+def test_a_word_cut_short_just_before_is_where_the_utterance_began() -> None:
+    g = gate()
+    feed_all(g, [ROOM] * 30 + [SPEECH] * 2 + [ROOM] * 3 + [SPEECH] * 4)
+    assert g.onset == 31
+
+
+def test_speech_scored_unevenly_is_an_utterance_from_its_first_frame_in_the_window() -> None:
+    g = gate(open_after_frames=100, density_window_frames=8, density_open_frames=5)
+    feed_all(g, [ROOM] * 20 + [SPEECH, ROOM, SPEECH, SPEECH, ROOM, SPEECH])
+    assert g.onset is None
+    feed_all(g, [SPEECH])
+    assert g.open is True and g.onset == 21
+
+
+def test_a_reset_does_not_end_the_utterance_it_cuts() -> None:
+    g = gate()
+    feed_all(g, [SPEECH] * 4 + [ROOM] * 2)
+    g.reset()
+    assert g.open is False and g.onset == 1
+    feed_all(g, [SPEECH] * 4)
+    assert g.open is True and g.onset == 1, "the same words, going on"
+
+
+def test_dropped_audio_is_forgotten_but_heard() -> None:
+    g = gate(open_after_frames=2, pre_roll_frames=4)
+    marked = [bytes([0x01, i]) * (FRAME_BYTES // 2) for i in range(3)]
+    feed_all(g, [SPEECH] * 2)
+    for frame in [SPEECH] * 6:  # more than enough to open it, were it listened to
+        g.drop(frame)
+    assert g.open is False and g.onset == 1 and g.heard == 8
+    for frame in marked:
+        g.drop(frame)
+    frames = split(feed_all(g, [SPEECH] * 2))
+    assert frames == [ZEROS, SPEECH, SPEECH], "nothing that was dropped is sent later"
+    assert g.onset == 1, "three frames of quiet are a pause"
+    for frame in [ROOM] * 10:
+        g.drop(frame)
+    assert g.onset is None, "the utterance ended while nothing was being sent"
+    for frame in [SPEECH] * 2:
+        g.drop(frame)
+    assert g.open is False and g.onset == 24, "and the next began"
+
+
+def test_dropped_audio_is_reframed_like_any_other() -> None:
+    g = gate(open_after_frames=2)
+    half = FRAME_BYTES // 2
+    for _ in range(4):
+        g.drop(SPEECH[:half])
+    assert g.heard == 2 and g.onset == 1
+
+
+# --- the answer to a question ------------------------------------------------------
+
+
+def test_an_answer_opens_on_fewer_frames_with_its_head() -> None:
+    g = gate(open_after_frames=12, pre_roll_frames=31)
+    g.await_answer(True)
+    feed_all(g, [ROOM] * 3 + [SPEECH] * (ANSWER_OPEN_FRAMES - 1))
+    assert not g.open
+    assert split(feed_all(g, [SPEECH])) == [ROOM] * 3 + [SPEECH] * ANSWER_OPEN_FRAMES
+    assert g.open and g.onset == 4, "it is an utterance, from its first frame"
+    # And back to the ordinary rule.
+    feed_all(g, [ROOM] * 10)
+    g.await_answer(False)
+    feed_all(g, [SPEECH] * 11)
+    assert not g.open
+    feed_all(g, [SPEECH])
+    assert g.open
+
+
+def test_the_vad_starts_afresh_once_for_an_answer() -> None:
+    """What it heard before makes it score a short word lower, sometimes to nothing."""
+    g = gate()
+    for _ in range(3):
+        g.await_answer(True)
+        g.feed(ROOM)
+    assert g.vad.resets == 1
+
+
+def test_the_vad_starts_afresh_after_every_utterance_while_an_answer_is_waited_for() -> None:
+    """A noise may have come before the answer, and it lowers the score just the same."""
+    g = gate(open_after_frames=12, hangover_frames=4)
+    g.await_answer(True)
+    feed_all(g, [ROOM] + [SPEECH] * ANSWER_OPEN_FRAMES + [ROOM] * 3)
+    assert g.vad.resets == 1, "not within one"
+    feed_all(g, [ROOM])
+    assert g.onset is None and g.vad.resets == 2
+    g.await_answer(False)
+    feed_all(g, [SPEECH] * 12 + [ROOM] * 4)
+    assert g.onset is None and g.vad.resets == 2
+
+
+def test_words_already_being_said_get_no_shorter_rule() -> None:
+    """They are not an answer, and neither is the tail of the daemon's own voice."""
+    g = gate(open_after_frames=12)
+    g.drop(SPEECH)
+    for _ in range(ANSWER_OPEN_FRAMES + 2):
+        g.await_answer(True)
+        g.feed(SPEECH)
+    assert not g.open and g.vad.resets == 0
+    g.feed(ROOM)
+    g.await_answer(True)
+    feed_all(g, [SPEECH] * ANSWER_OPEN_FRAMES)
+    assert g.open
+
+
+def test_a_held_microphone_ends_the_shorter_rule() -> None:
+    """The daemon's own voice, as long as the longest leak measured."""
+    g = gate(open_after_frames=12)
+    g.await_answer(True)
+    g.feed(ROOM)
+    for _ in range(8):
+        g.drop(SPEECH)
+    assert g.onset is None, "a leak is nobody talking"

@@ -20,7 +20,12 @@ the unreachable-implementation defect again. Two of those four members are what 
 on: `risk` is `'safe'` only if the call is read-only, local, and has no effect the owner would want
 to be asked about (**unsure means `'guarded'`**), and `preview` returns one line carrying *this
 call's* specifics — the command, the path — because it is what the approval message shows and what
-the `tool_calls` row records. **Do not decide anything about permission inside the tool**:
+the `tool_calls` row records. Declare `brings_outside_content` as well: True if what comes back can hold words that are not the
+owner's, and a command after it then waits for their yes (`tools/command_gate.py`). If only some
+results do, declare False and return `ToolOutput(..., brings_outside_content=True)` for those.
+`desktop` shows the screens and declares False: the owner's decision, not a pattern to copy (ADR 0025).
+A tool that can start a program also needs `asks_after_outside_content(arguments)` and a `confirmed` argument.
+**Do not decide anything about permission inside the tool**:
 `tools/policy.py` owns that, makes no model calls, and its origin gate refuses every call on a turn
 that is not the owner's in every mode, `full` included. And per CONTRACTS 13, never build code from
 data — the script is a constant, the values travel as `argv`. Two wrinkles screen introduced: a tool
@@ -29,6 +34,15 @@ normalises either into `ToolResult.images`, which `loop.py` carries onto its own
 session-scoped tool that needs a live collaborator (the screen-share pair need a `VoiceSession`) is
 registered through a keyword-only param on `app._build_tools` (`screen_share=...`) that only
 `run_voice` passes; the global text registry passes none, so it never offers that tool at all.
+**Give it a flat schema if voice should have it.** `Companion.specs` drops a nested one from a voice
+session without a word, and the model then explains convincingly why it cannot do the thing.
+`desktop` is the only exception ([ADR 0026](../docs/adr/0026-the-daemon-touches-the-screen.md)).
+
+**A live model for `desktop`.** Run `python3 -m evals.voice_desktop_control_spike` with
+`--models api_key --api-model <id>` and read two arms: `nested` (does it fill the tool in)
+and `flat-xy` (does it click where it says). Only then add the id to `DESKTOP_VOICE_MODELS` in `daemon/config.py`. If a
+declaration with no `behavior` means `NON_BLOCKING` on it, it belongs in `ASYNC_BY_DEFAULT_MODELS` in
+`daemon/voice/gemini_live.py` too: the voice loop is built on calls that block.
 
 **A new background job.** Register it on the scheduler in `daemon/app.py`'s lifespan
 and copy the reflection job or the proactivity tick: `timezone=None` to fire on *local*

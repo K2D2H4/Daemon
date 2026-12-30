@@ -99,6 +99,11 @@ class VoiceSession(Protocol):
 
     name: str
 
+    images_in_tool_result: bool
+    """Whether `send_tool_response` carries a result's `images` inside the result. False
+    unless that was measured on the model in use: the caller then takes the images out and
+    sends them with `send_images`, after the response."""
+
     async def __aenter__(self) -> VoiceSession: ...
 
     async def __aexit__(self, *exc: object) -> None: ...
@@ -112,7 +117,9 @@ class VoiceSession(Protocol):
         during a live screen share. Added by ADR 0009."""
         ...
 
-    async def send_images(self, jpegs: Sequence[bytes], note: str) -> None:
+    async def send_images(
+        self, jpegs: Sequence[bytes], note: str, *, turn_complete: bool = True
+    ) -> None:
         """The JPEGs a tool captured, as ONE turn the model is meant to read, with
         the framing that says so.
 
@@ -150,10 +157,19 @@ class VoiceSession(Protocol):
         hears a fragment about the first display, cut off, then a second answer.
         Every JPEG belongs in one turn.
 
+        Not used for the look after a `desktop` batch where `images_in_tool_result` is
+        true: there the pictures are part of the response, and one answer comes that
+        nothing interrupts.
+
         `note` is `daemon.tools.screen.screen_note`'s framing, once for the turn
         rather than once per image, and it travels with the pixels rather than in
         the caption - this is the first transport where an image and its framing
         *can* share a turn.
+
+        `turn_complete=False` puts the pictures in the history without asking for an
+        answer, as `send_context` does with text: desktop control sends them while the
+        owner is still speaking, and the turn is theirs to end. Like `send_context`,
+        never while a call is pending or the model is generating.
         """
         ...
 
@@ -210,6 +226,9 @@ class VoiceSession(Protocol):
         the docs claim nothing about it interrupting. That is inference, not
         measurement: `evals/m1c_voice_tools_spike.py` is what settles it, and
         `daemon/voice/gemini_live.py` records what it found.
+
+        A result's `images` go out inside it when `images_in_tool_result` is true, and
+        are ignored when it is not.
 
         Whether a caller may answer at all is not this seam's question. The
         origin gate (`daemon/tools/policy.py`) decides that, and it decides it for

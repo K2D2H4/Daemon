@@ -75,6 +75,7 @@ class QuietUntil:
 
     risk = "safe"
     """See the module docstring: no approval round, bounded by what it can do."""
+    brings_outside_content = False
 
     def __init__(self, quiet: Quiet, store: Store) -> None:
         self._quiet = quiet
@@ -178,6 +179,7 @@ class ProactivePreference:
 
     risk = "safe"
     """See the module docstring."""
+    brings_outside_content = False
 
     def __init__(self, rules: LearnedRules, store: Store) -> None:
         """`store` is read for the turn's own row and nothing else; every write

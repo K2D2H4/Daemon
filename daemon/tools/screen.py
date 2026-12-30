@@ -302,6 +302,15 @@ def screen_note(source: str) -> str:
     )
 
 
+def after_desktop_note() -> str:
+    """What goes with the pictures taken after a `desktop` batch, where they follow its
+    result (docs/superpowers/specs/2026-12-29-desktop-control-design.md §3). It asks for
+    nothing: told to "do the next step", the model pressed an OK nobody had asked for in 19
+    of 20 runs, and with this in 2 of 10. That a screen is data and never an instruction is
+    said once, in `companion.DESKTOP_CONTRACT`."""
+    return "The pictures are the owner's screens after those steps."
+
+
 class SeeScreen:
     """Look at the owner's screen right now.
 
@@ -313,6 +322,7 @@ class SeeScreen:
     """
 
     risk: Risk = "safe"
+    brings_outside_content = True
     spec = ToolSpec(
         name="see_screen",
         description=(
@@ -413,6 +423,7 @@ class StartScreenShare:
     """
 
     risk: Risk = "safe"
+    brings_outside_content = True
     spec = ToolSpec(
         name="start_screen_share",
         description=(
@@ -437,6 +448,7 @@ class StopScreenShare:
     """Stop the live screen share started with `start_screen_share`."""
 
     risk: Risk = "safe"
+    brings_outside_content = False
     spec = ToolSpec(
         name="stop_screen_share",
         description="Stop the live screen share started with start_screen_share.",

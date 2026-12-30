@@ -2057,7 +2057,9 @@ async def test_a_tool_call_flips_the_face_to_working_and_back(tmp_path: Path) ->
         store.close()
 
 
-async def test_a_spoken_tool_call_flips_the_face_too(tmp_path: Path) -> None:
+async def test_a_spoken_tool_call_flips_the_face_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The same wiring one layer out: the *voice* tool runner is a second
     `_build_tools` call, made by `_build_voice_runtime` with its own `face=face`,
     and the wake path's tools come from there rather than from the one above.
@@ -2073,6 +2075,7 @@ async def test_a_spoken_tool_call_flips_the_face_too(tmp_path: Path) -> None:
     from daemon.tools.runner import TurnContext
     from tests.test_face import RecordingBus
 
+    monkeypatch.setattr("daemon.app.accessibility_trusted", lambda: False)  # not the real one
     settings = Settings(
         _env_file=None,
         DAEMON_PROVIDER="ollama",

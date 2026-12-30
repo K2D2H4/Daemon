@@ -1084,6 +1084,15 @@ Daemon의 수신 메시지는 **남의 말을 실어올 수 있다.** `authored_
 통째로 사라지고, 대신 파이프를 잃는다(`ls | grep x` 불가). `full` 모드도 이걸 바꾸지
 않는다 — `full`은 "묻지 말라"이고 "셸을 달라"가 아니다.
 
+> **2026-12-30 스위치 뒤에서 뒤집음** ([ADR 0025](adr/0025-the-owner-may-choose-a-shell.md)).
+> 위 문단은 이제 **기본값**에 대한 설명이다. `DAEMON_TOOLS_SHELL=true`(그리고
+> `DAEMON_TOOLS_MODE=full`)면 명령은 로그인 셸이 읽는 문자열이고, 없앴던 인젝션
+> 계열은 유저의 턴으로 취급되는 턴에서 되돌아온다. §10.2의 오리진 게이트는 그대로지만
+> 막는 것은 포워딩된 메시지 자신의 턴뿐이다. 음성은 마이크에 들린 사람을 모두 유저로
+> 본다 (CONTRACTS 10). 유저의 말이 아닌 것(메일, 웹페이지, 파일. 명령 출력은 세지 않는다)을 읽은
+> 뒤에는 `run_command`와, 웹 주소가 아닌 것을 여는 `open_path`가 유저의 승낙을
+> 기다린다. 다른 도구는 기다리지 않는다.
+
 같은 원칙의 두 번째 적용: `notify`의 AppleScript는 **상수**이고 값은 `on run argv`로
 넘긴다. `-e 'display notification "TEXT"'`로 조립하면 제목에 인용부호 하나로 임의
 AppleScript가 실행된다.
@@ -1113,8 +1122,10 @@ AppleScript가 실행된다.
 | `list_tabs` | 없음 | 열려 있는 탭의 제목·URL |
 | `read_page` | Chrome 설정 1회 | 보고 있는 페이지의 본문 |
 
-**클릭·입력·이동은 일부러 없다.** 그건 Playwright MCP 서버의 일이고, 거기서는 `guarded`로
-유저가 명시적으로 켠 뒤에 쓴다.
+**이 세 도구는 읽기만 한다. 클릭·입력은 `desktop`이 한다**
+([ADR 0026](adr/0026-the-daemon-touches-the-screen.md), 2026-12-30). 원래 여기에는 화면을
+만지는 일을 일부러 넣지 않았다고 적혀 있었고, 유저가 그 결정을 뒤집었다. `desktop`은
+브라우저만이 아니라 맥 전체를 음성으로 조작하고, 기본은 꺼짐(`DAEMON_DESKTOP_ENABLED`)이다.
 
 #### 10.5.1 격리 — 이 파일에서 가장 위험한 것들이다
 
@@ -1184,7 +1195,7 @@ AppleScript가 실행된다.
 아니라 "무엇을 해도 되는가"를 묻는 유일한 질문이므로 별도 단계다.
 
 `daemon doctor`도 같은 상태를 한 줄로 보고한다 —
-`tools: on mode=full roots=~ - runs everything without asking; only the origin gate holds`.
+`tools: on mode=full roots=~ - runs without asking, except that a command, or opening something on this computer, waits for a yes after content that is not yours was read`.
 기본값을 **실패한 체크**로 찍으면 새 설치의 doctor가 고장난 것처럼 보이므로, `full`은
 통과시키되 detail에 그 태세를 분명히 적는다. `ask`/`allowlist`는 대신
 `runs-without-asking=<허용목록>`으로 보고된다.

@@ -14,6 +14,16 @@ Two properties every tool must have, because the runner relies on them:
     what the approval message shows and what the audit row records, so it must
     contain the specifics (the command, the path) and not a description of the
     tool in general.
+
+And one every tool should declare: `brings_outside_content`, a class attribute. True when
+what comes back may hold words that are not the owner's - a file, a page, a mail, a screen.
+A command's output may too, and so may what `desktop` shows; neither is counted
+(docs/adr/0025). After such a tool a command
+waits for the owner's yes (`command_gate.py`). A tool that does not say is taken not to. One
+that says False can still say it of a single result, with `ToolOutput`. A
+tool that can start a program has `asks_after_outside_content(arguments)`: whether this call
+is one that waits. It may also have `destroys(arguments)`: whether the call says that it
+deletes, and so waits whatever was read.
 """
 
 from __future__ import annotations
@@ -48,6 +58,10 @@ class ToolResult:
     images: tuple[ImageBlock, ...] = ()
     """Images this call captured, carried back so the loop can attach them as a
     user turn (Task 1.6)."""
+    images_in_result: bool = False
+    """`ToolOutput`'s, for the voice loop."""
+    brings_outside_content: bool = False
+    """`ToolOutput`'s, for the runner."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,6 +73,11 @@ class ToolOutput:
 
     content: str
     images: tuple[ImageBlock, ...] = ()
+    images_in_result: bool = False
+    """The images may travel inside the result, in a voice session that can carry them there
+    (`VoiceSession.images_in_tool_result`). Otherwise they follow it."""
+    brings_outside_content: bool = False
+    """True marks the turn for this one result, whatever the tool's class says."""
 
 
 @runtime_checkable

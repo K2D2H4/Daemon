@@ -257,7 +257,10 @@ class ToolPolicy:
         if enabled and mode == "full":
             logger.warning(
                 "tool policy mode=full: guarded tool calls run without approval. "
-                "The origin gate still holds; nothing else does."
+                "The origin gate still holds, and run_command and open_path wait for a yes after "
+                "content that is not the owner's; with the shell on, a command the model labels "
+                "`delete` waits on any turn, and `desktop` waits before it deletes or pays. "
+                "Nothing else does."
             )
 
     @property

@@ -509,6 +509,8 @@ class McpTool:
     action we cannot name.
     """
 
+    brings_outside_content = True
+
     def __init__(self, bridge: McpBridge, server: str, name: str, spec: ToolSpec, risk: Risk):
         self._bridge = bridge
         self._server = server

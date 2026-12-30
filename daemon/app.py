@@ -32,10 +32,12 @@ from fastapi import FastAPI
 from daemon import __version__, mic_floor
 from daemon.channels.base import Channel
 from daemon.clock import now_iso
-from daemon.companion import Companion, ResolveId, render_owner
+from daemon.companion import DESKTOP_CONTRACT, Companion, ResolveId, render_owner
 from daemon.config import (
     ANTHROPIC,
+    DESKTOP_VOICE_MODELS,
     ENV_FILE,
+    ENV_FILE_KEYS,
     GEMINI,
     MODEL_SUGGESTIONS,
     OLLAMA,
@@ -44,6 +46,7 @@ from daemon.config import (
     ConfigError,
     Settings,
 )
+from daemon.desktop.access import accessibility_trusted
 from daemon.face import MOOD_TOOL, MOOD_VOICE_INSTRUCTION
 from daemon.face_clips import ClipQueue, wanted
 from daemon.llm.base import Provider, ToolSpec
@@ -57,6 +60,7 @@ from daemon.proactivity.tick import ProactiveTick
 from daemon.proactivity.wake import Wake
 from daemon.reflection import Reflection, Result
 from daemon.tasks import Task
+from daemon.tools.schema import DESKTOP_TOOL_NAME
 
 if TYPE_CHECKING:  # the wake gate, used only in the signatures below
     from daemon.face import FaceBus
@@ -520,6 +524,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
                 recall_limit=settings.recall_limit,
                 resolve_id=resolve_id,
                 tools=tools,
+                shell=settings.tools_shell,
             ),
             max_tool_rounds=settings.tools_max_rounds,
             face=app.state.face,
@@ -556,6 +561,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
                     recall_limit=settings.recall_limit,
                     resolve_id=resolve_id,
                     tools=tools,
+                    shell=settings.tools_shell,
                 )
 
             run_request = build_run_request(
@@ -2539,6 +2545,72 @@ class VoiceRuntime:
     tools: Any
     mcp: Any
     screen_share: Any
+    # The `DesktopTool` in `tools`, or None when desktop control is not on offer.
+    desktop: Any = None
+
+
+def _build_desktop(settings: Settings, store: Any) -> Any:
+    """The `desktop` tool, or None when it is off or cannot work here - with the reason in
+    the log, because a tool that is not registered says nothing itself."""
+    trusted = accessibility_trusted()
+    # Said by the resident about itself: `daemon doctor` can only ask for its own process.
+    logger.info("desktop: accessibility trusted=%s", trusted)
+    if not settings.desktop_enabled:
+        return None
+    route = settings.route_for(Task.CHAT_VOICE)
+    if route.provider != "gemini" or route.model not in DESKTOP_VOICE_MODELS:
+        logger.warning(
+            "desktop control off: live model %r on %r is not one that can drive it (%s)",
+            route.model,
+            route.provider,
+            ", ".join(sorted(DESKTOP_VOICE_MODELS)),
+        )
+        return None
+    if settings.tools_mode != "full":
+        from daemon.tools.policy import ANY_CHANNEL
+        from daemon.voice.conversation import VOICE_CHANNEL
+
+        # `ask` too: voice runs it as `allowlist` (`_build_voice_runtime`). Registered, it
+        # would send the screens to the provider for a tool that is refused every call.
+        granted = {ANY_CHANNEL, VOICE_CHANNEL} & set(store.tool_grants(DESKTOP_TOOL_NAME))
+        if settings.tools_mode == "off" or not granted:
+            logger.warning(
+                "desktop control off: DAEMON_TOOLS_MODE=%s refuses it%s",
+                settings.tools_mode,
+                "" if settings.tools_mode == "off" else " until `desktop` is granted",
+            )
+            return None
+    if not trusted:
+        logger.warning(
+            "desktop control off: Accessibility is not granted to this process (System "
+            "Settings > Privacy & Security > Accessibility, then restart)"
+        )
+        return None
+    if _speech_vad() is None:
+        logger.warning(
+            "desktop control off: no local voice activity detection, so the owner could "
+            "neither stop it by voice nor say yes to a delete"
+        )
+        return None
+    try:
+        from daemon.desktop.confirm import Confirmations
+        from daemon.desktop.look import Looker
+        from daemon.desktop.macos import MacDesktopDriver
+        from daemon.desktop.marks import Marks
+        from daemon.desktop.runner import BatchRunner
+        from daemon.tools.desktop import DesktopTool
+
+        driver, marks = MacDesktopDriver(), Marks()
+        return DesktopTool(
+            # One `Marks`: a number means what the newest look drew it on.
+            BatchRunner(driver, marks=marks),
+            looker=Looker(driver, marks, long_edge=settings.screen_max_px),
+            confirmations=Confirmations(),
+        )
+    except Exception as exc:
+        # Guarded like the screen tools: losing this must not cost the voice.
+        logger.error("desktop control could not be built, continuing without: %s", exc)
+        return None
 
 
 async def _build_voice_runtime(
@@ -2560,8 +2632,11 @@ async def _build_voice_runtime(
     the text registry has. The price is a second set of MCP connections held open -
     paid once at boot instead of on every single wake word.
     """
+    desktop = _build_desktop(settings, store)
     screen_share = None
-    if settings.screen_enabled:
+    # Not beside desktop control: a second kind of picture in the session breaks the aim
+    # (docs/superpowers/specs/2026-12-29-desktop-control-design.md §3).
+    if settings.screen_enabled and desktop is None:
         route = settings.route_for(Task.CHAT_VOICE)
         if route.provider not in VIDEO_CAPABLE_VOICE_PROVIDERS:
             # See VIDEO_CAPABLE_VOICE_PROVIDERS: this provider's session drops
@@ -2590,10 +2665,18 @@ async def _build_voice_runtime(
         delegate_wake=delegate_wake,
         channel=channel,
         face=face,
+        desktop=desktop,
         catchup_lock=catchup_lock,
     )
     return VoiceRuntime(
-        store=store, writer=writer, recall=recall, tools=tools, mcp=mcp, screen_share=screen_share
+        store=store,
+        writer=writer,
+        recall=recall,
+        tools=tools,
+        mcp=mcp,
+        screen_share=screen_share,
+        # Without a tool layer nothing can call it.
+        desktop=desktop if tools is not None else None,
     )
 
 
@@ -2668,6 +2751,7 @@ async def run_voice(
 
     Returns a shell exit code, because the caller is a CLI command.
     """
+    from daemon.desktop.confirm import CONFIRM_TTL_SECONDS
     from daemon.fs import harden_existing
     from daemon.memory.quality import QualityDoor, QualitySidecar
     from daemon.memory.reindex import reindex
@@ -2734,6 +2818,10 @@ async def run_voice(
         else:
             writer, recall, embedder = shared.writer, shared.recall, None
         if owns:
+            if settings.desktop_enabled:
+                logger.warning(
+                    "desktop control off: only the resident's own voice runtime has it"
+                )
             # The controller for the live-share start/stop tools (Task 2.3). Built
             # only when screen sharing is on at all - `None` otherwise, which is what
             # keeps those two tools off `_build_tools`'s registry entirely. Built here
@@ -2767,9 +2855,9 @@ async def run_voice(
                 except ImportError as exc:
                     logger.warning("voice screen sharing off (missing dependency): %s", exc)
             # Tools follow the owner's configured mode - `full` for this install, so a
-            # spoken turn runs guarded tools the same as the text path does. A
-            # microphone has no relay path, so a spoken turn is the owner's own words
-            # and the origin gate is the real boundary; pinning `allowlist` here
+            # spoken turn runs guarded tools the same as the text path does. A spoken
+            # turn counts as the owner's whoever spoke (CONTRACTS 10), so the origin
+            # gate stops nothing said in the room; pinning `allowlist` here
             # silently refused every guarded call the owner made by voice, `open_path`
             # among them. The one mode a spoken turn cannot honour is `ask`: it has
             # nowhere to surface an approval, so `ask` would pile up rows that lapse
@@ -2842,6 +2930,8 @@ async def run_voice(
             # the words the owner was most likely to ask about later.
             resolve_id=_id_resolver(writer),
             tools=tools,
+            shell=settings.tools_shell,
+            command_ttl=CONFIRM_TTL_SECONDS,
             # The door (daemon/memory/quality.py): voice is the one surface where
             # what was recorded may not be the owner talking to the daemon - a
             # transcript of room sound, a meeting the microphone sat through. Wired
@@ -2857,9 +2947,9 @@ async def run_voice(
         # (daemon/proactivity/judge.py, `Judge._persona`), because a background
         # tick has no `Companion` to ask.
         seed = await companion.persona()
-        # Owner, always: a microphone has no relay path, so a spoken turn is the
-        # owner's own words (daemon/voice/conversation.py `_record`), and the origin
-        # gate offers tools only to it. Empty when tools are off, which leaves the
+        # Owner, always: whoever the microphone hears counts as the owner, because
+        # nothing here can tell people apart (CONTRACTS 10), and the origin gate offers
+        # tools only to the owner. Empty when tools are off, which leaves the
         # session declaring none and so never yielding a tool call.
         tool_specs = companion.specs(origin="owner", surface="voice")
         # `set_mood` is declared here rather than by `Companion.specs`, and only with a
@@ -2889,6 +2979,9 @@ async def run_voice(
                 # spent 11 of 18 tool calls failing on an invented `user_google_email`
                 # (2026-09-02, daemon/companion.py `tool_rules`).
                 companion.tool_rules(origin="owner", surface="voice") if tool_specs else "",
+                DESKTOP_CONTRACT
+                if any(spec.name == DESKTOP_TOOL_NAME for spec in tool_specs)
+                else "",
                 MOOD_VOICE_INSTRUCTION if mood_specs else "",
             )
             if block
@@ -2899,6 +2992,9 @@ async def run_voice(
             """A fresh session per attempt. Reconnecting means starting clean: the
             old one carries a half-flushed transcript, a partial-transcript queue
             nobody will read again, and a log filter holding the API key."""
+            companion.commands.new_session()
+            if shared is not None and shared.desktop is not None:
+                shared.desktop.new_session()
             if route.provider == "openai":
                 return OpenAIRealtimeSession(
                     api_key=settings.openai_api_key,
@@ -2998,6 +3094,7 @@ async def run_voice(
                 # was queued - a second tap would have to repeat that arithmetic, and
                 # the copy that drifts is the one that makes the mouth look dubbed.
                 pcm_sink=pcm_sink,
+                desktop=shared.desktop if shared is not None else None,
                 first_session=first_session,
                 cue=cue,
                 timeline=timeline,
@@ -3164,6 +3261,7 @@ async def _voice_attempts(
     opening_already_logged: bool = False,
     agent_opening: bool = False,
     pcm_sink: Callable[[bytes, float], None] | None = None,
+    desktop: Any = None,
     first_session: Any = None,
     cue: asyncio.Future[float] | None = None,
     timeline: Any = None,
@@ -3268,6 +3366,7 @@ async def _voice_attempts(
             pcm_sink=pcm_sink,
             playback_delay=playback_delay,
             vad=speech_vad,
+            desktop=desktop,
             cue=cue if first else None,
             timeline=timeline,
         )
@@ -3988,6 +4087,7 @@ async def _build_tools(
     delegate_wake: asyncio.Event | None = None,
     channel: Any = None,
     face: FaceBus | None = None,
+    desktop: Any = None,
     catchup_lock: asyncio.Lock | None = None,
 ) -> tuple[Any, Any, str]:
     """Assemble the tool layer. Returns (runner, mcp bridge, status).
@@ -4024,6 +4124,9 @@ async def _build_tools(
     a tool that cannot deliver is worse than a missing one: the audio model reports
     the send either way.
 
+    `desktop` is the `DesktopTool`, also only from `_build_voice_runtime`. It takes the
+    place of the screen tools: its own numbered stills are how that session sees.
+
     `catchup_lock` is `app.state.catchup_lock`, handed to `correct_memory` so a
     correction and the 04:00 pass never rewrite `core.md` at once. Every tool
     layer built inside the resident passes it: the text path, the boot-once voice
@@ -4057,6 +4160,8 @@ async def _build_tools(
             timeout_secs=settings.tools_timeout_secs,
             max_output=settings.tools_max_output,
             presence=MachinePresence(),
+            shell=settings.tools_shell,
+            withheld_env=ENV_FILE_KEYS,
         ):
             registry.register(tool)
     except Exception as exc:
@@ -4151,6 +4256,10 @@ async def _build_tools(
             )
         )
 
+    if desktop is not None:
+        registry.register(desktop)
+        logger.info("desktop control on")
+
     if settings.browser_enabled:
         # Guarded like the built-ins above: a name collision or an import failure
         # here would otherwise raise out of startup and take the whole daemon with
@@ -4168,7 +4277,7 @@ async def _build_tools(
         except Exception as exc:
             logger.error("browser tools could not be built, continuing without: %s", exc)
 
-    if settings.screen_enabled:
+    if settings.screen_enabled and desktop is None:
         # Guarded like the browser block above: a failure here loses only the
         # screen tool, not startup.
         try:
@@ -4241,10 +4350,11 @@ async def _build_tools(
     )
     browser = f", browser={settings.browser_app}" if settings.browser_enabled else ""
     screen = ", screen=on" if settings.screen_enabled else ""
+    shell = ", shell=on" if settings.tools_shell else ""
     return (
         runner,
         bridge,
-        f"ready, {len(registry)} tools, mode={effective_mode}{browser}{screen}",
+        f"ready, {len(registry)} tools, mode={effective_mode}{shell}{browser}{screen}",
     )
 
 

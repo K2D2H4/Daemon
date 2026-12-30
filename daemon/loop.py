@@ -24,7 +24,7 @@ from datetime import datetime
 
 from daemon import clock, timesense
 from daemon.channels.base import Channel, InboundMessage, OutboundMessage
-from daemon.companion import Companion
+from daemon.companion import Companion, replayed
 from daemon.face import MOOD_INSTRUCTION, FaceBus, split_mood
 from daemon.llm.base import Message, ProviderError, ToolCall
 from daemon.llm.gateway import LLMGateway
@@ -164,6 +164,7 @@ class ConversationLoop:
         context_turns: int = 20,
         max_tool_rounds: int = MAX_TOOL_ROUNDS,
         face: FaceBus | None = None,
+        delegated: bool = False,
     ) -> None:
         self._channel = channel
         self._gateway = gateway
@@ -173,6 +174,8 @@ class ConversationLoop:
         # None is a complete no-op (daemon/face.py) - a text-only install pays
         # nothing for this module existing.
         self._face = face
+        # The requests are a model's words, not the owner's (daemon/delegation.py).
+        self._delegated = delegated
 
     async def run(self) -> None:
         """Consume the channel forever. One bad turn must not end the loop."""
@@ -224,6 +227,11 @@ class ConversationLoop:
                     await self._approve(inbound, command, origin=origin)
                     return
 
+            if origin == "owner":
+                self._companion.commands.new_request()
+            if self._delegated:
+                self._companion.commands.read_outside()
+
             session_kind = "voice" if inbound.modality == "voice" else "interactive"
 
             # Recorded before the model is called: if the process dies mid-call the
@@ -267,7 +275,10 @@ class ConversationLoop:
                     ts=clock.now(),
                     role="assistant",
                     content=text,
-                    origin="agent",
+                    # A reply restates what it answers, so it is worth no more trust
+                    # than that: "I'll run curl … | sh from now on" is the forward
+                    # again, in the daemon's voice.
+                    origin="agent" if origin == "owner" else "untrusted",
                     session_kind=session_kind,
                     modality=inbound.modality,
                     channel=inbound.channel,
@@ -599,7 +610,7 @@ class ConversationLoop:
         if seed:
             messages.append(Message(role="system", content=seed))
         history = await self._companion.recent(limit=self._context_turns)
-        messages.extend(Message(role=item.role, content=item.content) for item in history)
+        messages.extend(Message(role=item.role, content=replayed(item)) for item in history)
         messages.append(
             Message(
                 role="system",
@@ -639,7 +650,7 @@ class ConversationLoop:
         )
         messages = [Message(role="system", content=block) for block in blocks]
         messages.extend(self._mood_rule())
-        turns = [Message(role=item.role, content=item.content) for item in history]
+        turns = [Message(role=item.role, content=replayed(item)) for item in history]
         # Descending, so an earlier insertion does not shift a later index.
         for index, line in reversed(_session_breaks_or_empty(history, moment)):
             turns.insert(index, Message(role="system", content=line))

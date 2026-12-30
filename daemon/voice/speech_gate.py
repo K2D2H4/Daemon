@@ -25,7 +25,7 @@ gate closes again after `hangover_frames` of non-speech, long enough to span the
 pause inside a sentence.
 
 Pure arithmetic over the VAD's probabilities; no I/O, no clock. The conversation
-owns one per session and calls `reset` whenever its half-duplex gate drops audio,
+owns one per session and calls `drop` whenever its half-duplex gate drops audio,
 so room sound from before the daemon spoke cannot flush as the head of what the
 owner says after.
 """
@@ -46,6 +46,11 @@ Fitted, not guessed. Counted by frame index over the owner's own room and speake
 run of **8** frames, while a voice in the room read 68 in a row. Four frames - the
 first value here - is inside the leak, which is exactly the mistake this constant
 exists to avoid."""
+ANSWER_OPEN_FRAMES = 6
+"""The same while the owner is being waited for with a yes-or-no question: 192 ms. A bare
+"응" or "네" never reaches 12. After `await_answer` has cleared the VAD they came to 7-14 in
+a row (recorded, 0.3-30 s after the question). Inside the leak above, so only while the
+daemon's own voice is not in the room."""
 DENSITY_WINDOW_FRAMES = 25
 DENSITY_OPEN_FRAMES = 18
 """...or 18 speech frames out of the last 25. The same measurement: the leak's
@@ -86,7 +91,8 @@ class SpeechGate:
         self.vad = vad
         self._frame_bytes = vad.frame_samples * 2
         self._threshold = threshold
-        self._open_after = max(1, open_after_frames)
+        self._open_after = self._usual_open_after = max(1, open_after_frames)
+        self._for_answer = False
         self._hangover = max(1, hangover_frames)
         # The ring holds the opening run too, so it is at least that long.
         self._pre_roll: deque[bytes] = deque(maxlen=max(pre_roll_frames, self._open_after))
@@ -96,6 +102,44 @@ class SpeechGate:
         self._speech_run = 0
         self._silence_run = 0
         self.open = False
+        self.heard = 0
+        """Frames heard so far, sent or dropped. A clock for `onset`."""
+        self.onset: int | None = None
+        """Where the utterance being said began, in `heard`, or None when nobody is
+        talking. Speech is what would open the gate, so the daemon's own voice leaking in
+        is not an utterance; it ends after `hangover_frames` without any. A `reset` or a
+        `drop` in the middle does not end it: every frame is heard, sent or not. That is
+        what tells the gate opening again on the rest of some words from the start of new
+        ones. Early rather than late: it is the first speech in the
+        `density_window_frames` that showed somebody was talking."""
+        self._heard_run = 0
+        self._heard_recent: deque[bool] = deque(maxlen=max(1, density_window_frames))
+        self._heard_quiet = 0
+
+    @property
+    def speaking(self) -> bool:
+        """Open, and the last frame was speech: false through the hangover, which is
+        `open` for 800 ms after the last word."""
+        return self.open and self._silence_run == 0
+
+    @property
+    def for_answer(self) -> bool:
+        """Whether the shorter rule of `await_answer` is in force, or was for the frames just
+        fed. What it lets in may be a noise."""
+        return self._for_answer
+
+    def await_answer(self, waiting: bool) -> None:
+        """Before each `feed`: whether what comes next may be the answer to a question, which
+        opens the gate on `ANSWER_OPEN_FRAMES`. It begins between words, never in the middle
+        of some, and clears the VAD, then and after each utterance: after other speech it
+        scores a bare "응" as low as no speech at all."""
+        if not waiting:
+            self._for_answer = False
+            self._open_after = self._usual_open_after
+        elif not self._for_answer and self.onset is None and not self._heard_run:
+            self._for_answer = True
+            self._open_after = min(ANSWER_OPEN_FRAMES, self._usual_open_after)
+            self.vad.reset()
 
     def feed(self, block: bytes) -> bytes:
         """Audio to send for the frames this block completed. Empty when none did."""
@@ -109,7 +153,7 @@ class SpeechGate:
         return bytes(out)
 
     def _frame(self, frame: bytes) -> bytes:
-        speech = float(self.vad.probability(frame)) >= self._threshold
+        speech = self._hear(frame)
         if self.open:
             if speech:
                 self._silence_run = 0
@@ -133,6 +177,45 @@ class SpeechGate:
             self._pre_roll.clear()
             return head
         return bytes(len(frame))
+
+    def _hear(self, frame: bytes) -> bool:
+        speech = float(self.vad.probability(frame)) >= self._threshold
+        self.heard += 1
+        if self.onset is not None:
+            self._heard_quiet = 0 if speech else self._heard_quiet + 1
+            if self._heard_quiet >= self._hangover:
+                self.onset = None
+                self._heard_run = 0
+                self._heard_recent.clear()
+                if self._for_answer:
+                    self.vad.reset()
+            return speech
+        self._heard_run = self._heard_run + 1 if speech else 0
+        self._heard_recent.append(speech)
+        if self._heard_run >= self._open_after or sum(self._heard_recent) >= self._density_open:
+            # From the first speech in the window, so that a word cut short by a pause is
+            # part of what followed it.
+            window = self.heard - len(self._heard_recent) + 1
+            first = window + list(self._heard_recent).index(True)
+            self.onset = min(first, self.heard - self._heard_run + 1)
+        self._heard_quiet = 0
+        return speech
+
+    def drop(self, block: bytes) -> None:
+        """Audio the caller does not send. Forgotten as by `reset`, so that none of it is
+        the head of what is sent next, but heard: `onset` goes on being true while the
+        microphone is held, where a reset alone would leave it as it was."""
+        self.await_answer(False)
+        self._pending.extend(block)
+        size = self._frame_bytes
+        while len(self._pending) >= size:
+            self._hear(bytes(self._pending[:size]))
+            del self._pending[:size]
+        self.open = False
+        self._speech_run = 0
+        self._silence_run = 0
+        self._pre_roll.clear()
+        self._recent.clear()
 
     def reset(self) -> None:
         """Forget what came before: the pre-roll, a run in progress, the VAD's

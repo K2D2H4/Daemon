@@ -36,6 +36,8 @@ says "measured" was checked against the real thing, and the number is in the fil
 | [0022](0022-facts-carry-age-and-evidence.md) | Facts carry their age and evidence; a fact may leave without a successor | accepted, measured, changes schema.sql (v10), overrides 0010 in part |
 | [0023](0023-the-renderer-is-a-child-process.md) | The talking-head renderer is a child process | accepted, measured, scopes 0002 |
 | [0024](0024-she-wakes-and-decides.md) | She wakes and decides for herself | accepted, changes schema.sql (v11) and tasks.py, replaces CONTRACTS non-negotiable 7, narrows 10, supersedes 0016 in wake mode |
+| [0025](0025-the-owner-may-choose-a-shell.md) | `run_command` may be a shell, behind a switch that is off | accepted, reverses CONTRACTS 13 in part |
+| [0026](0026-the-daemon-touches-the-screen.md) | The daemon clicks and types, by voice, behind a switch that is off | accepted, measured, reverses PLAN 10.5 |
 
 ## Format
 
