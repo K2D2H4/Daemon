@@ -11,7 +11,7 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from daemon.desktop.driver import Control, Display
 from daemon.desktop.look import Look, Looker
@@ -468,6 +468,32 @@ async def test_a_spinner_is_rest():
 
     rest, took = await settled(Spinner())
     assert rest and took < 0.5
+
+
+@pytest.mark.parametrize("width", [1280, 2560])
+async def test_a_caret_that_blinks_where_a_text_was_typed_is_rest(width):
+    """At its worst: another at every poll, on a small display as on a large one."""
+
+    class Typed(FakeDriver):
+        polls = 0
+
+        def capture_one(self, display: int, long_edge: int) -> bytes:
+            self.polls += 1
+            image = Image.new("RGB", (long_edge, long_edge * 9 // 16), GREY)
+            if self.polls % 2:
+                scale = long_edge / width
+                box = [400 * scale, 300 * scale, 402 * scale, 320 * scale]
+                ImageDraw.Draw(image).rectangle(box, fill=(0, 0, 0))
+            out = io.BytesIO()
+            image.save(out, format="BMP")
+            return out.getvalue()
+
+    driver = Typed()
+    it = looker(driver, long_edge=1536)
+    await it.look()
+    began = asyncio.get_running_loop().time()
+    assert await it.settle(1, 1.0) and driver.polls == 2
+    assert asyncio.get_running_loop().time() - began < 0.42
 
 
 async def test_screens_that_cannot_be_captured_get_the_plain_wait_and_no_claim():
