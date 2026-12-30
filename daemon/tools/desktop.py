@@ -172,9 +172,8 @@ class DesktopTool:
 
     def preview(self, arguments: Mapping[str, Any]) -> str:
         try:
-            steps = parse_batch(_plan(arguments), self._runner.same_control)
-            names = self._runner.names_seen(steps)
-            return "; ".join(map(describe, _with_names(steps, names)))
+            steps = self._runner.read(parse_batch(_plan(arguments), self._runner.same_control))
+            return _what(steps, self._runner.names_seen(steps))
         except PlanError as error:
             return f"desktop, not a valid batch: {error}"
 
@@ -213,6 +212,7 @@ class DesktopTool:
             batch = parse_batch(arguments, self._runner.same_control)
         except PlanError as error:
             raise ToolError(str(error)) from error
+        batch = self._runner.read(batch)  # a number that is not its name is forgotten here
         steps, waiting = cut_for_fresh_look(batch)
         decided_on = self._runner.changes  # a look that began earlier may still come
 
@@ -224,14 +224,9 @@ class DesktopTool:
             front = await self._runner.front()
             if front != held_front:
                 return ToolOutput(_FRONT_UNREAD if front is None else _FRONT_CHANGED)
-            # What came with a number this time may say that it is on something else. The name
-            # that was asked about is not judged again without the point it may have needed.
-            said = [
-                step
-                for step, asked in zip(steps, held.steps, strict=True)
-                if step.mark is not None
-                and (step.beside is not None or step.name not in (None, asked.name))
-            ]
+            # The name that comes with a number this time may say that it is something else. A
+            # number alone is the one that was asked about by its name.
+            said = [step for step in steps if step.mark is not None and step.name is not None]
             if why_not := self._runner.misaimed(said):
                 self._last_sent = None
                 return ToolOutput(f"Not sent: {why_not}.")

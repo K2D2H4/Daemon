@@ -142,8 +142,9 @@ class Step:
     text: str | None = None
     mark: int | None = None  # a number drawn on the newest pictures
     display: int | None = None  # the one x and y are on, from 1; None means 1
-    # The x, y and display that came beside a mark. The mark is the target, and this only what it
-    # is checked against: with another of these it is the same step.
+    # The x, y and display that came beside a mark: where the name is to be looked for when the
+    # mark is not on a control of that name (`BatchRunner.read`). With another of these it is the
+    # same step.
     beside: tuple[int, int, int | None] | None = field(default=None, compare=False)
 
 
@@ -331,8 +332,8 @@ def _parse_step(raw: Any, number: int) -> Step:
         mark = raw["mark"]
         if not isinstance(mark, int) or isinstance(mark, bool) or mark < 1:
             raise refuse("mark must be a number drawn on the newest pictures")
-        # The mark is the target. What came with it says what it is on, which the runner checks and
-        # insists on; so what is unusable of that is dropped here and not refused.
+        # What came with a mark says what it is meant to press, which the runner settles; so what is
+        # unusable of that is dropped here and not refused.
         name = raw.get("name")
         named = isinstance(name, str) and name.strip()
         x, y = raw.get("x"), raw.get("y")

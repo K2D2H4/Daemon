@@ -27,7 +27,7 @@ from daemon.tools.desktop import DesktopTool
 from daemon.tools.policy import ToolPolicy
 from daemon.tools.runner import ToolRunner
 from daemon.tools.schema import DESKTOP_TOOL_NAME
-from tests.test_desktop_runner import FakeDriver
+from tests.test_desktop_runner import ITS_LABEL, FakeDriver, named
 
 NOTE = "Display 1 of 2 (main), display 2 of 2, in that order."
 
@@ -97,6 +97,8 @@ def rig(
     looker = FakeLooker(driver, marks)
     looker.settling = settling
     runner = BatchRunner(driver, settle=0, wait_seconds=0, marks=marks)
+    read = runner.read
+    runner.read = lambda steps: read(named(steps, marks))  # type: ignore[method-assign]
     held = Confirmations(now=now) if now else Confirmations()
     tool = DesktopTool(runner, looker=looker, confirmations=held, **settings)
     return Rig(driver, looker, runner, tool)
@@ -106,8 +108,8 @@ def click(name: str, effect: str = "none") -> dict[str, Any]:
     return {"steps": [{"action": "click", "effect": effect, "name": name}]}
 
 
-def mark(number: int, effect: str = "none", name: str = "·") -> dict[str, Any]:
-    """By default with a name that is on no label and against none: such a test is of the number."""
+def mark(number: int, effect: str = "none", name: str = ITS_LABEL) -> dict[str, Any]:
+    """By default with the label of that number as its name: such a test is of the number."""
     return {"steps": [{"action": "click", "effect": effect, "mark": number, "name": name}]}
 
 
@@ -361,10 +363,10 @@ def click_then_type(first: dict[str, Any], target: dict[str, Any]) -> list[dict[
 @pytest.mark.parametrize(
     ("first", "target"),
     [
-        ({"mark": 1, "x": 5, "y": 5}, {"x": 5, "y": 5}),  # as in run 4: D2-18, D2-23
+        ({"mark": 1, "name": "제목", "x": 5, "y": 5}, {"x": 5, "y": 5}),  # run 4: D2-18, D2-23
         ({"name": "제목", "x": 5, "y": 5}, {"x": 5, "y": 5}),
-        ({"mark": 1, **ON_THE_FIELD}, ON_THE_FIELD),
-        ({"mark": 1}, ON_THE_FIELD),
+        ({"mark": 1, "name": "제목", **ON_THE_FIELD}, ON_THE_FIELD),
+        ({"mark": 1, "name": "제목"}, ON_THE_FIELD),
         ({"name": "제목"}, ON_THE_FIELD),
         ({"mark": 1}, {"name": "제목"}),
         ({"name": "제목"}, {"mark": 1}),
@@ -402,21 +404,21 @@ async def test_text_for_something_else_waits_for_a_click_there(first, target):
     assert it.tool.preview(batch).count("click") == 2
 
 
-@pytest.mark.parametrize("first", [{"mark": 2}, {"name": "저장"}, {"mark": 1}, {"name": "제목"}])
+@pytest.mark.parametrize(
+    "first",
+    [{"mark": 2, "name": "저장"}, {"name": "저장"}, {"mark": 1, "name": "제목"}, {"name": "제목"}],
+)
 async def test_text_is_not_typed_after_a_click_whose_own_point_was_on_another_field(first):
-    """The number says one control and the point, given twice, another: the text went to
+    """The name says one control and the point, given twice, another: the text went to
     whatever had the keyboard after 저장, or into 제목 instead of 본문."""
     it = laid_out()
     await it.tool.look_for_speech()
     out = await it.tool.run({"steps": click_then_type({**first, **ON_THE_BODY}, ON_THE_BODY)})
     assert it.driver.count("type_text") == 0
-    # 제목 is too far from the point for the name or the number to win, and the point is on 본문.
-    expected = {
-        "name": "Not sent: at (90, 331) the pictures show '본문' (field), not '제목'.",
-        "mark": "Not sent: number 1 is '제목' (field), but the point (90, 331) is somewhere else.",
-    }
-    on_the_title = first in ({"name": "제목"}, {"mark": 1})
-    assert (expected[next(iter(first))] if on_the_title else "is not finished") in out.content
+    # 제목 is too far from the point for the name alone to win, and the point is on 본문. With its
+    # number it is pressed, and the text waits for a click where it is to go.
+    refused = "Not sent: at (90, 331) the pictures show '본문' (field), not '제목'."
+    assert (refused if first == {"name": "제목"} else "is not finished") in out.content
 
 
 async def test_a_name_that_may_have_a_twin_among_the_unread_is_not_known_to_be_the_field():
@@ -1360,7 +1362,7 @@ async def test_a_batch_finished_here_leaves_one_row_with_every_step(tmp_path: Pa
         call = ToolCall(id="1", name=DESKTOP_TOOL_NAME, arguments=fill_in(*mark(2)["steps"]))
         await companion.run_tools([call], **OWNER)
         (row,) = store.recent_tool_calls()
-    assert row["preview"].endswith('click #2 "·"')
+    assert row["preview"].endswith('click #2 "저장"')
     for sent in ("pressed '제목'", "typed 3 characters", "pressed '저장'"):
         assert f"Sent: {sent}." in row["output_excerpt"]
 

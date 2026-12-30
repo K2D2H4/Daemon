@@ -7,8 +7,9 @@ import asyncio
 import threading
 import time
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -119,11 +120,29 @@ class FakeDriver:
         return OwnerInput(keys=self.keys, button_down=self.button_down)
 
 
+ITS_LABEL = "·"
+
+
 def step(action: str, **fields: Any) -> Step:
-    """A number has to come with a name; this one, unless given, is on no label and against none."""
+    """A number has to come with a name; unless one is given, `named` makes it the label."""
     if fields.get("mark") is not None:
-        fields = {"name": "·", **fields}
+        fields = {"name": ITS_LABEL, **fields}
     return Step(action=action, effect="none", **fields)
+
+
+def named(steps: Sequence[Step], marks: Marks | None) -> tuple[Step, ...]:
+    """Each number that came with `ITS_LABEL`, by the label it has: such a test is of the number,
+    sent as a model sends it that read the control rightly."""
+
+    def its(step: Step) -> Step:
+        if step.mark is None or step.name != ITS_LABEL or marks is None:
+            return step
+        try:
+            return replace(step, name=marks.resolve(step.mark).control.name)
+        except LookupError:
+            return step
+
+    return tuple(map(its, steps))
 
 
 async def run(
@@ -134,7 +153,7 @@ async def run(
     **settings: float,
 ) -> Report:
     runner = BatchRunner(driver, marks=marks, **{"settle": 0, "wait_seconds": 0, **settings})
-    return await runner.run(steps, should_stop=should_stop)
+    return await runner.run(named(steps, marks), should_stop=should_stop)
 
 
 def raising(error: Exception) -> Callable[[], None]:
@@ -1147,7 +1166,7 @@ async def test_names_gives_the_marked_controls_name():
     driver = FakeDriver("저장")
     marks = numbered(driver, control("삭제", pid=2, window=9))
     marks.issue([control("삭제", pid=2, window=9)], driver.displays())
-    steps = [step("click", mark=2), step("click", mark=1), step("click", mark=7)]
+    steps = named([step("click", mark=2), step("click", mark=1), step("click", mark=7)], marks)
     names = await BatchRunner(driver, marks=marks).names(steps)
     assert names == ("삭제", None, None) and asks_first(steps[0], names[0])
     assert driver.acts() == [] and driver.count("controls") == 0
@@ -1160,7 +1179,7 @@ async def test_a_marked_name_is_known_even_when_the_mac_cannot_say(stuck):
     marks = numbered(driver, control("삭제"))
     driver.on["controls"] = lambda: stuck.wait(10)
     runner = BatchRunner(driver, call_timeout=0.05, marks=marks)
-    steps = (step("click", mark=1), step("click", name="저장"))
+    steps = named((step("click", mark=1), step("click", name="저장")), marks)
     assert await runner.names(steps) == ("삭제", None)
     assert await runner.names(steps) == ("삭제", None)  # and while that call still hangs
 

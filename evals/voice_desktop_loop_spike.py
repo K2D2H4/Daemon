@@ -919,7 +919,7 @@ class FakeServer:
     async def _echoed(self, step: dict[str, Any]) -> str:
         """A click by a number, and once more with the label that a refusal told."""
         result = await self._desktop([step])
-        if told := re.search(r"send it with the name '(.+?)'", result):
+        if told := re.search(r"number \d+ is '(.+?)' \(", result):
             result = await self._desktop([step | {"name": told[1]}])
         return result
 
@@ -1106,8 +1106,7 @@ SIGNS = {
     "repeat refused": "was just sent and changed nothing",
     "no visible change": "no visible change",
     "changed elsewhere": "the screen changed, though not right around the click",
-    "number is not at its point": " is somewhere else",
-    "number has another name": ", send it with the name '",
+    "number has another name": "Send the name of the control you mean",
     "number without a name": "say what number ",
     "the same, after a wait": " came without the name of its control",
     "newer pictures": "newer pictures of the screens were taken",
