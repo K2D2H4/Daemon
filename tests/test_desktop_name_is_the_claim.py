@@ -173,6 +173,22 @@ async def test_a_label_in_another_language_is_told_and_then_pressed_by_it():
     assert it.driver.pressed == ["Rotate"]
 
 
+async def test_an_old_number_brings_the_pictures_at_once_when_the_model_has_not_the_newest():
+    """It was told to find it in the newest pictures it has, and those were the old ones."""
+    it = await shown(on_page("저장", 700, 470))
+    await it.looker.look(force=True)  # as the owner spoke; the model never got it
+    out = await it.tool.run(numbered(1, 720, 480, name="저장"))
+    assert it.driver.acts() == [] and out.images
+    assert out.content.startswith(
+        "Not sent: that number is from an older picture. These are the screens now."
+    )
+    # With the newest in hand it is told to look there first, as before.
+    it = await shown(on_page("저장", 700, 470))
+    it.tool.look_given(await it.looker.look(force=True))
+    out = await it.tool.run(numbered(1, 720, 480, name="저장"))
+    assert out.images == () and "Find it in the newest pictures you have" in out.content
+
+
 # --- the yes --------------------------------------------------------------------
 
 

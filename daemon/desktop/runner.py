@@ -272,6 +272,10 @@ class BatchRunner:
             return step
         return point
 
+    def has_newest(self) -> bool:
+        """Whether the pictures the model was last given are those of the newest look."""
+        return self._given is self.seen()
+
     def wrong_number(self, step: Step, seen: Seen) -> str:
         """Why a click by a number on that look is not to be sent, or "": for one that waited,
         before `aim_again` gives it the number and the name of the control."""

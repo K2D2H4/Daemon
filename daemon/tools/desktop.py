@@ -395,7 +395,9 @@ class DesktopTool:
         if self._old_numbers > 3:
             return ToolOutput("\n".join([*before, _NOT_FOUND]))
         if not sent and self._shown_numbers and self._old_numbers != 2:
-            return ToolOutput(f"{_OLD_NUMBER} {_HAVE_PICTURES}")
+            # Unless the newest look was never handed over: then the newest it has are old.
+            if self._runner.has_newest():
+                return ToolOutput(f"{_OLD_NUMBER} {_HAVE_PICTURES}")
         look, _ = await self._look_after(report) if sent else (
             await self._looker.look(force=True), True)
         text = _OLD_NUMBER if look is None else f"{_OLD_NUMBER} {_NEW_PICTURES}"

@@ -1097,7 +1097,7 @@ async def test_the_number_in_the_pictures_the_model_already_has_works_after_an_o
     could reach it. A look here would make that number old too."""
     it = rig("저장")
     await it.tool.look_for_speech()
-    await it.tool.look_for_speech()  # 1 is old now, and 2 is the same control
+    it.tool.look_given(await it.tool.look_for_speech())  # 1 is old now, 2 the same control
     it.looker.looks.clear()
 
     out = await it.tool.run(mark(1))
@@ -1115,7 +1115,7 @@ async def test_the_call_that_crosses_the_fresh_pictures_is_not_told_there_is_no_
     """The model answers the second refusal from the pictures before it, as well."""
     it = rig("저장")
     await it.tool.look_for_speech()
-    await it.tool.look_for_speech()
+    it.tool.look_given(await it.tool.look_for_speech())
     await it.tool.run(mark(1))
     assert (await it.tool.run(mark(1))).images  # 3 is on its way
     crossed = await it.tool.run(mark(2))
@@ -1126,7 +1126,7 @@ async def test_the_call_that_crosses_the_fresh_pictures_is_not_told_there_is_no_
 async def test_an_old_number_gets_one_fresh_look_and_then_the_owner_is_asked():
     it = rig("저장")
     await it.tool.look_for_speech()
-    await it.tool.look_for_speech()  # 1 is old now
+    it.tool.look_given(await it.tool.look_for_speech())  # 1 is old now
     it.looker.looks.clear()
 
     assert (await it.tool.run(mark(1))).images == ()
