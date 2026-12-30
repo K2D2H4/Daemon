@@ -2457,7 +2457,9 @@ async def test_run_voice_carries_the_shell_into_the_tool_and_the_rules(
 
     assert code == 0
     (spec,) = [spec for spec in captured["tools"] if spec.name == "run_command"]
-    assert "zsh" in spec.description
+    from daemon.tools.builtin import SHELL
+
+    assert pathlib.Path(SHELL).name in spec.description
     assert "`osascript`" in captured["system_instruction"]
 
 
