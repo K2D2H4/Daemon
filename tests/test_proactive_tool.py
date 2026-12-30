@@ -505,3 +505,41 @@ def test_both_are_safe_flat_and_name_the_owners_phrases(
         assert phrase in quiet_tool.spec.description
     for phrase in ("좀 덜 말해", "더 자주 말해도 돼", "아침엔 말 걸지 마"):
         assert phrase in preference.spec.description
+    # A subject the owner drops is a preference too, named as memory spells it.
+    assert "이제 관심 없어" in " ".join(preference.spec.description.split())
+    assert "as your memory spells it" in preference.spec.description
+
+
+async def test_a_subject_the_owner_dropped_is_gone_from_the_next_wake(
+    preference: ProactivePreference, store: Store, data_dir: Path
+) -> None:
+    """The whole path: the owner's word, the rule in `learned.md`, and the names a
+    wake is offered - nothing else records that the owner lost interest."""
+    from daemon.proactivity import wake_context
+    from daemon.proactivity.base import Reading
+    from daemon.proactivity.journal import Journal
+
+    for name in ("Sendbird", "MuseTalk"):
+        store.upsert_entity(name=name, kind="project", file=f"{name}.md", now=NOW)
+    _say(store, "샌드버드는 이제 관심 없어. 회사 조건이 별로더라고.")
+
+    await preference.run({"rule": "Sendbird 얘기는 먼저 꺼내지 않는다", "key": "sendbird"})
+
+    context = await wake_context.assemble(
+        now=NOW + timedelta(hours=1),
+        trigger="scheduled",
+        reading=Reading(at=NOW),
+        store=store,
+        journal=Journal(data_dir),
+        quiet=Quiet(data_dir),
+        data_dir=data_dir,
+        owner_names=("김대현",),
+        assistant_names=("벨라",),
+        bridge=None,
+        calendar_email="",
+        proactive_rules=load_proactive_rules(data_dir),
+        nonce="ab12cd34",
+    )
+    around = context.text.split("## 유저의 주변")[1].split("\n\n## ")[0]
+    assert "MuseTalk" in around and "Sendbird" not in around
+    assert "- Sendbird 얘기는 먼저 꺼내지 않는다" in context.text

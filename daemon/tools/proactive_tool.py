@@ -189,10 +189,15 @@ class ProactivePreference:
             description=(
                 "Remember how the owner wants you to speak first - when, how often, "
                 "about what - when the owner themselves has just told you "
-                '("좀 덜 말해", "더 자주 말해도 돼", "아침엔 말 걸지 마"). It takes '
+                '("좀 덜 말해", "더 자주 말해도 돼", "아침엔 말 걸지 마", "센드버드는 '
+                '이제 관심 없어"). It takes '
                 "effect at once and lasts until they say otherwise. `rule` is one "
                 "short sentence stating the preference as a fact about the owner "
-                '("아침 10시 전엔 먼저 말 걸지 않는다"). `key` is a short lowercase name '
+                '("아침 10시 전엔 먼저 말 걸지 않는다", "Sendbird 얘기는 먼저 꺼내지 '
+                '않는다"). When it is about a person, a project or a company, write '
+                "that name in the rule as your memory spells it: a name a rule "
+                "mentions is no longer offered to you as a topic. "
+                "`key` is a short lowercase name "
                 'for what the rule is about ("morning", "amount"): a later rule with '
                 "the same key replaces this one, so reuse it when the owner changes "
                 "their mind, and leave it empty if unsure. Use it only on the owner's "
