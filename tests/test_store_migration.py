@@ -24,6 +24,7 @@ import pytest
 from daemon.memory.store import SCHEMA_VERSION, Store
 
 SCHEMA_V9 = Path(__file__).parent / "fixtures" / "schema_v9.sql"
+SCHEMA_V10 = Path(__file__).parent / "fixtures" / "schema_v10.sql"
 
 LOG = "memory/log/2026-08-03.md"
 
@@ -119,15 +120,22 @@ def shape(conn: sqlite3.Connection, table: str) -> list[tuple]:
     ]
 
 
-def test_fresh_db_is_v10(tmp_path: Path) -> None:
+def test_fresh_db_is_v11(tmp_path: Path) -> None:
     store = Store.open(tmp_path / "daemon.sqlite3")
     try:
-        assert SCHEMA_VERSION == 10
-        assert store.schema_version() == 10
+        assert SCHEMA_VERSION == 11
+        assert store.schema_version() == 11
         columns = {
             table: {r["name"] for r in store.conn.execute(f"PRAGMA table_info({table})")}
-            for table in ("messages", "memory_entries", "entities")
+            for table in (
+                "messages", "memory_entries", "entities", "persona_rules",
+                "proactive_utterances",
+            )
         }
+        assert {"scope", "origin"} <= columns["persona_rules"]
+        assert {
+            "outcome", "reply_latency_s", "grounds", "observed",
+        } <= columns["proactive_utterances"]
         assert {"quality", "quality_reason", "quality_by"} <= columns["messages"]
         assert {
             "kind", "observed_at", "last_confirmed_at", "valid_until", "evidence",
@@ -279,7 +287,9 @@ def test_a_migrated_file_has_the_shape_of_a_fresh_one(tmp_path: Path) -> None:
     migrated = Store.open(old)
     fresh = Store.open(tmp_path / "fresh.sqlite3")
     try:
-        for table in ("messages", "memory_entries", "entities"):
+        for table in (
+            "messages", "memory_entries", "entities", "persona_rules", "proactive_utterances",
+        ):
             assert shape(migrated.conn, table) == shape(fresh.conn, table), table
     finally:
         migrated.close()
@@ -634,5 +644,137 @@ def test_a_failed_migration_leaves_foreign_keys_enforced(tmp_path: Path) -> None
         assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
         with pytest.raises(sqlite3.IntegrityError):
             conn.execute("UPDATE memory_entries SET superseded_by = 999 WHERE id = 7")
+    finally:
+        store.close()
+
+
+# --- v10 -> v11 (docs/adr/0024) ----------------------------------------------
+
+
+def v10_database(path: Path) -> None:
+    """A v10 file with learned rules and proactive history, one of it labelled."""
+    conn = sqlite3.connect(path)
+    conn.executescript(SCHEMA_V10.read_text(encoding="utf-8"))
+    conn.execute(
+        "INSERT INTO schema_version (version, applied_at) VALUES (10, '2026-12-29T00:00:00Z')"
+    )
+    conn.executemany(
+        "INSERT INTO persona_rules (id, body, created_at) VALUES (?, ?, '2026-12-01T00:00:00Z')",
+        [(3, "짧게 말한다"), (8, "밤에는 조용히")],
+    )
+    conn.executemany(
+        "INSERT INTO proactive_utterances (id, kind, text, spoken_at, route, label, responded) "
+        "VALUES (?, 'topic', ?, '2026-12-01T00:00:00Z', 'telegram', ?, ?)",
+        [("u1", "키위 잘 지내요?", "bad", 0), ("u2", "회의 준비해요", None, 1),
+         ("u3", "좋은 밤이에요", None, 0)],
+    )
+    conn.commit()
+    conn.close()
+
+
+def test_v10_file_migrates_to_v11_keeping_every_row(tmp_path: Path) -> None:
+    path = tmp_path / "daemon.sqlite3"
+    v10_database(path)
+
+    store = Store.open(path)
+    try:
+        assert store.schema_version() == 11
+        rules = store.conn.execute(
+            "SELECT id, body, scope, origin FROM persona_rules ORDER BY id"
+        ).fetchall()
+        assert [tuple(r) for r in rules] == [
+            (3, "짧게 말한다", "persona", "agent"),
+            (8, "밤에는 조용히", "persona", "agent"),
+        ]
+        rows = store.conn.execute(
+            "SELECT id, label, responded, outcome, reply_latency_s, grounds, observed "
+            "FROM proactive_utterances ORDER BY id"
+        ).fetchall()
+        assert [tuple(r) for r in rows] == [
+            ("u1", "bad", 0, None, None, "[]", 0),
+            ("u2", None, 1, None, None, "[]", 0),
+            ("u3", None, 0, None, None, "[]", 0),
+        ]
+    finally:
+        store.close()
+
+
+def test_migration_to_v11_writes_a_backup(tmp_path: Path) -> None:
+    path = tmp_path / "daemon.sqlite3"
+    v10_database(path)
+
+    Store.open(path).close()
+
+    (backup,) = backups(tmp_path)
+    assert backup.name.startswith("daemon.sqlite3.bak-v10-")
+    conn = sqlite3.connect(backup)
+    try:
+        assert conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0] == 10
+        assert conn.execute("SELECT COUNT(*) FROM persona_rules").fetchone()[0] == 2
+        assert conn.execute("SELECT COUNT(*) FROM proactive_utterances").fetchone()[0] == 3
+    finally:
+        conn.close()
+
+
+def test_an_interrupted_v11_migration_changes_nothing(tmp_path: Path) -> None:
+    path = tmp_path / "daemon.sqlite3"
+    v10_database(path)
+
+    class ExplodingConnection(sqlite3.Connection):
+        def execute(self, sql, *args, **kwargs):
+            if isinstance(sql, str) and "ADD COLUMN observed" in sql:
+                raise RuntimeError("simulated crash part-way through v11")
+            return super().execute(sql, *args, **kwargs)
+
+    conn = sqlite3.connect(path, factory=ExplodingConnection)
+    store = Store(conn)
+    try:
+        with pytest.raises(RuntimeError, match="simulated crash"):
+            store.apply_schema()
+        assert conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0] == 10
+        names = {r[1] for r in conn.execute("PRAGMA table_info(persona_rules)")}
+        assert "scope" not in names
+    finally:
+        store.close()
+
+
+def open_v11(tmp_path: Path, *, migrated: bool) -> Store:
+    path = tmp_path / "daemon.sqlite3"
+    if migrated:
+        v10_database(path)
+    return Store.open(path)
+
+
+@BOTH
+def test_persona_rule_scope_rejects_unknown_value(tmp_path: Path, migrated: bool) -> None:
+    store = open_v11(tmp_path, migrated=migrated)
+    try:
+        for column in ("scope", "origin"):
+            with pytest.raises(sqlite3.IntegrityError):
+                store.conn.execute(
+                    f"INSERT INTO persona_rules (body, created_at, {column}) "
+                    "VALUES ('x', '2026-12-30T00:00:00Z', 'nonsense')"
+                )
+        store.conn.execute(
+            "INSERT INTO persona_rules (body, created_at, scope, origin) "
+            "VALUES ('x', '2026-12-30T00:00:00Z', 'proactive', 'owner')"
+        )
+    finally:
+        store.close()
+
+
+@BOTH
+def test_utterance_outcome_rejects_unknown_value(tmp_path: Path, migrated: bool) -> None:
+    store = open_v11(tmp_path, migrated=migrated)
+    insert = (
+        "INSERT INTO proactive_utterances (id, kind, text, spoken_at, route, {column}) "
+        "VALUES (?, 'say', 'x', '2026-12-30T00:00:00Z', 'telegram', ?)"
+    )
+    try:
+        for column, bad in (("outcome", "nonsense"), ("grounds", "not json")):
+            with pytest.raises(sqlite3.IntegrityError):
+                store.conn.execute(insert.format(column=column), (column, bad))
+        for outcome in ("replied", "ignored", "stopped", None):
+            store.conn.execute(insert.format(column="outcome"), (f"ok-{outcome}", outcome))
     finally:
         store.close()

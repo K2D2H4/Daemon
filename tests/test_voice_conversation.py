@@ -4233,3 +4233,247 @@ async def test_audio_cut_off_while_it_is_held_is_never_played() -> None:
 
     assert conv.interruptions == 1, "precondition: the provider really did report a cut"
     assert audio.played == []
+
+
+# --- a line she speaks first is not the owner talking (docs/CONTRACTS.md 10) ----
+#
+# A session opened to say a proactive line holds this install's tools, and the line
+# was composed on a wake whose context carries text other people wrote. Until the
+# owner answers, nothing in that session is the owner's word - so a tool call made
+# before then goes to the policy as `origin='agent'` and is refused there. The
+# tools stay declared on the session: `decide` is the guarantee, not the offering.
+
+_PROACTIVE_LINE = "요즘 llm-wiki 쪽은 잘 돼가고 있어요?"
+
+
+def _tool_rows(store: Store) -> list[tuple[str, str, str, int]]:
+    """`(tool, origin, verdict, ran)` for every audited call, oldest first."""
+    return [
+        (row["tool"], row["origin"], row["verdict"], row["ran"])
+        for row in reversed(store.recent_tool_calls())
+    ]
+
+
+async def _owner_speaks() -> Any:
+    for frame in [_SPEECH_FRAME] * 12:
+        yield frame
+
+
+async def test_tool_call_before_the_owner_speaks_is_an_agent_turn_and_refused(
+    db: Any, tmp_path: pathlib.Path
+) -> None:
+    """`full` mode and a `safe` tool, so the only thing left to refuse it is the
+    origin. The refusal goes back on the socket like any result, so the model is
+    told rather than left waiting on a blocking call, and it leaves its audit row."""
+    (tmp_path / "notes.md").write_text("발표는 목요일")
+    runner, store = tool_runner(db, tmp_path, mode="full")
+    session = FakeSession(
+        Calls(_read_file_call(tmp_path / "notes.md")),
+        Says("assistant", _PROACTIVE_LINE),
+        b"\x01" * 4800,
+        Turn(),
+    )
+    await run(
+        conversation(
+            session,
+            tools=runner,
+            opening_text="이 문장을 그대로 말해라",
+            opening_already_logged=True,
+            agent_opening=True,
+        )
+    )
+
+    (results,) = session.tool_responses
+    (result,) = results
+    assert not result.ok
+    assert result.content.startswith("refused:")
+    assert "발표는 목요일" not in result.content, "the file was read on nobody's word"
+    assert _tool_rows(store) == [("read_file", "agent", "deny", 0)]
+
+
+async def test_tool_call_after_the_speech_gate_opens_runs_as_owner(
+    db: Any, tmp_path: pathlib.Path
+) -> None:
+    """The owner's first spoken request, and why the transcript is not the signal.
+
+    A spoken tool call arrives before its own transcript does
+    (`daemon/tools/memory_tool.py:_turn_row`), so a session that waited for the
+    transcript would refuse the very first thing the owner asked for. The local VAD
+    knows a person is talking 30 frames before the server says so: the gate opening
+    once her line has begun is the owner answering it."""
+    (tmp_path / "notes.md").write_text("발표는 목요일")
+    runner, store = tool_runner(db, tmp_path)
+    session = FakeSession()
+    memory = FakeMemory()
+    conv = conversation(
+        session, memory=memory, tools=runner, vad=_GateVad(), agent_opening=True
+    )
+
+    conv._on_audio(asyncio.get_running_loop().time(), 4800)  # her line begins
+    await conv._run_tool_call(session, _read_file_call(tmp_path / "notes.md", "before"))
+    # The refused call holds the microphone until she speaks again
+    # (`_answering_tool`); her line carrying on is what hands it back.
+    conv._generating = True
+    await conv._forward_microphone(session, _owner_speaks())
+    await conv._run_tool_call(session, _read_file_call(tmp_path / "notes.md", "after"))
+
+    before, after = (results[0] for results in session.tool_responses)
+    assert not before.ok, "her own line starting made the session the owner's"
+    assert after.ok and "발표는 목요일" in after.content
+    assert _tool_rows(store) == [
+        ("read_file", "agent", "deny", 0),
+        ("read_file", "owner", "allow", 1),
+    ]
+    assert memory.records == [], "no transcript was needed, and none had arrived"
+
+
+async def test_speech_before_her_line_begins_does_not_make_it_an_owner_turn(
+    db: Any, tmp_path: pathlib.Path
+) -> None:
+    """Somebody talking in the room while the session is still opening is not an
+    answer to a line nobody has heard yet. The gate has to open *after* the
+    opening's first audio."""
+    runner, store = tool_runner(db, tmp_path)
+    session = FakeSession()
+    conv = conversation(session, tools=runner, vad=_GateVad(), agent_opening=True)
+
+    await conv._forward_microphone(session, _owner_speaks())
+    await conv._run_tool_call(session, _read_file_call(tmp_path / "notes.md"))
+
+    assert _tool_rows(store) == [("read_file", "agent", "deny", 0)]
+
+
+async def test_a_recorded_owner_transcript_also_makes_it_an_owner_turn(
+    db: Any, tmp_path: pathlib.Path
+) -> None:
+    """The other signal, for a session with no local VAD at all: once what the
+    owner said has been written down as theirs, the session is theirs."""
+    (tmp_path / "notes.md").write_text("발표는 목요일")
+    runner, store = tool_runner(db, tmp_path)
+    session = FakeSession(
+        Says("assistant", _PROACTIVE_LINE),
+        b"\x01" * 4800,
+        Turn(),
+        Transcript(text="잘 되고 있어요. 메모 좀 읽어줘", role="user", final=True),
+        Calls(_read_file_call(tmp_path / "notes.md")),
+        b"\x01" * 4800,
+        Says("assistant", "목요일이라고 적혀 있어요"),
+        Turn(),
+    )
+    await run(
+        conversation(
+            session,
+            tools=runner,
+            opening_text="이 문장을 그대로 말해라",
+            opening_already_logged=True,
+            agent_opening=True,
+        )
+    )
+
+    assert _tool_rows(store) == [("read_file", "owner", "allow", 1)]
+
+
+async def test_ordinary_session_is_owner_from_the_start(
+    db: Any, tmp_path: pathlib.Path
+) -> None:
+    """Every session the owner starts - the wake word, `daemon voice`, being called
+    by name - is unchanged: a microphone has no relay path, so the first call runs
+    without waiting for anything. `opening_text` alone is not the switch; being
+    called by name opens with one too."""
+    (tmp_path / "notes.md").write_text("발표는 목요일")
+    runner, store = tool_runner(db, tmp_path)
+    session = FakeSession(
+        Calls(_read_file_call(tmp_path / "notes.md")),
+        b"\x01",
+        Says("assistant", "목요일이라고 적혀 있어"),
+        Turn(),
+    )
+    await run(conversation(session, tools=runner, opening_text="이름을 불렀다"))
+
+    (results,) = session.tool_responses
+    assert results[0].ok
+    assert _tool_rows(store) == [("read_file", "owner", "allow", 1)]
+
+
+async def test_the_agent_opening_lasts_only_while_the_line_is_pending(
+    db: Any, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`_voice_attempts` passes `agent_opening` the way it passes
+    `opening_already_logged`: with `... and bool(pending_text)`. The attempt that
+    says the line is an agent turn; a reconnect after the line was said has no
+    opening left, and is an ordinary session."""
+    from daemon import app as app_module
+
+    monkeypatch.setattr(app_module, "VOICE_RECONNECT_BACKOFF_SECONDS", 0.0)
+    (tmp_path / "notes.md").write_text("발표는 목요일")
+    runner, store = tool_runner(db, tmp_path)
+    said = FakeSession(
+        Calls(_read_file_call(tmp_path / "notes.md", "1")),
+        Says("assistant", _PROACTIVE_LINE),
+        b"\x01" * 4800,
+        Turn(),
+    )
+    said.going_away = True  # forces a reconnect after a turn that did play
+    resumed = FakeSession(
+        Says("user", "메모 좀 읽어줘"),
+        Calls(_read_file_call(tmp_path / "notes.md", "2")),
+        b"\x01" * 4800,
+        Says("assistant", "목요일이라고 적혀 있어요"),
+        Turn(),
+    )
+    queue = [said, resumed]
+
+    def new_session() -> FakeSession:
+        return queue.pop(0) if len(queue) > 1 else queue[0]
+
+    await app_module._voice_attempts(
+        new_session,
+        FakeAudio(),
+        companion_for(tools=runner),
+        Cut,
+        opening_text="이 문장을 그대로 말해라",
+        opening_already_logged=True,
+        agent_opening=True,
+    )
+
+    assert _tool_rows(store) == [
+        ("read_file", "agent", "deny", 0),
+        ("read_file", "owner", "allow", 1),
+    ]
+
+
+async def test_run_voice_carries_the_agent_opening_into_the_conversation(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The hop `test_run_voice_carries_the_proactive_signals_into_the_conversation`
+    covers for the other two keywords: deleting `agent_opening=` at `run_voice`'s
+    call leaves a proactive session the owner's from its first moment, with every
+    unit test above still green. Read back from the real store."""
+    from daemon import app as app_module
+
+    (tmp_path / "notes.md").write_text("발표는 목요일")
+
+    def scripted(**kwargs: Any) -> FakeSession:
+        return FakeSession(
+            Calls(_read_file_call(tmp_path / "notes.md")),
+            Says("assistant", _PROACTIVE_LINE),
+            b"\x01" * 4800,
+            Turn(),
+        )
+
+    monkeypatch.setattr(app_module, "build_voice_audio", lambda: FakeAudio())
+    monkeypatch.setattr("daemon.voice.gemini_live.GeminiLiveSession", scripted)
+
+    code = await app_module.run_voice(
+        _voice_settings(tmp_path, DAEMON_TOOLS_MODE="full"),
+        opening_text="아래 문장을 그대로 말해라",
+        opening_already_logged=True,
+        agent_opening=True,
+    )
+
+    assert code == 0
+    store = Store.open(tmp_path / app_module.DB_FILENAME)
+    try:
+        assert _tool_rows(store) == [("read_file", "agent", "deny", 0)]
+    finally:
+        store.close()

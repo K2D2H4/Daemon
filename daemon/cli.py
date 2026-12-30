@@ -1477,9 +1477,7 @@ async def _memory_review(settings: Settings, *, apply: bool) -> int:
             gateway,
             wake_aliases=settings.wake_aliases,
             owner_names=(settings.owner_name, settings.owner_address_form),
-            # There is no setting for the assistant's name; what it answers to
-            # is the closest thing (`entities.proactive_eligible`).
-            assistant_names=settings.wake_aliases,
+            assistant_names=(settings.assistant_name, *settings.wake_aliases),
         )
         path = save_plan(settings.data_dir, plan)
         print(format_plan(plan))
@@ -2047,6 +2045,9 @@ def _persona_check(settings: Settings) -> Check:
     try:
         active_rows = store.active_persona_rules()
         active = len(active_rows)
+        # What the weekly pass counts against `persona_max_active_rules`: the
+        # persona-scope rules she inferred, not the owner's or the proactive ones.
+        inferred = store.count_active_persona_rules("persona", "agent")
         unconsumed = len(store.unconsumed_observations(limit=10_000))
         last = store.last_persona_rule_created_at()
 
@@ -2060,8 +2061,8 @@ def _persona_check(settings: Settings) -> Check:
             next_run = (
                 f"not enough observations ({unconsumed}<{settings.persona_min_observations})"
             )
-        elif active >= settings.persona_max_active_rules:
-            next_run = f"rule budget full ({active}/{settings.persona_max_active_rules})"
+        elif inferred >= settings.persona_max_active_rules:
+            next_run = f"rule budget full ({inferred}/{settings.persona_max_active_rules})"
         else:
             next_run = ""
 

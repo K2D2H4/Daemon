@@ -54,6 +54,7 @@ from daemon.memory.consolidation import Consolidation, ConsolidationResult
 from daemon.ollama_process import LocalOllama
 from daemon.persona.evolve import EvolutionResult, PersonaEvolution
 from daemon.proactivity.tick import ProactiveTick
+from daemon.proactivity.wake import Wake
 from daemon.reflection import Reflection, Result
 from daemon.tasks import Task
 
@@ -65,6 +66,8 @@ if TYPE_CHECKING:  # the wake gate, used only in the signatures below
     from daemon.memory.curated import CuratedMemory
     from daemon.memory.entities import EntityNotes
     from daemon.memory.store import Store
+    from daemon.proactivity.journal import Journal, Quiet
+    from daemon.proactivity.wake_schedule import WakeSchedule
     from daemon.voice.base import AudioIO, SpeechRecognizer
     from daemon.voice.wake import WakeGate
 
@@ -208,6 +211,7 @@ def create_app(
     app.state.loop_task = None
     app.state.reflection_boot_task = None
     app.state.wake_round = wake
+    app.state.wake_schedule = None
     app.state.wake_task = None
     app.state.wake_status = "off"
     app.state.tools = None
@@ -273,6 +277,12 @@ def health_payload(state: Any, settings: Settings) -> dict[str, Any]:
         "status": "ok",
         "provider": settings.provider,
         "proactive_judge_local": settings.proactive_judge_local,
+        "proactive_mode": settings.proactive_mode,
+        # Only in wake mode: a wake that fails, or cannot write its journal block,
+        # has nowhere else to show but the log.
+        "proactive_last_wake": getattr(
+            getattr(state, "wake_schedule", None), "last_outcome", None
+        ),
         "voice_enabled": settings.voice_enabled,
         # When this process came up, so a reader can tell "quiet for a week" from
         # "restarted a minute ago and has not had time to do anything yet". Absent
@@ -395,19 +405,43 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         def _get_lifespan_bridge() -> Any:
             return getattr(app.state, "mcp", None)
 
-        scheduler.add_job(
-            _proactive_tick,
-            "interval",
-            minutes=PROACTIVE_TICK_MINUTES,
-            args=[settings, _get_lifespan_bridge],
-            id="proactivity",
-            max_instances=1,
-            coalesce=True,
-            # A laptop that was asleep must not fire the ticks it missed: the
-            # candidates are still there and the gate would say the same thing, so
-            # the only effect would be several rounds of judging in one second.
-            misfire_grace_time=60,
-        )
+        if settings.proactive_mode == "wake":
+            # Instead of the tick, never beside it: two loops would each speak
+            # under their own limits (docs/adr/0024).
+            from daemon.proactivity.journal import Journal, Quiet
+            from daemon.proactivity.wake_schedule import POLL_SECONDS, WakeSchedule
+
+            _warn_ignored_pipeline_settings(settings)
+            app.state.wake_schedule = WakeSchedule(Journal(settings.data_dir))
+            scheduler.add_job(
+                _proactive_wake_poll,
+                "interval",
+                seconds=POLL_SECONDS,
+                args=[
+                    settings,
+                    _get_lifespan_bridge,
+                    app.state.wake_schedule,
+                    Quiet(settings.data_dir),
+                ],
+                id="proactivity",
+                max_instances=1,
+                coalesce=True,
+                misfire_grace_time=60,
+            )
+        else:
+            scheduler.add_job(
+                _proactive_tick,
+                "interval",
+                minutes=PROACTIVE_TICK_MINUTES,
+                args=[settings, _get_lifespan_bridge],
+                id="proactivity",
+                max_instances=1,
+                coalesce=True,
+                # A laptop that was asleep must not fire the ticks it missed: the
+                # candidates are still there and the gate would say the same thing,
+                # so the only effect would be several rounds of judging in one second.
+                misfire_grace_time=60,
+            )
     scheduler.start()
     app.state.scheduler = scheduler
 
@@ -1218,6 +1252,238 @@ async def build_proactive_tick(
     )
 
 
+_PIPELINE_ONLY_SETTINGS = (
+    "proactive_daily_budget",
+    "proactive_kind_budgets",
+    "proactive_cooldown_minutes",
+    "proactive_quiet_hours",
+    "proactive_silence_hours",
+    "proactive_judge_local",
+)
+
+
+def _warn_ignored_pipeline_settings(settings: Settings) -> None:
+    """Say which of the owner's own lines do nothing in wake mode. Quiet hours left
+    in `.env` and silently not applied is a message at 03:00."""
+    ignored = [
+        str(Settings.model_fields[name].alias)
+        for name in _PIPELINE_ONLY_SETTINGS
+        if name in settings.model_fields_set
+    ]
+    if ignored:
+        logger.warning(
+            "DAEMON_PROACTIVE_MODE=wake ignores %s; they apply to the pipeline only",
+            ", ".join(ignored),
+        )
+
+
+def wake_assembly(
+    *,
+    store: Any,
+    data_dir: Path,
+    quiet: Any,
+    delivery: Any,
+    policy: Any,
+    recall_for: Callable[[Any], Recall | None],
+    bridge: Any,
+    calendar_email: str,
+    notes_dir: Path | None,
+    owner_names: tuple[str, ...],
+    assistant_names: tuple[str, ...],
+    voice_enabled: bool,
+    tools_enabled: bool,
+) -> tuple[Callable[..., Awaitable[Any]], Callable[..., Any]]:
+    """`Wake`'s `context` and `runner`: what one wake sees and what it may do.
+
+    Shared by `build_wake` and `evals/proactive_replay.py`, so a replay cannot drift
+    from the product. `recall_for(now)` because a replay pins recall's clock.
+    """
+    from daemon.memory.log import utc_iso
+    from daemon.persona.loader import load_proactive_rules
+    from daemon.proactivity.wake_context import assemble
+    from daemon.proactivity.wake_tools import wake_registry
+    from daemon.tools.runner import ToolRunner
+
+    async def context(session: Any, trigger: str) -> Any:
+        # What `learned.md` says about speaking first, as of the wake's `now`. The
+        # file is the source and carries no dates, so the bound a replay needs
+        # comes from the mirror: a rule whose row was created later is left out.
+        # A rule retired since is not put back - the file no longer holds it.
+        latest = utc_iso(session.now)
+        later = {
+            row["body"]
+            for row in store.active_persona_rules("proactive")
+            if row["created_at"] > latest
+        }
+        proactive_rules = [
+            rule for rule in load_proactive_rules(data_dir) if rule not in later
+        ]
+        return await assemble(
+            now=session.now,
+            trigger=trigger,
+            reading=session.reading,
+            store=store,
+            journal=session.journal,
+            quiet=quiet,
+            data_dir=data_dir,
+            owner_names=owner_names,
+            assistant_names=assistant_names,
+            bridge=bridge,
+            calendar_email=calendar_email,
+            proactive_rules=proactive_rules,
+            nonce=session.nonce,
+        )
+
+    def runner(session: Any) -> Any:
+        registry = wake_registry(
+            session,
+            store=store,
+            delivery=delivery,
+            quiet=quiet,
+            recall=recall_for(session.now),
+            bridge=bridge,
+            calendar_email=calendar_email,
+            notes_dir=notes_dir,
+            voice_enabled=voice_enabled,
+            tools_enabled=tools_enabled,
+        )
+        return ToolRunner(registry, policy, store)
+
+    return context, runner
+
+
+async def build_wake(
+    settings: Settings,
+    *,
+    bridge: Any = None,
+    wake_loop: bool = False,
+    journal: Journal | None = None,
+    quiet: Quiet | None = None,
+) -> tuple[Wake, Callable[[], Awaitable[None]]]:
+    """A wake and the coroutine that releases what it holds.
+
+    The delivery is assembled as `build_proactive_tick` assembles it: the same
+    channel, the same speaker, and the floor asked for only by a resident with a
+    wake loop (`wake_loop`). `bridge` is the resident's live one, never closed here;
+    without one this builds and closes its own. `journal` and `quiet` are the
+    process's, so that ids issued by one wake stay unique in the next.
+
+    With tools off there is no bridge at all, which also keeps the calendar out of
+    what she is shown - that read does not pass through the policy.
+    """
+    from daemon.fs import harden_existing
+    from daemon.memory.store import Store
+    from daemon.memory.writer import FileMemoryWriter
+    from daemon.persona.loader import load_persona
+    from daemon.proactivity.delivery import ProactiveDelivery
+    from daemon.proactivity.journal import Journal, Quiet
+    from daemon.proactivity.presence import MachinePresence
+    from daemon.tools.policy import ToolPolicy
+
+    harden_existing(settings.data_dir)
+    store = Store.open(settings.data_dir / DB_FILENAME)
+    closers: list[Callable[[], Awaitable[None]]] = []
+
+    async def close() -> None:
+        store.close()
+        for closer in closers:
+            with suppress(Exception):
+                await closer()
+
+    try:
+        journal = journal or Journal(settings.data_dir)
+        quiet = quiet or Quiet(settings.data_dir)
+
+        recall, _status, embedder = _build_recall(settings, store)
+        if embedder is not None:
+            closer = getattr(embedder, "aclose", None)
+            if closer is not None:
+                closers.append(closer)
+
+        providers = _build_providers(settings)
+        for provider in providers.values():
+            closer = getattr(provider, "aclose", None)
+            if closer is not None:
+                closers.append(closer)
+        gateway = LLMGateway(
+            providers, settings.routing_table(), fallback=settings.fallback_route()
+        )
+
+        wake_bridge = None
+        if settings.tools_enabled:
+            if bridge is not None:
+                wake_bridge = bridge
+            else:
+                tools_runner, wake_bridge, _tools_status = await _build_tools(settings, store)
+                if tools_runner is not None:
+                    closers.append(tools_runner.aclose)
+                if wake_bridge is not None:
+                    closers.append(wake_bridge.aclose)
+
+        channel = None
+        try:
+            channel = _build_channel(settings, store)
+        except Exception as exc:  # noqa: BLE001 - a missing token must not stop the wake
+            logger.error("proactive: no channel, so nothing can be delivered there: %s", exc)
+        else:
+            closers.append(channel.close)
+
+        speaker = None
+        if settings.voice_enabled:
+            from daemon.proactivity.speaker import LocalSpeaker
+
+            speaker = LocalSpeaker()
+            closers.append(speaker.aclose)
+
+        delivery = ProactiveDelivery(
+            store,
+            FileMemoryWriter(settings.data_dir, store),
+            ask_for_the_floor=(
+                mic_floor.request
+                if wake_loop and settings.voice_enabled and settings.wake_enabled
+                else None
+            ),
+            channel=channel,
+            speaker=speaker,
+        )
+        policy = ToolPolicy(store, mode=settings.tools_mode, enabled=settings.tools_enabled)
+    except BaseException:
+        await close()
+        raise
+
+    owner = render_owner(settings.owner_name, settings.owner_address_form)
+
+    async def persona() -> str:
+        loaded = await load_persona(settings.data_dir)
+        return "\n\n".join(part for part in (owner, loaded) if part)
+
+    context, runner = wake_assembly(
+        store=store,
+        data_dir=settings.data_dir,
+        quiet=quiet,
+        delivery=delivery,
+        policy=policy,
+        recall_for=lambda _now: recall,
+        bridge=wake_bridge,
+        calendar_email=settings.calendar_email,
+        notes_dir=settings.notes_dir,
+        owner_names=(settings.owner_name, settings.owner_address_form),
+        assistant_names=(settings.assistant_name, *settings.wake_aliases),
+        voice_enabled=settings.voice_enabled,
+        tools_enabled=settings.tools_enabled,
+    )
+
+    wake = Wake(
+        gateway=gateway,
+        journal=journal,
+        presence=MachinePresence(),
+        persona=persona,
+        context=context,
+        runner=runner,
+    )
+    return wake, close
+
+
 async def build_reflection(settings: Settings) -> tuple[Reflection, Callable[[], Awaitable[None]]]:
     """A `Reflection` and the coroutine that releases what it holds.
 
@@ -1358,6 +1624,7 @@ async def build_persona_evolution(
             max_active=settings.persona_max_active_rules,
             max_new=settings.persona_max_new_per_cycle,
             min_observations=settings.persona_min_observations,
+            proactive_scope=settings.proactive_mode == "wake",
         ),
         close,
     )
@@ -2771,6 +3038,85 @@ async def _proactive_tick(
     )
 
 
+async def _proactive_wake_poll(
+    settings: Settings,
+    get_bridge: Callable[[], Any],
+    schedule: WakeSchedule,
+    quiet: Quiet | None = None,
+) -> None:
+    """Wake mode's job: ask the schedule whether now is the time, and if so, wake.
+
+    Catches everything, for the reason `_proactive_tick` does. A poll that wakes
+    nobody logs nothing; every wake logs one INFO line, silent and failed ones too.
+    """
+    from daemon.clock import now as clock_now
+    from daemon.proactivity.presence import MachinePresence
+
+    try:
+        now = clock_now()
+        reading = await MachinePresence().read()
+        with open_store(settings) as store:
+            last_conversation_at = store.last_conversation_at()
+        trigger = schedule.due(
+            now=now, reading=reading, last_conversation_at=last_conversation_at
+        )
+    except Exception:
+        logger.exception("proactive wake: the poll failed")
+        return
+    if trigger is None:
+        return
+
+    try:
+        # Before the wake, so that what she is shown about her own messages -
+        # answered, ignored - is current. On its own: a settle that fails costs her
+        # that, not the wake.
+        from daemon.proactivity import outcomes
+
+        with open_store(settings) as store:
+            outcomes.settle(store, now)
+    except Exception:
+        logger.exception("proactive wake: could not settle how earlier messages landed")
+
+    try:
+        wake, close = await build_wake(
+            settings,
+            bridge=get_bridge(),
+            wake_loop=True,
+            journal=schedule.journal,
+            quiet=quiet,
+        )
+        try:
+            result = await wake.run(trigger)
+        finally:
+            with suppress(Exception):
+                await close()
+    except Exception as exc:  # noqa: BLE001 - the job must survive a bad config
+        schedule.failed(clock_now())
+        logger.exception("proactive wake could not run")
+        logger.info("proactive wake (%s): FAILED: %s", trigger, exc)
+        return
+
+    schedule.ran(result, clock_now())
+    entry = result.entry
+    problems = [entry.failed] if entry.failed else []
+    if not result.journalled:
+        problems.append("journal block not written")
+    if problems:
+        status = f"FAILED: {'; '.join(problems)}"
+    else:
+        status = "spoke" if entry.sent else "silent"
+    logger.info(
+        "proactive wake (%s): %s - sent %d (%s), held %d, refused %d, next %s",
+        trigger,
+        status,
+        len(entry.sent),
+        ", ".join(sent.route for sent in entry.sent) or "-",
+        len(entry.held),
+        len(entry.refused),
+        f"{result.next_wake_at.astimezone():%H:%M}",
+    )
+
+
 async def run_reflection_now(
     settings: Settings, lock: asyncio.Lock | None
 ) -> list[Result]:
@@ -2783,14 +3129,43 @@ async def run_reflection_now(
 
     `lock` is `app.state.catchup_lock`: the same one the cron and the boot task
     take, because this is a third writer of the same append-only artifact.
+
+    After the days are reflected on, and under the same lock, how each message she
+    sent first landed is written down as observations (`_observe_outcomes`).
     """
     reflection_pass, close = await build_reflection(settings)
     try:
         async with lock if lock is not None else nullcontext():
-            return await reflection_pass.catch_up()
+            results = await reflection_pass.catch_up()
+            _observe_outcomes(settings)
+            return results
     finally:
         with suppress(Exception):
             await close()
+
+
+def _observe_outcomes(settings: Settings) -> None:
+    """The nightly half of `daemon/proactivity/outcomes.py`: settle, then one
+    `origin='system'` observation per settled message.
+
+    Swallows, unlike the pass it follows: the reflection above is already written
+    and its results are what the caller is waiting for, and a message not observed
+    tonight is still unobserved tomorrow night - nothing is lost by the wait. In
+    pipeline mode there are no wake rows and this writes nothing.
+    """
+    from daemon.clock import now as clock_now
+    from daemon.proactivity import outcomes
+
+    try:
+        now = clock_now()
+        with open_store(settings) as store:
+            outcomes.settle(store, now)
+            written = outcomes.write_observations(store, now)
+    except Exception:
+        logger.exception("reflection: could not write how her own messages landed")
+        return
+    if written:
+        logger.info("reflection: %d observation(s) on how her own messages landed", written)
 
 
 async def run_persona_evolution_now(
@@ -3062,6 +3437,7 @@ async def run_voice(
     face: FaceBus | None = None,
     on_spoke: Callable[[], None] | None = None,
     opening_already_logged: bool = False,
+    agent_opening: bool = False,
     pcm_sink: Callable[[bytes, float], None] | None = None,
     woke_at: float | None = None,
     catchup_lock: asyncio.Lock | None = None,
@@ -3087,6 +3463,9 @@ async def run_voice(
     needs `/usr/bin/say`; `opening_already_logged` says the opening is
     already in the conversation log, so the turn that speaks it must not be written
     down a second time (`VoiceConversation._skip_opening_record`).
+    `agent_opening`, passed by the same caller only, says the session opens on her
+    line rather than the owner's word, so its tool calls are `origin='agent'` until
+    the owner has spoken (`VoiceConversation._owner_spoke`, docs/CONTRACTS.md 10).
 
     Returns a shell exit code, because the caller is a CLI command.
     """
@@ -3413,6 +3792,7 @@ async def run_voice(
                 face=face,
                 on_spoke=on_spoke,
                 opening_already_logged=opening_already_logged,
+                agent_opening=agent_opening,
                 # Where the lip-sync ring is fed, when this process has one. It rides
                 # all the way down to `SpeechClock`, which is the one place that
                 # already computes when a chunk becomes *audible* rather than when it
@@ -3583,6 +3963,7 @@ async def _voice_attempts(
     face: FaceBus | None = None,
     on_spoke: Callable[[], None] | None = None,
     opening_already_logged: bool = False,
+    agent_opening: bool = False,
     pcm_sink: Callable[[bytes, float], None] | None = None,
     first_session: Any = None,
     cue: asyncio.Future[float] | None = None,
@@ -3674,6 +4055,9 @@ async def _voice_attempts(
             # later attempt's first assistant turn is an answer to the owner and
             # belongs in the log like any other voice turn.
             opening_already_logged=opening_already_logged and bool(pending_text),
+            # The same conjunction, for the same reason: only the attempt that
+            # still has her line to say opens on it.
+            agent_opening=agent_opening and bool(pending_text),
             on_first_audio=None if on_spoke is None else note_first_audio,
             screen_share=screen_share,
             screen_pump_factory=screen_pump_factory,
@@ -4047,6 +4431,9 @@ async def _speak_unprompted(
                 # the daemon speaking resets its own silence clock
                 # (daemon/memory/store.py).
                 opening_already_logged=True,
+                # Her line, not the owner's word: a tool call before the owner
+                # answers is an agent turn and is refused (docs/CONTRACTS.md 10).
+                agent_opening=True,
                 catchup_lock=catchup_lock,
             )
         except Exception:
@@ -4483,6 +4870,27 @@ async def _build_tools(
         )
     except Exception as exc:
         logger.error("correct_memory could not be built, continuing without it: %s", exc)
+
+    # Beside it, and on every surface for the same reason: "그만" and "좀 덜 말해"
+    # are how the owner turns her down, up or off (rail 1). In wake mode only.
+    # The hold and the rules are files a wake reads and the old pipeline's tick
+    # does not, so offered there she would tell the owner "조용히 할게요" and the
+    # tick would go on speaking. The shared connection is enough here: neither
+    # tool leaves anything uncommitted across an await.
+    if settings.proactive_mode == "wake":
+        try:
+            from daemon.persona.rules import LearnedRules
+            from daemon.proactivity.journal import Quiet
+            from daemon.tools.proactive_tool import ProactivePreference, QuietUntil
+
+            registry.register(QuietUntil(Quiet(settings.data_dir), store))
+            registry.register(
+                ProactivePreference(LearnedRules(settings.data_dir, store), store)
+            )
+        except Exception as exc:
+            logger.error(
+                "the proactive tools could not be built, continuing without them: %s", exc
+            )
 
     if delegate_wake is not None:
         # Voice-only: a spoken turn has no direct path to a nested-schema tool

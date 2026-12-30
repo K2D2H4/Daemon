@@ -40,7 +40,7 @@ from __future__ import annotations
 import json
 import logging
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -140,6 +140,78 @@ class ProactiveDelivery:
         return Delivered(
             utterance_id=utterance_id,
             text=utterance.text,
+            route=achieved,
+            spoke_locally=spoke,
+            sent_to_channel=sent,
+        )
+
+    async def send(
+        self,
+        text: str,
+        *,
+        kind: str,
+        route: Delivery,
+        snapshot: Mapping[str, object],
+        grounds: Sequence[str],
+        now: datetime,
+    ) -> Delivered:
+        """Send a wake's message (`kind` is `say` or `offer`) and record it.
+
+        `deliver` without a candidate or a verdict: a wake has neither, it has the
+        grounds she cited and the route the rails left her. The ordering is the
+        module's, for the same reason - the row first so the label button resolves,
+        then the send, then the row corrected to what was achieved or deleted when
+        nothing reached the owner. A message that reached nobody was not said, so it
+        must not spend the day's fuse either.
+        """
+        if not text:
+            raise ValueError("send() needs something to say")
+        utterance_id = str(uuid.uuid4())
+
+        self._store.insert_utterance(
+            utterance_id=utterance_id,
+            candidate_id=None,
+            kind=kind,
+            text=text,
+            route=route,
+            gate_snapshot=json.dumps(dict(snapshot), ensure_ascii=False),
+            now=now,
+            grounds=grounds,
+        )
+
+        spoke = sent = False
+        if route in {"local_speaker", "both"}:
+            try:
+                spoke = await self._say(text)
+            except Exception:
+                # `_send` catches its channel; the speaker and the mic floor are only
+                # *asked* to return False. One that raises instead is that half not
+                # having happened - converted, not re-raised, so the Telegram half of
+                # `both` still goes out and the row is settled below like any other
+                # failed delivery.
+                #
+                # A cancellation is not caught, here or around `_send`, and the row
+                # stays: `spoke` and `sent` mean "confirmed delivered", not "nothing
+                # left the process". Telegram may have accepted a message whose reply
+                # was never read, and deleting its row would break its label buttons,
+                # leave it out of the day's count and let the next wake say it again.
+                logger.exception("proactive: speaking a wake's %s raised", kind)
+        if route in {"telegram", "both"}:
+            sent = await self._send(text, utterance_id)
+
+        achieved = _route_of(spoke=spoke, sent=sent)
+        if achieved is None:
+            self._store.delete_utterance(utterance_id)
+            logger.warning("proactive: a wake's %s could not be delivered (%s)", kind, route)
+            return Delivered(utterance_id=utterance_id, text=text, route=None)
+
+        if achieved != route:
+            self._store.set_utterance_route(utterance_id, achieved)
+
+        await self._log(text, achieved, now, spoke=spoke)
+        return Delivered(
+            utterance_id=utterance_id,
+            text=text,
             route=achieved,
             spoke_locally=spoke,
             sent_to_channel=sent,

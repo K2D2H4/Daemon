@@ -41,6 +41,8 @@ PENDING_PROVIDERS: dict[str, str] = {
 
 PENDING_TASKS = {
     Task.RECALL_ESCALATION: "M1b+ - Lane 2 is specified, Lane 1 ships first",
+    # `Task.PROACTIVE_WAKE` was here until Part 2's Task 7: `daemon/proactivity/wake.py`
+    # routes to it now, and `Wake` is built by `app.build_wake` (WIRED_CLASSES below).
 }
 
 PENDING_CLASSES: dict[str, str] = {
@@ -118,6 +120,9 @@ PENDING_WIRING = {
         "M1c+ / PR-2b - the read `daemon doctor` needs so a grant is visible (rule 12). M1c",
         ("store.py",),
     ),
+    # `mark_stopped` was here through Part 2 Task 9 and is gone now: the
+    # `quiet_until` tool the owner's "그만" reaches calls it
+    # (`daemon/tools/proactive_tool.py`).
 }
 """Built, tested, and called by nothing - declared the way PENDING_CLASSES declares
 an unbuilt class, because these are functions and that dict only holds types.
@@ -201,6 +206,17 @@ WIRED_CLASSES = (
     "Judge",
     "LocalSpeaker",
     "ProactiveDelivery",
+    # What one wake's tools share. `daemon/proactivity/wake.py` builds one per wake.
+    "WakeSession",
+    # Wake mode (ADR 0024). `app._lifespan` builds the journal, the quiet hold and
+    # the schedule; `app.build_wake` builds the wake, and its registry through
+    # `wake_registry`. The nine tools are built inside their own module, which
+    # `_constructed` skips, so they are on neither list - `test_e2e.py`'s wake-mode
+    # journey is what runs them from the assembled app.
+    "Wake",
+    "WakeSchedule",
+    "Journal",
+    "Quiet",
     # M4: the weekly pass, and its one write path for persona/learned.md.
     # `app.build_persona_evolution` constructs the pass for both the Monday job
     # and `daemon persona evolve` - a scheduled pass nobody can run by hand is a
@@ -245,6 +261,12 @@ WIRED_CLASSES = (
     # (`_build_tools`, when `channel` is passed - which only the resident's voice
     # runtime does).
     "SendMessage",
+
+    # How the owner turns her down, up or off in words (`_build_tools`, beside
+    # `correct_memory`, when `DAEMON_PROACTIVE_MODE=wake`): the hold a wake obeys
+    # and the rules about speaking first that it reads.
+    "QuietUntil",
+    "ProactivePreference",
 
     # The face: `create_app` builds the one bus for the process and hands it to
     # `ConversationLoop`, `ToolRunner` and the voice conversation, all by keyword.

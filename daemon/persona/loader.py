@@ -42,6 +42,11 @@ which part is the fixed anchor and which part is what it accumulated - otherwise
 a learned rule reads with the same authority as the identity above it."""
 
 
+PROACTIVE_HEADING = "## 먼저 말 걸 때"
+"""The heading in `learned.md` over the rules about when and how much she speaks
+first (`persona_rules.scope = 'proactive'`). Written by `rules.render`, which
+re-exports it; defined here because this module is the one that reads it back."""
+
 _BULLET_RE = re.compile(r"^- (?P<body>.+)$")
 
 
@@ -98,6 +103,48 @@ def rule_bodies(text: str) -> list[str]:
     return bodies
 
 
+def rule_sections(text: str) -> tuple[list[str], list[str]]:
+    """The same bullets as `rule_bodies`, split into (persona, proactive) by the
+    heading each sits under.
+
+    A bullet belongs to `PROACTIVE_HEADING` from that line until the next heading
+    of any kind; every other bullet is a persona rule. The heading is the only
+    thing in the file that says which is which, and it is what `rules.rebuild`
+    restores `persona_rules.scope` from.
+    """
+    persona: list[str] = []
+    proactive: list[str] = []
+    current = persona
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("#"):
+            current = proactive if stripped == PROACTIVE_HEADING else persona
+            continue
+        match = _BULLET_RE.match(stripped)
+        if match:
+            current.append(match.group("body").strip())
+    return persona, proactive
+
+
+def load_proactive_rules(data_dir: Path) -> list[str]:
+    """What she has learned about when and how much to speak first - the bullets
+    under `PROACTIVE_HEADING` and nothing else. Read by a wake, never by a
+    conversation turn.
+
+    Empty when the file is absent or unreadable, for `read_file`'s reason: a wake
+    must not die on a persona file.
+    """
+    path = learned_path(data_dir)
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return []
+    except (OSError, UnicodeDecodeError):
+        logger.exception("persona: could not read %s", path)
+        return []
+    return rule_sections(text)[1]
+
+
 async def load_persona(data_dir: Path) -> str:
     """The persona system message: seed verbatim, then the learned rules under a
     header that marks them as separate from the anchor.
@@ -117,7 +164,9 @@ async def load_persona(data_dir: Path) -> str:
     parts = []
     if seed:
         parts.append(seed)
-    bodies = rule_bodies(learned)
+    # Persona-scope only: when she speaks first is a wake's business
+    # (`load_proactive_rules`), not part of how she answers.
+    bodies, _ = rule_sections(learned)
     if bodies:
         rules = "\n".join(f"- {body}" for body in bodies)
         parts.append(f"{LEARNED_PREFIX}\n{rules}")

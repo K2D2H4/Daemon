@@ -48,6 +48,15 @@ the recall score and can retire a fact the user stated, so `daemon/reflection.py
 narrows keys to a fixed charset, and checks names with `entities.safe_name` **and** a boundary on the
 resolved path — a blocklist is not exhaustive. Date records by the day they are *about*.
 
+**Changing the wake** (`DAEMON_PROACTIVE_MODE=wake`, [ADR 0024](../docs/adr/0024-she-wakes-and-decides.md)).
+The prompt is `WAKE_SYSTEM` in `daemon/proactivity/wake.py`; the tools are in
+`daemon/proactivity/wake_tools.py` and must also be named in `daemon/tools/policy.py`'s `WAKE_TOOLS`,
+which is CONTRACTS 10's list - a tool that takes a URL, a recipient or a path outside the notes root
+cannot join it; the rails are `daemon/proactivity/rails.py`. **Run `evals/proactive_replay.py`
+before and after any prompt or persona change** (`python3 -m evals.proactive_replay --source <data>
+--day YYYY-MM-DD --search`, several runs each) and read what she would have said: one line of that
+prompt was the difference between 0 messages and 6 of 6 replays.
+
 **A new `Task`.** `daemon/tasks.py` is the routing key: add it to all three presets in
 `daemon/config.py` *and* give it a caller, or `tests/test_reachable.py` fails unless it is declared
 PENDING with the milestone that owns it.

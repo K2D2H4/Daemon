@@ -406,6 +406,7 @@ class VoiceConversation:
         opening_audio: bytes = b"",
         opening_text: str = "",
         opening_already_logged: bool = False,
+        agent_opening: bool = False,
         on_first_audio: Callable[[], None] | None = None,
         screen_share: ScreenShareController | None = None,
         screen_pump_factory: Callable[[VoiceSession], ScreenSharePump] | None = None,
@@ -530,6 +531,23 @@ class VoiceConversation:
         opened this way - never a later one, which is the owner actually talking to
         her and belongs in the log like any other voice turn.
         """
+
+        self._owner_spoke = not agent_opening
+        """Whether this session is the owner's yet - what `_run_tool_call` sends as
+        the origin (docs/CONTRACTS.md 10, docs/adr/0024).
+
+        True from the start for every session the owner began. False for exactly one
+        caller, `app._speak_unprompted`: that session exists to say a line composed
+        on a wake, whose context holds text other people wrote, and it holds this
+        install's tools - so until the owner answers, a tool call in it is nobody's
+        word and goes to the policy as `origin='agent'`, which refuses it.
+
+        Set by whichever comes first: the speech gate opening after the opening
+        line's first audio (`_forward_microphone`), or a user transcript being
+        recorded (`_record`). Not the transcript alone - a spoken tool call arrives
+        before its own transcript (`daemon/tools/memory_tool.py:_turn_row`), so
+        waiting for it would refuse the first thing the owner asked for. Never
+        cleared: once the owner has spoken the session is an ordinary one."""
 
         self._screen_share = screen_share
         """Owns the live screen-share pump, if screen sharing is on at all
@@ -1155,6 +1173,10 @@ class VoiceConversation:
                         # comparison a frame and keeps a long request alive.
                         if not was_open:
                             logger.debug("voice: speech gate open; the owner is talking")
+                            if self._first_audio_at is not None:
+                                # Only once her opening line has begun: speech in
+                                # the room before that is not an answer to it.
+                                self._owner_spoke = True
                         self._defer_idle_close()
                     elif was_open:
                         # Closed by its own hangover - the owner stopped - rather
@@ -1470,6 +1492,10 @@ class VoiceConversation:
             # armed and swallow the first thing it does say.
             logger.info("voice: the opening line is already recorded; not logging it twice")
             return
+        if transcript.role == "user":
+            # About to be written down as the owner's own words (`origin` below),
+            # so the session is theirs from here - see `_owner_spoke`.
+            self._owner_spoke = True
         await self._companion.record(
             LoggedMessage(
                 # The wall clock, because a transcript carries no time of its own
@@ -1788,7 +1814,10 @@ class VoiceConversation:
         precisely so there is one tool path, not a voice-shaped copy of it.
 
         `origin='owner'` without asking who is speaking: a microphone has no relay
-        path, so a spoken turn is the owner's own words (see `_record`). The gate in
+        path, so a spoken turn is the owner's own words (see `_record`). The one
+        exception is a session opened to speak a proactive line, which is
+        `origin='agent'` until the owner has spoken (`_owner_spoke`) - the policy
+        refuses those calls and the refusal goes back like any other result. The gate in
         `daemon/companion.py` only offered these tools because it agreed, and
         `daemon/app.py` pins voice to `allowlist` mode - so the runner either runs
         the call or refuses it with a reason the model can speak, and never parks it
@@ -1811,7 +1840,10 @@ class VoiceConversation:
             return
         self._answering_tool = True
         outcome = await self._companion.run_tools(
-            [call], origin="owner", channel=self._channel, sender_id=None
+            [call],
+            origin="owner" if self._owner_spoke else "agent",
+            channel=self._channel,
+            sender_id=None,
         )
         # What ran is not narrated back - not spoken, and no longer logged here
         # either (docs/CONTRACTS.md 12). The owner's ground-truth record is the

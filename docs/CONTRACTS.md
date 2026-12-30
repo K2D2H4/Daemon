@@ -32,6 +32,9 @@ daemon/
     memory_tool.py    correct_memory: the one model-reachable change to a curated
                       fact's status outside reflection (adr/0022). Ends a fact,
                       never creates or edits one.
+    proactive_tool.py quiet_until, proactive_preference: the owner turns her down, up
+                      or off in words. Owner turns, wake mode only; the second writes an
+                      origin=owner rule under `## 먼저 말 걸 때` in learned.md.
     browser.py        fetch_page, list_tabs, read_page. Read the module docstring.
                       `system_state` delegates to proactivity/presence.py - one
                       implementation of the machine probes, not two.
@@ -88,7 +91,10 @@ live-share pump's transport, which has no tool round in it.
 5. **`data/persona/seed.md` is human-owned. Nothing the daemon produces may be
    written into it.** That asymmetry is the anchor that prevents personality
    collapse. `data/persona/learned.md` is AI-owned; humans only read it or
-   request deletion.
+   request deletion - with one addition in wake mode: a preference about being
+   spoken to first that the owner says on their own turn ("아침엔 말 걸지 마") is
+   written there at once as an `origin='owner'` rule, outside the weekly cap
+   (`daemon/tools/proactive_tool.py`, docs/adr/0024 section 5).
 
    **Restated 2026-08-26** (docs/adr/0019-the-seed-is-authored-not-unreachable.md):
    this used to read "code must never write to it", and that was never quite the
@@ -107,19 +113,22 @@ live-share pump's transport, which has no tool round in it.
 6. **`observations` is append-only.** No UPDATE, no DELETE. Only `consumed_by`
    may be set later.
 
-7. **Proactivity: silence is the default.** Candidate generation and the gate
-   make zero *LLM* calls - same distinction non-negotiable 2 draws, and the same
-   allowance: type E's `association_candidates` awaits the embedder every tick,
-   and type G's `calendar_candidates` awaits one read-only MCP call every tick
-   ([ADR 0021](adr/0021-the-calendar-read-happens-before-the-gate.md)), neither of
-   which is a call that thinks. Type G is the one that widens what "before the
-   gate" costs - 288 read-only calls a day rather than zero - and that ADR states
-   the number rather than leaving it to be discovered. Exactly one LLM call, and only for candidates
-   that already passed the gate. (This headline names the call *count*, not what
-   the one call answers when it runs - [ADR 0016](adr/0016-proactive-default-flips-to-speaking.md)
-   changed the judge's own default from declining to speaking without touching
-   this rule's shape: stages 1-2 are still zero calls, stage 3 is still exactly
-   one, only for a candidate the gate already passed.)
+7. **Proactivity: she decides, in one bounded turn per wake.** Proactive speech is
+   decided by one bounded agent turn per wake (`daemon/proactivity/wake.py`, at most
+   `MAX_TOOL_ROUNDS` model calls); code supplies the context, the nine tools and
+   the three rails, and refuses an ungrounded message; it does not decide whether
+   she speaks. The nine tools are the ones non-negotiable 10's exception names. The
+   three rails are the owner's quiet hold, no voice into a call or a meeting, and
+   the two daily fuses (30 messages, 100 wakes). Every `say` and `offer` cites
+   at least one ground code can resolve, and nothing the model writes outside those
+   two tools reaches the owner. Every wake, however it ends, writes one block to
+   `data/memory/proactive/YYYY-MM-DD.md` and names a next wake time
+   ([ADR 0024](adr/0024-she-wakes-and-decides.md)). The candidate/gate/judge pipeline
+   and the rule this one replaces - zero model calls before the gate, exactly one
+   after it ([ADR 0016](adr/0016-proactive-default-flips-to-speaking.md),
+   [ADR 0021](adr/0021-the-calendar-read-happens-before-the-gate.md)) - still
+   describe `DAEMON_PROACTIVE_MODE=pipeline`, the default, until the follow-up
+   that removes the pipeline.
 
 8. **Timestamps** are ISO-8601 UTC with `Z`, stored as TEXT. Use one helper,
    do not scatter `datetime.now()` calls.
@@ -142,6 +151,35 @@ live-share pump's transport, which has no tool round in it.
     The offering side lives with the capability rather than in an endpoint so that a
     second endpoint getting tools cannot get them ungated. If you find yourself
     needing an exception, stop and flag it.
+
+    **One exception, 2026-12-30** ([ADR 0024](adr/0024-she-wakes-and-decides.md)):
+    a proactive **wake** - a turn with `origin='agent'` *and* kind `proactive_wake`,
+    both - may run exactly the nine tools in `tools/policy.py:WAKE_TOOLS`: `recall`,
+    `calendar_read`, `notes_read`, `search_news`, `hold`, `say`, `offer`,
+    `stay_quiet`, `next_wake_in`. `decide` allows them by tool name and turn kind
+    and reads nothing else for a wake - not the mode, not the allowlist, not a
+    standing grant, not `tool.risk` - so no setting widens the list, and anything
+    else a wake asks for is refused in `full` too. The same nine are refused on
+    every turn that is not a wake, the owner's included. Every other origin-agent
+    turn stays toolless, exactly as above. A wake's context holds text other people
+    wrote (recalled rows, search results, note bodies), so the list is safe only
+    because of what each tool can reach: `recall`, `notes_read` and `hold` send
+    nothing off the machine; `calendar_read` is a read-only call to the owner's own
+    account at a fixed endpoint; `search_news` sends one query string to one fixed
+    search service; `say` and `offer` go only to the owner; `stay_quiet` and
+    `next_wake_in` reach nothing. None takes a URL, a recipient, or a path outside
+    the notes root - a tool that does cannot join the list. `DAEMON_TOOLS_ENABLED`
+    off still refuses the five that read or set aside; the four outcomes stay, or
+    the switch would silently turn proactivity off. Each call to a **registered**
+    tool leaves its `tool_calls` row (12), allowed or refused, with
+    `channel='proactive_wake'`; a name the wake's registry does not hold is
+    answered by the runner before `decide` and leaves none, as on every other turn.
+    And a gap closed in the other direction: **a voice session opened to speak her
+    line is an agent turn, not the owner's.** Its tool calls go to `decide` as
+    `origin='agent'` - and are refused - until the owner has spoken: the speech
+    gate opening after the line's first audio, or a user transcript being recorded,
+    whichever comes first (`daemon/voice/conversation.py`). Sessions the owner
+    starts are `owner` from the first moment, as before.
 
     **Extended 2026-09-01** ([ADR 0021](adr/0021-the-calendar-read-happens-before-the-gate.md)):
     a second kind, `calendar`, reads the owner's Google Calendar the same way -

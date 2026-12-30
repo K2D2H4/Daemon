@@ -40,7 +40,10 @@ def make_settings(**kwargs: Any) -> Settings:
 
 
 def _hosted_tasks() -> set[Task]:
-    return {Task.CHAT_TEXT, Task.RECALL_ESCALATION, Task.REFLECTION, Task.PERSONA_RULE}
+    return {
+        Task.CHAT_TEXT, Task.RECALL_ESCALATION, Task.REFLECTION, Task.PERSONA_RULE,
+        Task.PROACTIVE_WAKE,
+    }
 
 
 def test_ollama_provider_routes_everything_local() -> None:
@@ -50,6 +53,7 @@ def test_ollama_provider_routes_everything_local() -> None:
         Task.CHAT_TEXT: "ollama", Task.RECALL_ESCALATION: "ollama",
         Task.PROACTIVE_JUDGE: "ollama", Task.REFLECTION: "ollama",
         Task.PERSONA_RULE: "ollama", Task.EMBED: "ollama",
+        Task.PROACTIVE_WAKE: "ollama",
     }
 
 
@@ -1246,3 +1250,60 @@ def test_owner_fields_default_empty() -> None:
 
     assert settings.owner_name == ""
     assert settings.owner_address_form == ""
+
+
+# --- proactivity part 2 settings (docs/adr/0024) -------------------------------
+
+
+def test_proactive_mode_defaults_to_pipeline(tmp_path: Any) -> None:
+    assert make_settings(provider="ollama").proactive_mode == "pipeline"
+    env = tmp_path / ".env"
+    env.write_text("DAEMON_PROVIDER=ollama\nDAEMON_PROACTIVE_MODE=wake\n", encoding="utf-8")
+    assert Settings(_env_file=str(env)).proactive_mode == "wake"
+    with pytest.raises(ValidationError):
+        make_settings(provider="ollama", proactive_mode="nonsense")
+
+
+def test_the_two_proactive_prices_default_to_zero_and_refuse_negatives(tmp_path: Any) -> None:
+    settings = make_settings(provider="ollama")
+    assert (settings.proactive_price_in, settings.proactive_price_out) == (0.0, 0.0)
+    env = tmp_path / ".env"
+    env.write_text(
+        "DAEMON_PROVIDER=ollama\nDAEMON_PROACTIVE_PRICE_IN=0.3\n"
+        "DAEMON_PROACTIVE_PRICE_OUT=2.5\n",
+        encoding="utf-8",
+    )
+    loaded = Settings(_env_file=str(env))
+    assert (loaded.proactive_price_in, loaded.proactive_price_out) == (0.3, 2.5)
+    with pytest.raises(ConfigError, match="DAEMON_PROACTIVE_PRICE_OUT"):
+        make_settings(provider="ollama", proactive_price_out=-1)
+
+
+def test_proactive_wake_routes_to_the_provider() -> None:
+    settings = make_settings(anthropic_model="c", anthropic_api_key="k")
+
+    assert settings.routing[Task.PROACTIVE_WAKE] == "anthropic"
+    assert settings.routing[Task.PROACTIVE_WAKE] == settings.routing[Task.REFLECTION]
+
+
+def test_assistant_name_defaults_to_bella(tmp_path: Any) -> None:
+    assert make_settings(provider="ollama").assistant_name == "벨라"
+    env = tmp_path / ".env"
+    env.write_text("DAEMON_PROVIDER=ollama\nDAEMON_ASSISTANT_NAME=\n", encoding="utf-8")
+    assert Settings(_env_file=str(env)).assistant_name == "벨라", "a blank line is unset"
+
+
+def test_notes_dir_must_exist(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert make_settings(provider="ollama").notes_dir is None
+    assert make_settings(provider="ollama", notes_dir=str(tmp_path)).notes_dir == tmp_path
+    with pytest.raises(ConfigError, match="DAEMON_NOTES_DIR"):
+        make_settings(provider="ollama", notes_dir=str(tmp_path / "missing"))
+    a_file = tmp_path / "note.md"
+    a_file.write_text("x", encoding="utf-8")
+    with pytest.raises(ConfigError, match="DAEMON_NOTES_DIR"):
+        make_settings(provider="ollama", notes_dir=str(a_file))
+    env = tmp_path / ".env"
+    env.write_text("DAEMON_PROVIDER=ollama\nDAEMON_NOTES_DIR=\n", encoding="utf-8")
+    assert Settings(_env_file=str(env)).notes_dir is None, "a blank line is unset, not ./"
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert make_settings(provider="ollama", notes_dir="~").notes_dir == tmp_path
