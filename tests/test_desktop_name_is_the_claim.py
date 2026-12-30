@@ -154,19 +154,21 @@ async def test_the_question_is_never_about_the_number_when_the_name_is_another()
 
 
 @pytest.mark.parametrize("role", ["link", "button"])
-@pytest.mark.parametrize("name", ["수락", "삭제"])
-async def test_a_card_is_not_pressed_for_a_button_in_it_that_is_not_listed(role, name):
-    it = await shown(on_page("김철수 요청", 500, 200, role=role, w=500, h=120))
-    out = await it.tool.run(numbered(1, 960, 280, name=name))
-    assert out.content.startswith(
-        f"Not sent: at (635, 285) the pictures show '김철수 요청' ({role}), not '{name}'."
-    )
-    assert it.driver.acts() == [] and not it.tool.confirmation_pending()
+async def test_a_card_is_not_pressed_for_a_button_in_it_when_a_control_has_the_name(role):
+    """Without its number, or with the name listed somewhere, the point on a card is refused."""
+    card = on_page("김철수 요청", 500, 200, role=role, w=500, h=120)
+    it = await shown(card, on_page("수락", 100, 800))
+    for call in (numbered(1, 960, 280, name="수락"), at(960, 280, "수락")):
+        out = await it.tool.run(call)
+        assert out.content.startswith(
+            f"Not sent: at (635, 285) the pictures show '김철수 요청' ({role}), not '수락'."
+        )
+        assert it.driver.acts() == [] and not it.tool.confirmation_pending()
 
 
 @pytest.mark.parametrize(
     ("inner", "sent"),
-    [("건너뛰기", "press"), ("초대 건너뛰기", "click"), ("Skip", None)],
+    [("건너뛰기", "press"), ("초대 건너뛰기", "click"), ("Skip", "click")],
 )
 async def test_what_is_listed_inside_the_numbered_card_is_settled_as_without_the_number(
     inner, sent
@@ -174,11 +176,12 @@ async def test_what_is_listed_inside_the_numbered_card_is_settled_as_without_the
     card = on_page("김철수", 500, 200, role="link", w=500, h=120)
     it = await shown(card, on_page(inner, 900, 260, w=80))
     out = await it.tool.run(numbered(1, 920, 280, name="건너뛰기"))
-    assert it.driver.acts() == ([sent] if sent else []) and "김철수" not in it.driver.pressed
-    assert sent or "the pictures show 'Skip' (button), not '건너뛰기'" in out.content
+    assert it.driver.acts() == [sent] and "김철수" not in it.driver.pressed
+    # No control has the name: the point in the card of that number is clicked, and is on Skip.
+    assert inner != "Skip" or out.content.startswith("Sent: clicked at (")
 
 
-@pytest.mark.parametrize("role", ["row", "cell", "text", "image"])
+@pytest.mark.parametrize("role", ["row", "cell", "text", "image", "link", "button"])
 async def test_in_what_only_holds_others_the_point_is_where_the_model_put_it(role):
     """The button of that name in it may not be listed: the row itself is never pressed."""
     it = await shown(on_page("김철수 요청", 500, 200, role=role, w=500, h=120))
@@ -190,8 +193,9 @@ async def test_in_what_only_holds_others_the_point_is_where_the_model_put_it(rol
 
 
 async def test_a_label_in_another_language_is_told_and_then_pressed_by_it():
+    """Without the number: with it the point is clicked at once (below)."""
     it = await shown(on_page("Rotate", 700, 470))
-    out = await it.tool.run(numbered(1, 720, 480, name="회전"))
+    out = await it.tool.run(at(720, 480, "회전"))
     assert it.driver.acts() == []
     assert "the pictures show 'Rotate' (button), not '회전'" in out.content
     await it.tool.run(numbered(1, 720, 480, name="Rotate"))
@@ -372,6 +376,86 @@ async def test_a_number_of_another_name_does_not_lend_its_display(where, display
     )
 
 
+# --- a name that nothing listed has: the number and the point are the evidence ----------
+
+
+def presses(it: Any, *points: tuple[int, int]) -> list[Any]:
+    """What went out, a click by that one of `points` it is on: the model's grid is coarser."""
+    clicks = [
+        next((each for each in points if abs(each[0] - x) < 2 and abs(each[1] - y) < 2), (x, y))
+        for x, y, *_ in it.driver.clicks
+    ]
+    return [*it.driver.pressed, *clicks, *it.driver.clicked]
+
+
+@pytest.mark.parametrize(
+    ("x", "y", "sent"),
+    [
+        (699, 480, ["Directions"]),  # live, run 10: 1, 8, 11 and 13 points beside the button
+        (687, 480, ["Directions"]),
+        (750, 524, ["Directions"]),
+        (683, 480, [(683, 480)]),  # further off: the point, as before
+        (750, 550, [(750, 550)]),
+        (720, 480, [(720, 480)]),  # on it: the point, for what is listed may hold what is not
+    ],
+)
+async def test_a_number_with_a_name_in_another_language_and_a_point_beside_it(x, y, sent):
+    it = await shown(on_page("Directions", 700, 470), on_page("Cancel", 900, 470))
+    await it.tool.run(numbered(1, x, y, name="길 찾기"))
+    assert presses(it, (x, y)) == sent
+
+
+async def test_a_name_that_asks_first_is_still_asked_about_beside_a_label_that_does_not():
+    it = await shown(on_page("Directions", 700, 470))
+    out = await it.tool.run(numbered(1, 690, 480, name="삭제"))
+    assert presses(it) == [] and 'This would click "삭제" at (' in out.content
+    # And a label that asks is asked about by that label.
+    it = await shown(on_page("영구 삭제", 700, 470))
+    out = await it.tool.run(numbered(1, 690, 480, name="Remove"))
+    assert presses(it) == [] and 'This would click #1 "영구 삭제"' in out.content
+    it.tool.new_request()
+    await it.tool.run(confirmed(numbered(1, 690, 480, name="Remove")))
+    assert presses(it) == ["영구 삭제"]
+
+
+async def test_not_when_another_control_is_nearer_to_the_point():
+    it = await shown(on_page("Directions", 700, 470), on_page("Cancel", 812, 470))
+    await it.tool.run(numbered(1, 808, 480, name="길 찾기"))
+    assert presses(it, (808, 480)) == [(808, 480)]
+
+
+@pytest.mark.parametrize("point", [(), (720, 480), (690, 480)])
+async def test_not_when_a_listed_control_has_the_name(point):
+    """The name picks one, or it is in the label of one: as it was."""
+    for label in ("저장", "저장하기"):
+        it = await shown(on_page("저장 안 함", 700, 470), on_page(label, 300, 470))
+        await it.tool.run(numbered(1, *point, name="저장"))
+        assert it.driver.pressed == [] and it.driver.clicked == []
+        assert presses(it, point) == ([point] if point else [])
+
+
+@pytest.mark.parametrize("role", ["row", "link", "button"])
+async def test_a_card_is_never_pressed_for_what_is_inside_it_and_has_no_number(role):
+    card = on_page("김철수 친구 요청", 300, 200, role=role, w=700, h=60)
+    it = await shown(card)
+    await it.tool.run(numbered(1, 900, 230, name="수락"))
+    assert presses(it, (900, 230)) == [(900, 230)]
+    # And the owner is asked when the card is one that asks.
+    it = await shown(replace(card, name="김철수 친구 삭제"))
+    out = await it.tool.run(numbered(1, 900, 230, name="수락"))
+    assert presses(it) == [] and it.tool.confirmation_pending()
+    assert "김철수 친구 삭제" in out.content
+    it.tool.new_request()
+    await it.tool.run(confirmed(numbered(1, 900, 230, name="수락")))
+    assert presses(it, (900, 230)) == [(900, 230)]
+
+
+async def test_a_number_with_a_longer_name_and_no_point_is_refused_as_before():
+    it = await shown(on_page("운동", 700, 470))
+    out = await it.tool.run(numbered(1, name="운동 계획"))
+    assert presses(it) == [] and out.content.startswith("Not sent: number 1 is '운동' (button)")
+
+
 # --- a click at the model's own point, and what follows it ---------------------------
 
 ABOVE, BELOW = ((0, 0, 1512, 500),), ((0, 500, 1512, 482),)  # what shows of windows 7 and 8
@@ -465,8 +549,8 @@ async def test_but_not_when_it_is_somewhere_else_by_that_look():
 # --- every form of a click, driven ------------------------------------------------------
 
 TARGET, OTHER = (700, 470), (900, 470)
-POINTS = {"-": None, "inside": (720, 480), "near": (750, 560), "far": (750, 900),
-          "on other": (920, 480)}
+POINTS = {"-": None, "inside": (720, 480), "beside": (690, 480), "near": (750, 560),
+          "far": (750, 900), "on other": (920, 480)}
 NAMES = {"-": None, "equal": "{}", "contained": "{}하기", "unrelated": "공유", "others": "취소"}
 # What a text that sends nothing tells the model to do; each has exactly one of these.
 ORDERS = (
@@ -525,15 +609,23 @@ async def test_no_form_of_a_click_presses_what_it_did_not_name_or_asks_too_late(
         asks, waits = cell[:2]
         driver, name = it.driver, step.get("name")
         on_a_control = [*driver.pressed, *(control.name for control, _, _ in driver.clicked)]
-        # (i) A control is pressed only for its own name.
+        # The name is of nothing on the page, and the number is that of the target: then the
+        # number and the point are what there is to go by.
+        by_number = cell[3] == "given" and cell[4] == "unrelated"
+        # (i) A control is pressed only for its own name, or by its number for a point just
+        # beside it.
         for pressed in on_a_control:
-            assert name is not None and letters(name) == letters(pressed), (cell, text)
-        # A point goes out as it is on a control only when that has the name, or holds it.
+            assert name is not None, (cell, text)
+            if letters(name) != letters(pressed):
+                assert by_number and cell[5] == "beside" and pressed == label, (cell, text)
+        # A point goes out as it is on a control only when that has the name, or holds it, or
+        # has the number.
         for x, y, *_ in driver.clicks:
             under = [each.name for each in driver.found
                      if 0 <= x - each.x < each.w and 0 <= y - each.y < each.h]
             for there in under:
-                assert name is None or letters(there) in letters(name), (cell, text)
+                if name is not None and letters(there) not in letters(name):
+                    assert by_number and cell[5] == "inside" and there == label, (cell, text)
                 # (ii) and never on what asks first.
                 assert there != "삭제", (cell, text)
         # (ii) Nothing that asks first is pressed in the call that would have to ask.

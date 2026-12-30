@@ -146,6 +146,9 @@ class Step:
     # mark is not on a control of that name (`BatchRunner.read`). With another of these it is the
     # same step.
     beside: tuple[int, int, int | None] | None = field(default=None, compare=False)
+    # The number a point came with that is inside that number's control, when no control has
+    # the name it came with: the point is clicked, and that control is judged with it.
+    within: int | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True, slots=True)

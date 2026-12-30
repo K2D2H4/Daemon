@@ -47,6 +47,9 @@ _REASONS = {
 }
 _NAMES_LISTED, _NAME_CHARS = 12, 80
 _NEAR = 160  # points from a control to a point that carries its name
+# Points from a control to a point that came with its number and a name nothing has. Live
+# (run 10) such points were 1, 8, 11 and 13 beside the button, and once 142.
+_BESIDE = 16
 _MOST_CHANGED = 2  # times in a row that a point is not sent because the screen there changed
 # What `stopped` says of the last outcome, and not of what came after it.
 _THIS_STEP = frozenset({"not_sent", "misaimed", "picture_changed", "repeated"})
@@ -274,7 +277,9 @@ class BatchRunner:
             return on_its if _picks_another(on_its, control, seen) else step
         # A number of another name lends its display only where that name is, or nowhere is.
         near = _where_named(point, seen)
-        return on_its if not near or (on_its.display or 1) in near else _on_its_display(point, seen)
+        if near and (on_its.display or 1) not in near:
+            on_its = _on_its_display(point, seen)
+        return _by_its_number(on_its, step, control, seen)
 
     async def unfound(self, steps: Sequence[Step]) -> str:
         """Why a click by a bare name among these cannot be sent right now, or "": the owner is
@@ -1109,6 +1114,8 @@ def _meant(step: Step, seen: Seen) -> Control | None:
         return None
     wanted = step.name or ""
     under = _under(point, seen)
+    if any(each in under for each in _numbered(step.within, seen)):
+        return None  # the point as it is
     windows = {
         (control.pid, control.window)
         for control in seen.controls
@@ -1158,6 +1165,11 @@ def _meant(step: Step, seen: Seen) -> Control | None:
     return None
 
 
+def _numbered(number: int | None, seen: Seen) -> list[Control]:
+    """The control that has the number on that look, if any."""
+    return [mark.control for mark in seen.numbered if mark.number == number]
+
+
 def _display_of(step: Step, seen: Seen) -> int | None:
     """The display that the step's number is on."""
     return next((mark.display for mark in seen.numbered if mark.number == step.mark), None)
@@ -1201,6 +1213,32 @@ def _on_its_display(step: Step, seen: Seen) -> Step:
     name is near it. On the first, as before, when no display or more than one has such."""
     near = _where_named(step, seen)
     return replace(step, display=near[0]) if len(near) == 1 and near != [1] else step
+
+
+def _by_its_number(point: Step, step: Step, control: Control, seen: Seen) -> Step:
+    """`point`, which `step` became because its number is of `control` and its name is not that
+    label - or what the number and the point say, when the name says nothing: no control on that
+    display has it, or has it in its label (a label in another language). Inside the control the
+    point is clicked as it is, and never the control: what is listed may hold what is not, as a
+    card does a button. On nothing, at most `_BESIDE` from the control and nearer to it than to
+    any other, the control is meant, and the step is its number with its label."""
+    where = _point_of(point, seen)
+    if where is None or point.name is None:
+        return point
+    display = seen.displays[(point.display or 1) - 1]
+    frame = (display.x, display.y, display.w, display.h)
+    listed = [each for each in seen.controls if each.name.strip()]
+    if any(_fits(point.name, each.name) for each in listed if _within(each.centre, frame)):
+        return point
+    if _shows_at(control, where):
+        return replace(point, within=step.mark)
+    away = _away(control, where)
+    if away > _BESIDE or any(_away(each, where) <= away for each in listed if each != control):
+        return point
+    # A name that asks first is not dropped for a label that does not.
+    if _asks(point.name) and not _asks(control.name):
+        return point
+    return replace(step, name=control.name)
 
 
 def _where_named(step: Step, seen: Seen) -> list[int]:
@@ -1302,7 +1340,8 @@ def _judged_at(step: Step, seen: Seen) -> str | None:
     # One that offers no press takes the click all the same, and so does what a picture is in.
     pressed += [each.name for each in under if each.role not in ("text", "image")][:1]
     names = [each.name for each in under if step.name is not None and _fits(step.name, each.name)]
-    return next(filter(_asks, [*pressed, *names]), names[0] if names else None)
+    inside = [each.name for each in _numbered(step.within, seen) if each in under]
+    return next(filter(_asks, [*pressed, *names, *inside]), names[0] if names else None)
 
 
 def _elsewhere(step: Step, point: tuple[int, int], seen: Seen) -> str:
