@@ -257,7 +257,8 @@ their phases; a call that uses one is rejected as an unknown action.
   still listed under a dialog whose button has another name, the covered original is pressed.
   Each click the daemon goes on with costs a
   settle and a look.
-- One call at a time; an identical batch repeated immediately is skipped once and the
+- One call at a time; an identical batch repeated immediately, on a display of which not one pixel
+  has changed since the look it was decided on, is skipped once and the
   result says so; at most 20 batches per spoken request.
 - A click or a key is sent at most once. Nothing is retried automatically.
 

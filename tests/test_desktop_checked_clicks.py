@@ -16,7 +16,7 @@ from daemon.desktop.driver import Control, Display, Front
 from daemon.desktop.plan import Step
 from daemon.desktop.stills import PATCH_SHARE, difference, patch
 from tests.test_desktop_runner import FakeDriver
-from tests.test_desktop_tool import NOTE, Rig, confirmed, fill_in, keys, mark, rig
+from tests.test_desktop_tool import NOTE, Rig, click, confirmed, fill_in, keys, mark, rig
 
 PAGE = (0, 0, 1512, 982)  # the main display of the fake, and one window over all of it
 
@@ -770,8 +770,8 @@ async def test_two_like_rows_of_which_the_second_comes_to_where_the_first_was():
         ]
 
     it.driver.on["press"] = skip
-    for left in (2, 1):  # not to the point the same: that is the batch just sent, once
-        out = await it.tool.run(at(745 + left * 3, 325, "건너뛰기"))
+    for left in (2, 1):  # the very same call: another row is there by now
+        out = await it.tool.run(at(745, 325, "건너뛰기"))
         assert out.content.startswith(f"Sent: pressed '건너뛰기': {NOT_NEAR}.\n")
         assert "no visible change" not in out.content
         assert len(it.driver.found) == left * 2
@@ -837,6 +837,37 @@ async def test_the_very_same_batch_is_refused_once_and_not_twice():
     await it.tool.run(at(750, 230))
     assert "this is the batch that was just sent" in (await it.tool.run(at(750, 230))).content
     assert "Sent: " in (await it.tool.run(at(750, 230))).content
+
+
+@pytest.mark.parametrize("late", [False, True], ids=["by the look", "after the look"])
+async def test_the_very_same_batch_is_sent_when_the_display_has_changed_since(late):
+    it = await painted(on_page("더하기", 700, 470))
+    digit = {(1300, 800, 5, 9): (9, 9, 9)}
+    if not late:
+        it.driver.on["press"] = lambda: it.driver.ink.update(digit)
+    call = click("더하기")
+    await it.tool.run(call)
+    it.driver.ink.update(digit)
+    assert "Sent: " in (await it.tool.run(call)).content
+    assert it.driver.pressed == ["더하기"] * 2
+
+
+async def test_a_change_on_another_display_does_not_let_the_same_batch_through():
+    it = rig(driver=Painted())
+    it.driver.screens.append((1512, 0, 1000, 800))
+    it.driver.found = [on_page("더하기", 700, 470)]
+    it.tool.look_given(await it.tool.look_for_speech())
+    await it.tool.run(click("더하기"))
+    it.driver.ink[(1600, 100, 200, 200)] = (9, 9, 9)
+    assert "that was just sent" in (await it.tool.run(click("더하기"))).content
+    assert it.driver.pressed == ["더하기"]
+
+
+async def test_a_screen_that_cannot_be_compared_does_not_let_the_same_batch_through():
+    it = await painted(on_page("더하기", 700, 470))
+    await it.tool.run(click("더하기"))
+    it.driver.capture = None
+    assert "that was just sent" in (await it.tool.run(click("더하기"))).content
 
 
 async def test_a_batch_that_waits_after_a_click_that_did_nothing_is_not_told_to_go_on():

@@ -147,6 +147,7 @@ class DesktopTool:
         # Of this spoken request.
         self._batches = 0
         self._last_sent: tuple[Step, ...] | None = None
+        self._sent_on: tuple[Seen, int | None] = Seen(), None  # its look, and its display
         self._held_on = 0  # `runner.changes` of the look the held batch was decided on
         self._old_numbers = 0
         self._shown_numbers = False  # in this session
@@ -220,7 +221,10 @@ class DesktopTool:
             if batch == self._last_sent:
                 self._last_sent = None
                 self._runner.allow_again()
-                return ToolOutput(_REPEATED)
+                # On a screen that has changed it is the next press: of the row, say, that has
+                # come to where the last one was.
+                if await self._runner.is_as_it_was(*self._sent_on):
+                    return ToolOutput(_REPEATED)
             names = await self._runner.names(steps)
             asks = any(map(asks_first, steps, names))
             front = await self._runner.front() if asks else None
@@ -278,6 +282,7 @@ class DesktopTool:
             self._last_sent = batch if touched else None
             if report.stopped == "stale_picture":
                 return await self._old_number(report)
+            self._sent_on = seen, self._runner.acted_on(report)[1]
             look, rested = None, True
             show = touched or report.stopped == "picture_changed"
             if show:

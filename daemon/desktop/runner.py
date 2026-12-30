@@ -453,6 +453,25 @@ class BatchRunner:
                 return step.action, display.index
         return step.action, None
 
+    async def is_as_it_was(self, seen: Seen, display: int | None) -> bool:
+        """Whether not one pixel of that display (None: of any) is different now from the look
+        `seen`. A screen that cannot be compared is taken to be the same."""
+        shown = dict(enumerate(seen.pictures, start=1))
+        if display is not None:
+            shown = {display: shown[display]} if display in shown else {}
+
+        def differs() -> bool:
+            return any(
+                difference(picture, one_picture(self._driver, number, long_edge(picture)))
+                for number, picture in shown.items()
+            )
+
+        try:
+            return not await self._call(differs)
+        except Exception:
+            log.warning("desktop: could not compare the screen with a look", exc_info=True)
+            return True
+
     def so_far(self) -> Report:
         """What the latest batch has done, for one that was cancelled."""
         return Report(tuple(self._outcomes), "", 0)
