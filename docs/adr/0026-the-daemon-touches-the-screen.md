@@ -84,6 +84,9 @@ these are the parts somebody could undo by accident.
   point is clicked as it is.
   That one is not sent either when the screen around it is no longer what the pictures showed.
   Before the model has been given any look that cannot be compared, and the point is clicked.
+- **A number is not believed against its own point or name.** More than 160 points apart, or a name
+  that is no part of the label nor the other way round, and nothing is sent: the model makes up
+  numbers for what has none (52 of 52 wrong presses in run 7).
 - **A click that changed nothing near it is said to have**, and is refused once when repeated if
   its whole display stayed as it was.
 - **It asks before paying or deleting, and only then.** Code asks when the step's `effect`

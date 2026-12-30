@@ -185,6 +185,14 @@ Three departures from Opensky, all the author's call:
   first choice, a name the second, coordinates the last. A control reached by its
   number in a window that is not in front has its window raised first, then is
   pressed or clicked like a named one.
+  **A number is checked against what came with it** (2026-12-30). For a target that has no number
+  the model makes one up: all 52 presses of a wrong control in run 7. The point beside it was then
+  never within 160 points of the numbered control (0/25), and with an honest number it was 63/65. So
+  a click by a number is not sent when its point is more than 160 points from that control, or when
+  its name and the label have nothing in common (neither is part of the other; a control without a
+  label passes). The result says what the number is on, and to send the point with its name and no
+  number. It is not asked about first, whatever it would pay or delete, and `type` with a
+  target is checked the same way. The two honest ones had a point without its `display`.
 
 - **`name` on the click actions.** Opensky gives Gemini Live coordinates only. The
   spike says a name is the reliable half, so: when `name` matches exactly one

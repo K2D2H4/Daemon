@@ -288,6 +288,11 @@ class DesktopTool:
             if not rest or look is None or report.stopped or self._owner_spoke:
                 break
             steps, _ = cut_for_fresh_look(rest)
+            if why_not := self._runner.wrong_number(steps[0], seen):
+                refused = StepOutcome(steps[0], False, "", why_not)
+                report = Report((*report.outcomes, refused), "misaimed", len(steps) - 1)
+                rest = rest[len(steps) :]
+                break
             again = await self._runner.aim_again(steps, seen)
             if isinstance(again, Control):
                 changed = again

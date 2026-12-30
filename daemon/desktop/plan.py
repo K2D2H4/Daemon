@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 ACTIONS = (
@@ -142,6 +142,9 @@ class Step:
     text: str | None = None
     mark: int | None = None  # a number drawn on the newest pictures
     display: int | None = None  # the one x and y are on, from 1; None means 1
+    # The x, y and display that came beside a mark. The mark is the target, and this only what it
+    # is checked against: with another of these it is the same step.
+    beside: tuple[int, int, int | None] | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -274,6 +277,8 @@ def parse_batch(
                     )
                 if not again:
                     parsed.append(first)
+                elif parsed[-1].beside is None:
+                    parsed[-1] = replace(parsed[-1], beside=first.beside)
         parsed.append(_parse_step(raw, number))
     return tuple(parsed)
 
@@ -316,10 +321,14 @@ def _parse_step(raw: Any, number: int) -> Step:
         mark = raw["mark"]
         if not isinstance(mark, int) or isinstance(mark, bool) or mark < 1:
             raise refuse("mark must be a number drawn on the newest pictures")
-        # The mark says it all. A name that came with it still counts for `asks_first`.
+        # The mark says it all, and is only checked against what came with it. A name that did
+        # still counts for `asks_first`.
         name = raw.get("name")
         named = isinstance(name, str) and name.strip()
-        return Step(action, effect, name=name if named else None, mark=mark)
+        x, y = raw.get("x"), raw.get("y")
+        point = _is_int_within(x, 0, GRID) and _is_int_within(y, 0, GRID)
+        beside = (x, y, raw.get("display")) if point else None
+        return Step(action, effect, name=name if named else None, mark=mark, beside=beside)
 
     if "name" in raw and not (isinstance(raw["name"], str) and raw["name"].strip()):
         raise refuse("name must be non-empty text")

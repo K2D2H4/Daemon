@@ -387,6 +387,88 @@ async def test_what_a_click_is_on_is_judged_once_more_as_it_is_sent(name):
     assert len(it.driver.acts()) == 1
 
 
+def numbered(number: int, x: int | None = None, y: int = 0, **fields: Any) -> dict:
+    """A click by a number that came with a point, with a name or with both."""
+    step = {} if x is None else at(x, y)["steps"][0]
+    step |= {"action": "click", "effect": "none", "mark": number, **fields}
+    return {"steps": [step]}
+
+
+NOT_THAT = (
+    " If the target has no number on the pictures, send the point with its name and no number. "
+    "Choose again from the pictures."
+)
+
+
+@pytest.mark.parametrize(
+    ("call", "why"),
+    [
+        (numbered(1, 720, 680), "but the point (476, 692) is somewhere else."),
+        (numbered(1, 720, 480, display=2), "but the point (476, 489) on display 2 is somewhere"),
+        (numbered(1, 720, 480, display=5), "but the point (476, 489) on display 5 is somewhere"),
+        (numbered(1, 720, 480, name="신고"), "not '신고'."),
+        (numbered(1, name="신고"), "not '신고'."),
+        (numbered(1, 720, 670, name="신고", effect="delete"), "not '신고'."),
+    ],
+)
+@pytest.mark.parametrize("label", ["날씨", "삭제"])
+async def test_a_number_that_is_on_something_else_is_not_pressed(call, why, label):
+    """Live (run 7) all 52 wrong presses came from a number made up for a target without one."""
+    it = await shown(on_page(label, 700, 470))
+    for _ in range(2):
+        out = await it.tool.run(call)
+        assert out.content.startswith(f"Not sent: number 1 is '{label}' (button), {why}")
+        assert out.content.split("\n")[0].endswith(NOT_THAT)
+        assert it.driver.acts() == [] and not it.tool.confirmation_pending()
+        assert "send it now" not in out.content and "just sent" not in out.content
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        numbered(1, 720, 480),
+        numbered(1, 720, 660),  # 150 below it
+        numbered(1, 720, 480, name="저장하기"),
+        numbered(1, name="저장"),
+        numbered(1, name=" 문서  저장하기 단추"),
+        {"steps": [{"action": "click", "effect": "none", "mark": 1, "x": 5000, "y": "?"}]},
+    ],
+)
+async def test_a_number_that_agrees_with_what_came_with_it_is_pressed(call):
+    it = await shown(on_page("저장하기", 700, 470))
+    assert "Sent: pressed '저장하기'" in (await it.tool.run(call)).content
+
+
+async def test_a_number_that_agrees_is_still_asked_about():
+    it = await shown(on_page("영구 삭제", 700, 470))
+    call = numbered(1, 720, 480, name="영구")
+    assert 'This would click #1 "영구 삭제"' in (await it.tool.run(call)).content
+    it.tool.new_request()
+    # The yes is to the same step, though its point is given a little off, or not at all.
+    await it.tool.run(confirmed(numbered(1, 722, 481, name="영구")))
+    assert it.driver.pressed == ["영구 삭제"]
+
+
+@pytest.mark.parametrize("wrong", [numbered(2, 100, 900), numbered(2, name="신고")])
+@pytest.mark.parametrize("label", ["날씨", "삭제"])
+async def test_a_wrong_number_that_waited_for_a_look_is_not_pressed_either(wrong, label):
+    it = await shown(on_page("열기", 200, 200), on_page(label, 700, 470))
+    out = await it.tool.run({"steps": [*mark(1)["steps"], *wrong["steps"], *keys("a")["steps"]]})
+    assert it.driver.pressed == ["열기"] and it.driver.acts() == ["press"]
+    assert f"\nNot sent: number 2 is '{label}' (button), " in out.content
+    assert "Stopped: step 2 was not sent. 1 of 3 steps were sent; 1 was not tried." in out.content
+    assert out.images and out.content.endswith("\nChoose again from these pictures.")
+
+
+async def test_a_text_for_a_number_that_is_on_something_else_is_not_typed():
+    """Its click is dropped as made already, and what came with it is checked all the same."""
+    it = await shown(on_page("제목", 200, 200, role="field", w=400))
+    typed = {"action": "type", "effect": "none", "text": "회의록"}
+    wrong = {**numbered(1, 720, 800)["steps"][0], **typed}
+    out = await it.tool.run({"steps": [*mark(1)["steps"], wrong]})
+    assert it.driver.acts() == [] and "number 1 is '제목' (field), but" in out.content
+
+
 # --- C. a bare point on a picture that has changed ------------------------------
 
 

@@ -106,7 +106,7 @@ class Report:
       in front, a window that would not come to the front, a display that is not
       connected, nothing by that name to open).
     - "misaimed": the pictures show something else where a named point is, or more than
-      one control that it could mean.
+      one control that it could mean; or a number is not on what came with it.
     - "picture_changed": where a bare point is, the screen is not what the model was
       shown any more; or there was a newer look before a click on a point went out, or what
       a click is on by now needs a yes that was not asked for.
@@ -225,7 +225,7 @@ class BatchRunner:
         return tuple(map(name, steps))
 
     def misaimed(self, steps: Sequence[Step]) -> str:
-        """Why one of these will not be sent for where its named point is, or ""."""
+        """Why one of these will not be sent for where its named point or its number is, or ""."""
         for step in steps:
             try:
                 self._decided(step)
@@ -234,6 +234,12 @@ class BatchRunner:
             except _Refused as refused:
                 return refused.args[1]
         return ""
+
+    def wrong_number(self, step: Step, seen: Seen) -> str:
+        """Why a click by a number on that look is not to be sent, or "": for one that waited,
+        before `aim_again` gives it the number and the name of the control."""
+        control = _aimed_at(step, seen) if step.mark is not None else None
+        return "" if control is None else _not_that(step, control, seen)
 
     def has_old_number(self, steps: Sequence[Step]) -> bool:
         """Whether a step names a number that is not on the newest look."""
@@ -816,7 +822,10 @@ class BatchRunner:
         point, a bare name, or a name that nothing near the point has. Raises `_Refused` when
         the two do not agree."""
         if step.mark is not None:
-            return self._marked(step.mark)
+            control = self._marked(step.mark)
+            if why_not := _not_that(step, control, self.seen()):
+                raise _Refused("misaimed", why_not)
+            return control
         return _meant(step, self.seen()) if _is_named_point(step) else None
 
     def _looked_up(self, step: Step) -> bool:
@@ -1037,6 +1046,29 @@ def _meant(step: Step, seen: Seen) -> Control | None:
             f"'{_shown(wanted)}'. Choose again from the pictures",
         )
     return None
+
+
+def _not_that(step: Step, control: Control, seen: Seen) -> str:
+    """Why `control`, which has the step's number, is not what the model meant by it, or "". For
+    a target without a number it makes one up, and the name or the point beside that is right.
+    Its name may be part of the label or hold it: nothing is chosen by it here."""
+    label, name = _label(control.name), _label(step.name or "")
+    its = f"number {step.mark} is '{_shown(control.name)}' ({control.role})"
+    wrong = ""
+    if label and name and label not in name and name not in label:
+        wrong = f"not '{_shown(step.name or '')}'"
+    elif step.beside is not None:
+        x, y, display = step.beside
+        there = Step(step.action, "none", x=x, y=y, display=display)
+        point = _point_of(there, seen)
+        if point is None or _away(control, point) > _NEAR:
+            wrong = f"but the point {_where(there)} is somewhere else"
+    if not wrong:
+        return ""
+    return (
+        f"{its}, {wrong}. If the target has no number on the pictures, send the point with its "
+        "name and no number. Choose again from the pictures"
+    )
 
 
 def _under(point: tuple[int, int], seen: Seen) -> list[Control]:
