@@ -134,12 +134,30 @@ def test_display_out_of_range_rejects_the_batch(display):
     _rejected(action="click", mark=1, display=display)
 
 
-def test_display_goes_with_clicks_and_move_only():
+def test_display_goes_with_clicks_move_and_scroll_only():
     assert _one(action="move", x=1, y=1, display=8).display == 8
     assert _one(action="right_click", x=1, y=1, display=1).display == 1
     assert _one(action="click", x=1, y=1).display is None
-    _rejected(action="scroll", dy=1, display=2)
+    assert _one(action="scroll", dy=1, x=1, y=1, display=2).display == 2
     _rejected(action="move", x=1, y=1, mark=2)
+
+
+def test_scroll_takes_a_point_and_its_display():
+    assert _one(action="scroll", dy=300, x=500, y=400, display=2) == Step(
+        "scroll", "none", dy=300, x=500, y=400, display=2
+    )
+    assert _one(action="scroll", dy=300, display=2).x is None
+    _rejected(action="scroll", dy=300, x=500)
+    _rejected(action="scroll", dy=300, mark=3)
+
+
+def test_wait_and_open_drop_what_says_nothing():
+    """A refusal costs the owner a round, and the step is the same without these."""
+    assert _one(action="wait", x=1, y=2, display=2, text="x", name="저장") == Step("wait", "none")
+    assert _one(action="open", text="메모", display=2, x=1, y=1) == Step(
+        "open", "none", text="메모"
+    )
+    _rejected(action="open", text="메모", name="메모")
 
 
 def _batch(*steps: dict[str, object]) -> tuple[Step, ...]:
@@ -291,9 +309,9 @@ def test_press_needs_a_chord_that_parses():
 @pytest.mark.parametrize(
     "step",
     [
-        {"action": "wait", "text": "x"},
+        {"action": "wait", "button": "left"},
         {"action": "press", "text": "enter", "mark": 3},
-        {"action": "scroll", "dy": 1, "x": 1, "y": 1},
+        {"action": "scroll", "dy": 1, "mark": 3},
         {"action": "open", "text": "메모", "name": "메모"},
         {"action": "click", "name": "저장", "button": "left"},
         {"action": "click", "name": "저장", "text": "저장"},

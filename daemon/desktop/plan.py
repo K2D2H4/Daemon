@@ -41,10 +41,17 @@ _FIELDS: dict[str, frozenset[str]] = {
     "click": frozenset({"mark", "name", "x", "y", "display"}),
     "double_click": frozenset({"mark", "name", "x", "y", "display"}),
     "right_click": frozenset({"mark", "name", "x", "y", "display"}),
-    "scroll": frozenset({"dy"}),
+    "scroll": frozenset({"dy", "x", "y", "display"}),
     "press": frozenset({"text"}),
     "type": frozenset({"text"}),
     "wait": frozenset(),
+}
+
+# What is left out and not refused: the step is the same without it, and a refusal costs the
+# owner a round. `wait` only waits, and `open` goes by its text alone.
+_SAYS_NOTHING: dict[str, frozenset[str]] = {
+    "wait": frozenset({*_TARGET, "display", "dy", "text"}),
+    "open": frozenset({"x", "y", "display"}),
 }
 
 _EXAMPLES = {
@@ -204,12 +211,12 @@ def desktop_parameters() -> dict[str, Any]:
                 "type": "integer",
                 "minimum": 1,
                 "maximum": MAX_DISPLAYS,
-                "description": "The one x and y are on, as labelled in the pictures; 1, the "
-                "main one, when left out.",
+                "description": "The one x and y are on, as labelled in the pictures; 1, the main, "
+                "when left out.",
             },
             "dy": {
                 "type": "integer",
-                "description": "scroll only: -3000 to 3000, positive scrolls down.",
+                "description": "scroll: -3000 to 3000, positive down; at x, y if sent.",
             },
             "text": {
                 "type": "string",
@@ -322,6 +329,8 @@ def _parse_step(raw: Any, number: int) -> Step:
     if action in _CLICKS and "text" in raw and "name" not in raw:
         # The model puts the words on a control there too (8 of 76 sessions).
         raw = {"name" if key == "text" else key: value for key, value in raw.items()}
+    if action in _SAYS_NOTHING:
+        raw = {key: value for key, value in raw.items() if key not in _SAYS_NOTHING[action]}
     extra = set(raw) - _FIELDS[action] - {"action", "effect"}
     if extra:
         raise refuse(f"{action} does not take {', '.join(sorted(map(str, extra)))}")
