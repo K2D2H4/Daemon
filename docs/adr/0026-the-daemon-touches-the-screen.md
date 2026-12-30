@@ -69,7 +69,9 @@ was `gemini-live-2.5-flash-preview`), so a new Gemini voice install can turn it 
 is Opensky's: a batch of 1 to 8 steps, checked whole before anything
 is sent. The design is
 [2026-12-29-desktop-control-design.md](../superpowers/specs/2026-12-29-desktop-control-design.md);
-these are the parts somebody could undo by accident.
+these are the parts somebody could undo by accident. **The three bullets on numbered stills, on a
+point that carries words and on the name as the claim were replaced on 2026-12-30: see "Coordinates
+only" below.** They are kept as what was tried.
 
 - **An allowlist of models, not a denylist**: `gemini-live-1` and `gemini-3.8-live`
   (`DESKTOP_VOICE_MODELS`). A model joins by a run of the first spike, not by resemblance.
@@ -108,6 +110,20 @@ these are the parts somebody could undo by accident.
   batch to the window it is in, and with a name that no listed control has, the number and the point
   say what is meant - the point where it is inside that number's control, the control when the point
   is on nothing within 16 points of it.
+  **Amended 2026-12-30, from the owner's first real use of v0.1.97.** Of 15 `desktop` calls 7 were
+  refused, and each refusal cost 1.5-3 s of one more model round: three for a number sent with the
+  model's own wording, one for a named point on a control with another label, one old number, one
+  `scroll` sent with a point. Real applications' labels differ from the words that show far more than
+  the painted rig did. The rule now: the name overrules a number or a point only when it identifies
+  *another* control. A number whose label is not the name is forgotten for the one other listed
+  control of exactly that name (several: refused, with their points); when none has the name the
+  number is trusted, and a named point on a control of another label is clicked where it is, unless
+  that name is listed elsewhere or carried by what is around the point. Accepted with it: "저장" with
+  the number of "저장 안 함" presses "저장 안 함" when no "저장" is listed, and a card's number with the
+  name of an unlisted button in it presses the card. Unchanged: what pays or deletes is asked about
+  first, by the label of the control that will be pressed, and the result and the audit name that
+  label; and a yes is matched to what was held by the label alone, never by this rule. `scroll`
+  takes a point, and `wait` and `open` drop what says nothing.
 - **A click that changed nothing near it is said to have**, and is refused once when repeated if
   its whole display stayed as it was. When that has changed, the same clicks sent again go
   through, by choice: it may be the next row, and a "+" doubled by mistake is pressed twice. What
@@ -131,6 +147,64 @@ these are the parts somebody could undo by accident.
   without a grant (voice runs `ask` as `allowlist`). The screens would leave the machine for a
   tool that cannot act. This is decided at startup: a new grant needs a restart, and one
   taken back is refused at once while the pictures go on until the restart.
+
+## Coordinates only (2026-12-30)
+
+**What real use showed.** In the owner's first real use of v0.1.97, 7 of 15 `desktop` calls were
+refused, and each refusal cost 1.5-3 s of one more model round: three for a number sent with the
+model's own wording, one for a named point on a control with another label, one old number, one
+`scroll` sent with a point. The rules that refused came from runs on the painted rig. On real
+applications, whose labels are not the words that show, they were much of what the owner met.
+
+**The owner's decision.** Do not go complicated: go the Opensky way, which is proven, as it is. The
+model gets pictures with nothing drawn on them and sends `x`, `y`, 0-1000 on the picture of a
+display. There are no numbers, no names of controls, and no check of one against the other. `mark`
+and `name` left the schema; a call that still has them is not refused for it, and a number without a
+point is refused in one sentence. What the model is told (schema, description and contract) went
+from 3642 characters to 2379.
+
+**What is kept, and why.**
+
+- **Three displays.** Opensky shows one screen; the owner has three and decided on 2026-12-29 that
+  all are seen. So a step names its `display`, 1 by default, and the point is on that display's
+  picture. One function turns it into screen points, origin and all: a display to the left of the
+  main one has a negative one.
+- **The question before paying or deleting.** The daemon still reads the accessibility tree at
+  every look, silently. The label of what is under the point - and of the button a text or a
+  picture there is in - decides whether the owner is asked, and the question names it. It is also
+  what the result and the audit row call the click ("clicked at (x, y) on '저장' (button)"). Where
+  the tree was not read, or has nothing at the point, only the model's `effect` asks: that was so
+  before, for coordinates, and is now so for every click. A click before the model has any picture
+  is not sent, since there is nothing to judge it by.
+- **The check of what is at the point** (Opensky's check C, and since run 12 the control
+  before the pixels). Before every click what is there is compared with the look the model decided
+  on. A named control under the point that is still there - label, role, window, frame to 4
+  points - is proof, and the click goes whatever was painted around it; another control there is
+  not sent and is named. Only where no control is known do pixels decide, the 120 x 60 points
+  around the point. Changed, nothing is sent and new pictures go back.
+- **The daemon finishes a cut batch** where that same check passes for the click that waited, the
+  window in front is the same and nothing waits for a yes.
+
+**Run 12 (4e2330f, 96 live sessions) and what it changed.** A delete without the question 0/16,
+one press 16/16, calls of which nothing was sent 6/118 against 23/156 with numbers and names
+(p = 0.010). Three defects, fixed the same day and not run live since: with pixels alone, 240 x
+108 of them, a field's focus outline handed the button under it back 5 times in 16 and the model
+sent it 0 times in 5 (hence the control first, and the smaller area); a point 2 to 4 of the 1000
+beside a click that had done nothing was refused as its repeat (now only the same point or the one
+beside it is); and on the display of another shape (2056 x 1329) points were up to 29 too high,
+the first click on nothing 4/26 against 0/51 (p = 0.011). For that last one no cause was found in
+the daemon: the still is the capture, of the display's own shape, nothing is drawn around it, and
+a pixel of it maps back to its point to one of the 1000 (`tests/test_desktop_still_mapping.py`);
+the painted rig's frames agree with its pictures to within 2 of the 1000 there. It is the model's aim on
+that picture until a live run says otherwise.
+
+**What this gives up.** A press through accessibility that left the owner's pointer alone: every
+click now borrows the pointer. The 53/54 against 41/54 of numbers over coordinates on the painted
+rig, measured over three requests in one session. And the proof by frame that a control is the same one: a dialog drawn over the button
+that waits changes the patch and is caught, a new page that looks the same at the point is not.
+
+The code that resolved a number and matched a name is still in `daemon/desktop/runner.py`, run by
+its own tests and reached by no call (`tests/test_reachable.py`, `_not_that`).
 
 ## What was not taken from Opensky
 

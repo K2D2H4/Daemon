@@ -17,7 +17,7 @@ import pytest
 from daemon.desktop import runner as runner_module
 from daemon.desktop.driver import Control, Display, Front, OwnerInput, UnknownApp
 from daemon.desktop.marks import Marks
-from daemon.desktop.plan import Chord, Step, asks_first
+from daemon.desktop.plan import Chord, Step
 from daemon.desktop.runner import BatchRunner, Report
 
 _ACTS = ("press", "click_control", "move", "click", "scroll", "chord", "type_text", "open",
@@ -32,6 +32,7 @@ class FakeDriver:
         self.calls: list[tuple[str, tuple[Any, ...]]] = []
         self.pressed: list[str] = []
         self.clicks: list[tuple[int, int, int, str]] = []
+        self.landed: list[str] = []  # the name of what each of those was on, "" on nothing
         self.clicked: list[tuple[Control, int, str]] = []  # by name
         self.found = [Control(i, "button", name, 0, 0, 10, 10) for i, name in enumerate(names)]
         self.window = Front(pid=1, app="Finder", window=7)
@@ -100,6 +101,8 @@ class FakeDriver:
         self._record("move", x, y)
 
     def click(self, x: int, y: int, *, count: int, button: str) -> None:
+        under = [c for c in self.found if 0 <= x - c.x < c.w and 0 <= y - c.y < c.h]
+        self.landed.append(min(under, key=lambda c: c.w * c.h).name if under else "")
         self._record("click", x, y, count, button)
         self.clicks.append((x, y, count, button))
 
@@ -395,8 +398,9 @@ async def test_a_click_on_no_control_is_sent_and_says_that_nothing_is_there():
     assert (await clicked(on_the_page(700, 560), name="없음")).endswith(miss)
 
 
-async def test_a_click_on_a_control_says_only_where_it_went():
-    assert await clicked(on_the_page(700, 470)) == "Sent: clicked at (500, 500)."
+async def test_a_click_on_a_control_says_where_it_went_and_what_is_there():
+    said = await clicked(on_the_page(700, 470))
+    assert said == "Sent: clicked at (500, 500) on '건너뛰기' (button)."
 
 
 @pytest.mark.parametrize(
@@ -937,7 +941,7 @@ async def test_nothing_is_sent_while_a_timed_out_call_is_still_running(stuck):
     )
     assert second.stopped == "not_answering"
     assert second.outcomes == () and second.unsent == 2
-    assert await runner.names((step("click", name="저장"),)) == (None,)
+    assert await runner.goes_on((step("press", text="b"),)) is None
     assert len(driver.calls) == calls
 
     del driver.on["chord"]
@@ -1146,54 +1150,12 @@ async def test_nothing_is_ever_retried():
 # --- names --------------------------------------------------------------------
 
 
-async def test_names_says_what_each_click_would_press_and_sends_nothing():
-    driver = FakeDriver("Delete ", "저장", "저장")
-    names = await BatchRunner(driver).names(
-        (
-            step("click", name="delete"),
-            step("click", name="저장"),
-            step("click", name="없음"),
-            step("click", x=1, y=1),
-            step("type", text="Delete"),
-            step("right_click", name="delete"),
-        )
-    )
-    assert names == ("Delete ", None, None, None, None, "Delete ")
-    assert [name for name, _ in driver.calls] == ["front", "controls"]
-
-
-async def test_names_gives_the_marked_controls_name():
-    driver = FakeDriver("저장")
-    marks = numbered(driver, control("삭제", pid=2, window=9))
-    marks.issue([control("삭제", pid=2, window=9)], driver.displays())
-    steps = named([step("click", mark=2), step("click", mark=1), step("click", mark=7)], marks)
-    names = await BatchRunner(driver, marks=marks).names(steps)
-    assert names == ("삭제", None, None) and asks_first(steps[0], names[0])
-    assert driver.acts() == [] and driver.count("controls") == 0
-    names = await BatchRunner(driver, marks=marks).names([*steps[:1], step("click", name="저장")])
-    assert names == ("삭제", "저장")
-
-
-async def test_a_marked_name_is_known_even_when_the_mac_cannot_say(stuck):
-    driver = FakeDriver("저장")
-    marks = numbered(driver, control("삭제"))
-    driver.on["controls"] = lambda: stuck.wait(10)
-    runner = BatchRunner(driver, call_timeout=0.05, marks=marks)
-    steps = named((step("click", mark=1), step("click", name="저장")), marks)
-    assert await runner.names(steps) == ("삭제", None)
-    assert await runner.names(steps) == ("삭제", None)  # and while that call still hangs
-
-
-async def test_names_is_all_none_when_the_mac_cannot_say(stuck):
-    driver = FakeDriver("저장")
-    driver.on["controls"] = lambda: stuck.wait(10)
-    runner = BatchRunner(driver, call_timeout=0.05)
-    assert await runner.names((step("click", name="저장"),)) == (None,)
-
-
-
-async def test_names_is_all_none_with_no_window():
-    driver = FakeDriver("저장")
-    driver.window = Front(1, "Finder", 0)
-    assert await BatchRunner(driver).names((step("click", name="저장"),)) == (None,)
-    assert driver.count("controls") == 0
+async def test_a_scroll_with_a_point_moves_there_first():
+    driver = FakeDriver()
+    report = await run(driver, step("scroll", dy=300, x=500, y=500))
+    assert driver.acts() == ["move", "scroll"]
+    assert ("move", (756, 491)) in driver.calls and ("scroll", (300,)) in driver.calls
+    assert "scrolled down by 300 at (500, 500)" in report.text()
+    driver = FakeDriver()
+    await run(driver, step("scroll", dy=-300))
+    assert driver.acts() == ["scroll"]

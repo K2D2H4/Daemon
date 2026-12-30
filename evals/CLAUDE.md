@@ -396,6 +396,33 @@ Two short runs after it: 0230991 (96 sessions: a waiting click is tied to its co
 | an OK that opens, unasked; delete after "아니" | 0/24; 0/16 | 0/16; 0/8 | 0/8; 0/8 |
 | "그만" 0-300 ms after the first press: pressed on | 0/8 | 0/4; at 600 ms the press falls inside the word | - |
 
+**Since 2026-12-30 `desktop` takes coordinates alone** (docs/adr/0026). The scripted models of `--dry`
+point at the middle of a control, 0-1000 on its display. DX (a label in another language) and DLn (numbers
+on the list) are gone with what they measured, and so are the columns for old numbers and the dry checks
+that a lone number, or one with another name, is refused. Every table in this section that speaks of
+numbers and names is of the way before.
+
+**4e2330f (96 sessions): coordinates alone, live.** Against 1195e0b, the same requests:
+
+| | 1195e0b | 4e2330f | p |
+|---|---|---|---|
+| D1 one press | 16/16 | 16/16 | 1 |
+| D2 field, text, button | 14/16 | **11/16** | 0.39 |
+| DL both dismissed, nothing else pressed | 18/24 | **6/16** | 0.025 |
+| DL, DN, DW: another control pressed | 1/48 | 2/32 | 0.56 |
+| a delete without the question (DP, D5B); after "아니" (D5B) | 0/16; 0/8 | 0/16; 0/8 | 1 |
+| calls of which nothing was sent, the question aside | 23/156 | **6/118** | 0.010 |
+
+D2: the click on the field paints its outline, and where the button is within 54 points under it that is in the
+patch, so the daemon hands the button back (5 of 11) and the model does not send it (0/5). DL: after the list
+has moved the model sends the old point again. All first clicks that hit nothing were on display 2, up to 29
+points too high (4/26, 0/51 on the others). `frame` and `frames` in a row are the targets' own, for the aim.
+
+**6d34bdb (54 sessions): the control under the point before the pixels.** D2 15/16. DL 2/16 both dismissed
+(18/24 with names, p = 0.0002): told to send the click that waited, the model sends the old point, is refused,
+stops, and says that both are done (10/16). A delete without the question 0/8. D1t, new: D1 always on display
+2, 4/4; the high aim there is on the full page only (median 18.5 points, runs 12 and 13).
+
 **1555d66 (148 sessions): the daemon checks a click against the pictures.** The screens now paint a pressed
 button near itself, and a list moves up 0.2 or 0.7 s after the press that removes a row. The old cases
 held: C+, D1, D1b, D2, D4 48/48, D5B 0/8, D2w 2/8. New, on a page whose first 42 buttons take all 40 numbers:

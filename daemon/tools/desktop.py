@@ -13,7 +13,6 @@ from dataclasses import replace
 from typing import Any, Protocol
 
 from daemon.desktop.confirm import Confirmations, Held
-from daemon.desktop.driver import Control
 from daemon.desktop.look import Look, Looker
 from daemon.desktop.marks import Seen
 from daemon.desktop.plan import (
@@ -37,16 +36,6 @@ _ASK_FIRST = (
     "and confirmed set to true. If they say no, or anything unclear, do not call: tell them "
     "nothing was done."
 )
-_OLD_NUMBER = "Not sent: that number is from an older picture."
-_HAVE_PICTURES = (
-    "Find it in the newest pictures you have and use the number drawn there with its name; if it "
-    "has none, send its name with x and y."
-)
-_NEW_PICTURES = (
-    "These are the screens now. Use a number drawn on them with its name; if what you want has "
-    "none, send its name with x and y."
-)
-_NOT_FOUND = "Not sent. Tell the owner you could not find it, and ask what to press."
 _AFTER_BATCH = (
     "These are the owner's screens now. If what the owner asked for is not done yet, send the "
     "next step from these pictures; if it is done, say what happened and do nothing more."
@@ -66,16 +55,6 @@ _NOT_FINISHED = (
     "The owner's request is not finished: {steps} waited for these pictures, so send {them} "
     "now, with what the pictures show."
 )
-# Told to send the step now, the model pressed the button of that name in the dialog that had
-# opened over the owner's (8 of 11 times).
-_NOT_THE_SAME = (
-    "Not sent yet: {steps}, beginning with {what}. The screen changed: that control is gone, "
-    "covered, moved, in a window that is no longer in front, or not the only one of its name "
-    "any more. One of that name on these pictures is not necessarily the one the owner meant. If "
-    "they show something the owner did not ask about, such as a dialog or another window, tell "
-    "the owner what appeared and ask what to do. Press only if they plainly show what the owner "
-    "asked for."
-)
 # Beside "1 more step waits: decide again" and "if it is done, do nothing more" the second press
 # followed 5 times in 20, after "is not finished: send it now" 16 in 19. So one order, and never
 # "do nothing more" while a step waits that nothing has stopped.
@@ -85,6 +64,7 @@ _NOT_SURE = (
     "them."
 )
 _CHOOSE_AGAIN = "Choose again from these pictures."
+_NO_LOOK = "Not sent: there was no picture of the screens yet for that point to be on."
 # Not one pixel of its display: the press may well have shown on another.
 _OR_CHOOSE_AGAIN = (
     "These are the owner's screens now. If they show that what the owner asked for is done, say "
@@ -108,6 +88,7 @@ _KEYS_CEILING = 1.0
 _CLICKS_ONLY = frozenset({"click", "double_click", "right_click", "wait"})
 # A click that these stopped is still to be made, and "do nothing more" would end the request.
 _CHOOSES_AGAIN = frozenset({"misaimed", "picture_changed", "repeated"})
+_SAME_SPOT = 10  # of the 1000 across or down a picture
 
 
 class DesktopControl(Protocol):
@@ -165,23 +146,19 @@ class DesktopTool:
         self._last_sent: tuple[Step, ...] | None = None
         self._sent_on: tuple[Seen, int | None] = Seen(), None  # its look, and its display
         self._held_on = 0  # `runner.changes` of the look the held batch was decided on
-        self._old_numbers = 0
-        self._shown_numbers = False  # in this session
         self.spec = ToolSpec(
             name=DESKTOP_TOOL_NAME,
             description=(
-                "Control the owner's computer: open apps and folders, click, scroll, type "
-                "and press keys, on what the newest pictures of the screens show. Send "
-                "the steps that can be done on those pictures; the result comes back with "
-                "new ones."
+                "Work the owner's computer: open apps and folders, click, scroll, type and "
+                "press keys, at points on the newest pictures of the screens. The result says "
+                "what each step did and brings new pictures."
             ),
             parameters=desktop_parameters(),
         )
 
     def preview(self, arguments: Mapping[str, Any]) -> str:
         try:
-            steps = self._runner.read(parse_batch(_plan(arguments), self._runner.same_control))
-            return _what(steps, self._runner.names_seen(steps))
+            return self._what(parse_batch(_plan(arguments), self._runner.same_control))
         except PlanError as error:
             return f"desktop, not a valid batch: {error}"
 
@@ -220,25 +197,19 @@ class DesktopTool:
             batch = parse_batch(arguments, self._runner.same_control)
         except PlanError as error:
             raise ToolError(str(error)) from error
-        batch = self._runner.read(batch)  # a number that is not its name is forgotten here
-        steps, waiting = cut_for_fresh_look(batch)
+        steps, _ = cut_for_fresh_look(batch)
         decided_on = self._runner.changes  # a look that began earlier may still come
 
-        yes = held is not None and held.spoken_since and _acts(held.steps) == _acts(steps)
+        # Whether a yes is to what was held is never settled by the model's own wording.
+        yes = held is not None and held.spoken_since and self._is_what_was_held(held, steps)
         held_front = held.front if held is not None and yes else None
         if held is not None and held_front is not None:
-            # Not `has_old_number`: nothing has looked since these were held, and if
-            # something did the runner stops at that step.
+            # Nothing has looked since these were held, and if something did the runner stops
+            # at that step.
             front = await self._runner.front()
             if front != held_front:
                 return ToolOutput(_FRONT_UNREAD if front is None else _FRONT_CHANGED)
-            # The name that comes with a number this time may say that it is something else. A
-            # number alone is the one that was asked about by its name.
-            said = [step for step in steps if step.mark is not None and step.name is not None]
-            if why_not := self._runner.misaimed(said):
-                self._last_sent = None
-                return ToolOutput(f"Not sent: {why_not}.")
-            steps, decided_on = held.steps, self._held_on  # as asked, with every name
+            steps, decided_on = held.steps, self._held_on  # as asked, at the points asked about
         else:
             if batch == self._last_sent:
                 self._last_sent = None
@@ -248,16 +219,20 @@ class DesktopTool:
                 clicks = all(step.action in _CLICKS_ONLY for step in batch)
                 if not clicks or await self._runner.is_as_it_was(*self._sent_on):
                     return ToolOutput(_REPEATED)
-            names = await self._runner.names(steps)
-            asks = any(map(asks_first, steps, names))
-            front = await self._runner.front() if asks else None
-            unfound = await self._runner.unfound(steps) if asks else ""
-            # Nothing is awaited between this and the hold. An old number is never asked
-            # about: there is no saying what it would press, and a yes could not press it.
-            if self._runner.has_old_number(steps):
+            # A point is on a picture: when this session's model has been given none, nothing
+            # is clicked, and what a click would press could not be asked about.
+            if not self._runner.has_pictures() and any(_is_pointed(step) for step in batch):
                 self._last_sent = None
-                return await self._old_number(Report((), "stale_picture", len(steps)))
-            # Nor a point on other pictures than the model has: the yes would be wasted.
+                look = await self._looker.look(force=True)
+                shown = self._shown(_NO_LOOK, look)
+                if look is None:
+                    return shown
+                text = f"{shown.content}\n{_CHOOSE_AGAIN}"
+                return replace(shown, content=text, images_in_result=True)
+            asks = any(map(asks_first, steps, self._runner.names_seen(steps)))
+            front = await self._runner.front() if asks else None
+            # Nothing is awaited between this and the hold. A point on other pictures than the
+            # model has is never asked about: the yes would be wasted.
             if asks and (why_not := self._runner.not_on_theirs(steps, decided_on)):
                 self._last_sent = None
                 look = await self._looker.look(force=True)
@@ -266,14 +241,10 @@ class DesktopTool:
                     return shown
                 text = f"{shown.content}\n{_CHOOSE_AGAIN}"
                 return replace(shown, content=text, images_in_result=True)
-            # Nor one the pictures do not bear out, nor a name that nothing in front has alone.
-            if asks and (why_not := self._runner.misaimed(steps) or unfound):
-                self._last_sent = None
-                return ToolOutput(f"Not sent: {why_not}.")
             if asks:
                 if front is None:
                     return ToolOutput(_FRONT_UNREAD)
-                what = _what(steps, names)
+                what = self._what(steps)
                 self._confirmations.hold(steps, what, front)
                 self._held_on = decided_on
                 ask = _ASK_FIRST.format(what=what)
@@ -293,14 +264,13 @@ class DesktopTool:
     ) -> ToolOutput:
         """`steps` are the first of `batch`, decided on the look `runner.changes` had come to
         by then, and with a `front` the owner has said yes to them. The rest waits for a fresh
-        look, and is sent from here as long as each click is on a control the model has seen
-        and that is surely the same one: asked to choose it again on the new pictures, the
-        model said it was done, or pressed the button beside it (12 of 16 runs)."""
+        look, and is sent from here for as long as `BatchRunner.goes_on` lets it: asked to
+        choose again on the new pictures, the model said it was done, or pressed the button
+        beside it (12 of 16 runs). So it is asked only when the screen is another."""
         seen = self._runner.seen()  # what the model decided the batch on
         done: tuple[StepOutcome, ...] = ()
         asked = front is not None
         rest = batch[len(steps) :]
-        changed: Control | None = None  # what the next click was aimed at, if not the same now
         while True:
             report = await self._runner.run(
                 steps,
@@ -313,8 +283,6 @@ class DesktopTool:
             # With `how`, a step that was not confirmed may have arrived all the same.
             touched = any(outcome.sent or outcome.how for outcome in report.outcomes)
             self._last_sent = batch if touched else None
-            if report.stopped == "stale_picture":
-                return await self._old_number(report)
             self._sent_on = seen, self._runner.acted_on(report)[1]
             look, rested = None, True
             show = touched or report.stopped == "picture_changed"
@@ -323,23 +291,17 @@ class DesktopTool:
                 decided_on, asked = self._runner.changes, False
                 if look is not None:
                     report = await self._runner.judged(report)
-            if not rest or look is None or report.stopped or self._owner_spoke:
+            # Not on top of a click that may have missed: around the next point nothing has
+            # changed then either, and what it was to open is not there.
+            idle = bool(report.outcomes) and report.outcomes[-1].did_nothing
+            if not rest or look is None or report.stopped or self._owner_spoke or idle:
                 break
             steps, _ = cut_for_fresh_look(rest)
-            if why_not := self._runner.wrong_number(steps[0], seen):
-                refused = StepOutcome(steps[0], False, "", why_not)
-                report = Report((*report.outcomes, refused), "misaimed", len(steps) - 1)
-                rest = rest[len(steps) :]
+            # What needs a yes is not asked about from here: the model sends it, and is told
+            # to ask.
+            front = await self._runner.goes_on(steps)
+            if front is None:
                 break
-            again = await self._runner.aim_again(steps, seen)
-            if isinstance(again, Control):
-                changed = again
-                break
-            # The click has its control's name now. What needs a yes is not asked about
-            # from here: the model sends it, and is told to ask.
-            if again is None or any(asks_first(step, None) for step in (*steps, *again[0])):
-                break
-            steps, front = again
             done, rest = report.outcomes, rest[len(steps) :]
         waiting = len(rest)
         if report.stopped and waiting:  # one count of what did not go
@@ -351,8 +313,6 @@ class DesktopTool:
         # the last one, while the screens settle or are looked at, stops the rest as well.
         idle = bool(report.outcomes) and report.outcomes[-1].did_nothing
         unstopped = waiting and look is not None and not (report.stopped or self._owner_spoke)
-        # Not on top of a click that may have missed, unless the daemon can say what changed.
-        go_on = unstopped and (changed is not None or not idle)
         # Told, and no order: the ending is the one there is.
         if waiting and not unstopped and not report.stopped:
             text += (
@@ -369,12 +329,8 @@ class DesktopTool:
         if unstopped:
             steps_left, them = ("1 more step", "it") if waiting == 1 else (
                 f"{waiting} more steps", "them")
-            if changed is not None:
-                what = describe(Step(rest[0].action, "none", name=changed.name))
-                note = _NOT_THE_SAME.format(steps=steps_left, what=what)
-            else:
-                ending = _NOT_FINISHED if go_on else _NOT_SURE
-                note = ending.format(steps=steps_left, them=them)
+            ending = _NOT_SURE if idle else _NOT_FINISHED
+            note = ending.format(steps=steps_left, them=them)
         elif self._owner_spoke and any(outcome.sent for outcome in report.outcomes):
             note = _AFTER_SPEECH
         elif report.stopped in _CHOOSES_AGAIN and not self._owner_spoke:
@@ -385,27 +341,34 @@ class DesktopTool:
             note = _AFTER_STOP if report.stopped or self._owner_spoke else _AFTER_BATCH
         return replace(shown, content=f"{shown.content}\n{note}", images_in_result=True)
 
-    async def _old_number(self, report: Report) -> ToolOutput:
-        """The live numbers are never listed: the model would pick one without looking.
+    def _is_what_was_held(self, held: Held, steps: Sequence[Step]) -> bool:
+        """Whether `steps` are the ones the owner was asked about: the same acts in the same
+        order, each click on the control that the held one's point is on. The model seldom
+        gives one point twice, and `effect` is what it calls the step, `none` before the
+        question and `delete` after the yes. With no control at either point, the points
+        themselves, a little apart at most."""
+        if len(held.steps) != len(steps):
+            return False
+        then, now = self._runner.landed(held.steps), self._runner.landed(steps)
+        for asked, sent, was_on, is_on in zip(held.steps, steps, then, now, strict=True):
+            if _act(asked) != _act(sent) or (asked.x is None) != (sent.x is None):
+                return False
+            if was_on is not None or is_on is not None:
+                if was_on != is_on:
+                    return False
+            elif asked.x is not None and not _is_close(asked, sent):
+                return False
+        return True
 
-        The first time, nothing new is shown. The model answers a result before pictures
-        sent after it can reach it, from the newest it has: a look here makes those
-        numbers old as well (17 of 19 sessions that met an old number called again with
-        one of those). The second time there is a fresh look, the third is a call that may have
-        crossed it, and after that the owner is asked."""
-        sent = tuple(outcome for outcome in report.outcomes if outcome.sent)
-        before = [Report(sent, "", 0).text()] if sent else []
-        self._old_numbers += 1
-        if self._old_numbers > 3:
-            return ToolOutput("\n".join([*before, _NOT_FOUND]))
-        if not sent and self._shown_numbers and self._old_numbers != 2:
-            # Unless the newest look was never handed over: then the newest it has are old.
-            if self._runner.has_newest():
-                return ToolOutput(f"{_OLD_NUMBER} {_HAVE_PICTURES}")
-        look, _ = await self._look_after(report) if sent else (
-            await self._looker.look(force=True), True)
-        text = _OLD_NUMBER if look is None else f"{_OLD_NUMBER} {_NEW_PICTURES}"
-        return self._shown("\n".join([*before, text]), look)
+    def _what(self, steps: Sequence[Step]) -> str:
+        """The batch as the owner is asked about it and as the audit row has it: a click by
+        the label of what needs the yes there, or else of what its point is on."""
+        judged, landed = self._runner.names_seen(steps), self._runner.landed(steps)
+        named = [
+            replace(step, name=asks or (on.name if on is not None else None))
+            for step, asks, on in zip(steps, judged, landed, strict=True)
+        ]
+        return "; ".join(map(describe, named))
 
     async def _look_after(self, report: Report) -> tuple[Look | None, bool]:
         """A look once the screen is at rest, and whether it came to that."""
@@ -418,7 +381,6 @@ class DesktopTool:
     def _shown(self, text: str, look: Look | None) -> ToolOutput:
         if look is None:
             return ToolOutput(f"{text}\n{_NO_PICTURE}")
-        self._shown_numbers = True
         self.look_given(look)
         images = tuple(ImageBlock(picture, "image/jpeg") for picture in look.pictures)
         return ToolOutput(f"{text}\n{look.note}", images=images)
@@ -436,7 +398,7 @@ class DesktopTool:
             else:
                 held.spoken_since = True
         self._words_ran_on = False
-        self._batches = self._old_numbers = 0
+        self._batches = 0
         self._last_sent = None
         self._runner.new_request()
         self._owner_spoke = False  # for a call that never reached `run`
@@ -445,7 +407,6 @@ class DesktopTool:
         """A new voice session: its model has seen no pictures and asked no question."""
         self._looker.reset()
         self._runner.given(Seen())
-        self._shown_numbers = False
         self._confirmations.take()
         self.new_request()
 
@@ -453,13 +414,12 @@ class DesktopTool:
         return self._confirmations.pending() is not None
 
     async def look_for_speech(self) -> Look | None:
-        # A look ends the numbers before it: those of a batch being sent, whose own look
-        # follows it, and those of the held batch, which a yes has to name again.
+        # Not under a batch being sent, whose own look follows it and whose points are on
+        # the pictures before; nor under a held one, which a yes is matched to by what the
+        # look it was asked on found at its points.
         if self._running or self.confirmation_pending():
             return None
-        look = await self._looker.look()
-        self._shown_numbers |= look is not None
-        return look
+        return await self._looker.look()
 
     def look_given(self, look: Look) -> None:
         self._runner.given(look.seen)
@@ -477,28 +437,18 @@ def _plan(arguments: Mapping[str, Any]) -> Mapping[str, Any]:
     return {key: value for key, value in arguments.items() if key != "confirmed"}
 
 
-def _acts(steps: Sequence[Step]) -> tuple[Step, ...]:
-    """What would be done, without `effect`: that is what the model calls it, and it calls
-    a press `none` before the question and `delete` after the yes. Nor the name beside a number,
-    which is on one control only."""
-    return tuple(
-        replace(step, effect="none", name=None if step.mark is not None else step.name)
-        for step in steps
+def _is_pointed(step: Step) -> bool:
+    return step.x is not None and step.action in ("click", "double_click", "right_click")
+
+
+def _act(step: Step) -> Step:
+    """What would be done and with what, without where and without `effect`."""
+    return replace(step, effect="none", x=None, y=None, display=None)
+
+
+def _is_close(one: Step, other: Step) -> bool:
+    """Two points on nothing that are one: on the same display, `_SAME_SPOT` apart at most."""
+    assert None not in (one.x, one.y, other.x, other.y)
+    return (one.display or 1) == (other.display or 1) and (
+        abs(one.x - other.x) <= _SAME_SPOT and abs(one.y - other.y) <= _SAME_SPOT
     )
-
-
-def _what(steps: Sequence[Step], names: Sequence[str | None]) -> str:
-    """The batch as the owner is asked about it, a control by its own name."""
-    numbered = [
-        replace(step, name=name) if (step.mark is not None or step.name) and name else step
-        for step, name in zip(steps, names, strict=True)
-    ]
-    return "; ".join(map(describe, _with_names(numbered, names)))
-
-
-def _with_names(steps: Sequence[Step], names: Sequence[str | None]) -> list[Step]:
-    """A point by the name of the control that it means or, where that needs a yes, is on."""
-    return [
-        replace(step, name=name) if step.x is not None and name else step
-        for step, name in zip(steps, names, strict=True)
-    ]

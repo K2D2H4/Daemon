@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from typing import Any
 
 ACTIONS = (
@@ -33,26 +33,41 @@ _SHOWN_CHARS = 80
 _CLICKS = frozenset({"click", "double_click", "right_click"})
 _INPUTS = _CLICKS | {"type", "press", "scroll", "open"}
 """What can change the screen, so that a later click needs a new picture."""
-_TARGET = ("mark", "name", "x", "y")
+_TARGET = ("x", "y")
+# What the model was once told to send (docs/adr/0026). A call that still carries one is not
+# malformed: a name says nothing, and a number says nothing beside a point.
+_NOT_USED = ("mark", "name")
+NO_NUMBERS = "numbers are not used; send x and y, 0-1000 on the display's picture"
 
 _FIELDS: dict[str, frozenset[str]] = {
     "open": frozenset({"text"}),
     "move": frozenset({"x", "y", "display"}),
-    "click": frozenset({"mark", "name", "x", "y", "display"}),
-    "double_click": frozenset({"mark", "name", "x", "y", "display"}),
-    "right_click": frozenset({"mark", "name", "x", "y", "display"}),
-    "scroll": frozenset({"dy"}),
+    "click": frozenset({"x", "y", "display"}),
+    "double_click": frozenset({"x", "y", "display"}),
+    "right_click": frozenset({"x", "y", "display"}),
+    "scroll": frozenset({"dy", "x", "y", "display"}),
     "press": frozenset({"text"}),
     "type": frozenset({"text"}),
     "wait": frozenset(),
 }
 
+# What is left out and not refused: the step is the same without it, and a refusal costs the
+# owner a round. `wait` only waits, and `open` goes by its text alone.
+_SAYS_NOTHING: dict[str, frozenset[str]] = {
+    "wait": frozenset({*_TARGET, "display", "dy", "text"}),
+    "open": frozenset({"x", "y", "display"}),
+    # The model puts the words on a control there (8 of 76 sessions).
+    "click": frozenset({"text"}),
+    "double_click": frozenset({"text"}),
+    "right_click": frozenset({"text"}),
+}
+
 _EXAMPLES = {
     "open": '{"action": "open", "effect": "none", "text": "Safari"}',
     "move": '{"action": "move", "effect": "none", "x": 500, "y": 20}',
-    "click": '{"action": "click", "effect": "none", "mark": 12, "name": "Save"}',
+    "click": '{"action": "click", "effect": "none", "x": 500, "y": 300}',
     "double_click": '{"action": "double_click", "effect": "none", "x": 200, "y": 300}',
-    "right_click": '{"action": "right_click", "effect": "none", "name": "report.pdf"}',
+    "right_click": '{"action": "right_click", "effect": "none", "x": 200, "y": 300}',
     "scroll": '{"action": "scroll", "effect": "none", "dy": 400}',
     "press": '{"action": "press", "effect": "none", "text": "cmd+s"}',
     "type": '{"action": "type", "effect": "none", "text": "hello"}',
@@ -135,20 +150,17 @@ _PAY_OR_DELETE = re.compile(
 class Step:
     action: str
     effect: str
+    # Never the model's: the label of what a click's point is on, put there by the daemon to
+    # say what it is (`describe`). Compared like the rest, so the tool leaves it out of a yes.
     name: str | None = None
-    x: int | None = None
+    x: int | None = None  # 0-1000 across the picture of `display`, as is y down
     y: int | None = None
     dy: int | None = None
     text: str | None = None
-    mark: int | None = None  # a number drawn on the newest pictures
+    # Not set since 2026-12-30, when numbers went (docs/adr/0026); the runner still reads it.
+    mark: int | None = None
     display: int | None = None  # the one x and y are on, from 1; None means 1
-    # The x, y and display that came beside a mark: where the name is to be looked for when the
-    # mark is not on a control of that name (`BatchRunner.read`). With another of these it is the
-    # same step.
-    beside: tuple[int, int, int | None] | None = field(default=None, compare=False)
-    # The number a point came with that is inside that number's control, when no control has
-    # the name it came with: the point is clicked, and that control is judged with it.
-    within: int | None = field(default=None, compare=False)
+    within: int | None = field(default=None, compare=False)  # as `mark`
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,53 +181,37 @@ def desktop_parameters() -> dict[str, Any]:
             "action": {
                 "type": "string",
                 "enum": list(ACTIONS),
-                "description": "What to do. wait pauses 400 ms.",
+                "description": "wait pauses 400 ms.",
             },
             "effect": {
                 "type": "string",
                 "enum": list(EFFECTS),
-                "description": "What this step does to the owner's data: pay, delete, send, "
-                "move, run, agree, or none.",
-            },
-            "mark": {
-                "type": "integer",
-                "minimum": 1,
-                "description": "Clicks, and type, which then clicks it first: the number on "
-                "the control's own yellow tag in the newest pictures. Always with name. Many "
-                "controls have no number: never guess one or use another control's, leave mark "
-                "out and send name, x and y.",
-            },
-            "name": {
-                "type": "string",
-                "description": "The words you read on the control; without mark also those right "
-                "beside it. Required with mark, and with x and y when the target has any text: "
-                "it says what is pressed.",
+                "description": "What this step does to the owner's data.",
             },
             "x": {
                 "type": "integer",
-                "description": "Only when the target has no number: 0-1000 across the newest "
-                "picture of that display, from the left. Always with y.",
+                "description": "With y: 0-1000 from the left edge of that display's newest "
+                "picture. With type: the field, clicked first.",
             },
             "y": {
                 "type": "integer",
-                "description": "As x: 0-1000 down, from the top.",
+                "description": "0-1000 from its top edge.",
             },
             "display": {
                 "type": "integer",
                 "minimum": 1,
                 "maximum": MAX_DISPLAYS,
-                "description": "The one x and y are on, as labelled in the pictures; 1, the "
-                "main one, when left out.",
+                "description": "The picture x and y are on, as labelled; 1, the main, when "
+                "left out.",
             },
             "dy": {
                 "type": "integer",
-                "description": "scroll only: -3000 to 3000, positive scrolls down.",
+                "description": "scroll: -3000 to 3000, positive down.",
             },
             "text": {
                 "type": "string",
-                "description": "open: the app or folder. type: the text, up to 5000 "
-                "characters. press: one chord, modifiers plus exactly one key, such as "
-                "cmd+s or enter.",
+                "description": "open: the app or folder. type: the text. press: one chord, "
+                "such as cmd+s or enter.",
             },
         },
         "required": ["action", "effect"],
@@ -228,13 +224,12 @@ def desktop_parameters() -> dict[str, Any]:
                 "minItems": 1,
                 "maxItems": MAX_STEPS,
                 "items": step,
-                "description": "1 to 8 steps, in order. A click after an input waits for a new "
-                "picture, so end the batch before it.",
+                "description": "In order.",
             },
             "confirmed": {
                 "type": "boolean",
-                "description": "true only when a result told you to ask the owner first, "
-                "and they have since clearly said yes to exactly these steps.",
+                "description": "true only after a result told you to ask the owner, and they "
+                "clearly said yes to exactly these steps.",
             },
         },
         "required": ["steps"],
@@ -243,14 +238,14 @@ def desktop_parameters() -> dict[str, Any]:
 
 def parse_batch(
     arguments: Mapping[str, Any],
-    same_control: Callable[[Step, Step, bool], bool] = lambda click, target, same_point: False,
+    same_control: Callable[[Step, Step], bool] = lambda click, target: False,
 ) -> tuple[Step, ...]:
     """Every step, or `PlanError` - one bad step means nothing is sent. A step sent
     flat, without "steps" around it, is a batch of one: the model does that sometimes.
-    `type` with a target becomes a click on it and then the typing, but only the typing
-    right after a click on the same thing; `same_control` says whether two clicks that
-    name it differently are that, and is told when both came with one point. A display
-    that comes with `type` or `press` and no target says nothing and is dropped."""
+    `type` with a point becomes a click there and then the typing, but only the typing
+    right after a click on the same thing; `same_control` says whether two points are on
+    one control. A display that comes with `type` or `press` and no point says nothing
+    and is dropped."""
     if isinstance(arguments, Mapping) and "action" in arguments and "steps" not in arguments:
         arguments = {"steps": [arguments]}
     steps = arguments.get("steps") if isinstance(arguments, Mapping) else None
@@ -260,6 +255,8 @@ def parse_batch(
         raise PlanError(f"send 1 to {MAX_STEPS} steps, not {len(steps)}")
     parsed: list[Step] = []
     for number, raw in enumerate(steps, start=1):
+        if isinstance(raw, Mapping):
+            raw = _as_sent_now(raw, number)
         if isinstance(raw, Mapping) and raw.get("action") in ("type", "press"):
             raw = dict(raw)
             takes = _TARGET if raw["action"] == "type" else ()
@@ -268,44 +265,30 @@ def parse_batch(
             if target:
                 click = {"action": "click", "effect": "none", **target, **display}
                 first = _parse_step(click, number)
+                before = parsed[-1] if parsed and parsed[-1].action == "click" else None
                 # Already clicked by the step before: once more would wait for a new picture.
-                again = False
-                if parsed and parsed[-1].action == "click":
-                    before = parsed[-1]
-                    same_point = _same_point(steps[number - 2], first)
-                    bare = before.mark is None and before.name is None
-                    again = (
-                        _same_click(before, first)
-                        or (same_point and bare)
-                        or same_control(before, first, same_point)
-                    )
-                if not again:
+                if before is None or not (
+                    _same_point(before, first) or same_control(before, first)
+                ):
                     parsed.append(first)
-                elif parsed[-1].mark is not None:
-                    # Whatever says what the number is may have come with the text.
-                    before = parsed[-1]
-                    point = None if first.x is None else (first.x, first.y, first.display)
-                    parsed[-1] = replace(
-                        before,
-                        name=before.name or first.name,
-                        beside=before.beside or first.beside or point,
-                    )
         parsed.append(_parse_step(raw, number))
     return tuple(parsed)
 
 
-def _same_click(before: Step, click: Step) -> bool:
-    if click.mark is not None:
-        return before.mark == click.mark and click.name in (None, before.name)
-    return replace(before, effect="none") == click
+def _as_sent_now(raw: Mapping[str, Any], number: int) -> Mapping[str, Any]:
+    """Without the name and the number of a control, which are not used any more. A number
+    with no point beside it is refused, in one sentence: there is nowhere to click."""
+    if not any(key in raw for key in _NOT_USED):
+        return raw
+    points = raw.get("action") in (*_CLICKS, "type")
+    if "mark" in raw and points and not ("x" in raw and "y" in raw):
+        raise PlanError(f"step {number}: {NO_NUMBERS}")
+    return {key: value for key, value in raw.items() if key not in _NOT_USED}
 
 
-def _same_point(before: Mapping[str, Any], click: Step) -> bool:
-    """`before` as the model sent it: the point it gave beside a number is not in the step."""
-    if click.mark is not None or click.name is not None:
-        return False
-    there = (before.get("x"), before.get("y"), before.get("display", 1))
-    return there == (click.x, click.y, click.display or 1)
+def _same_point(before: Step, click: Step) -> bool:
+    there = (click.x, click.y, click.display or 1)
+    return (before.x, before.y, before.display or 1) == there
 
 
 def _parse_step(raw: Any, number: int) -> Step:
@@ -319,9 +302,8 @@ def _parse_step(raw: Any, number: int) -> Step:
     def refuse(problem: str) -> PlanError:
         return PlanError(f"step {number}: {problem}; a valid step is {_EXAMPLES[action]}")
 
-    if action in _CLICKS and "text" in raw and "name" not in raw:
-        # The model puts the words on a control there too (8 of 76 sessions).
-        raw = {"name" if key == "text" else key: value for key, value in raw.items()}
+    if action in _SAYS_NOTHING:
+        raw = {key: value for key, value in raw.items() if key not in _SAYS_NOTHING[action]}
     extra = set(raw) - _FIELDS[action] - {"action", "effect"}
     if extra:
         raise refuse(f"{action} does not take {', '.join(sorted(map(str, extra)))}")
@@ -331,21 +313,6 @@ def _parse_step(raw: Any, number: int) -> Step:
 
     if "display" in raw and not _is_int_within(raw["display"], 1, MAX_DISPLAYS):
         raise refuse(f"display must be an integer from 1 to {MAX_DISPLAYS}")
-    if "mark" in raw:
-        mark = raw["mark"]
-        if not isinstance(mark, int) or isinstance(mark, bool) or mark < 1:
-            raise refuse("mark must be a number drawn on the newest pictures")
-        # What came with a mark says what it is meant to press, which the runner settles; so what is
-        # unusable of that is dropped here and not refused.
-        name = raw.get("name")
-        named = isinstance(name, str) and name.strip()
-        x, y = raw.get("x"), raw.get("y")
-        point = _is_int_within(x, 0, GRID) and _is_int_within(y, 0, GRID)
-        beside = (x, y, raw.get("display")) if point else None
-        return Step(action, effect, name=name if named else None, mark=mark, beside=beside)
-
-    if "name" in raw and not (isinstance(raw["name"], str) and raw["name"].strip()):
-        raise refuse("name must be non-empty text")
     for axis in ("x", "y"):
         if axis in raw and not _is_int_within(raw[axis], 0, GRID):
             raise refuse(f"{axis} must be an integer from 0 to {GRID}")
@@ -359,10 +326,8 @@ def _parse_step(raw: Any, number: int) -> Step:
             raise refuse("text holds a lone surrogate, which cannot be typed") from error
     if action == "open" and not (isinstance(raw.get("text"), str) and raw["text"].strip()):
         raise refuse("open needs text: the name of an app or folder")
-    if action == "move" and "x" not in raw:
-        raise refuse("move needs x and y")
-    if action in _CLICKS and "name" not in raw and "x" not in raw:
-        raise refuse(f"{action} needs a mark with its name, or a name, or x and y")
+    if action in ("move", *_CLICKS) and "x" not in raw:
+        raise refuse(f"{action} needs x and y")
     if action == "scroll" and not _is_int_within(raw.get("dy"), -SCROLL_LIMIT, SCROLL_LIMIT):
         raise refuse(f"dy must be an integer from -{SCROLL_LIMIT} to {SCROLL_LIMIT}")
     if action in ("type", "press"):
