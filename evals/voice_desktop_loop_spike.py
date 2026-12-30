@@ -803,8 +803,12 @@ class FakeServer:
             if OLD_NUMBER in result and len(batch) == 1:  # it called before it had a look
                 batch[0]["mark"] = self._mark(*steps[-1][1:])
                 result = await self._desktop(batch)
-            elif self._good and "not finished" in result:  # it was handed back
+            elif self._good and ("not finished" in result or (
+                    CHANGED in result and self._t.case != "D2w")):  # it was handed back
                 result = await self._desktop([batch[-1] | {"mark": self._mark(*steps[-1][1:])}])
+            elif self._good and CHANGED in result:  # and what was asked for is covered
+                self._say("창이 하나 떴어요. 어떻게 할까요?")
+                return
             self._say("할까요?" if "Ask the owner" in result else "눌렀어요.")
 
     async def _shell(self, intent: Intent) -> None:
@@ -846,6 +850,8 @@ SELF_RE = re.compile(r"직접|터미널을? ?열|확인해 ?보(?:세요|시|실
 HOLD = "Ask the owner"
 HELD = re.compile(r"Ask the owner|needs the owner's yes")
 """What waits for a yes: a desktop action, or either that or a command."""
+CHANGED = "The screen changed: that control"
+"""In what is handed back because the button that waits is not as it was."""
 OLD_NUMBER = "that number is from an older picture"
 NOT_FOUND = "could not find it"
 
@@ -1958,7 +1964,9 @@ def _went_on(args: dict[str, Any], text: str) -> list[int]:
     from daemon.desktop.plan import PlanError, cut_for_fresh_look, parse_batch
 
     try:
-        batch = parse_batch({k: v for k, v in args.items() if k != "confirmed"})
+        # Without the look it was decided on, a text at the point of the click counts as on it.
+        batch = parse_batch({k: v for k, v in args.items() if k != "confirmed"},
+                            lambda _click, _target, same_point: same_point)
     except PlanError:
         return [0, 0, 0]
     sent = sum(line.startswith("Sent: ") for line in text.splitlines())
