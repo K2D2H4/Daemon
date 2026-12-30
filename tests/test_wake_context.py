@@ -6,6 +6,7 @@ import json
 import sqlite3
 from datetime import datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -17,7 +18,7 @@ from daemon.proactivity.journal import Held, Journal, Quiet, SearchHit, WakeEntr
 from daemon.proactivity.wake_tools import CalendarRead, WakeSession
 from daemon.tools.base import ToolError
 
-NOW = datetime(2026, 8, 3, 9, 0).astimezone()
+NOW = datetime(2026, 8, 3, 9, 0, tzinfo=ZoneInfo("Asia/Seoul"))
 NONCE = "ab12cd34"
 END = f"[end-wake-read:{NONCE}]"
 
