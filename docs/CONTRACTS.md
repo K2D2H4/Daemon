@@ -22,6 +22,7 @@ daemon/
     base.py           Provider protocol, Message, Completion. FROZEN.
     gateway.py        LLMGateway: routes Task -> Provider
     providers/        ollama.py, anthropic.py, openai.py, gemini.py, openai_compatible.py
+                      and gemini_search.py (Google Search grounding; not a Provider)
   channels/
     base.py           Channel protocol, InboundMessage, OutboundMessage. FROZEN.
     telegram.py
@@ -29,6 +30,9 @@ daemon/
     base.py           Tool + Executable protocols, Registry, ToolResult
     policy.py         ToolPolicy: the origin gate, modes, approvals. Read this first.
     builtin.py        the seven built-in tools
+    web_search.py     web_search on an owner turn, and what the wake's shares:
+                      the bounds on a query and the Searcher protocol. The
+                      search itself is llm/providers/gemini_search.py.
     memory_tool.py    correct_memory: the one model-reachable change to a curated
                       fact's status outside reflection (adr/0022). Ends a fact,
                       never creates or edits one.
@@ -155,18 +159,32 @@ live-share pump's transport, which has no tool round in it.
     **One exception, 2026-12-30** ([ADR 0024](adr/0024-she-wakes-and-decides.md)):
     a proactive **wake** - a turn with `origin='agent'` *and* kind `proactive_wake`,
     both - may run exactly the nine tools in `tools/policy.py:WAKE_TOOLS`: `recall`,
-    `calendar_read`, `notes_read`, `search_news`, `hold`, `say`, `offer`,
+    `calendar_read`, `notes_read`, `web_search`, `hold`, `say`, `offer`,
     `stay_quiet`, `next_wake_in`. `decide` allows them by tool name and turn kind
     and reads nothing else for a wake - not the mode, not the allowlist, not a
     standing grant, not `tool.risk` - so no setting widens the list, and anything
-    else a wake asks for is refused in `full` too. The same nine are refused on
-    every turn that is not a wake, the owner's included. Every other origin-agent
+    else a wake asks for is refused in `full` too. Eight of the nine are refused on
+    every turn that is not a wake, the owner's included; the ninth, `web_search`,
+    is also an ordinary read-only owner tool under the same name
+    (`daemon/tools/web_search.py`, a different object in the owner's registry),
+    decided on an owner turn like `fetch_page` is - except on a voice turn, where
+    it is refused and she is pointed at `delegate_task`: a search would hold a
+    spoken turn silent for seconds. Every other origin-agent
     turn stays toolless, exactly as above. A wake's context holds text other people
     wrote (recalled rows, search results, note bodies), so the list is safe only
     because of what each tool can reach: `recall`, `notes_read` and `hold` send
     nothing off the machine; `calendar_read` is a read-only call to the owner's own
-    account at a fixed endpoint; `search_news` sends one query string to one fixed
-    search service; `say` and `offer` go only to the owner; `stay_quiet` and
+    account at a fixed endpoint; `web_search` sends one query string to one fixed
+    search service (`search_news` until 2026-12-30; now Gemini's Google Search
+    grounding, as a separate request code makes), and code then follows each
+    result's redirect to the page's own address - a HEAD, or a GET whose body is
+    never read, to public http(s) hosts only, carrying no query, no key, no cookie
+    and nothing of the owner's, so that the address stored is real and a redirect
+    address never is. "Public" is decided by what the host resolves to, before each
+    hop: every address must be a global one, so a loopback or LAN address is
+    refused however it is spelled or named. A name that changes its answer between
+    that lookup and the connection (DNS rebinding) is not caught. Each result's
+    chain is bounded by the clock, not by the far end; `say` and `offer` go only to the owner; `stay_quiet` and
     `next_wake_in` reach nothing. None takes a URL, a recipient, or a path outside
     the notes root - a tool that does cannot join the list. `DAEMON_TOOLS_ENABLED`
     off still refuses the five that read or set aside; the four outcomes stay, or

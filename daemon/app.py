@@ -37,6 +37,7 @@ from daemon.config import (
     ANTHROPIC,
     ENV_FILE,
     GEMINI,
+    MODEL_SUGGESTIONS,
     OLLAMA,
     OPENAI,
     OPENAI_COMPATIBLE,
@@ -1278,6 +1279,7 @@ def wake_assembly(
     policy: Any,
     recall_for: Callable[[Any], Recall | None],
     bridge: Any,
+    searcher: Any = None,
     calendar_email: str,
     notes_dir: Path | None,
     owner_names: tuple[str, ...],
@@ -1334,6 +1336,7 @@ def wake_assembly(
             quiet=quiet,
             recall=recall_for(session.now),
             bridge=bridge,
+            searcher=searcher,
             calendar_email=calendar_email,
             notes_dir=notes_dir,
             voice_enabled=voice_enabled,
@@ -1361,7 +1364,9 @@ async def build_wake(
     process's, so that ids issued by one wake stay unique in the next.
 
     With tools off there is no bridge at all, which also keeps the calendar out of
-    what she is shown - that read does not pass through the policy.
+    what she is shown - that read does not pass through the policy. Nor is there a
+    searcher; with tools on there is one only when a Gemini key is configured
+    (`_build_web_search`), and without it the wake simply has no `web_search`.
     """
     from daemon.fs import harden_existing
     from daemon.memory.store import Store
@@ -1411,6 +1416,9 @@ async def build_wake(
                     closers.append(tools_runner.aclose)
                 if wake_bridge is not None:
                     closers.append(wake_bridge.aclose)
+        searcher = _build_web_search(settings) if settings.tools_enabled else None
+        if searcher is not None:
+            closers.append(searcher.aclose)
 
         channel = None
         try:
@@ -1457,6 +1465,7 @@ async def build_wake(
         policy=policy,
         recall_for=lambda _now: recall,
         bridge=wake_bridge,
+        searcher=searcher,
         calendar_email=settings.calendar_email,
         notes_dir=settings.notes_dir,
         owner_names=(settings.owner_name, settings.owner_address_form),
@@ -3943,6 +3952,26 @@ async def build_wake_gate(
     return gate, close
 
 
+def _build_web_search(settings: Settings) -> Any:
+    """The search behind `web_search`, or `None` when there is no Gemini key.
+
+    Gemini's Google Search grounding, on the key the owner already has - so the
+    tool exists exactly when that key does, whichever provider answers chat. With
+    another provider and no Gemini key it is not offered, on an owner turn or a wake.
+    The model is the configured Gemini chat model, or the catalogue's first when
+    Gemini is not the chat provider and none was named.
+    """
+    if not settings.gemini_api_key:
+        return None
+    from daemon.llm.providers.gemini_search import GeminiSearch
+
+    return GeminiSearch(
+        settings.gemini_api_key,
+        model=settings.gemini_model or MODEL_SUGGESTIONS[GEMINI][0],
+        thinking_level=settings.gemini_thinking_level,
+    )
+
+
 async def _build_tools(
     settings: Settings,
     store: Any,
@@ -4073,6 +4102,17 @@ async def _build_tools(
             logger.error(
                 "the proactive tools could not be built, continuing without them: %s", exc
             )
+
+    # She looks things up herself, on the Gemini key the owner already has. On a
+    # voice turn it is reached through `delegate_task` (`Companion.specs`).
+    try:
+        searcher = _build_web_search(settings)
+        if searcher is not None:
+            from daemon.tools.web_search import WebSearch
+
+            registry.register(WebSearch(searcher))
+    except Exception as exc:
+        logger.error("web_search could not be built, continuing without it: %s", exc)
 
     if delegate_wake is not None:
         # Voice-only: a spoken turn has no direct path to a nested-schema tool

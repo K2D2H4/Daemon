@@ -1047,6 +1047,33 @@ def test_switching_tools_on_assembles_them(tmp_path: Path) -> None:
         store.close()
 
 
+@pytest.mark.parametrize("key", ["", "k-1"])
+def test_web_search_is_offered_exactly_when_there_is_a_gemini_key(
+    tmp_path: Path, key: str
+) -> None:
+    """Gemini only: the search is Google Search grounding on the owner's Gemini key,
+    whichever provider answers chat. No key, no tool - not a tool that can only fail."""
+    from daemon.companion import Companion
+
+    settings = _settings(
+        tmp_path, DAEMON_TOOLS_ROOTS=str(tmp_path), DAEMON_MCP_ENABLED=False, GEMINI_API_KEY=key
+    )
+    store = Store.open(tmp_path / "daemon.sqlite3")
+    try:
+        from daemon.app import _build_tools
+
+        runner, _bridge, _status = asyncio.run(_build_tools(settings, store))
+        companion = Companion(None, data_dir=tmp_path, tools=runner)  # type: ignore[arg-type]
+        text = {spec.name for spec in companion.specs(origin="owner")}
+        voice = {spec.name for spec in companion.specs(origin="owner", surface="voice")}
+        assert ("web_search" in text) is bool(key)
+        assert "web_search" not in voice, "a spoken turn reaches it through delegate_task"
+        assert companion.specs(origin="untrusted") == ()
+        asyncio.run(runner.aclose())
+    finally:
+        store.close()
+
+
 def test_proactive_speak_wires_the_bridge_for_topic_search_by_default(
     tmp_path: Path,
 ) -> None:

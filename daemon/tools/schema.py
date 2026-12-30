@@ -31,6 +31,12 @@ DELEGATE_TOOL_NAME = "delegate_task"
 """The one non-flat-work tool a voice session gets. Defined once; consumed by
 `Companion.specs(surface="voice")` and by the tool itself."""
 
+VOICE_DELEGATED_TOOL_NAMES = frozenset({"web_search"})
+"""Flat-schema tools a voice session is still not offered, because the wall there
+is time and not structure: a web search is a model request and several redirects,
+seconds in which a spoken turn would sit silent. On voice they are reached through
+`delegate_task`, whose text agent is offered them."""
+
 _PRIMITIVE_TYPES = frozenset({"string", "number", "integer", "boolean"})
 _COMPOSERS = ("$ref", "anyOf", "oneOf", "allOf")
 _UNIONS = ("anyOf", "oneOf")

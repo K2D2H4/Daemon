@@ -742,6 +742,19 @@ class Store:
             "SELECT * FROM tool_calls ORDER BY id DESC LIMIT ?", (limit,)
         ).fetchall()
 
+    def tool_runs_since(self, tool: str, *, since: datetime) -> int:
+        """How many calls to `tool` ran and succeeded since `since`.
+
+        A refused call and one the tool itself turned down (`ok = 0`) are left out:
+        this counts what was actually done, which for `web_search` is what was
+        actually sent.
+        """
+        row = self.conn.execute(
+            "SELECT COUNT(*) FROM tool_calls WHERE tool = ? AND ran = 1 AND ok = 1 AND ts >= ?",
+            (tool, utc_iso(since)),
+        ).fetchone()
+        return int(row[0])
+
     def tool_calls_for_day(self, date: str) -> list[sqlite3.Row]:
         """One local day's tool calls, oldest first - reflection's second input.
 

@@ -80,6 +80,11 @@ class FakeRecall:
         return []
 
 
+class FakeSearcher:
+    async def search(self, query: str) -> list[Any]:
+        return []
+
+
 class FakeBridge:
     async def call(self, server: str, name: str, arguments: dict) -> str:
         return ""
@@ -166,6 +171,7 @@ class World:
                 quiet=self.quiet,
                 recall=FakeRecall(),
                 bridge=FakeBridge(),
+                searcher=FakeSearcher(),
                 calendar_email="owner@example.com",
                 notes_dir=self.data_dir,
                 voice_enabled=False,
@@ -610,7 +616,7 @@ def test_her_prompt_names_what_the_brief_says_it_must() -> None:
     # out when the owner is back, and the bar is not urgency.
     for word in (
         "recall",
-        "search_news",
+        "web_search",
         "텔레그램",
         "voice",
         "owner_returned",

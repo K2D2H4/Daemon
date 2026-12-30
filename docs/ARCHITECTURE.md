@@ -367,7 +367,7 @@ poll (60 s, no model call)            app._proactive_wake_poll
             │                                            later list, how earlier messages landed,
             │                                            the proactive rules
             ├─ nine tools             wake_tools.py      recall · calendar_read · notes_read ·
-            │    via ToolRunner → ToolPolicy.decide      search_news · say · offer · hold ·
+            │    via ToolRunner → ToolPolicy.decide      web_search · say · offer · hold ·
             │                                            stay_quiet · next_wake_in
             ├─ grounds, rails         grounds.py         every say/offer cites something code resolves
             │                         rails.py           quiet hold · voice route · day fuses

@@ -1147,12 +1147,14 @@ function renderProactive(p){
     :(q.until?`Paused until ${stamp(q.until)} (by ${q.by}). ${q.why}`:`Paused (unreadable). ${q.why}`);
   $('#pro-pause').style.display=q?'none':'';
   $('#pro-resume').style.display=q?'':'none';
-  const f=p.fuses,u=p.usage;
+  const f=p.fuses,u=p.usage,s=p.searches;
   $('#pro-fuses').innerHTML=kvRows([['messages today',`${f.messages.used}/${f.messages.max}`],
     ['wakes today',`${f.wakes.used}/${f.wakes.max}`]]);
   $('#pro-usage').innerHTML=kvRows([['input tokens',u.input_tokens.toLocaleString()],
     ['output tokens',u.output_tokens.toLocaleString()],
-    ['cost',u.cost_usd===null?'no price set':'$'+u.cost_usd.toFixed(4)]]);
+    ['cost',u.cost_usd===null?'no price set':'$'+u.cost_usd.toFixed(4)],
+    ['web searches today',s.today.toLocaleString()],
+    ['web searches this month',`${s.month.toLocaleString()} / ${s.free_per_month.toLocaleString()} free`]]);
   $('#pro-rules').innerHTML=p.rules.length?p.rules.map(r=>
     `<div class="trow col"><span class="wline">${esc(r.body)}</span><span class="cap">#${r.id} · ${esc(r.origin)}</span></div>`).join('')
     :'<p class="empty">Nothing learned yet.</p>';

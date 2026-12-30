@@ -23,6 +23,8 @@ from daemon.tools.policy import (
     ANY_CHANNEL,
     APPROVAL_TTL,
     MODES,
+    VOICE_TURN,
+    WAKE_ONLY_TOOLS,
     WAKE_OUTCOME_TOOLS,
     WAKE_SWITCHED_TOOLS,
     WAKE_TOOLS,
@@ -913,10 +915,11 @@ def test_the_wake_tools_are_exactly_the_nine() -> None:
     assert WAKE_TURN == "proactive_wake"
     assert WAKE_OUTCOME_TOOLS == {"say", "offer", "stay_quiet", "next_wake_in"}
     assert WAKE_SWITCHED_TOOLS == {
-        "recall", "calendar_read", "notes_read", "search_news", "hold"
+        "recall", "calendar_read", "notes_read", "web_search", "hold"
     }
     assert WAKE_TOOLS == WAKE_OUTCOME_TOOLS | WAKE_SWITCHED_TOOLS
     assert len(WAKE_TOOLS) == 9
+    assert WAKE_ONLY_TOOLS == WAKE_TOOLS - {"web_search"}
 
 
 @pytest.mark.parametrize("mode", MODES)
@@ -999,7 +1002,7 @@ async def test_tools_switched_off_leaves_only_the_four_outcomes(store: StubStore
 
 
 @pytest.mark.parametrize("enabled", [True, False])
-@pytest.mark.parametrize("name", sorted(WAKE_TOOLS))
+@pytest.mark.parametrize("name", sorted(WAKE_ONLY_TOOLS))
 async def test_owner_turn_cannot_run_a_wake_tool(
     store: StubStore, enabled: bool, name: str
 ) -> None:
@@ -1011,3 +1014,41 @@ async def test_owner_turn_cannot_run_a_wake_tool(
     tool = named(name, risk="safe")
     assert guard.decide(tool, {}, origin="owner").verdict == "deny"
     assert guard.decide(tool, {}, origin="owner", turn_kind=WAKE_TURN).verdict == "deny"
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_web_search_is_the_one_wake_name_an_owner_turn_may_also_run(
+    store: StubStore, mode: str
+) -> None:
+    """One name, two registries: the owner's `web_search` is a read-only tool like
+    `fetch_page`, decided like any other owner tool - by origin, the switch and its
+    risk - and the wake's is decided by the wake exception. Nothing else on the
+    wake's list is reachable from an owner turn."""
+    tool = named("web_search", risk="safe")
+    assert policy(store, mode=mode).decide(tool, {}, origin="owner").verdict == "allow"
+    off = policy(store, mode=mode, enabled=False)
+    assert off.decide(tool, {}, origin="owner").verdict == "deny"
+    for origin in ("untrusted", "agent", "system"):
+        assert policy(store, mode=mode).decide(tool, {}, origin=origin).verdict == "deny"
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_a_voice_turn_cannot_run_web_search_by_naming_it(
+    store: StubStore, mode: str
+) -> None:
+    """A voice session is not offered `web_search`, and a model can name a tool it
+    was not offered. On that path a search would hold the turn silent for seconds
+    and nothing counts searches per turn, so the policy refuses it and says where
+    to take the request instead."""
+    store.grants["web_search"] = [ANY_CHANNEL]
+    tool = named("web_search", risk="safe")
+
+    decided = policy(store, mode=mode).decide(tool, {}, origin="owner", turn_kind=VOICE_TURN)
+
+    assert decided.verdict == "deny"
+    assert "voice" in decided.reason and "delegate_task" in decided.reason
+    # The kind closes that one name and nothing else on a voice turn.
+    other = named("system_state", risk="safe")
+    assert policy(store, mode=mode).decide(
+        other, {}, origin="owner", turn_kind=VOICE_TURN
+    ).verdict == "allow"

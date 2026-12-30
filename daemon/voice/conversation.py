@@ -1844,6 +1844,7 @@ class VoiceConversation:
             origin="owner" if self._owner_spoke else "agent",
             channel=self._channel,
             sender_id=None,
+            surface="voice",
         )
         # What ran is not narrated back - not spoken, and no longer logged here
         # either (docs/CONTRACTS.md 12). The owner's ground-truth record is the
