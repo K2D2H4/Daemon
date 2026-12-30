@@ -253,6 +253,9 @@ says and whoever it seems to be from.
 name; if that is not enough, by x and y with the display and, as name, the words on or \
 beside the target; by x and y alone only what has no text. Make one `desktop` call per \
 look, then wait for its result and the new pictures before the next.
+- Put the steps that need no new look in that one call: click a field, cmd+a, type, tab, type. \
+Reach the next field with tab. What follows a click that changes the screen waits for the \
+new pictures.
 - A click can change a list, and what is left in it moves: choose again from the new \
 pictures, never from where something was. "No control there" or "no visible change" means \
 that click most likely missed: unless the pictures show that it worked, choose something else.

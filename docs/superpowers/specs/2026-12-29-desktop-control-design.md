@@ -530,6 +530,8 @@ Opensky's, the voice is the daemon's:
   then coordinates and the display with the words on or beside the target as `name`; bare
   coordinates only for what has no text. One `desktop` call per look,
   then wait for the result and the new pictures.
+- Steps that need no new look go in one call: click a field, select all, type, Tab, type.
+  Tab reaches the next field. After a click that changes the screen the rest waits.
 - After a click changes a list, what is left moves: choose again from the new pictures.
   "No control there" in a result means the click most likely missed.
 - Never repeat a step that failed. Never type a password or other credential.

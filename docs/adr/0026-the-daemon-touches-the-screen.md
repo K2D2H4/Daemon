@@ -158,6 +158,10 @@ yes either ([ADR 0025](0025-the-owner-may-choose-a-shell.md)).
 
 ## Not measured
 
+- The checked clicks of 2026-12-30 (a point with its words, the patch, "no visible change") in a
+  live session. Their thresholds were measured on the owner's screens with nobody clicking, and
+  their rules are held by tests; whether the model fills in the words, and what it does when it
+  is told that nothing changed, is not known.
 - `gemini-3.8-live` on stills, on numbers or on several displays. All of that is
   `gemini-live-1` only; 3.8 is on the list for the first spike's table.
 - Real screens in front of the model. The spikes' pictures are synthetic, and real ones are
