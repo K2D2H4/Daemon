@@ -310,9 +310,6 @@ class Screens:
                     return
         self._record("press", "", f"nothing at {x},{y}")
 
-    def focus_is_secure(self) -> bool:
-        return False
-
     def displays(self) -> tuple[Display, ...]:
         return DISPLAYS
 

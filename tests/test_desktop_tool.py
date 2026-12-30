@@ -455,6 +455,29 @@ async def test_another_applications_button_of_that_name_is_never_pressed_here(th
     assert ("is not finished" in out.content) is ("name" in then["steps"][0])
 
 
+@pytest.mark.parametrize("then", [mark(2), click("인쇄")], ids=["number", "name"])
+async def test_a_button_in_a_window_that_was_never_in_front_has_not_changed(then):
+    it = form("인쇄")
+    it.driver.found[1] = replace(it.driver.found[1], window=8)
+    await it.tool.look_for_speech()
+    out = await it.tool.run(fill_in(*then["steps"]))
+    assert it.driver.pressed == ["제목"]
+    assert "The screen changed" not in out.content and "is not finished" in out.content
+
+
+@pytest.mark.parametrize("wait", [False, True])
+async def test_a_dialog_over_a_window_the_batch_brought_forward_is_a_change(wait):
+    """The window in front counts as the last step left it, not as the batch began."""
+    it = form("인쇄", "확인")
+    it.driver.window = Front(1, "Finder", 9)
+    await it.tool.look_for_speech()
+    it.driver.on["press"] = lambda: another_window(it)
+    pause = [{"action": "wait", "effect": "none"}] if wait else []
+    out = await it.tool.run({"steps": [*mark(2)["steps"], *pause, *mark(3)["steps"]]})
+    assert it.driver.pressed == ["인쇄"] and it.driver.count("raise_window") == 1
+    assert told_of_the_change(out.content, "1 more step, beginning with click \"확인\".")
+
+
 async def test_a_window_that_was_not_all_listed_matters_only_to_what_is_in_it():
     it = form("저장")
     it.driver.windows_unread = frozenset({(2, 8)})

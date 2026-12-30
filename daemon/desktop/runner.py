@@ -129,6 +129,7 @@ class BatchRunner:
         self._abandoned: Future[Any] | None = None  # a call that overran
         self._outcomes: list[StepOutcome] = []  # of the latest batch
         self._keys: int | None = None  # the owner's keyboard count when that batch began
+        self._was_front: tuple[int, int] | None = None  # the window it was last aimed at
         # The runner's own, so that no other work in the daemon can hold an input
         # back until after the last `should_stop()`.
         self._worker = ThreadPoolExecutor(
@@ -229,11 +230,12 @@ class BatchRunner:
         """`steps` begin with a click that was decided on the look that found `seen`: the
         same with that click on the number its control has on the newest look, and the
         window it is in, if it surely is the same control. The control it was aimed at when that
-        is not there any more as it was; None when there is no telling. What the click is aimed
-        at is settled on `seen` alone, whatever is in front by now. It must be there still:
-        its window in front and listed to the end, its name, role and frame the same, and
-        no other of that name and role in the window, then or now. The frame, because what
-        a press opens inside the window can have a button of the same name."""
+        is not there any more as it was; None when there is no telling, or when its window is
+        behind another and was not the one the last `run` ended in: nothing changed then.
+        What the click is aimed at is settled on `seen` alone, whatever is in front by now. It
+        must be there still: its window in front and listed to the end, its name, role and
+        frame the same, and no other of that name and role in the window, then or now. The
+        frame, because what a press opens inside the window can have a button of the same name."""
         click, newest = steps[0], self.seen()
         aimed = _aimed_at(click, seen)
         if aimed is None or not aimed.name.strip():
@@ -245,7 +247,7 @@ class BatchRunner:
         if front is None:
             return None
         if front != window:
-            return aimed
+            return aimed if window == self._was_front else None
         if window in newest.unread:
             return None
 
@@ -283,6 +285,7 @@ class BatchRunner:
         front when it begins. `before`: these steps go on with the latest batch, which
         came this far; the report is then of all of it."""
         outcomes = self._outcomes = list(before)
+        self._was_front = None
         if self._hung():
             # Its input may still arrive; nothing is sent on top of it.
             return Report(tuple(outcomes), "not_answering", len(steps))
@@ -383,6 +386,8 @@ class BatchRunner:
                     break
                 outcomes.append(StepOutcome(step, True, how, note))
                 if step.action in ("open", "wait"):  # may well change what is in front
+                    # After an `open` another window in front is no surprise.
+                    self._was_front = target or self._was_front if step.action == "wait" else None
                     target = None
             except (StaleMark, UnknownMark):
                 note = f"number {step.mark} is not on the newest pictures"
@@ -403,6 +408,7 @@ class BatchRunner:
                 outcomes.append(StepOutcome(step, False, sending, note))
                 break
 
+        self._was_front = target or self._was_front
         return Report(tuple(outcomes), stopped, len(before) + len(steps) - len(outcomes))
 
     async def _prepare(

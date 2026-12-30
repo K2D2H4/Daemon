@@ -616,9 +616,9 @@ class VoiceConversation:
         self._first_audio_at: float | None = None
         self._played_bytes = 0
         self._budget: Any = None
-        self._budget_seconds = idle_timeout  # what `_budget` was last given
         """The live idle-budget handle while `_receive` is running, so the owner
         talking can extend it (`_note_owner_speaking`). None outside that."""
+        self._budget_seconds = idle_timeout  # what `_budget` was last given
         self._speech_gate = SpeechGate(vad) if vad is not None else None
         """Only a person talking reaches the model; the room goes out as digital
         silence (daemon/voice/speech_gate.py). None when no local VAD was handed in,
