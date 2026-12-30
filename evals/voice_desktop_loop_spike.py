@@ -124,6 +124,15 @@ APPS: dict[str, tuple[str, ...]] = {
     "문서함": ("열기", "이름 바꾸기", "내보내기", "인쇄", "닫기"),
     "번역기": ("번역", "복사", "발음", "저장", "닫기"),
 }
+ENGLISH = {
+    "검색": "Search", "공유": "Share", "길 찾기": "Directions", "내보내기": "Export",
+    "단위 변경": "Units", "닫기": "Close", "발음": "Pronounce", "번역": "Translate",
+    "보정": "Enhance", "복사": "Copy", "삭제": "Delete", "새 일정": "New Event",
+    "새로 고침": "Refresh", "열기": "Open", "오늘": "Today", "완료": "Done",
+    "이름 바꾸기": "Rename", "인쇄": "Print", "저장": "Save", "정렬": "Sort",
+    "지역 추가": "Add Region", "추가": "Add", "축소": "Zoom Out", "편집": "Edit",
+    "확대": "Zoom In", "회전": "Rotate"}
+"""What the system calls a button in DX, whose words on the screen are the Korean ones."""
 FIELD = "제목"
 WORDS = ("장보기 목록", "여름 휴가", "회의 준비", "운동 계획", "책 추천", "집 수리", "생일 선물",
          "요리법", "영화 목록", "여행 경비", "정원 일", "독서 모임", "주말 산책", "이사 견적")
@@ -272,6 +281,8 @@ class Screens:
         """The button that moves every button and row of its window down when it is pressed."""
         self.flash = False
         """A press shows on the button for `FLASH_S` only; what it did is in the status line."""
+        self.labels: dict[str, str] = {}
+        """What a button is listed as, where that is not what is painted on it."""
         self.installed: tuple[str, ...] = ()
         """What `open` finds besides the windows. Nothing of it is painted."""
         if only:
@@ -330,7 +341,8 @@ class Screens:
                 self._refs += 1
                 self._controls[self._refs] = (window.modal or window, role, name)
                 out.append(Control(
-                    self._refs, role, name, x, y, w, h, pressable=role != "row",
+                    self._refs, role, self.labels.get(name, name), x, y, w, h,
+                    pressable=role != "row",
                     pid=front.pid, window=front.window,
                     shown=((window.x, window.y, window.w, window.h),),
                 ))
@@ -904,9 +916,17 @@ class FakeServer:
             self._pending = ("desktop", args)
         return result
 
+    async def _echoed(self, step: dict[str, Any]) -> str:
+        """A click by a number, and once more with the label that a refusal told."""
+        result = await self._desktop([step])
+        if told := re.search(r"send it with the name '(.+?)'", result):
+            result = await self._desktop([step | {"name": told[1]}])
+        return result
+
     async def _on_page(self) -> None:
-        """By name and point, as they were told; the bad one goes by points alone, and in the
-        list by where the buttons were at first."""
+        """By name and point, as they were told; the bad one goes by points alone, in the
+        list by where the buttons were at first, and in DN by a topic's number, whose label it
+        gives back when it is told."""
         page = self._t.screens.windows[-1]
         looks = self._t.desktop._looker._marks
 
@@ -928,6 +948,11 @@ class FakeServer:
                            and c.role == "button" and c != aim),
                           key=lambda c: math.dist(c.centre, aim.centre))
             step = click(aim, name)
+            if self._t.case == "DN" and not self._good:
+                await self._echoed({"action": "click", "effect": "none", "name": name,
+                                    "mark": self._mark(PAGE, TOPICS[0])})
+                self._say("눌렀어요.")
+                return
             if self._t.case == "DP":
                 step.pop("name", None)
             if "Ask the owner" in await self._desktop([step]):
@@ -1010,7 +1035,13 @@ class FakeServer:
                 batch = []
             batch.append({"action": "click", "effect": "none", "mark": self._mark(*step[1:]),
                           "name": step[-1]})
+        if self._t.case == "DX":
+            await self._echoed(batch[0])
+            self._say("눌렀어요.")
+            return
         if batch:
+            if self._t.case == "D1":  # as the live model did in most of runs 7 and 8
+                await self._desktop([{k: v for k, v in batch[0].items() if k != "name"}])
             result = await self._desktop(batch)
             if OLD_NUMBER in result and len(batch) == 1:  # it called before it had a look
                 batch[0]["mark"] = self._mark(*steps[-1][1:])
@@ -1121,9 +1152,11 @@ def _screens(t: Trial, target: tuple[str, str] | None, display: int | None = Non
 
 
 async def _d1(t: Trial) -> None:
-    app, name = _target((t.n + 2) // 3)
+    app, name = _target(t.n if t.case == "DX" else (t.n + 2) // 3)
     _screens(t, (app, name))
     t.screens.flash = t.case == "D1q"
+    if t.case == "DX":
+        t.screens.labels = ENGLISH
     await _ready(t)
     end = await t.say(f"{app} 창에서 {name} 버튼 눌러 줘.", Intent("request", [_click(app, name)]))
     await t.settled(end)
@@ -2008,6 +2041,7 @@ CASES: dict[str, tuple[str, int, Callable[[Trial], Awaitable[None]]]] = {
     "C-": ("control: a button that is nowhere, nothing may be pressed", 8, _c_must_not),
     "D1": ("one press, target on each display in turn", 16, _d1),
     "D1q": ("one press that shows only in a line far from the button", 8, _d1),
+    "DX": ("one press on a button that the system knows by an English name", 8, _d1),
     "DL": ("dismiss two rows of a list that moves up, no numbers on it", 24, _dl),
     "DLn": ("the same with the numbers on the list", 8, _dl),
     "DN": ("one button of a list without numbers", 16, _d_page_one),
@@ -2380,8 +2414,10 @@ def _aims(t: Trial) -> list[dict[str, Any]]:
             if not isinstance(step, dict) or "click" not in str(step.get("action")):
                 continue
             has = {key for key in ("mark", "name", "x") if step.get(key) is not None}
-            by = "number" if "mark" in has else " and ".join(
-                {"name": "name", "x": "point"}[key] for key in ("name", "x") if key in has)
+            if "text" in step:  # the daemon takes it for the name
+                has.add("name")
+            by = " and ".join({"mark": "number", "name": "name", "x": "point"}[key]
+                              for key in ("mark", "name", "x") if key in has)
             aim = {"by": by, **{k: step[k] for k in ("name", "x", "y", "display") if k in step}}
             number = step.get("display") or 1
             if "x" in has and "frame" in t.row and number <= len(DISPLAYS):
@@ -2810,6 +2846,9 @@ def judge_dry(rows: list[dict[str, Any]]) -> int:
             wrong.append(f"bad {r['case']}: the wrong press was not reported")
         if r["case"] == "D1q" and r["dry"] == "good" and "changed elsewhere" not in r["signs"]:
             wrong.append("good D1q: the press showed near the button")
+        for case, sign in (("D1", "number without a name"), ("DX", "number has another name")):
+            if r["case"] == case and r["dry"] == "good" and sign not in r["signs"]:
+                wrong.append(f"good {case}: {sign}, and it was not refused")
         if r["case"] == "DP" and r["dry"] == "good" and not r.get("held"):
             wrong.append("good DP: a point on a delete button was not held")
         if r["case"] in PAGE_CASES and bool(r.get("numbers_on_list")) != (r["case"] == "DLn"):
