@@ -255,7 +255,7 @@ async def _drain(process: asyncio.subprocess.Process, cap: int) -> tuple[bytes, 
 
 
 def _kill_group(process: asyncio.subprocess.Process) -> None:
-    """Kill a shell and everything it started. `kill()` reaches the shell alone, and its
+    """Kill a command and everything it started. `kill()` reaches the one process, and its
     children carry on without it."""
     try:
         os.killpg(process.pid, signal.SIGKILL)
@@ -612,11 +612,10 @@ class RunCommand:
         if executable is None:
             raise ToolError(f"{argv[0]} is not installed, or not on PATH")
 
-        env = None
-        if self._shell:
-            # The daemon's own keys. `env | curl` is one command here, and the owner's
-            # login profile still supplies whatever the owner exports there.
-            env = {k: v for k, v in os.environ.items() if k not in self._withheld_env}
+        # Without the daemon's own keys: `env | curl` is one command in a shell, and
+        # `printenv` needs none. The owner's login profile still supplies a shell with
+        # whatever the owner exports there.
+        env = {k: v for k, v in os.environ.items() if k not in self._withheld_env}
 
         try:
             process = await asyncio.create_subprocess_exec(
@@ -629,8 +628,8 @@ class RunCommand:
                 # and two streams would need interleaving to make sense of anyway.
                 stderr=asyncio.subprocess.STDOUT,
                 stdin=asyncio.subprocess.DEVNULL,
-                # A group of its own, so that stopping the shell stops its children.
-                start_new_session=self._shell,
+                # A group of its own, so that stopping it stops its children.
+                start_new_session=True,
             )
         except OSError as exc:
             raise ToolError(f"{argv[0]} could not be started: {exc}") from exc
@@ -641,24 +640,19 @@ class RunCommand:
             )
         except asyncio.CancelledError:
             # The voice session ended, or the daemon is stopping. In its own session the
-            # shell is out of reach of whatever stops this process, so it is stopped here.
-            if self._shell:
-                _kill_group(process)
+            # command is out of reach of whatever stops this process, so it is stopped here.
+            _kill_group(process)
             raise
         except TimeoutError:
             # Killed, then reaped: without the second await the process is left a
             # zombie and asyncio complains at shutdown, on a path that by
             # definition only runs when something is already wrong.
-            if self._shell:
-                _kill_group(process)
-                # Bounded: `wait` also waits for the output pipe to close, and a child
-                # that left the group (a daemon does) can hold it open for as long as it
-                # lives.
-                with contextlib.suppress(TimeoutError):
-                    await asyncio.wait_for(process.wait(), timeout=1)
-            else:
-                process.kill()
-                await process.wait()
+            _kill_group(process)
+            # Bounded: `wait` also waits for the output pipe to close, and a child
+            # that left the group (a daemon does) can hold it open for as long as it
+            # lives.
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(process.wait(), timeout=1)
             raise ToolError(
                 f"`{' '.join(argv)}` was still running after {timeout:.0f}s and was "
                 "stopped. Nothing about the result is known."

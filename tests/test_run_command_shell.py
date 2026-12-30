@@ -193,7 +193,7 @@ def env_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
 
 @needs_shell
 @pytest.mark.parametrize("shell_on", [True, False])
-async def test_a_key_loaded_from_the_env_file_is_not_in_the_shell(
+async def test_a_key_loaded_from_the_env_file_is_not_given_to_a_command(
     env_file: Path, db: sqlite3.Connection, tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch, shell_on: bool,
 ) -> None:
@@ -220,7 +220,7 @@ async def test_a_key_loaded_from_the_env_file_is_not_in_the_shell(
         TurnContext(origin="owner", channel="telegram", sender_id="1"),
     )
     printed = outcome.results[0].content
-    assert ("FROM_ENV_FILE_API_KEY=fake-key" in printed) is not shell_on
+    assert "FROM_ENV_FILE_API_KEY" not in printed
     # Exported before the daemon started, so it is the owner's and not the file's.
     assert "ALREADY_EXPORTED=from-the-owner" in printed
     assert "PATH=" in printed
@@ -290,6 +290,36 @@ async def test_a_cancelled_call_kills_the_shells_children_too(
             await task
         assert await gone(pids), "a child outlived the call that was cancelled"
         await asyncio.sleep(0.1)  # the loop sees the shell go before it is closed itself
+    finally:
+        for pid in pids:
+            if alive(pid):
+                os.kill(pid, signal.SIGKILL)
+
+
+@pytest.mark.parametrize("how", ["cancelled", "timed-out"])
+async def test_without_the_shell_a_stopped_program_and_its_children_are_killed_too(
+    scope: PathScope, tmp_path: Path, how: str
+) -> None:
+    pids_file = tmp_path / "pids"
+    body = (
+        "import os, subprocess, time\n"
+        "child = subprocess.Popen(['sleep', '30'])\n"
+        f"open({str(pids_file)!r}, 'w').write(f'{{os.getpid()}} {{child.pid}}')\n"
+        "time.sleep(30)\n"
+    )
+    arguments = {"command": python(tmp_path, body), "timeout_secs": 2}
+    task = asyncio.create_task(RunCommand(scope).run(arguments))
+    pids = await started(pids_file, 2)
+    try:
+        if how == "cancelled":
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            with pytest.raises(ToolError, match="still running after 2s"):
+                await asyncio.wait_for(task, 10)
+        assert await gone(pids), "the program outlived the call that was stopped"
+        await asyncio.sleep(0.1)  # the loop sees it go before it is closed itself
     finally:
         for pid in pids:
             if alive(pid):

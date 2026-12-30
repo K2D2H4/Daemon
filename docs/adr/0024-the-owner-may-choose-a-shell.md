@@ -37,7 +37,8 @@ Mac is controlled, and no other route to system state at all.
   to move to `~/.zprofile` before the daemon sees it.
 - **The daemon's own keys are not passed on.** `daemon run` copies `.env` into its
   environment, API keys included, and `env | curl` is one command here. The names it
-  took from that file are left out of the shell's environment. A variable the owner
+  took from that file are left out of the command's environment, with the shell off as well
+  (below). A variable the owner
   exports in the login profile is still there. One exported before starting the daemon
   is there unless `.env` sets the same name to the same value: then the two cannot be
   told apart and it is left out. This stops a key leaking by accident; it does not hide
@@ -66,8 +67,16 @@ Mac is controlled, and no other route to system state at all.
   harmless moves ask. When the model did ask, it asked before any call, so nothing was held,
   and a bare "응" was heard 0 times in 5. How often the label is right has not been measured.
 
+**Two of these hold with the shell off too, which changes what the default does**
+(2026-12-30). A program run directly no longer gets the names from `.env`: `printenv` with a
+key's name printed the key. And it has a process group of its own, killed whole on timeout
+and on cancel: a cancelled call used to leave its program running. A program that asks on
+the terminal cannot do so any more, as it has none.
+
 `timeout_secs` (1-120) and keeping the end of a long output as well as its start apply
-with the shell off too. They widen nothing. A voice session used to end 30 seconds into
+with the shell off too. The first widens something: the model may ask for up to 120 seconds,
+past what the owner set in `DAEMON_TOOLS_TIMEOUT_SECS`, which is only the time a command gets
+when the model names none. A voice session used to end 30 seconds into
 any tool, so on voice 120 was not on offer; its idle budget now waits for the tool, for
 up to 600 seconds.
 
