@@ -2142,6 +2142,7 @@ class VoiceConversation:
         self._unsent_look = None
         try:
             await session.send_images(look.pictures, look.note, turn_complete=False)
+            self._desktop.look_given(look)
         except Exception:
             logger.exception("voice: could not hand over a look at the screens")
 

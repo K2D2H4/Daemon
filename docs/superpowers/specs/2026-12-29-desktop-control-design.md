@@ -371,8 +371,10 @@ owner's decision: the model sees every connected display, at the least delay.*
   the owner speaks the wait ends at the next capture.
 - **A bare point is not pressed on a picture that has changed** (2026-12-30). Just before a
   click on a point that is on no control the daemon could name (§2), the 240 x 108 points around
-  it are captured and compared with the same patch of the newest look, which is kept, one look
-  and without its numbers. When more than 0.3 % of the patch differs nothing is sent, the batch
+  it are captured and compared with the same patch of the look the model was last given, in a
+  result or as the owner spoke, which is kept, one look and without its numbers. Not the newest
+  one taken: a voice session holds a look back while an answer is being composed, and drops it
+  when a result brings newer pictures. When more than 0.3 % of the patch differs nothing is sent, the batch
   stops, and the result has new pictures: "Not sent: the screen at (x, y) is not what the
   pictures showed any more. … Choose again from these pictures." At most twice in a row for one
   request; the third time the click goes and the result says that that part keeps changing. It
@@ -382,8 +384,6 @@ owner's decision: the model sees every connected display, at the least delay.*
   of a call. A click on a point is not sent then, with or without a name: what it is on, and
   whether that needs a yes (§5), was judged on the look before. The same after a yes, when a
   look has come since the question. And what a click is on is judged once more as it is sent.
-  *Not covered:* a voice session can take a look and hold it back, while an answer is being
-  composed. The patch above is then compared with a picture the model never got.
 - **Nothing is sent when nothing changed**: a look whose pixels equal the last one
   sent is dropped. (A 64×36 thumbnail misses a changed label; compare the pictures.)
   One exception, `controls_coming`: for up to 5 s after an Electron or Chromium

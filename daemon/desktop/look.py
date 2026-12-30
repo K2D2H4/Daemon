@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from daemon.desktop.driver import DesktopDriver, Display
-from daemon.desktop.marks import Mark, Marks
+from daemon.desktop.marks import Mark, Marks, Seen
 from daemon.desktop.stills import REST_SHARE, difference, one_picture
 
 log = logging.getLogger(__name__)
@@ -32,6 +32,7 @@ _AT_LEAST = 0.35  # a calm screen gets this too: the answer may be late, or a hi
 class Look:
     pictures: tuple[bytes, ...]  # one JPEG per display, the numbers drawn on
     note: str  # which picture is which display
+    seen: Seen = Seen()  # what it found, and the pictures without their numbers
 
 
 class Looker:
@@ -134,11 +135,11 @@ class Looker:
             return None  # a new session began meanwhile, and 1 is for its own first look
         # Here and not on the thread: a call given up on must not issue numbers later.
         marks = self._marks.issue(controls, displays, unread, pictures)
-        changes = self._marks.changes
+        changes, seen = self._marks.changes, self._marks.seen
         drawn = await self._call(_draw_all, pictures, displays, marks)
         if not coming:  # or the controls on their way would wait for the screen to change
             self._last = (displays, pictures, changes)
-        return Look(drawn, _note(displays))
+        return Look(drawn, _note(displays), seen)
 
     async def _call(self, method: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
         """Off the event loop. One that is still running when the look is given up cannot

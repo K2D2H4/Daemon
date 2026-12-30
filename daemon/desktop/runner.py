@@ -114,8 +114,8 @@ class Report:
       connected, nothing by that name to open).
     - "misaimed": the pictures show something else where a named point is, or more than
       one control that it could mean.
-    - "picture_changed": where a bare point is, the screen is not what the newest look
-      showed any more; or there was a newer look before a click on a point went out, or what
+    - "picture_changed": where a bare point is, the screen is not what the model was
+      shown any more; or there was a newer look before a click on a point went out, or what
       a click is on by now needs a yes that was not asked for.
     - "repeated": the step is a click that has just been sent and changed nothing.
     - "not_answering": a driver call missed its deadline, or an earlier one that did
@@ -171,6 +171,7 @@ class BatchRunner:
         self._abandoned: Future[Any] | None = None  # a call that overran
         self._changed = 0  # points in a row not sent because the screen there had changed
         self._aim: _Aim | None = None  # of the step being sent
+        self._given = Seen()  # by the look the model was last given, not the newest taken
         self._asked = False  # whether the owner has said yes to what is being sent
         # Clicks that changed nothing: those the model has been told of, and the latest
         # batch's, which may well press one button twice.
@@ -335,6 +336,10 @@ class BatchRunner:
     def changes(self) -> int:
         """How many looks there have been: another number, and `seen` is another one."""
         return 0 if self._marks is None else self._marks.changes
+
+    def given(self, seen: Seen) -> None:
+        """The model has the pictures of that look now, and its points are on them."""
+        self._given = seen
 
     def seen(self) -> Seen:
         """What the newest look found, for `aim_again` after a newer one."""
@@ -701,10 +706,10 @@ class BatchRunner:
             )
 
     async def _keeps_changing(self, step: Step, point: tuple[int, int]) -> bool:
-        """Compares what is around a bare point now with the newest look. Another picture is
+        """Compares what is around a bare point now with what the model was given. Another is
         `_Refused`, but only so often in a row; then it is True, and the click goes. A screen
         that cannot be compared is taken to be the same."""
-        seen, number = self.seen(), step.display or 1
+        seen, number = self._given, step.display or 1
         if number > len(seen.pictures):
             return False
         shown, display = seen.pictures[number - 1], seen.displays[number - 1]

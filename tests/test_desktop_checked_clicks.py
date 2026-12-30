@@ -31,7 +31,7 @@ async def shown(*controls: Control, unread: bool = False) -> Rig:
     it = rig()
     it.driver.windows_unread = frozenset({(1, 7)} if unread else ())
     it.driver.found = list(controls)
-    await it.tool.look_for_speech()
+    it.tool.look_given(await it.tool.look_for_speech())
     return it
 
 
@@ -406,7 +406,7 @@ class Painted(FakeDriver):
 async def painted(*controls: Control) -> Rig:
     it = rig(driver=Painted())
     it.driver.found = list(controls)
-    await it.tool.look_for_speech()
+    it.tool.look_given(await it.tool.look_for_speech())
     return it
 
 
@@ -449,6 +449,29 @@ async def test_a_point_where_the_list_has_moved_away_is_not_clicked():
     assert len(it.driver.clicks) == 2
 
 
+@pytest.mark.parametrize("given", [False, True])
+async def test_a_point_is_compared_with_the_pictures_the_model_was_given(given):
+    """A voice session may hold a look back, and drop it: the model knows only the one before."""
+    it = await painted(*requests())
+    removed(it)()
+    look = await it.tool.look_for_speech()
+    if given:
+        it.tool.look_given(look)
+    out = await it.tool.run(at(750, 430))
+    assert (CHANGED in out.content) is not given
+    assert len(it.driver.clicks) == given
+
+
+async def test_the_pictures_in_a_result_are_given_and_a_new_session_was_given_none():
+    it = await painted(*requests())
+    it.driver.on["chord"] = removed(it)
+    await it.tool.run(keys("pagedown"))
+    assert "Sent: clicked" in (await it.tool.run(at(750, 430))).content
+    it.driver.found = requests()
+    it.tool.new_session()
+    assert "Sent: clicked" in (await it.tool.run(at(750, 430))).content
+
+
 async def test_a_change_elsewhere_on_the_display_does_not_matter():
     it = await painted(*requests())
     it.driver.ink[(1200, 800, 100, 100)] = (255, 0, 0)
@@ -467,7 +490,7 @@ async def test_the_display_the_point_is_on_is_the_one_compared():
     it = rig(driver=Painted())
     it.driver.screens.append((1512, 0, 1000, 800))
     it.driver.found = requests()
-    await it.tool.look_for_speech()
+    it.tool.look_given(await it.tool.look_for_speech())
     it.driver.ink[(1512 + 480, 380, 40, 40)] = (255, 0, 0)
     there = {"action": "click", "effect": "none", "x": 500, "y": 500}
     out = await it.tool.run({"steps": [{**there, "display": 2}]})

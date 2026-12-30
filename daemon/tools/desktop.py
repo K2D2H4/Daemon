@@ -15,6 +15,7 @@ from typing import Any, Protocol
 from daemon.desktop.confirm import Confirmations, Held
 from daemon.desktop.driver import Control
 from daemon.desktop.look import Look, Looker
+from daemon.desktop.marks import Seen
 from daemon.desktop.plan import (
     PlanError,
     Step,
@@ -112,6 +113,10 @@ class DesktopControl(Protocol):
     async def look_for_speech(self) -> Look | None:
         """What to show the model when the owner starts to speak; None when it has
         already seen it, or when a new look would do harm."""
+        ...
+
+    def look_given(self, look: Look) -> None:
+        """That one has been sent to the model: it may be held back for a while, or dropped."""
         ...
 
 
@@ -365,6 +370,7 @@ class DesktopTool:
         if look is None:
             return ToolOutput(f"{text}\n{_NO_PICTURE}")
         self._shown_numbers = True
+        self.look_given(look)
         images = tuple(ImageBlock(picture, "image/jpeg") for picture in look.pictures)
         return ToolOutput(f"{text}\n{look.note}", images=images)
 
@@ -389,6 +395,7 @@ class DesktopTool:
     def new_session(self) -> None:
         """A new voice session: its model has seen no pictures and asked no question."""
         self._looker.reset()
+        self._runner.given(Seen())
         self._shown_numbers = False
         self._confirmations.take()
         self.new_request()
@@ -404,6 +411,9 @@ class DesktopTool:
         look = await self._looker.look()
         self._shown_numbers |= look is not None
         return look
+
+    def look_given(self, look: Look) -> None:
+        self._runner.given(look.seen)
 
     async def aclose(self) -> None:
         """Ends the threads. `ToolRunner.aclose` calls it at shutdown."""

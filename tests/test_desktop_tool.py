@@ -65,7 +65,7 @@ class FakeLooker:
             self._driver.windows_unread,
             self._driver.capture(1536) if hasattr(self._driver, "capture") else (),
         )
-        return Look((b"one", b"two"), NOTE)
+        return Look((b"one", b"two"), NOTE, self._marks.seen)
 
     def reset(self) -> None:
         self.resets += 1

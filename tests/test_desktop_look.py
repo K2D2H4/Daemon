@@ -499,8 +499,8 @@ async def test_a_capture_that_hangs_does_not_hold_the_look_past_its_time():
 async def test_the_pictures_of_the_newest_look_are_kept_without_their_numbers():
     marks, driver = Marks(), FakeDriver()
     it = looker(driver, marks)
-    await it.look()
-    assert marks.seen.pictures == driver.capture(1024)
+    look = await it.look()
+    assert marks.seen.pictures == driver.capture(1024) and look.seen is marks.seen
     driver.colour = (1, 2, 3)
     await it.look()
     assert marks.seen.pictures == driver.capture(1024), "one look, not all of them"
