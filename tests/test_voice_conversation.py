@@ -5561,6 +5561,38 @@ async def test_a_bare_yes_answers_a_held_command_and_only_a_held_one(db: Any) ->
         assert set(_frames(it.session.sent)) == {_SILENCE}
 
 
+@pytest.mark.parametrize("barge_in", [True, False])
+async def test_a_bare_yes_is_heard_while_the_question_is_still_being_written_down(
+    db: Any, barge_in: bool
+) -> None:
+    """The rows and their embeddings are awaited at the end of the turn. After a tool round
+    the microphone stayed dropped for as long as that took, with the question long heard."""
+    it = _terminal(db, barge_in=barge_in)
+    writing, written = asyncio.Event(), asyncio.Event()
+
+    async def index() -> None:
+        writing.set()
+        await written.wait()
+
+    async with _talking(it.conv):
+        await it.ask()
+        await it.call("mail")
+        it.conv._companion.index_recorded = index  # type: ignore[method-assign]
+        asked = ToolCall(id="c", name="run_command", arguments={"command": "a"})
+        await it.session.say(asked, b"\0" * 48)
+        for item in (_said("크롬 띄워 줘"), _said("열까요?", "assistant"), it.session.END):
+            it.session.wire.put_nowait(item)
+        await writing.wait()
+        await asyncio.sleep(0.01)  # the 1 ms of audio above has been played
+        it.session.sent.clear()
+        await _hear(it.audio, _ROOM, *_SHORT, *_HANGOVER)
+        assert _frames(it.session.sent).count(_SPEECH_FRAME) == len(_SHORT)
+        written.set()
+        await it.session.say()
+        await it.call("run_command", command="a", confirmed=True)
+        assert it.commands() == ["ask", "allow"]
+
+
 async def test_a_second_utterance_ends_a_held_command(db: Any) -> None:
     it = _terminal(db)
     async with _talking(it.conv):

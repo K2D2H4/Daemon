@@ -1475,6 +1475,9 @@ class VoiceConversation:
         # The answer has started, so the microphone goes back to the room.
         self._answer_hold_until = 0.0
         self._tool_hold_until = None
+        # And the tool round with it. Left to the end of the turn, it held the microphone
+        # while that turn was written down and embedded, after the speaker had gone quiet.
+        self._answering_tool = False
         first_chunk = self._first_audio_at is None
         if first_chunk:
             self._first_audio_at = at
