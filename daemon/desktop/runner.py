@@ -358,7 +358,7 @@ class BatchRunner:
             return False
         if target.mark is not None or target.name is not None:
             return _aimed_at(target, seen) == clicked
-        number = target.display or 1
+        number = target.display or (_display_of(click, seen) if same_point else None) or 1
         if number > len(seen.displays) or target.x is None or target.y is None:
             return False
         point = _on_display(target.x, target.y, seen.displays[number - 1])
@@ -1067,6 +1067,11 @@ def _meant(step: Step, seen: Seen) -> Control | None:
     return None
 
 
+def _display_of(step: Step, seen: Seen) -> int | None:
+    """The display that the step's number is on."""
+    return next((mark.display for mark in seen.numbered if mark.number == step.mark), None)
+
+
 def _not_that(step: Step, control: Control, seen: Seen) -> str:
     """Why `control`, which has the step's number, is not what the model meant by it, or "". For
     a target without a number it makes one up, and the name or the point beside that is right.
@@ -1079,7 +1084,8 @@ def _not_that(step: Step, control: Control, seen: Seen) -> str:
     elif step.beside is not None:
         x, y, display = step.beside
         there = Step(step.action, "none", x=x, y=y, display=display)
-        point = _point_of(there, seen)
+        # Without a display it is on the picture with the number, and not on the first.
+        point = _point_of(replace(there, display=display or _display_of(step, seen)), seen)
         if point is None or _away(control, point) > _NEAR:
             wrong = f"but the point {_where(there)} is somewhere else"
     if not wrong:

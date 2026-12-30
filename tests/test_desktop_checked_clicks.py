@@ -387,9 +387,9 @@ async def test_what_a_click_is_on_is_judged_once_more_as_it_is_sent(name):
     assert len(it.driver.acts()) == 1
 
 
-def numbered(number: int, x: int | None = None, y: int = 0, **fields: Any) -> dict:
+def numbered(number: int, *point: int, **fields: Any) -> dict:
     """A click by a number that came with a point, with a name or with both."""
-    step = {} if x is None else at(x, y)["steps"][0]
+    step = at(*point)["steps"][0] if point else {}
     step |= {"action": "click", "effect": "none", "mark": number, **fields}
     return {"steps": [step]}
 
@@ -437,6 +437,43 @@ async def test_a_number_that_is_on_something_else_is_not_pressed(call, why, labe
 async def test_a_number_that_agrees_with_what_came_with_it_is_pressed(call):
     it = await shown(on_page("저장하기", 700, 470))
     assert "Sent: pressed '저장하기'" in (await it.tool.run(call)).content
+
+
+async def on_the_second_display() -> Rig:
+    it = rig(driver=Painted())
+    it.driver.screens.append((1512, 0, 1000, 800))
+    it.driver.found = [
+        on_page("저장", 1512 + 700, 600, shown=((1512, 0, 1000, 800),)),
+        on_page("제목", 1512 + 100, 100, role="field", w=400, shown=((1512, 0, 1000, 800),)),
+        on_page("검색", 160, 110, role="field", w=400),  # where 제목 is, on the first
+    ]
+    it.tool.look_given(await it.tool.look_for_speech())
+    return it
+
+
+@pytest.mark.parametrize(
+    ("point", "sent"),
+    [
+        ({"x": 750, "y": 775}, True),
+        ({"x": 750, "y": 775, "display": 2}, True),
+        ({"x": 750, "y": 775, "display": 1}, False),
+        ({"x": 100, "y": 100}, False),
+    ],
+)
+async def test_a_point_beside_a_number_is_on_the_display_of_that_number(point, sent):
+    """As in run 7 (D2-8): both times the number was right."""
+    it = await on_the_second_display()
+    out = await it.tool.run(numbered(1, **point))
+    assert it.driver.pressed == (["저장"] if sent else [])
+    assert sent or "is somewhere else" in out.content
+
+
+async def test_a_text_for_that_same_point_is_for_the_control_with_the_number():
+    it = await on_the_second_display()
+    point = {"x": 200, "y": 150}
+    typed = {"action": "type", "effect": "none", "text": "회의록", **point}
+    await it.tool.run({"steps": [*numbered(2, **point)["steps"], typed]})
+    assert it.driver.acts() == ["press", "type_text"] and it.driver.pressed == ["제목"]
 
 
 async def test_a_number_that_agrees_is_still_asked_about():
