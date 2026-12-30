@@ -262,7 +262,8 @@ their phases; a call that uses one is rejected as an unknown action.
   settle and a look.
 - One call at a time; an identical batch repeated immediately is skipped once, except one of
   clicks alone (and `wait`) on a display that has changed by a pixel or more since the look it was
-  decided on: that is the next press, of the row that came to the same place. When skipped, the
+  decided on: that is the next press, of the row that came to the same place. So a "+" that the model presses
+  twice by mistake is pressed twice, by choice: the two cannot be told apart. When skipped, the
   result says so; at most 20 batches per spoken request.
 - A click or a key is sent at most once. Nothing is retried automatically.
 
@@ -362,7 +363,8 @@ owner's decision: the model sees every connected display, at the least delay.*
   sent: this click was just sent and changed nothing. …"), as long as the display stays so. When
   something else on the display differs, the line is "the screen changed, though not right around the
   click" and nothing is refused: the count of a "+" may stand far from it, and after a
-  list has moved up the next item is where the last one was and looks the same. Two presses in one batch are not a repeat. A batch whose last click did
+  list has moved up the next item is where the last one was and looks the same. Two presses in one batch are not a repeat, nor
+  is the same click in the next call once its display has changed (§2). A batch whose last click did
   nothing is not told to send what waits; its one ending is to say what happened if the
   pictures show it is done, and else to choose again from them. No share of
   the display tells an answer from a spinner: a digit is some 0.003 % of it and a spinner

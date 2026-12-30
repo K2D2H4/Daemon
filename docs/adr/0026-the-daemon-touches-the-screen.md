@@ -88,7 +88,9 @@ these are the parts somebody could undo by accident.
   that is no part of the label nor the other way round, and nothing is sent: the model makes up
   numbers for what has none (52 of 52 wrong presses in run 7).
 - **A click that changed nothing near it is said to have**, and is refused once when repeated if
-  its whole display stayed as it was.
+  its whole display stayed as it was. When that has changed, the same clicks sent again go
+  through, by choice: it may be the next row, and a "+" doubled by mistake is pressed twice. What
+  types, presses keys, scrolls or opens is refused once all the same.
 - **It asks before paying or deleting, and only then.** Code asks when the step's `effect`
   says pay or delete, when the control's name does, or for a deleting key chord. The model can
   add a question and cannot remove one. However the click reached it: bare coordinates on a listed
