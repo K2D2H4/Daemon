@@ -108,6 +108,19 @@ these are the parts somebody could undo by accident.
   batch to the window it is in, and with a name that no listed control has, the number and the point
   say what is meant - the point where it is inside that number's control, the control when the point
   is on nothing within 16 points of it.
+  **Amended 2026-12-30, from the owner's first real use of v0.1.97.** Of 15 `desktop` calls 7 were
+  refused, and each refusal cost 1.5-3 s of one more model round: three for a number sent with the
+  model's own wording, one for a named point on a control with another label, one old number, one
+  `scroll` sent with a point. Real applications' labels differ from the words that show far more than
+  the painted rig did. The rule now: the name overrules a number or a point only when it identifies
+  *another* control. A number whose label is not the name is forgotten for the one other listed
+  control of exactly that name (several: refused, with their points); when none has the name the
+  number is trusted, and a named point on a control of another label is clicked where it is, unless
+  that name is listed elsewhere or carried by what is around the point. Accepted with it: "저장" with
+  the number of "저장 안 함" presses "저장 안 함" when no "저장" is listed, and a card's number with the
+  name of an unlisted button in it presses the card. Unchanged: what pays or deletes is asked about
+  first, by the label of the control that will be pressed, and the result and the audit name that
+  label. `scroll` takes a point, and `wait` and `open` drop what says nothing.
 - **A click that changed nothing near it is said to have**, and is refused once when repeated if
   its whole display stayed as it was. When that has changed, the same clicks sent again go
   through, by choice: it may be the next row, and a "+" doubled by mistake is pressed twice. What

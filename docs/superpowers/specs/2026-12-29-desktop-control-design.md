@@ -166,10 +166,10 @@ and a required `effect`.
 | `open` | `text` | an application or a folder, by name |
 | `move` | `x`, `y` | move the pointer and leave it (hover menus) |
 | `click`, `double_click`, `right_click` | `mark` with `name`, or `name`, and/or `x`, `y` with `display` | `mark` is a number drawn on the newest look (§3), `name` the words on the control; a `text` without a `name` is taken for the name |
-| `scroll` | `dy` | integer −3000…3000, positive is down |
+| `scroll` | `dy`, optionally `x`, `y` with `display` | integer −3000…3000, positive is down; with a point the pointer is moved there first, for the wheel turns what is under it (amended 2026-12-30) |
 | `press` | `text` | one chord: modifiers + exactly one key; a `display` is ignored |
 | `type` | `text`, and optionally a click's target | up to 5000 characters; with a target, that control is clicked first, unless the step before just clicked it (the same number or name as that click, or a point on its control; the very point that came beside the click's number or name also counts when it is on no control and the one clicked takes text); a `display` without a target is ignored |
-| `wait` | — | 400 ms |
+| `wait` | — | 400 ms; a target, `display`, `dy` or `text` sent with it is ignored, as are `x`, `y` and `display` with `open`: the step is the same without them, and a refusal costs a round (amended 2026-12-30). Every other field an action does not take is still refused |
 
 `effect` is one of `none | pay | delete | send | move | run | agree`.
 `x`, `y` are 0–1000 per axis on the most recent picture of the display named by
@@ -226,6 +226,33 @@ Three departures from Opensky, all the author's call:
   without `display` is read on the one display where a control of that name is at most 160 points
   from it, and on the main display when no display or more than one has such (run 9, DL-3: the
   display left out, and the click went into nothing on the first).
+
+  **The name overrules only when it is another control's** (amended 2026-12-30, after the owner's
+  first real use of v0.1.97: 7 of 15 `desktop` calls were refused, each costing 1.5-3 s of one more
+  model round - three "number N is '…', not '…'", one "the pictures show '…', not '…'", one old
+  number, one `scroll` sent with a point. Real applications' labels differ from the words that show
+  far more than the painted rig did). What is above stands where a listed control has *exactly* the
+  name sent; where none has, the name is the model's wording and overrules nothing:
+  - A number with a name that is not its label, and no point: with other listed controls of exactly
+    that name (those on the number's display; with none there, anywhere), the one there is is
+    pressed, by its number or its middle, and of several nothing is sent ("more than one control fits
+    '…': '…' at (x, y) on display N and at …. Send the point of the one you mean, with its name").
+    With none, the number is trusted and its control pressed, whatever the name shares with the label:
+    "저장" sent with the number of "저장 안 함" presses "저장 안 함" when no "저장" is listed, and a
+    card's number sent with "수락" presses the card. Accepted, because the result ("Sent: pressed
+    '…'") and the audit say the real label, and because what asks first is still asked about: judged
+    on the control's label and on the name sent, and the question names the control by its label. A
+    number alone is refused as before, and so is one that is old or was never given out. "number N is
+    '…', not '…'" is left only for a control of that name that is on no display.
+  - A named point, with a number of another label or without one, on a listed control of another
+    label: refused as before ("at (x, y) the pictures show '…' (button), not '…'. Choose again from
+    the pictures") only when a listed control has exactly the name and is not near the point, or when
+    something around the point carries the name in its label (a card that holds a button of that
+    name). Else the point is clicked where the model put it, like a bare point, the patch check on a
+    changed picture included; whether to ask first is judged on what it lands on, the question names
+    that control, and so does the result ("Sent: clicked at (x, y) on '…'").
+  - The owner's yes to a number, repeated with a name that no listed control has, runs what was held;
+    with the name of another control it is another request, asked about anew.
 
 - **`name` on the click actions.** Opensky gives Gemini Live coordinates only. The
   spike says a name is the reliable half, so: when `name` matches exactly one

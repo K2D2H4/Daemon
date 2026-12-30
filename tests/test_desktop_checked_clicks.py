@@ -157,10 +157,18 @@ async def test_a_named_point_on_another_control_is_not_sent():
 
 async def test_what_is_refused_is_not_asked_about_first():
     """The owner's yes could not send it."""
-    it = await shown(on_page("수락", 700, 470))
+    it = await shown(on_page("수락", 700, 470), on_page("삭제", 100, 900))
     out = await it.tool.run(at(720, 480, "삭제"))
     assert out.content.startswith("Not sent: at (476, 489) the pictures show '수락' (button)")
     assert not it.tool.confirmation_pending()
+
+
+async def test_a_name_that_asks_on_a_control_of_another_label_is_asked_about_by_that_label():
+    """Nothing listed has the name, so the point is clicked: the question says on what."""
+    it = await shown(on_page("수락", 700, 470))
+    out = await it.tool.run(at(720, 480, "삭제"))
+    assert 'This would click "수락" at (476, 489)' in out.content and it.driver.acts() == []
+    assert it.tool.confirmation_pending()
 
 
 async def test_a_named_point_on_nothing_is_clicked_as_it_is():
@@ -424,16 +432,13 @@ def numbered(number: int, *point: int, **fields: Any) -> dict:
 
 @pytest.mark.parametrize("label", ["날씨", "삭제"])
 async def test_a_number_that_is_called_something_else_is_not_pressed(label):
-    """Live (run 7) all 52 wrong presses came from a number made up for a target without one.
-    What the name and the point then mean is in test_desktop_name_is_the_claim.py."""
-    it = await shown(on_page(label, 700, 470))
+    """Live (run 7) all 52 wrong presses came from a number made up for a target without one,
+    whose name another control had. A name that nothing listed has is the model's wording for
+    the numbered one (real use, 2026-12-30): tests/test_desktop_fewer_refusals.py."""
+    it = await shown(on_page(label, 700, 470), on_page("신고", 100, 800), on_page("신고", 100, 900))
     for _ in range(2):
         out = await it.tool.run(numbered(1, name="신고"))
-        assert out.content.startswith(
-            f"Not sent: number 1 is '{label}' (button), not '신고'. If you mean that control, "
-            f"send number 1 with the name '{label}'. If you mean another, send its name with x "
-            "and y, and no number.\n"
-        )
+        assert out.content.startswith("Not sent: more than one control fits '신고': '신고' at (")
         assert it.driver.acts() == [] and not it.tool.confirmation_pending()
         assert "send it now" not in out.content and "just sent" not in out.content
 
@@ -491,7 +496,7 @@ async def test_an_old_number_alone_is_an_old_number_first():
 
 
 @pytest.mark.parametrize("before", [{"action": "wait"}, {"action": "move", "x": 1, "y": 1}])
-@pytest.mark.parametrize("wrong", [numbered(1), numbered(1, name="신고"), numbered(1, 100, 900)])
+@pytest.mark.parametrize("wrong", [numbered(1), numbered(1, 100, 900)])
 async def test_a_number_is_not_offered_again_beside_new_pictures(before, wrong):
     it = await shown(on_page("날씨", 700, 470))
     out = await it.tool.run({"steps": [{"effect": "none", **before}, *wrong["steps"]]})
@@ -545,7 +550,7 @@ async def test_a_number_that_agrees_is_still_asked_about():
     assert it.driver.pressed == ["영구 삭제"]
 
 
-@pytest.mark.parametrize("wrong", [numbered(2), numbered(2, name="신고")])
+@pytest.mark.parametrize("wrong", [numbered(2)])
 @pytest.mark.parametrize("label", ["날씨", "삭제"])
 async def test_a_wrong_number_that_waited_for_a_look_is_not_pressed_either(wrong, label):
     it = await shown(on_page("열기", 200, 200), on_page(label, 700, 470))
