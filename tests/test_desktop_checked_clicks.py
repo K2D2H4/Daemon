@@ -625,9 +625,10 @@ async def test_a_click_that_shows_says_nothing_of_it_and_may_be_repeated():
     assert len(it.driver.clicks) == 2
 
 
-async def test_a_change_far_from_the_click_is_not_one_near_it():
+@pytest.mark.parametrize("size", [(100, 100), (5, 9)], ids=["a card", "a digit"])
+async def test_a_change_far_from_the_click_is_not_one_near_it(size):
     it = await painted(*requests())
-    changes(it, "click", (1300, 800, 100, 100))
+    changes(it, "click", (1300, 800, *size))
     for y in (230, 231):  # it may well be what the click did, so another is no repeat
         out = await it.tool.run(at(750, y))
         assert NOT_NEAR in out.content and "do not repeat" not in out.content
@@ -648,7 +649,7 @@ async def test_the_next_of_a_list_that_moved_up_is_no_repeat():
 async def test_a_click_is_no_repeat_once_the_display_has_changed_anywhere():
     it = await painted(*requests())
     assert NOTHING in (await it.tool.run(at(750, 230))).content
-    changes(it, "chord", (1300, 800, 100, 100))
+    changes(it, "chord", (1300, 800, 5, 9))
     await it.tool.run(keys("pagedown"))
     assert "Sent: " in (await it.tool.run(at(750, 230))).content
 

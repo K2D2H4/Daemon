@@ -23,15 +23,7 @@ from typing import Any
 from daemon.desktop.driver import Control, DesktopDriver, Display, Front, UnknownApp
 from daemon.desktop.marks import Marks, Seen, StaleMark, UnknownMark
 from daemon.desktop.plan import GRID, Step, asks_first, parse_chord
-from daemon.desktop.stills import (
-    PATCH_SHARE,
-    REST_SHARE,
-    Frame,
-    difference,
-    long_edge,
-    one_picture,
-    patch,
-)
+from daemon.desktop.stills import PATCH_SHARE, Frame, difference, long_edge, one_picture, patch
 
 log = logging.getLogger(__name__)
 
@@ -308,8 +300,8 @@ class BatchRunner:
         try:
             if await self._call(difference, before, now, aim.display, aim.area):
                 return ""
-            # A spinner somewhere is no answer to it.
-            elsewhere = await self._call(difference, before, now) > REST_SHARE
+            # Not one pixel either: the digit a "+" counts up is fewer than a spinner's.
+            elsewhere = await self._call(difference, before, now) > 0
         except Exception:
             log.warning("desktop: could not compare the screen after a click", exc_info=True)
             return ""

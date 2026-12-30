@@ -343,17 +343,18 @@ owner's decision: the model sees every connected display, at the least delay.*
   after steps had gone out, it says to tell them which. These last two have not been run live.
 - **The result says what a click did** (2026-12-30). What is around every click that was sent,
   the 240 x 108 points and all of the control, is compared with the look after the batch. When
-  not one pixel of that differs, and no more than 0.1 % of the whole display does, its line ends
+  not one pixel of that differs, nor of the rest of the display, its line ends
   "no visible change on that display — do not repeat it or assume it worked". That click, at the
   same place to 8 points and of the same kind, is then refused once in the same request ("Not
   sent: this click was just sent and changed nothing. …"), as long as the display stays so. When
-  more of the display differs, the line is "no visible change near the click, only elsewhere on
+  something else on the display differs, the line is "no visible change near the click, only elsewhere on
   that display" and nothing is refused: the count of a "+" may stand far from it, and after a
   list has moved up the next item is where the last one was and looks the same. Two presses in one batch are not a repeat. A batch whose last click did
   nothing is not told to send what waits; its one ending is to say what happened if the
-  pictures show it is done, and else to choose again from them. A digit that changes far
-  away is less than 0.1 % of a display and is not told from a spinner: that click is refused
-  the once.
+  pictures show it is done, and else to choose again from them. No share of
+  the display tells an answer from a spinner: a digit is some 0.003 % of it and a spinner
+  0.01-0.02 %. So where something always moves no click is refused as a repeat, and the line
+  says that something changed elsewhere.
 - **A click by coordinates that meets no control says so**: "clicked at (x, y): no control
   there on the pictures", and "…, and no visible change …" when that is so too. It is sent all the same, and nothing is moved to a neighbour. When the
   one control with the name it came with is further off, that is said as well: "…; '저장' is at
