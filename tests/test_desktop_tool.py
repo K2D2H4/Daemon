@@ -340,7 +340,10 @@ async def test_text_is_not_typed_after_a_click_whose_own_point_was_on_another_fi
     it = laid_out()
     await it.tool.look_for_speech()
     out = await it.tool.run({"steps": click_then_type({**first, **ON_THE_BODY}, ON_THE_BODY)})
-    assert it.driver.count("type_text") == 0 and "is not finished" in out.content
+    assert it.driver.count("type_text") == 0
+    # 제목 is too far from the point for the name to win, and the point is on 본문.
+    refused = "Not sent: at (90, 331) the pictures show '본문' (field), not '제목'."
+    assert (refused if first == {"name": "제목"} else "is not finished") in out.content
 
 
 async def test_a_name_that_may_have_a_twin_among_the_unread_is_not_known_to_be_the_field():

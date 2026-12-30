@@ -178,13 +178,15 @@ def desktop_parameters() -> dict[str, Any]:
             },
             "name": {
                 "type": "string",
-                "description": "As mark, when the control has no number: its visible label; "
-                "prefer this over x and y when the label is visible.",
+                "description": "As mark, when the control has no number: the words on it or "
+                "right beside it. Alone, or with x and y, which should always carry it when the "
+                "target has any text: the click is then checked against the control there.",
             },
             "x": {
                 "type": "integer",
-                "description": "Only when the target has neither a number nor a name. 0-1000 "
-                "across the newest picture of that display, from the left. Always with y.",
+                "description": "Only when the target has no number. 0-1000 across the newest "
+                "picture of that display, from the left. Always with y, and with name unless "
+                "the target has no text at all.",
             },
             "y": {
                 "type": "integer",

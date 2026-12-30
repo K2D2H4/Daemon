@@ -146,7 +146,8 @@ class DesktopTool:
     def preview(self, arguments: Mapping[str, Any]) -> str:
         try:
             steps = parse_batch(_plan(arguments), self._runner.same_control)
-            return "; ".join(map(describe, steps))
+            names = self._runner.names_seen(steps)
+            return "; ".join(map(describe, _with_names(steps, names)))
         except PlanError as error:
             return f"desktop, not a valid batch: {error}"
 
@@ -207,6 +208,10 @@ class DesktopTool:
             if self._runner.has_old_number(steps):
                 self._last_sent = None
                 return await self._old_number(Report((), "stale_picture", len(steps)))
+            # Nor one the pictures do not bear out.
+            if asks and (why_not := self._runner.misaimed(steps)):
+                self._last_sent = None
+                return ToolOutput(f"Not sent: {why_not}.")
             if asks:
                 if front is None:
                     return ToolOutput(_FRONT_UNREAD)
@@ -375,8 +380,17 @@ def _acts(steps: Sequence[Step]) -> tuple[Step, ...]:
 
 
 def _what(steps: Sequence[Step], names: Sequence[str | None]) -> str:
-    """The batch as the owner is asked about it, a numbered control by its own name."""
-    return "; ".join(
-        describe(replace(step, name=name) if step.mark is not None and name else step)
+    """The batch as the owner is asked about it, a control by its own name."""
+    numbered = [
+        replace(step, name=name) if step.mark is not None and name else step
         for step, name in zip(steps, names, strict=True)
-    )
+    ]
+    return "; ".join(map(describe, _with_names(numbered, names)))
+
+
+def _with_names(steps: Sequence[Step], names: Sequence[str | None]) -> list[Step]:
+    """A point with a name, by the name of the control that it means."""
+    return [
+        replace(step, name=name) if step.name and step.x is not None and name else step
+        for step, name in zip(steps, names, strict=True)
+    ]

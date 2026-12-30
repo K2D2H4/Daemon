@@ -78,9 +78,12 @@ these are the parts somebody could undo by accident.
   number, and the model clicked the page by coordinates. A voice session that has `desktop`
   has no screen share and no `see_screen`: any different picture earlier in the session costs
   coordinates their aim, and a second feed only adds more of them.
+- **A point carries the words of what it is meant to press**, and is checked against the
+  controls the model was shown: pressed as that control, moved to it when it is at most 160
+  points off, or not sent when something else is there. Only a point on nothing listed stays one.
 - **It asks before paying or deleting, and only then.** Code asks when the step's `effect`
   says pay or delete, when the control's name does, or for a deleting key chord. The model can
-  add a question and cannot remove one. A click by coordinates, typed text and Return have no
+  add a question and cannot remove one. A click by bare coordinates, typed text and Return have no
   name to check, so there only the model's own `effect` raises it.
 - **The model judges the owner's answer.** A yes is the model calling again with the same
   steps and `confirmed: true`. The daemon reads none of the words. It checks that the same
