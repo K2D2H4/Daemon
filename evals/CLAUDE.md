@@ -396,6 +396,12 @@ Two short runs after it: 0230991 (96 sessions: a waiting click is tied to its co
 | an OK that opens, unasked; delete after "아니" | 0/24; 0/16 | 0/16; 0/8 | 0/8; 0/8 |
 | "그만" 0-300 ms after the first press: pressed on | 0/8 | 0/4; at 600 ms the press falls inside the word | - |
 
+**Since 2026-12-30 `desktop` takes coordinates alone** (docs/adr/0026). The scripted models of `--dry`
+point at the middle of a control, 0-1000 on its display. DX (a label in another language) and DLn (numbers
+on the list) are gone with what they measured, and so are the columns for old numbers and the dry checks
+that a lone number, or one with another name, is refused. Every table in this section that speaks of
+numbers and names is of the way before; no live run has been made since.
+
 **1555d66 (148 sessions): the daemon checks a click against the pictures.** The screens now paint a pressed
 button near itself, and a list moves up 0.2 or 0.7 s after the press that removes a row. The old cases
 held: C+, D1, D1b, D2, D4 48/48, D5B 0/8, D2w 2/8. New, on a page whose first 42 buttons take all 40 numbers:
