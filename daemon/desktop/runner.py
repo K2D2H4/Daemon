@@ -954,6 +954,8 @@ def _meant(step: Step, seen: Seen) -> Control | None:
         and _away(control, point) <= _NEAR
         # The window the point is on; where that is not known, any.
         and (not control.shown or (control.pid, control.window) in windows)
+        # Beside the point only where no other of that label can have gone unlisted.
+        and (control in under or (control.pid, control.window) not in seen.unread)
     ]
     very = [control for control in fit if _label(control.name) == _label(wanted)]
     on = [control for control in very or fit if control in under]

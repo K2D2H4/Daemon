@@ -25,9 +25,10 @@ def on_page(name: str, x: int, y: int, role: str = "button", **fields: Any) -> C
     return Control(x * 10_000 + y, role, name, x, y, **fields)
 
 
-async def shown(*controls: Control) -> Rig:
-    """After a look at those."""
+async def shown(*controls: Control, unread: bool = False) -> Rig:
+    """After a look at those, of a window that may hold more when `unread`."""
     it = rig()
+    it.driver.windows_unread = frozenset({(1, 7)} if unread else ())
     it.driver.found = list(controls)
     await it.tool.look_for_speech()
     return it
@@ -69,6 +70,15 @@ async def test_a_named_point_moves_only_so_far():
     out = await it.tool.run(at(750, 680, "건너뛰기"))  # 170 below its lower edge
     assert it.driver.pressed == [] and len(it.driver.clicks) == 1
     assert "no control there on the pictures" in out.content
+
+
+@pytest.mark.parametrize("point", [(750, 430), (720, 310)], ids=["beside it", "on it"])
+async def test_a_named_point_does_not_move_where_its_own_control_may_not_be_listed(point):
+    """A second 수락, 130 lower and not listed, is what the model pointed at."""
+    it = await shown(on_page("수락", 700, 300), unread=True)
+    await it.tool.run(at(*point, "수락"))
+    beside = point == (750, 430)
+    assert (it.driver.pressed, len(it.driver.clicks)) == (([], 1) if beside else (["수락"], 0))
 
 
 async def test_a_named_point_moves_only_within_the_window_it_is_on():

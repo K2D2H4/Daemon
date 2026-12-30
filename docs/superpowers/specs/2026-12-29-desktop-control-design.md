@@ -196,7 +196,8 @@ Three departures from Opensky, all the author's call:
   on the look the batch was decided on, before anything is sent:
   1. a control under the point whose label fits the name is pressed, as its number would press it;
   2. else the one control whose label fits, in the same window and at most 160 points from the
-     point, is, and the result says "clicked '…' (moved from (x, y))";
+     point, is, and the result says "clicked '…' (moved from (x, y))"; not in a window that
+     was not listed to the end, where the one meant may be missing from the list;
   3. else, when another named control is under the point, nothing is sent, and the result says
      what is there;
   4. else the point is clicked as it is: a canvas, or something without a label.
