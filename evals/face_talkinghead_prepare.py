@@ -55,7 +55,7 @@ is pasted back at 1.05x instead of 1.43x - the owner picked this sharpness by ey
 it costs nothing per frame."""
 
 JPEG_QUALITY = 85
-"""`daemon/face_lipsync/render.py:JPEG_QUALITY`. Idle and spoken frames must leave the
+"""`daemon/app.py:TALKINGHEAD_JPEG_QUALITY`. Idle and spoken frames must leave the
 same encoder at the same setting or the picture shifts when speech starts."""
 
 RUNTIME_MODELS = (

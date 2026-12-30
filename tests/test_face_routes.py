@@ -307,7 +307,7 @@ class FakeFrames:
     wire therefore have to publish them over time, the way the render loop does, not
     stack them up first.
 
-    Nothing here imports `daemon.face_lipsync`, on purpose: the route names no part of
+    Nothing here imports `daemon.face_talkinghead`, on purpose: the route names no part of
     that package (CONTRACTS 4), so its tests must not either, or they would prove the
     route works against the one object the layering says it must not depend on.
     """

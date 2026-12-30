@@ -3610,11 +3610,10 @@ async def test_the_audio_after_a_barge_in_still_reaches_the_lipsync_sink() -> No
     so the clock `_barge_in` rebuilds could only be given `face`, `sample_rate` and
     `bytes_per_frame` - from the first barge-in of a session onwards, `fed()` had no
     sink and the lip-sync ring was never fed again. Nothing reports that: `_until`
-    still advances, so the face still reads `speaking` and `_lipsync_loop` keeps
-    stepping the model, `PcmRing.window` clamps rather than raising, and the page
-    shows a mouth conditioned on silence with `Renderer.failed` unlatched. Every
-    assertion in tests/test_face_lipsync_wiring.py is about the sink *arriving*, and
-    it does arrive - it stops surviving, one interruption in.
+    still advances, so the face still reads `speaking`, and the page shows a mouth
+    conditioned on silence with nothing latched. Every assertion in
+    tests/test_face_talkinghead.py about the sink is about it *arriving*, and it
+    does arrive - it stops surviving, one interruption in.
 
     Barge-in is on by default (`DAEMON_VOICE_BARGE_IN`) and this daemon interrupts
     itself on tool calls, so "after the first barge-in" is an ordinary turn.

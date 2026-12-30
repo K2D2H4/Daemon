@@ -12,7 +12,7 @@ the shape is a constant, the value travels as data).
 
 The lip-sync frames are injected, not imported. `daemon/app.py` builds the renderer
 and puts something `LipsyncFrames`-shaped on `app.state.face_frames`; this module
-names no part of `daemon/face_lipsync` and imports nothing from it (CONTRACTS 4),
+names no part of `daemon/face_talkinghead` and imports nothing from it (CONTRACTS 4),
 exactly as it takes the `FaceBus` from `app.state.face` rather than building one.
 """
 
@@ -71,8 +71,8 @@ class LipsyncFrames(Protocol):
 
     Four members, because four is what the page needs once it stops compositing AND
     stops rewinding. `daemon/app.py` builds whatever satisfies this; nothing here knows
-    that a model, a driving-clip cache or a PCM ring exist, which is what keeps this
-    file free of `daemon.face_lipsync` (CONTRACTS 4) and what lets the tests drive the
+    that a model or a clip cache exist, which is what keeps this file free of
+    `daemon.face_talkinghead` (CONTRACTS 4) and what lets the tests drive the
     route with a dozen-line fake.
 
     **A frame is the WHOLE composited frame, and two earlier versions of this contract
@@ -174,8 +174,8 @@ def _lipsync_unavailable(app: Any) -> str:
     source: LipsyncFrames | None = getattr(app.state, "face_frames", None)
     if source is None:
         return (
-            "lip-sync is on but no renderer is loaded - the weights or the "
-            "driving-clip cache under <data_dir>/face/lipsync/ are missing."
+            "lip-sync is on but no renderer is loaded - the models or the "
+            "clip caches under <data_dir>/face/talkinghead/ are missing."
         )
     return (
         "the lip-sync renderer failed and has latched off; the face is playing "
@@ -346,10 +346,10 @@ async def frames(request: Request) -> Response:
     renderer that latches `failed` ends this response, which fires `error` on the
     `<img>`. That is the fallback signal.
 
-    Latest-wins, never a queue. `daemon/face_lipsync/ring.py:Slot` holds one frame and
-    `get()` returns whatever is there; the identity comparison skips the polls between
-    two frames, which is most of them - `daemon/app.py:_lipsync_loop` puts one frame in
-    there per 41.67ms and this side looks eight times as often. Polling rather than
+    Latest-wins, never a queue. `daemon/face_talkinghead/slot.py:Slot` holds one frame
+    and `get()` returns whatever is there; the identity comparison skips the polls
+    between two frames, which is most of them - `daemon/app.py:_talkinghead_loop` puts
+    one frame in there per 40ms and this side looks eight times as often. Polling rather than
     waiting on a condition keeps this side free of the renderer's threading (`Slot`
     takes a lock, and this never holds that lock across an await).
     """

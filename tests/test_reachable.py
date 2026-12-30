@@ -64,27 +64,10 @@ PENDING_CLASSES: dict[str, str] = {
     # `send_tool_response`, and `daemon/app.py`'s `run_voice` offers the session the
     # owner's tool specs, pinned to `allowlist`.
     #
-    # Empty again, and the four face lip-sync entries that were here are the reason
-    # this direction of the check exists: `Cache`, `PcmRing`, `Slot` and `Renderer`
-    # were built, unit-tested and constructed by nothing, and this file failing on all
-    # four the moment `daemon/app.py` assembled them is what moved them into
+    # Empty again. The face lip-sync classes that were here are why this direction of
+    # the check exists: built, unit-tested and constructed by nothing, until this file
+    # failing on them the moment `daemon/app.py` assembled them moved them into
     # WIRED_CLASSES below.
-    #
-    # `LipsyncEngine` was the fifth and is now on neither list, deliberately. It is a
-    # Protocol, so nothing ever constructs it by name: `daemon/app.py` calls
-    # `face_lipsync.engine.load(...)` and gets an `MlxEngine`, and `_constructed`
-    # cannot see either half of that - not a Protocol nobody instantiates, and not a
-    # class reached through a factory function. Same structural blind spot as
-    # `FaceState`/`OneShot` and `CaptureChannel` above, so listing it here would fail
-    # the way a stale PENDING entry does, and listing `MlxEngine` in WIRED_CLASSES
-    # would fail because no file writes `MlxEngine(`. What covers it instead is
-    # `test_the_lipsync_path_is_reachable_from_settings` below, which asserts the two
-    # things a factory-built engine can still be checked for: that `app.py` calls the
-    # loader, and that it reads the switch.
-    #
-    # `ClipQueue` was here until the multi-clip plan's task 4, and this test failing
-    # on it is what said so: `daemon/app.py:_lipsync_loop` builds one per render loop
-    # now. Deleting the entry is the file working.
 }
 
 PENDING_WIRING = {
@@ -276,21 +259,11 @@ WIRED_CLASSES = (
     # listing them here would just fail the way a stale PENDING entry does.
     "FaceBus",
 
-    # The face's second mouth. All five were declared pending above until
-    # `daemon/app.py:_build_lipsync` assembled them, which is the shape this file is
-    # for: a render path verified against MuseTalk's own pipeline at cosine 0.999707,
-    # unit-tested against a fake engine, and reachable from nothing. `FrameClock` is
-    # here without ever having been pending - it was written in the same plan and the
-    # declaration missed it, which is the reason to name it now rather than quietly.
-    "Cache",
-    "PcmRing",
+    # The face's second mouth (`daemon/face_talkinghead`), assembled by
+    # `daemon/app.py:_build_talkinghead`. `Slot` is what the transport reads; the
+    # other two are the halves that hold a model: `Motion` (ONNX, in process) and
+    # `RenderWorker` (the handle on the Core ML child process, docs/adr/0023).
     "Slot",
-    "Renderer",
-    "FrameClock",
-    # The second face engine (`daemon/face_talkinghead`), assembled by
-    # `daemon/app.py:_build_talkinghead` behind `DAEMON_FACE_LIPSYNC_ENGINE`. The two
-    # halves that hold a model: `Motion` (ONNX, in process) and `RenderWorker` (the
-    # handle on the Core ML child process, docs/adr/0023).
     "Motion",
     "RenderWorker",
     # The local Ollama the daemon starts at boot when nothing else already answers
@@ -672,17 +645,12 @@ def test_the_lipsync_path_is_reachable_from_settings() -> None:
     """The switch, the loader and the sink, in the one file allowed to assemble them.
 
     Written the same way as the tool check above and for the same reason - "a setting
-    nothing reads is a setting that lies" - but it also carries what the class checks
-    structurally cannot. The model behind `LipsyncEngine` is built by a *function*
-    (`face_lipsync.engine.load`), so no `_constructed` lookup can see it; a whole
-    render path could sit there with the switch on and nothing would fail. These four
-    lines are what would.
+    nothing reads is a setting that lies".
     """
     app = (DAEMON / "app.py").read_text(encoding="utf-8")
     assert "face_lipsync_enabled" in app, "a setting nothing reads is a setting that lies"
-    assert "load_engine" in app, "the MLX engine is built by a factory, not a class"
     assert "face_frames" in app, "/face/frames reads an injected source; app.py injects it"
-    assert "pcm_sink" in app, "the ring is fed from SpeechClock through the voice path"
+    assert "pcm_sink" in app, "the engine is fed from SpeechClock through the voice path"
 
 
 def test_the_memory_review_is_reachable_from_the_command_line() -> None:

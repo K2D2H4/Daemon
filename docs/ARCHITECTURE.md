@@ -564,12 +564,14 @@ leads is the decision worth knowing:
 [ADR 0017](adr/0017-the-neutral-moment-not-the-matched-pose.md).
 
 The mouth has a second implementation behind `DAEMON_FACE_LIPSYNC_ENABLED`, off by
-default. `daemon/face_lipsync/` renders it from the audio being spoken - MuseTalk's
-UNet, whisper's encoder and TAESD, all in MLX - and imports nothing from `daemon/`,
-so `daemon/app.py` is the only file that names it (CONTRACTS 4). `_build_lipsync`
-assembles the clip cache, the engine, a PCM ring and a renderer when the weights and
-a prepared cache are both present; `SpeechClock` feeds the ring through the
-`pcm_sink` the voice conversation already accepts, an in-process task renders one
-frame per tick while the bus says `speaking`, and `/face/frames` streams the crop
-box the page lays over the driving clip. Anything missing - the switch, the weights,
+default. `daemon/face_talkinghead/` renders it from the audio being spoken - each
+clip is passed through a small face model and only the expression is driven by the
+sound - and imports nothing from `daemon/`, so `daemon/app.py` is the only file that
+names it (CONTRACTS 4). `_build_talkinghead` assembles the clip caches, the motion
+networks (ONNX, in process) and the renderer (Core ML, in a child process the daemon
+owns - [ADR 0023](adr/0023-the-renderer-is-a-child-process.md)) when the models and a
+prepared cache are both present; `SpeechClock` feeds it through the `pcm_sink` the
+voice conversation already accepts, the start of each answer is held back 0.3s so the
+mouth is ready when the sound is, and `/face/frames` streams whole frames at 25fps -
+pre-rendered ones while nothing is said. Anything missing - the switch, the models,
 the cache - degrades to the pre-rendered clips with one log line.

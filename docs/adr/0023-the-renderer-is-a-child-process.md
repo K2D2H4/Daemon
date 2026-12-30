@@ -8,8 +8,8 @@
 worker, and [ADR 0002](0002-one-process-sqlite-markdown.md) is why: every extra
 service is something the owner has to install, keep running and debug, and a
 companion that needs a broker to say good morning is not self-hosted in any sense
-that matters. `daemon/face_lipsync` was built inside that rule on purpose - its
-render loop says "in-process, not a subprocess".
+that matters. The MuseTalk engine this one replaced was built inside that rule on
+purpose - its render loop said "in-process, not a subprocess".
 
 The second face engine (`daemon/face_talkinghead`) cannot be. Its renderer is two
 Core ML models, and Core ML's `predict` holds the Python GIL for the whole call:
@@ -32,8 +32,8 @@ out of the process for this reason and says so in its source.
 The renderer, and only the renderer, runs in a child process the daemon owns:
 
 - **Started by the daemon** (`daemon/face_talkinghead/worker.py:RenderWorker`), with
-  the daemon's own interpreter, only when
-  `DAEMON_FACE_LIPSYNC_ENGINE=talkinghead` is assembled. Nothing to install, no
+  the daemon's own interpreter, only when lip-sync is on and assembled
+  (`DAEMON_FACE_LIPSYNC_ENABLED`). Nothing to install, no
   unit file, no port: one unix socket in a directory only this user can enter.
 - **It cannot outlive the daemon.** It serves one connection and exits when that
   connection ends, which is what the daemon dying - cleanly or not - looks like
@@ -60,8 +60,7 @@ and stdio MCP servers.
 - A crashed worker is an `EOFError` in the render loop, which latches the face
   back onto its clips and logs once. It is not restarted: a renderer that died
   once at 25Hz will die again, and the pre-rendered clips are a face.
-- MuseTalk stays in-process and stays the default. This is not a licence to move
-  that out too.
+- Nothing else moves out. This is not a licence for a second worker.
 
 ## What would change our mind
 

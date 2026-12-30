@@ -178,9 +178,8 @@ class Motion:
         self._defaults = load_defaults(models)
         self._networks = Networks(models)
         self._resample = resample
-        """Voice-rate float32 to 16kHz float32. Handed in because the one this repo has
-        lives in `daemon/face_lipsync/audio.py`, and this package imports nothing from
-        `daemon/`."""
+        """Voice-rate float32 to 16kHz float32 (`audio.py:resample_to_16k`). Handed in
+        because the voice path's rate is the caller's to know."""
 
     def stitcher(self, source: dict[str, np.ndarray], rest: dict[str, np.ndarray]) -> MotionStitch:
         """Source keypoints + a motion frame -> the keypoint pair the renderer warps by.
