@@ -286,7 +286,7 @@ class BatchRunner:
                 note = outcome.note
                 joined = f"{note}, and " if _MISSED in note else f"{note}: "
                 outcome = replace(outcome, note=f"{joined}{same}", did_nothing=True)
-            if same == _NOTHING:
+            if same == _NOTHING and self._idle_on is seen.pictures:  # or a new request began
                 self._idle_now.append(replace(aim, before=b""))
             outcomes.append(outcome)
         self._outcomes = outcomes

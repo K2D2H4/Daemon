@@ -711,6 +711,21 @@ async def test_the_same_place_is_another_thing_once_it_looks_different(scrolled)
     assert ("Sent: " in (await it.tool.run(at(750, 230))).content) is scrolled
 
 
+async def test_a_request_that_begins_while_a_click_is_judged_leaves_nothing_behind():
+    it = await painted(*requests())
+    compare = it.runner._is_as_before
+
+    async def meanwhile(*args: Any) -> str:
+        it.runner._is_as_before = compare
+        same = await compare(*args)
+        it.tool.new_request()
+        return same
+
+    it.runner._is_as_before = meanwhile
+    for _ in range(2):
+        assert "Sent: " in (await it.tool.run(at(750, 230))).content
+
+
 async def test_the_very_same_batch_is_refused_once_and_not_twice():
     it = await painted(*requests())
     await it.tool.run(at(750, 230))

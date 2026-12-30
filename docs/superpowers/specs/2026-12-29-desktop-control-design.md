@@ -380,7 +380,8 @@ owner's decision: the model sees every connected display, at the least delay.*
   pictures showed any more. … Choose again from these pictures." At most twice in a row for one
   request; the third time the click goes and the result says that that part keeps changing. It
   costs about 30 ms. A click on a control is checked by what the control is, as before, and a
-  screen that cannot be captured stops nothing.
+  screen that cannot be captured stops nothing. Before the model has been given any look there is
+  nothing to compare a bare point with, and it is clicked.
 - **A point belongs to one look.** The look that began as the owner spoke can end in the middle
   of a call. A click on a point is not sent then, with or without a name: what it is on, and
   whether that needs a yes (§5), was judged on the look before. The same after a yes, when a

@@ -83,6 +83,7 @@ these are the parts somebody could undo by accident.
   or at most 160 points off, and nothing is sent when another control is there. Otherwise the
   point is clicked as it is.
   That one is not sent either when the screen around it is no longer what the pictures showed.
+  Before the model has been given any look that cannot be compared, and the point is clicked.
 - **A click that changed nothing near it is said to have**, and is refused once when repeated if
   its whole display stayed as it was.
 - **It asks before paying or deleting, and only then.** Code asks when the step's `effect`
