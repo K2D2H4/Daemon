@@ -83,7 +83,8 @@ these are the parts somebody could undo by accident.
   or at most 160 points off, and nothing is sent when another control is there. Otherwise the
   point is clicked as it is.
   That one is not sent either when the screen around it is no longer what the pictures showed.
-- **A click that changed nothing near it is said to have**, and is refused once when repeated.
+- **A click that changed nothing near it is said to have**, and is refused once when repeated if
+  its whole display stayed as it was.
 - **It asks before paying or deleting, and only then.** Code asks when the step's `effect`
   says pay or delete, when the control's name does, or for a deleting key chord. The model can
   add a question and cannot remove one. A click by bare coordinates, typed text and Return have no

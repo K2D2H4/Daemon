@@ -23,7 +23,15 @@ from typing import Any
 from daemon.desktop.driver import Control, DesktopDriver, Display, Front, UnknownApp
 from daemon.desktop.marks import Marks, Seen, StaleMark, UnknownMark
 from daemon.desktop.plan import GRID, Step, asks_first, parse_chord
-from daemon.desktop.stills import PATCH_SHARE, Frame, difference, long_edge, one_picture, patch
+from daemon.desktop.stills import (
+    PATCH_SHARE,
+    REST_SHARE,
+    Frame,
+    difference,
+    long_edge,
+    one_picture,
+    patch,
+)
 
 log = logging.getLogger(__name__)
 
@@ -52,7 +60,8 @@ _MOST_CHANGED = 2  # times in a row that a point is not sent because the screen 
 _THIS_STEP = frozenset({"not_sent", "misaimed", "picture_changed", "repeated"})
 _SAME_PLACE = 8  # points between two clicks that are one
 _MISSED = ": no control there on the pictures"
-_NOTHING = "no visible change near the click — do not repeat it or assume it worked"
+_NOTHING = "no visible change on that display — do not repeat it or assume it worked"
+_NOT_NEAR = "no visible change near the click, only elsewhere on that display"
 _SEGMENT_CHARS = 200
 _OPEN_SECONDS = 10.0  # an application may take this long to launch
 _MAYBE = "; this may or may not have happened, so do not repeat it"
@@ -86,7 +95,7 @@ class StepOutcome:
     # `how` on an outcome that was not sent: the input was handed to the driver and
     # no answer came back, so it may have arrived.
     aim: _Aim | None = None  # of a click, until `judged`
-    did_nothing: bool = False  # by the look after it
+    did_nothing: bool = False  # near where it went, by the look after it
 
 
 @dataclass(frozen=True, slots=True)
@@ -260,8 +269,9 @@ class BatchRunner:
 
     async def judged(self, report: Report) -> Report:
         """The same, with what each click did by a look that has been taken since: when not
-        one pixel around it is different, it says so, and the click is remembered for as long
-        as what is there stays as it is: the next of a list may have come to the same place."""
+        one pixel around it is different, it says so. When nothing else on its display is
+        either, the click is remembered for as long as that stays so: a count may be far from
+        its "+", and the next of a list may have come to the same place, looking the same."""
         seen, outcomes = self.seen(), []
         earlier, on = (self._idle, self._idle_now), self._idle_on  # a new request drops them
         self._idle_on = seen.pictures
@@ -269,32 +279,38 @@ class BatchRunner:
             clicks[:] = [
                 each
                 for each in clicks
-                if await self._is_as_before(each, on[each.display.index - 1], seen)
+                if await self._is_as_before(each, on[each.display.index - 1], seen) == _NOTHING
             ]
         for outcome in report.outcomes:
             aim, outcome = outcome.aim, replace(outcome, aim=None)
-            if outcome.sent and aim is not None and await self._is_as_before(
-                aim, aim.before, seen
-            ):
+            same = ""
+            if outcome.sent and aim is not None:
+                same = await self._is_as_before(aim, aim.before, seen)
+            if same:
                 note = outcome.note
                 joined = f"{note}, and " if note.endswith(_MISSED) else f"{note}: "
-                outcome = replace(outcome, note=f"{joined}{_NOTHING}", did_nothing=True)
+                outcome = replace(outcome, note=f"{joined}{same}", did_nothing=True)
+            if same == _NOTHING:
                 self._idle_now.append(replace(aim, before=b""))
             outcomes.append(outcome)
         self._outcomes = outcomes
         return replace(report, outcomes=tuple(outcomes))
 
-    async def _is_as_before(self, aim: _Aim, before: bytes, seen: Seen) -> bool:
+    async def _is_as_before(self, aim: _Aim, before: bytes, seen: Seen) -> str:
+        """What to say of a click by the look `seen`, or "" when it changed something near it."""
         index = aim.display.index - 1
         if seen.displays[index : index + 1] != (aim.display,) or index >= len(seen.pictures):
-            return False
+            return ""
+        now = seen.pictures[index]
         try:
-            return not await self._call(
-                difference, before, seen.pictures[index], aim.display, aim.area
-            )
+            if await self._call(difference, before, now, aim.display, aim.area):
+                return ""
+            # A spinner somewhere is no answer to it.
+            elsewhere = await self._call(difference, before, now) > REST_SHARE
         except Exception:
             log.warning("desktop: could not compare the screen after a click", exc_info=True)
-            return False
+            return ""
+        return _NOT_NEAR if elsewhere else _NOTHING
 
     def _aimed(self, step: Step, point: tuple[int, int], control: Control | None = None) -> None:
         """Notes where a click is going. `_Refused` when it was just there and did nothing."""

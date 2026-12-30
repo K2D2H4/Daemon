@@ -458,7 +458,8 @@ def test_only_what_is_around_the_point_counts():
 # --- D. what a click did ----------------------------------------------------------
 
 
-NOTHING = "no visible change near the click — do not repeat it or assume it worked"
+NOTHING = "no visible change on that display — do not repeat it or assume it worked"
+NOT_NEAR = "no visible change near the click, only elsewhere on that display"
 REPEATED = "Not sent: this click was just sent and changed nothing. Choose something else from the "
 OR_CHOOSE = (
     "These are the owner's screens now. If they show that what the owner asked for is done, say "
@@ -502,7 +503,29 @@ async def test_a_click_that_shows_says_nothing_of_it_and_may_be_repeated():
 async def test_a_change_far_from_the_click_is_not_one_near_it():
     it = await painted(*requests())
     changes(it, "click", (1300, 800, 100, 100))
+    for y in (230, 231):  # it may well be what the click did, so another is no repeat
+        out = await it.tool.run(at(750, y))
+        assert NOT_NEAR in out.content and "do not repeat" not in out.content
+        assert out.content.endswith(OR_CHOOSE)
+    assert len(it.driver.clicks) == 2
+
+
+async def test_the_next_of_a_list_that_moved_up_is_no_repeat():
+    """Three rows that look the same: the first goes, and where it was there is another."""
+    it = await painted(*[on_page("닫기", 900, 200 + i * 100) for i in range(3)])
+    it.driver.on["press"] = lambda: it.driver.found.pop()
+    for left in (2, 1):
+        first = min(each.number for each in it.runner.seen().numbered)
+        assert "Sent: pressed '닫기'" in (await it.tool.run(mark(first))).content
+        assert len(it.driver.found) == left
+
+
+async def test_a_click_is_no_repeat_once_the_display_has_changed_anywhere():
+    it = await painted(*requests())
     assert NOTHING in (await it.tool.run(at(750, 230))).content
+    changes(it, "chord", (1300, 800, 100, 100))
+    await it.tool.run(keys("pagedown"))
+    assert "Sent: " in (await it.tool.run(at(750, 230))).content
 
 
 async def test_a_miss_that_changed_nothing_is_said_in_one_go():
