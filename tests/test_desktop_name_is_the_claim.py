@@ -257,6 +257,41 @@ async def test_a_name_that_is_near_the_point_on_two_displays_is_on_the_first_as_
     assert [args[0] for name, args in it.driver.calls if name == "press"] == [first]
 
 
+SECOND, THIRD = (1512, 0, 1000, 800), (-1000, 0, 1000, 800)  # the third is left of the main
+CLOSE = {  # a 닫기 on each display, where 750, 775 of that display is
+    1: on_page("닫기", 1100, 745),
+    2: on_page("닫기", 1512 + 720, 600, shown=(SECOND,)),
+    3: on_page("닫기", -280, 600, shown=(THIRD,)),
+}
+
+
+@pytest.mark.parametrize(
+    ("where", "display", "pressed"),
+    [
+        ((1,), None, 1),  # the number is of 저장 on the second: it does not lend its display
+        ((3,), None, 3),
+        ((2,), None, 2),
+        ((), None, None),
+        ((1, 2), None, 2),  # near on two: the one with the number
+        ((1, 3), None, 1),  # near on two without the number: the first, as before
+        ((1, 3), 3, 3),
+        ((1,), 2, None),
+    ],
+)
+async def test_a_number_of_another_name_does_not_lend_its_display(where, display, pressed):
+    it = rig(driver=Painted())
+    it.driver.screens += [SECOND, THIRD]
+    save = on_page("저장", 1512 + 100, 100, shown=(SECOND,))
+    it.driver.found = [save, *(CLOSE[each] for each in where)]
+    it.tool.look_given(await it.tool.look_for_speech())
+    number = next(mark.number for mark in it.runner.seen().numbered if mark.control == save)
+    call = {"action": "click", "effect": "none", "mark": number, "name": "닫기", "x": 750, "y": 775}
+    await it.tool.run({"steps": [call | ({"display": display} if display else {})]})
+    assert [args[0] for name, args in it.driver.calls if name == "press"] == (
+        [CLOSE[pressed]] if pressed else []
+    )
+
+
 # --- the small ones ------------------------------------------------------------------
 
 

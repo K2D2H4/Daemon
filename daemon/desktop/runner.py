@@ -266,11 +266,14 @@ class BatchRunner:
         point = replace(step, mark=None, beside=None, x=x, y=y, display=display)
         if control is None:
             return _on_its_display(point, seen)
+        on_its = point
         if display is None and (its := _display_of(step, seen)) != 1:
-            point = replace(point, display=its)  # on the picture with the number
-        if _same(control.name, step.name) and not _picks_another(point, control, seen):
-            return step
-        return point
+            on_its = replace(point, display=its)  # on the picture with the number
+        if _same(control.name, step.name):
+            return on_its if _picks_another(on_its, control, seen) else step
+        # A number of another name lends its display only where that name is, or nowhere is.
+        near = _where_named(point, seen)
+        return on_its if not near or (on_its.display or 1) in near else _on_its_display(point, seen)
 
     async def unfound(self, steps: Sequence[Step]) -> str:
         """Why a click by a bare name among these cannot be sent right now, or "": the owner is
@@ -1181,10 +1184,17 @@ def _picks_another(step: Step, control: Control, seen: Seen) -> bool:
 def _on_its_display(step: Step, seen: Seen) -> Step:
     """A named point that came without a display, on the one display where a control of that
     name is near it. On the first, as before, when no display or more than one has such."""
+    near = _where_named(step, seen)
+    return replace(step, display=near[0]) if len(near) == 1 and near != [1] else step
+
+
+def _where_named(step: Step, seen: Seen) -> list[int]:
+    """The displays where a control of the step's name is near its point, for a named point
+    that came without a display."""
     if not _is_named_point(step) or step.display is not None or step.name is None:
-        return step
+        return []
     assert step.x is not None and step.y is not None
-    near = [
+    return [
         display.index
         for display in seen.displays
         if any(
@@ -1194,7 +1204,6 @@ def _on_its_display(step: Step, seen: Seen) -> Step:
             for each in seen.controls
         )
     ]
-    return replace(step, display=near[0]) if len(near) == 1 and near != [1] else step
 
 
 def _not_that(step: Step, control: Control, waited: bool = False) -> str:
