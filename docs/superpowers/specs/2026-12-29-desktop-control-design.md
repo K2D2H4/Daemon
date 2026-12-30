@@ -347,8 +347,8 @@ owner's decision: the model sees every connected display, at the least delay.*
   "no visible change on that display — do not repeat it or assume it worked". That click, at the
   same place to 8 points and of the same kind, is then refused once in the same request ("Not
   sent: this click was just sent and changed nothing. …"), as long as the display stays so. When
-  something else on the display differs, the line is "no visible change near the click, only elsewhere on
-  that display" and nothing is refused: the count of a "+" may stand far from it, and after a
+  something else on the display differs, the line is "the screen changed, though not right around the
+  click" and nothing is refused: the count of a "+" may stand far from it, and after a
   list has moved up the next item is where the last one was and looks the same. Two presses in one batch are not a repeat. A batch whose last click did
   nothing is not told to send what waits; its one ending is to say what happened if the
   pictures show it is done, and else to choose again from them. No share of
@@ -356,7 +356,7 @@ owner's decision: the model sees every connected display, at the least delay.*
   0.01-0.02 %. So where something always moves no click is refused as a repeat, and the line
   says that something changed elsewhere.
 - **A click by coordinates that meets no control says so**: "clicked at (x, y): no control
-  there on the pictures", and "…, and no visible change …" when that is so too. It is sent all the same, and nothing is moved to a neighbour. When the
+  there on the pictures", and "…, and " with one of the lines above when that is so too. It is sent all the same, and nothing is moved to a neighbour. When the
   one control with the name it came with is further off, that is said as well: "…; '저장' is at
   number 2". Said
   only when the newest look listed the window at that point to the end; a canvas or an

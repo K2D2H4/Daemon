@@ -609,7 +609,7 @@ def test_only_what_is_around_the_point_counts():
 
 
 NOTHING = "no visible change on that display — do not repeat it or assume it worked"
-NOT_NEAR = "no visible change near the click, only elsewhere on that display"
+NOT_NEAR = "the screen changed, though not right around the click"
 REPEATED = "Not sent: this click was just sent and changed nothing. Choose something else from the "
 OR_CHOOSE = (
     "These are the owner's screens now. If they show that what the owner asked for is done, say "
@@ -669,6 +669,30 @@ async def test_the_next_of_a_list_that_moved_up_is_no_repeat():
         first = min(each.number for each in it.runner.seen().numbered)
         assert "Sent: pressed '닫기'" in (await it.tool.run(mark(first))).content
         assert len(it.driver.found) == left
+
+
+async def test_two_like_rows_of_which_the_second_comes_to_where_the_first_was():
+    """As in run 7 (DL): the titles differ, and are too far from the buttons to be near them."""
+    rows = [
+        (on_page(f"글 {i}", 100, 300 + i * 110, role="text"),
+         on_page("건너뛰기", 660, 300 + i * 110, w=170, h=50))
+        for i in range(3)
+    ]
+    it = await painted(*(each for row in rows for each in row))
+
+    def skip() -> None:
+        titles = [each for each in it.driver.found if each.role == "text"][1:]
+        buttons = [each for each in it.driver.found if each.role != "text"][:-1]
+        it.driver.found[:] = [
+            *(replace(each, y=300 + i * 110) for i, each in enumerate(titles)), *buttons
+        ]
+
+    it.driver.on["press"] = skip
+    for left in (2, 1):  # not to the point the same: that is the batch just sent, once
+        out = await it.tool.run(at(745 + left * 3, 325, "건너뛰기"))
+        assert out.content.startswith(f"Sent: pressed '건너뛰기': {NOT_NEAR}.\n")
+        assert "no visible change" not in out.content
+        assert len(it.driver.found) == left * 2
 
 
 async def test_a_click_is_no_repeat_once_the_display_has_changed_anywhere():
