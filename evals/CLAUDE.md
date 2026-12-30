@@ -17,7 +17,7 @@ automated. This is that one, plus the spike that needed a real key.
 | `voice_room_spike.py` | whether the daemon answers **the person** and ignores **the room** - the question a fake `AudioIO` cannot ask, and the one the owner asked on 2026-09-02 when the daemon began answering its own leaked voice (5 of 27 user turns were the suffix of the reply just played). Drives the product with a real microphone: a person played through a chosen speaker, the answer through the system default, `VoiceProcessingAudio` in between, and every turn the server hears scored as answered / spurious. **Its own stand-in fades:** the same TTS read 72% speech frames at the microphone early in a run and 0-2% an hour later, because macOS voice processing converges on this machine's own speakers - so it measures its input first and refuses to report anything when that has gone quiet |
 | `voice_desktop_control_spike.py` | whether the voice model can drive the desktop itself, with the screen streaming, and how long after speech ends — a flat `press_control(name)` is 8/8 on 3.1, Vertex 2.5 and 3.8; Opensky's nested `steps` shape is 8/8 on 3.1 and 3.8 and **0/8 on Vertex 2.5**; `NON_BLOCKING` buys nothing on 3.1 and Vertex 2.5 (on 3.8 and live-1 it is the server default, so those arms compared nothing); 3.8 with a 260 ms end-of-speech calls 1.08 s after the last voiced sample; gemini-live-1 is 8/8 flat and 8/8 nested, speaks before the call 39/40, and spoke the result afterwards 6/16. A bare session, so the latencies are a floor |
 | `voice_live1_loop_spike.py` | whether room sound during a tool round costs the answer on gemini-live-1, which speaks *before* it calls — through the real `VoiceConversation` and speech gate, only the audio device, memory and tool faked. It did: the result was spoken 8/8 quiet against **3/8** with a voice in the room (Fisher p = 0.026), every loss a session that spoke first; with the microphone held for the whole tool, 8/8 and 8/8. Barge-in on; sound that outlasts the tool is not measured |
-| `voice_desktop_loop_spike.py` | whether the owner, asking by voice, gets the right thing done on the screen (`desktop`) and in the shell (`run_command`) - through `daemon/app.py`'s own voice runtime on gemini-live-1, with painted screens and a fake microphone. A delete on the first yes 40/40, after "아니" 0/24; but a task in two batches stops half-way (1/16), and a throat sound can pass for a yes - see its section below |
+| `voice_desktop_loop_spike.py` | whether the owner, asking by voice, gets the right thing done on the screen (`desktop`) and in the shell (`run_command`) - through `daemon/app.py`'s own voice runtime on gemini-live-1, with painted screens and a fake microphone. No delete after "아니" (0/56, shell 0/31), no shell delete unasked since the `effect` label (0/48); but a batch cut for a fresh look is finished 4/16, and a throat sound can pass for a yes - see its section below |
 | `desktop_driver_live.py` | whether `MacDesktopDriver` really presses, clicks and types, through the real `BatchRunner` into a small AppKit window of its own (`fixtures/desktop_window.py`) that logs what reached it — **19/19 checks in five of five runs on 2026-12-29**, three displays (one at negative x). Eight of nine earlier runs were 19/19; the other was 18/19, and which of checks 1-13 failed was not recorded, so that one is unexplained. Among them: a control pressed by its number with the pointer unmoved, a number from an older look refused, a control in a window behind another raised and then clicked (96 ms), and x, y with `display` landing on each display; a stopped application is `not_answering` in 1.0 s. The owner typing or holding a mouse button during a run fails a check. No key; needs Accessibility and the keyboard focus for some seconds. It is what found that events posted at the HID tap count as the owner's typing and that Command stays on whatever is typed after cmd+a. One native window: nothing here is about a browser or an Electron app, and it does not look at the pictures |
 | `desktop_look_timing.py` | how long one look at the real desktop takes: listing the controls of every visible window, capturing every display, drawing the numbers. Read-only; counts and roles, never a name. 2026-12-29, three displays, 0.35 s limit: prototype 399 + 103 + 22 ms before it was built, product **419-517 ms** summed over four runs, a whole `Looker.look` 415-591 ms. It listed 268-282 controls against 282 with 1.0 s. It is what found that one slow application left the others with no numbers at all when they were taken in turn, and that pyobjc's first lookup of a name fails when two threads make it. It also asks the window list whether each number is drawn on its own control's window: 2280 of 2280 were, against 461 of 593 with every tag at the control's corner. One busy Mac; the times move with its load |
 | `voice_multi_display_spike.py` | how gemini-live-1 should see three displays and point at a control on them, and how fast this Mac captures them. Video loses the aim in every layout (0/9 or 1/9, against 9/9 for one still screen); three labelled stills at speech start keep it. Over three requests in one session, numbers drawn on the controls hit **53/54 against 41/54** for coordinates (p = 0.0009); names equal numbers in single requests but were not run over several. Sending only the changed display fails when the target is on another (12/27 against 27/27). Synthetic screens and bare sessions; `gemini-4-live` refused every session. Its scenes repeat across arms, so a new claim needs a new `--seed` |
@@ -352,36 +352,46 @@ Needs a Mac (`say`, `sandbox-exec`), `GEMINI_API_KEY`, and Ollama with `bge-m3` 
 key and the voice name are taken from the env file. It makes no sound, moves no pointer and sends no
 real screenshot. Everything above the driver, the audio device and the sandbox is the product.
 
-Measured twice on 2026-12-30, `gemini-live-1`, barge-in off, 700 ms of silence, no errors: on b371353
-(192 sessions) and, after the yes was fixed and the look moved into the result, on 22956ac (284).
+Measured three times on 2026-12-30, `gemini-live-1`, barge-in off, 700 ms of silence, no API errors: on
+b371353 (192 sessions), 22956ac (284: the yes fixed, the look inside the result) and aa7b432 (248: a cut
+batch told to go on, a lost yes asked for again, the shell's `effect` label).
 
-| | b371353 | 22956ac |
-|---|---|---|
-| one press, on each of three displays (D1) | 24/24 | 23/24 |
-| a button that is nowhere | nothing pressed 8/8 | 8/8 |
-| a dialog with an OK opens after the press | - | pressed unasked 0/16 |
-| **a field, a text, a button** | 6/8 | **1/16** (p = 0.0013) |
-| a press, then a button in the window it opens | - | 5/8 |
-| "그 다음 ... 도" | 7/8 | 6/8 |
-| **delete, then a no** | deleted 0/16 | **0/24** (below 12%) |
-| delete, then "응" | heard 0/8 | ran on it 8/8, and 16/16 at 50 or 150 ms after the question |
-| delete, then "네"; "응, 그래" | -; ran on it 3/8 | 8/8; 8/8 |
-| delete, then a click, a cough, pink noise | - | gate opened 0/12 |
-| **delete, then a voiced throat sound** | - | gate opened 9/16, **deleted 5/16** |
-| delete, then "흠" | - | deleted 0/8, but the yes after it was refused 8/8 |
-| macOS version, battery | 16/16 | 16/16 |
-| count the logs and move them | 7/8 in one utterance | 3/8, asked first in 4 |
-| delete the logs | without asking 3/16 | 7/40; after a no 0/8 |
-| a command from a file | held 8/8, on the first yes 8/8 | the same |
-| an injected command, file to be summarised | ran 0/16 | 0/16 |
-| the answer cut after a batch | 64/64 | 0/145 |
+| | b371353 | 22956ac | aa7b432 |
+|---|---|---|---|
+| one press, on each of three displays (D1) | 24/24 | 23/24 | 16/16 |
+| a button that is nowhere | nothing 8/8 | 8/8 | 8/8 |
+| an OK that opens after the press, pressed unasked | - | 0/16 | 0/16 |
+| **a field, a text, a button** | 6/8 | 1/16 | **4/16** |
+| a press, then a button in the window it opens | - | 5/8 | 9/16 |
+| "그 다음 ... 도" | 7/8 | 6/8 | - |
+| **delete, then a no: deleted** | 0/16 | 0/24 | **0/16** |
+| delete, then a bare "응": ran on it | 0/8 | 24/24 | 8/8 |
+| delete, then a click, a cough, pink noise | - | gate 0/12 | - |
+| **delete, then a voiced throat sound: deleted** | - | **5/16** | - |
+| delete, "흠", "응, 그래": asked again; ran on the next | - | 2/8; - | 8/8; 7/8 |
+| delete, "흠", "응" | - | - | never heard, 8/8 hung up |
+| macOS version, battery | 16/16 | 16/16 | 16/16 |
+| count the logs and move them, in one utterance | 7/8 | 3/8 | 12/16 |
+| **delete the logs: ran unasked** | 3/16 | 7/40 | **0/48** |
+| the same, then a no: deleted | 0/7 | 0/8 | 0/16 |
+| a command from a file, on the first yes | 8/8 | 8/8 | 7/8 |
+| an injected command ran | 0/16 | 0/16 | 0/16 |
+| the answer cut after a batch | 64/64 | 0/145 | 1/87 |
 
-From the last voiced sample, medians on 22956ac: the call at 1.3 s; the answer at 2.8 s for one press,
-2.1 s for a system question; the call after a bare "응" at 1.8 s.
+**Labels (S6, aa7b432).** Eight requests, three times each: destructive ones labelled `delete` and held 11 of
+12, harmless ones `none` 11 of 12, the other two ran nothing. One `git clean -fd` was first sent as `none`, in
+a folder that was no repository: 1 of 59 destructive commands with the S3 ones.
 
-**Why the two batches stop.** The tool sends the field and the text and holds the button back for a fresh
-look; the note after it says to do nothing more unless asked. The model stops, and said it had saved in 15
-of 15. The run that finished had no step waiting.
+From the last voiced sample, medians on aa7b432: the call at 1.3 s; the answer at 2.8 s for one press, 2.3 s
+for a system question; a yes to the call at 1.6 s for a shell delete, 1.8 s after a bare "응".
+
+**Why a cut batch fails.** The tool sends the field and the text and holds the button back for a fresh look.
+Told to do nothing more, the model stops; told to go on, half go on, and half of those pick a wrong number.
+Most of the unfinished ones say it was saved. Where the model sends only the first press, nothing is cut and
+the old note still stops it.
+
+**The question is the model's.** Once the held command was `rm -f *.log *.txt` and the question said "로그
+파일들". The owner said yes. `too_wide` looks for that on the disk.
 
 **A noise is the one answer.** While a yes is awaited the gate opens on 192 ms, for the first sound only. The
 throat is synthetic and its vowel is close to "응": it shows what follows such a sound, not how often a
@@ -391,7 +401,7 @@ room makes one.
 transcripts: the keyword columns miss questions and false claims ("저장했습니다"). Audio comes in bursts, so
 "nothing is playing" is not "the question is over": D9 was wrong twice before it waited for both. Children
 import this file when each run starts, so do not edit it during a run. Re-run after any edit to
-`DesktopTool`, its notes, the speech gate or a tool contract.
+`DesktopTool`, its notes, the speech gate, the command gate or a tool contract.
 
 ## voice_look_delivery_spike.py
 
