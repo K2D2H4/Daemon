@@ -39,10 +39,12 @@ class FakeLooker:
         self._driver, self._marks = driver, marks
         self.looks: list[bool] = []
         self.answers = True
+        self.on_look: Callable[[], None] = lambda: None
         self.resets = self.closes = 0
 
     async def look(self, *, force: bool = False) -> Look | None:
         self.looks.append(force)
+        self.on_look()
         if not self.answers:
             return None
         self._marks.issue(self._driver.found, (Display(1, 0, 0, 1512, 982),))
@@ -170,6 +172,26 @@ async def test_a_cut_batch_that_stopped_early_is_not_told_to_go_on():
     ]
     out = await it.tool.run({"steps": steps})
     assert "Stopped: " in out.content and "1 more step waits for a fresh look" in out.content
+    assert out.content.endswith("do nothing more unless the owner asked for more.")
+    assert "is not finished" not in out.content
+
+
+@pytest.mark.parametrize("when", ["the last step", "the settle", "the look"])
+async def test_words_after_the_last_step_keep_a_cut_batch_from_being_told_to_go_on(when):
+    """No step is left to stop there, so the report does not say the owner spoke."""
+    it = rig("내보내기", "저장", settle_seconds=0.05)
+    if when == "the last step":
+        it.driver.on["press"] = it.tool.owner_spoke
+    elif when == "the settle":
+        loop = asyncio.get_running_loop()
+        it.driver.on["press"] = lambda: loop.call_soon_threadsafe(
+            loop.call_later, 0.02, it.tool.owner_spoke
+        )
+    else:
+        it.looker.on_look = it.tool.owner_spoke
+    out = await it.tool.run({"steps": [*click("내보내기")["steps"], *click("저장")["steps"]]})
+    assert it.driver.pressed == ["내보내기"]
+    assert "1 more step waits for a fresh look" in out.content
     assert out.content.endswith("do nothing more unless the owner asked for more.")
     assert "is not finished" not in out.content
 

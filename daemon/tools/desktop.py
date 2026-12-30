@@ -218,7 +218,9 @@ class DesktopTool:
             look = await self._looker.look(force=True)
         # Of two orders in one result the model followed the last: told to do nothing more
         # beside a step that waited, it left the step and said it was done (14 of 16 runs).
-        go_on = waiting and look is not None and not report.stopped
+        # The report knows only of words that kept a step from being sent; what is said after
+        # the last one, while the screens settle or are looked at, stops the rest as well.
+        go_on = waiting and look is not None and not (report.stopped or self._owner_spoke)
         if waiting and not go_on:
             text += (
                 f"\n{waiting} more step{'s wait' if waiting > 1 else ' waits'} for a fresh "
