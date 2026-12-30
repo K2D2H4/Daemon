@@ -195,7 +195,8 @@ Three departures from Opensky, all the author's call:
   - when its name and the label have nothing in common: neither is part of the other, white space and
     signs aside. Where one of them is only a sign ("×" and 닫기) there is no telling, and it passes. So
     it does when its point is on the numbered control and on no other inside it: the label may be in
-    another language, or a description;
+    another language, or a description. Not for a row, a cell, a text or a picture, where the control
+    with that name may be inside and not listed;
   - when its point is more than 160 points from that control;
   - when the point is on another control with that very name and the name is not the numbered control's
     whole label. A text or a picture on the numbered control is no other control.

@@ -1156,7 +1156,10 @@ def _not_that(step: Step, control: Control, seen: Seen, waited: bool = False) ->
 
 
 def _is_what_is_at(control: Control, point: tuple[int, int], seen: Seen) -> bool:
-    """Whether a click at the point would be on it, and on no other control inside it."""
+    """Whether a click at the point would be on it, and on no other control inside it. Of what
+    holds others there is no telling: one in it may not be listed."""
+    if control.role in _HOLDERS:
+        return False
     inside = [
         each
         for each in _under(point, seen)

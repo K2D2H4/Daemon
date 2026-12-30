@@ -654,6 +654,16 @@ async def test_a_yes_need_not_prove_again_what_a_point_proved_before_the_questio
     assert it.driver.pressed == ["Delete"]
 
 
+@pytest.mark.parametrize("role", ["row", "cell", "text", "image"])
+@pytest.mark.parametrize("name", ["수락", "삭제"])
+async def test_a_point_in_a_container_does_not_speak_for_its_number(role, name):
+    """The button of that name in it may not be listed."""
+    it = await shown(on_page("김철수 요청", 500, 200, role=role, w=500, h=120))
+    out = await it.tool.run(numbered(1, 960, 280, name=name))
+    assert out.content.startswith(f"Not sent: number 1 is '김철수 요청' ({role}), not '{name}'.")
+    assert it.driver.acts() == [] and not it.tool.confirmation_pending()
+
+
 async def on_the_second_display() -> Rig:
     it = rig(driver=Painted())
     it.driver.screens.append((1512, 0, 1000, 800))
