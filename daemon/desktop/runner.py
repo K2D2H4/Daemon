@@ -386,6 +386,8 @@ class BatchRunner:
         frame the same, and no other of that name and role in the window, then or now. The
         frame, because what a press opens inside the window can have a button of the same name."""
         click, newest = steps[0], self.seen()
+        if _is_named_point(click) and self._given.displays and self._given is not seen:
+            return None  # the model's point is on other pictures than those of `seen`
         aimed = _aimed_at(click, seen)
         if aimed is None or not aimed.name.strip():
             return None

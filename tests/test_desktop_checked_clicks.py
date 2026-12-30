@@ -610,6 +610,17 @@ async def test_a_name_and_a_point_are_not_settled_on_pictures_the_model_was_not_
     assert "Sent: pressed '수락'" in (await it.tool.run(at(720, 320, "수락"))).content
 
 
+async def test_a_named_point_that_waited_is_not_settled_on_such_pictures_either():
+    it = await shown(on_page("수락", 700, 300), on_page("수락", 700, 430))
+    it.driver.found = [on_page("수락", 700, 300)]
+    await it.tool.look_for_speech()
+    out = await it.tool.run(
+        {"steps": [*keys("escape")["steps"], *at(720, 320, "수락")["steps"]]}
+    )
+    assert it.driver.acts() == ["chord"] and out.images
+    assert "1 more step waited for these pictures" in out.content
+
+
 async def test_the_pictures_in_a_result_are_given_and_a_new_session_was_given_none():
     it = await painted(*requests())
     it.driver.on["chord"] = removed(it)

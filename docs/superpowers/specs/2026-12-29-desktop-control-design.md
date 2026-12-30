@@ -245,7 +245,8 @@ their phases; a call that uses one is rejected as an unknown action.
   it in 11 of those 16, in 8 of them when handed the step back. The
   next click gets another look, and so on. Where that is not so - it is gone, it moved, there
   are two, it was not there before, another window came in front, its window could not be
-  listed to the end, only coordinates were given, or any step up to the next cut needs the
+  listed to the end, only coordinates were given, a point with a name was meant for other pictures than those of that
+  look (the model was not given it), or any step up to the next cut needs the
   owner's yes (§5) - the rest goes back to the model: the result says how many steps ran and
   that the others wait. The owner's voice or keyboard ends all of it, and it is one call with
   one audit row. Asked to choose the control again on the new pictures, the model finished 4
