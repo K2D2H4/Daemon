@@ -127,7 +127,8 @@ class DesktopTool:
 
     def preview(self, arguments: Mapping[str, Any]) -> str:
         try:
-            return "; ".join(describe(step) for step in parse_batch(_plan(arguments)))
+            steps = parse_batch(_plan(arguments), self._runner.same_control)
+            return "; ".join(map(describe, steps))
         except PlanError as error:
             return f"desktop, not a valid batch: {error}"
 
@@ -163,7 +164,7 @@ class DesktopTool:
                 "tell the owner how far you got, and ask how to go on."
             )
         try:
-            batch = parse_batch(arguments)
+            batch = parse_batch(arguments, self._runner.same_control)
         except PlanError as error:
             raise ToolError(str(error)) from error
         steps, waiting = cut_for_fresh_look(batch)

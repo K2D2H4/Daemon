@@ -1363,6 +1363,7 @@ def test_time_running_out_keeps_what_there_is(desk, monkeypatch):
 
     monkeypatch.setattr(FakeAX, "AXUIElementCopyMultipleAttributeValues", late)
     assert [control.name for control in desk.look(0.35)] == ["저장"]
+    assert desk.driver.windows_unread == {(2, 20)}
     assert desk.driver._deadline == float("inf")
 
 
@@ -1372,10 +1373,19 @@ def test_an_application_behind_is_switched_on_too_and_that_more_will_come_is_sai
     desk.running = lambda pid: electron if pid == 2 else None
     desk.look()
     assert desk.driver._ax.set == [("AXManualAccessibility", True)]
-    assert desk.driver.controls_coming is True
+    assert desk.driver.controls_coming is True and desk.driver.windows_unread == {(2, 20)}
     desk.driver._seen[2] = 0.0
     desk.look()
     assert desk.driver.controls_coming is False and len(desk.driver._ax.set) == 1
+    assert desk.driver.windows_unread == frozenset()
+
+
+def test_a_window_with_more_controls_than_are_listed_is_said_to_be_unread(desk):
+    desk.window(1, 10, HERE, *(button(f"{i}", at=(50, 50 + 20 * i)) for i in range(3)))
+    desk.window(2, 20, THERE, button("취소", at=(-1900, 50)))
+    desk.driver._control_budget = 2
+    desk.look()
+    assert desk.driver.windows_unread == {(1, 10)}
 
 
 def test_a_look_for_a_name_leaves_the_numbered_controls_good_and_a_new_look_does_not(desk):

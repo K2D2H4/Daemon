@@ -19,7 +19,7 @@ from dataclasses import dataclass, replace
 from functools import partial
 from typing import Any
 
-from daemon.desktop.driver import Control, DesktopDriver, Front, UnknownApp
+from daemon.desktop.driver import Control, DesktopDriver, Display, Front, UnknownApp
 from daemon.desktop.marks import Marks, Seen, StaleMark, UnknownMark
 from daemon.desktop.plan import GRID, Step, parse_chord
 
@@ -196,37 +196,66 @@ class BatchRunner:
         """What the newest look found, for `aim_again` after a newer one."""
         return Seen() if self._marks is None else self._marks.seen
 
+    def same_control(self, click: Step, target: Step) -> bool:
+        """Whether `target`, where a text is to go, is on the newest look the control that
+        `click` is on. A point is on the smallest control around it, labels and pictures
+        aside: the button inside a field is not the field."""
+        seen = self.seen()
+        clicked = _aimed_at(click, seen)
+        if clicked is None:
+            return False
+        if target.name is not None and _plain(target.name) != _plain(clicked.name):
+            return False
+        if target.mark is not None or target.name is not None:
+            return _aimed_at(target, seen) == clicked
+        number = target.display or 1
+        if number > len(seen.displays) or target.x is None or target.y is None:
+            return False
+        point = _on_display(target.x, target.y, seen.displays[number - 1])
+        around = [
+            control
+            for control in seen.controls
+            if control.role not in ("text", "image")
+            and _within(point, (control.x, control.y, control.w, control.h))
+            and (not control.shown or any(_within(point, part) for part in control.shown))
+        ]
+        return min(around, key=lambda each: each.w * each.h, default=None) == clicked
+
     async def aim_again(
         self, steps: Sequence[Step], seen: Seen
     ) -> tuple[tuple[Step, ...], tuple[int, int]] | None:
         """`steps` begin with a click that was decided on the look that found `seen`: the
         same with that click on the number its control has on the newest look, and the
-        window it is in. None unless it surely is the same control: in the window that is
-        in front now, and the only one there with its name and role, then and now. A name
-        that was not there then is None too: the model has not seen what it would press."""
+        window it is in. None unless it surely is the same control. What the click is aimed
+        at is settled on `seen` alone, whatever is in front by now. It must be there still:
+        its window in front and listed to the end, its name, role and frame the same, and
+        no other of that name and role in the window, then or now. The frame, because what
+        a press opens inside the window can have a button of the same name."""
         click, newest = steps[0], self.seen()
+        aimed = _aimed_at(click, seen)
+        if aimed is None or not aimed.name.strip():
+            return None
+        window = (aimed.pid, aimed.window)
+        if window in newest.unread or (click.mark is None and seen.unread):
+            return None  # another by that name may be among what was not listed
         front = await self.front()
-        if front is None or not front[1]:
+        if front != window or not aimed.window:
             return None
 
-        def in_front(controls: Sequence[Control], name: str) -> list[Control]:
-            return [c for c in _matching(controls, name) if (c.pid, c.window) == front]
+        def alike(controls: Sequence[Control]) -> list[Control]:
+            return [
+                control
+                for control in _matching(controls, aimed.name)
+                if (control.pid, control.window, control.role) == (*window, aimed.role)
+            ]
 
-        if click.mark is not None:
-            aimed = [mark.control for mark in seen.numbered if mark.number == click.mark]
-        else:
-            aimed = in_front(seen.controls, click.name or "")
-        if len(aimed) != 1 or not aimed[0].name.strip():
+        then, now = alike(seen.controls), alike(newest.controls)
+        if then != [aimed] or [replace(control, ref=aimed.ref) for control in now] != then:
             return None
-        name, role = aimed[0].name, aimed[0].role
-        then, now = (
-            [control for control in in_front(controls, name) if control.role == role]
-            for controls in (seen.controls, newest.controls)
-        )
-        numbers = [mark.number for mark in newest.numbered if [mark.control] == now]
-        if then != aimed or not numbers:
+        numbers = [mark.number for mark in newest.numbered if mark.control == now[0]]
+        if not numbers:
             return None
-        click = replace(click, mark=numbers[0], name=name, x=None, y=None, display=None)
+        click = replace(click, mark=numbers[0], name=aimed.name, x=None, y=None, display=None)
         return (click, *steps[1:]), front
 
     def so_far(self) -> Report:
@@ -526,10 +555,7 @@ class BatchRunner:
         where = f"({step.x}, {step.y})"
         if step.display is not None:
             where += f" on display {number}"
-        return (
-            display.x + min(round(step.x * display.w / GRID), display.w - 1),
-            display.y + min(round(step.y * display.h / GRID), display.h - 1),
-        ), where
+        return _on_display(step.x, step.y, display), where
 
     def _budget(self, step: Step) -> float:
         """The deadline for the call that sends `step`: typing takes as long as the
@@ -616,6 +642,28 @@ def _plain(name: str) -> str:
 def _matching(controls: Sequence[Control], name: str) -> list[Control]:
     wanted = _plain(name)
     return [control for control in controls if _plain(control.name) == wanted]
+
+
+def _on_display(x: int, y: int, display: Display) -> tuple[int, int]:
+    """The model's 0-1000 grid to points."""
+    return (
+        display.x + min(round(x * display.w / GRID), display.w - 1),
+        display.y + min(round(y * display.h / GRID), display.h - 1),
+    )
+
+
+def _within(point: tuple[int, int], frame: Sequence[float]) -> bool:
+    x, y, w, h = frame
+    return 0 <= point[0] - x < w and 0 <= point[1] - y < h
+
+
+def _aimed_at(step: Step, seen: Seen) -> Control | None:
+    """The one control on that look a step's number or, in whatever window, name is of."""
+    if step.mark is not None:
+        found = [mark.control for mark in seen.numbered if mark.number == step.mark]
+    else:
+        found = _matching(seen.controls, step.name) if step.name is not None else []
+    return found[0] if len(found) == 1 else None
 
 
 def _shown(text: str) -> str:

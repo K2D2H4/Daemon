@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -232,11 +232,16 @@ def desktop_parameters() -> dict[str, Any]:
     }
 
 
-def parse_batch(arguments: Mapping[str, Any]) -> tuple[Step, ...]:
+def parse_batch(
+    arguments: Mapping[str, Any],
+    same_control: Callable[[Step, Step], bool] = lambda click, target: False,
+) -> tuple[Step, ...]:
     """Every step, or `PlanError` - one bad step means nothing is sent. A step sent
     flat, without "steps" around it, is a batch of one: the model does that sometimes.
-    `type` with a target becomes a click on it and then the typing; a display that comes
-    with `type` or `press` and no target says nothing and is dropped."""
+    `type` with a target becomes a click on it and then the typing, but only the typing
+    right after a click on the same thing; `same_control` says whether two clicks that
+    name it differently are that. A display that comes with `type` or `press` and no
+    target says nothing and is dropped."""
     if isinstance(arguments, Mapping) and "action" in arguments and "steps" not in arguments:
         arguments = {"steps": [arguments]}
     steps = arguments.get("steps") if isinstance(arguments, Mapping) else None
@@ -255,18 +260,29 @@ def parse_batch(arguments: Mapping[str, Any]) -> tuple[Step, ...]:
                 click = {"action": "click", "effect": "none", **target, **display}
                 first = _parse_step(click, number)
                 # Already clicked by the step before: once more would wait for a new picture.
-                if not (parsed and _same_click(parsed[-1], first)):
+                again = bool(parsed) and parsed[-1].action == "click" and (
+                    _same_click(parsed[-1], first)
+                    or _same_point(steps[number - 2], first)
+                    or same_control(parsed[-1], first)
+                )
+                if not again:
                     parsed.append(first)
         parsed.append(_parse_step(raw, number))
     return tuple(parsed)
 
 
 def _same_click(before: Step, click: Step) -> bool:
-    if before.action != "click":
-        return False
     if click.mark is not None:
         return before.mark == click.mark and click.name in (None, before.name)
     return replace(before, effect="none") == click
+
+
+def _same_point(before: Mapping[str, Any], click: Step) -> bool:
+    """`before` as the model sent it: the point it gave beside a number is not in the step."""
+    if click.mark is not None or click.name is not None:
+        return False
+    there = (before.get("x"), before.get("y"), before.get("display", 1))
+    return there == (click.x, click.y, click.display or 1)
 
 
 def _parse_step(raw: Any, number: int) -> Step:

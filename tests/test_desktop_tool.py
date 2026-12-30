@@ -47,7 +47,9 @@ class FakeLooker:
         self.on_look()
         if not self.answers:
             return None
-        self._marks.issue(self._driver.found, (Display(1, 0, 0, 1512, 982),))
+        self._marks.issue(
+            self._driver.found, (Display(1, 0, 0, 1512, 982),), self._driver.windows_unread
+        )
         return Look((b"one", b"two"), NOTE)
 
     def reset(self) -> None:
@@ -251,6 +253,78 @@ async def test_every_later_click_gets_a_look_of_its_own():
     assert out.content.count("Sent: ") == 4
 
 
+def laid_out() -> Rig:
+    """A field with its label and a button to clear it inside, and a button below."""
+    it = rig("제목", "저장", "지우개", "입력하세요")
+    field, save, clear, label = it.driver.found
+    it.driver.found = [
+        replace(field, role="field", x=100, y=100, w=400, h=50),
+        replace(save, x=100, y=200, w=80, h=30),
+        replace(clear, x=470, y=110, w=20, h=20),
+        replace(label, role="text", x=110, y=110, w=90, h=20),
+    ]
+    return it
+
+
+ON_THE_FIELD = {"x": 90, "y": 125}  # of 1512 x 982 points: 136, 123, on the label too
+
+
+def click_then_type(first: dict[str, Any], target: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        {"action": "click", "effect": "none", **first},
+        {"action": "type", "effect": "none", "text": "회의록", **target},
+    ]
+
+
+@pytest.mark.parametrize(
+    ("first", "target"),
+    [
+        ({"mark": 1, "x": 5, "y": 5}, {"x": 5, "y": 5}),  # as in run 4: D2-18, D2-23
+        ({"mark": 1}, ON_THE_FIELD),
+        ({"name": "제목"}, ON_THE_FIELD),
+        ({"mark": 1}, {"name": "제목"}),
+        ({"name": "제목"}, {"mark": 1}),
+        ({"mark": 1}, {"mark": 1, "name": "제목"}),
+    ],
+)
+async def test_text_for_the_field_just_clicked_is_typed_at_once(first, target):
+    """It was cut before the text, and the model sent the same batch again and again."""
+    it = laid_out()
+    await it.tool.look_for_speech()
+    batch = {"steps": [*click_then_type(first, target), *mark(2)["steps"]]}
+    assert it.tool.preview(batch).count("click") == 2
+    out = await it.tool.run(batch)
+    assert it.driver.acts() == ["press", "type_text", "press"]
+    assert it.driver.pressed == ["제목", "저장"] and "is not finished" not in out.content
+
+
+@pytest.mark.parametrize(
+    ("first", "target"),
+    [
+        ({"mark": 1}, {"x": 90, "y": 220}),  # the button below
+        ({"mark": 1}, {"x": 317, "y": 122}),  # the button inside the field
+        ({"mark": 1}, {**ON_THE_FIELD, "display": 2}),
+        ({"mark": 1}, {**ON_THE_FIELD, "name": "저장"}),
+        ({"mark": 1}, {"mark": 2}),
+        ({"mark": 9}, ON_THE_FIELD),
+        ({"x": 90, "y": 220}, ON_THE_FIELD),
+    ],
+)
+async def test_text_for_something_else_waits_for_a_click_there(first, target):
+    it = laid_out()
+    await it.tool.look_for_speech()
+    batch = {"steps": click_then_type(first, target)}
+    assert it.tool.preview(batch).count("click") == 2
+
+
+async def test_a_point_where_another_window_shows_is_not_on_the_field_under_it():
+    it = laid_out()
+    it.driver.found[0] = replace(it.driver.found[0], shown=((300, 0, 400, 400),))
+    await it.tool.look_for_speech()
+    batch = {"steps": click_then_type({"mark": 1}, ON_THE_FIELD)}
+    assert it.tool.preview(batch).count("click") == 2
+
+
 def another_window(it: Rig) -> None:
     it.driver.window = Front(1, "Finder", 8)
 
@@ -271,9 +345,23 @@ def moved_to_another_window(it: Rig) -> None:
     it.driver.found[1] = replace(it.driver.found[1], window=8)
 
 
+def elsewhere(it: Rig) -> None:
+    it.driver.found[1] = replace(it.driver.found[1], ref=9, x=300, y=200)
+
+
+def wider(it: Rig) -> None:
+    it.driver.found[1] = replace(it.driver.found[1], ref=9, w=80)
+
+
+def not_all_listed(it: Rig) -> None:
+    it.driver.windows_unread = frozenset({(1, 7)})
+
+
 @pytest.mark.parametrize("then", [mark(2), click("저장")], ids=["number", "name"])
 @pytest.mark.parametrize(
-    "change", [another_window, renamed, twice, another_kind, moved_to_another_window]
+    "change",
+    [another_window, renamed, twice, another_kind, moved_to_another_window, elsewhere, wider,
+     not_all_listed],
 )
 async def test_a_control_that_is_not_surely_the_same_is_left_to_the_model(change, then):
     it = form("저장")
@@ -285,6 +373,59 @@ async def test_a_control_that_is_not_surely_the_same_is_left_to_the_model(change
         "The owner's request is not finished: 1 more step waited for these pictures, so send "
         "it now, with what the pictures show."
     )
+
+
+def pressed_where(it: Rig) -> list[tuple[str, int, int]]:
+    return [(c[0].name, c[0].window, c[0].x) for name, c in it.driver.calls if name == "press"]
+
+
+@pytest.mark.parametrize("then", [mark(3), click("확인")], ids=["number", "name"])
+@pytest.mark.parametrize("asked", [False, True])
+async def test_the_button_of_a_dialog_inside_the_same_window_is_never_pressed_here(asked, then):
+    """It has the name of the one that waits, which is under it and no longer listed. A yes to
+    the first press is none to what that press brings up."""
+    it = form("삭제" if asked else "초기화", "확인")
+    await it.tool.look_for_speech()
+
+    def opens() -> None:
+        it.driver.found[:] = [Control(70, "button", "확인", 300, 300, 40, 20, pid=1, window=7)]
+
+    it.driver.on["press"] = opens
+    batch = {"steps": [*mark(2)["steps"], *then["steps"]]}
+    out = await it.tool.run(batch)
+    if asked:
+        assert it.driver.acts() == []
+        out = await yes(it, batch)
+    assert pressed_where(it) == [("삭제" if asked else "초기화", 7, 0)]
+    assert "1 more step waited for these pictures" in out.content
+
+
+@pytest.mark.parametrize("then", [mark(2), click("저장")], ids=["number", "name"])
+async def test_another_applications_button_of_that_name_is_never_pressed_here(then):
+    it = form("저장")
+    it.driver.found.append(Control(9, "button", "저장", 500, 500, 10, 10, pid=2, window=8))
+    await it.tool.look_for_speech()
+    it.driver.on["type_text"] = lambda: setattr(it.driver, "window", Front(2, "Other", 8))
+    out = await it.tool.run(fill_in(*then["steps"]))
+    assert pressed_where(it) == [("제목", 7, 0)] and it.driver.count("raise_window") == 0
+    assert "is not finished" in out.content
+
+
+async def test_a_window_that_was_not_all_listed_matters_only_to_what_is_in_it():
+    it = form("저장")
+    it.driver.windows_unread = frozenset({(2, 8)})
+    await it.tool.look_for_speech()
+    await it.tool.run(fill_in(*mark(2)["steps"]))
+    assert it.driver.pressed == ["제목", "저장"]
+
+
+async def test_a_name_that_may_have_been_in_a_window_not_all_listed_is_left_to_the_model():
+    it = form("저장")
+    it.driver.windows_unread = frozenset({(2, 8)})
+    await it.tool.look_for_speech()
+    it.driver.on["type_text"] = lambda: setattr(it.driver, "windows_unread", frozenset())
+    await it.tool.run(fill_in(*click("저장")["steps"]))
+    assert it.driver.pressed == ["제목"]
 
 
 async def test_one_of_two_alike_is_left_to_the_model_even_when_the_other_goes():

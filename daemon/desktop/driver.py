@@ -87,7 +87,10 @@ class DesktopDriver(Protocol):
 
         A driver may also have a `controls_coming: bool` attribute, true when an
         application was only just asked to describe its content and the last list is
-        without it: the same screen will list more in a few seconds."""
+        without it: the same screen will list more in a few seconds. And
+        `windows_unread: frozenset[tuple[int, int]]`, the (pid, window) of each window of
+        which the last list may not hold everything, for that reason, for want of time or
+        for its size; one without it is taken to list everything."""
         ...
 
     def raise_window(self, control: Control) -> bool:

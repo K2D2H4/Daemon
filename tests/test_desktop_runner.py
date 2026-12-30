@@ -35,6 +35,7 @@ class FakeDriver:
         self.found = [Control(i, "button", name, 0, 0, 10, 10) for i, name in enumerate(names)]
         self.window = Front(pid=1, app="Finder", window=7)
         self.fronts: list[Front] = []  # consumed first, one per reading
+        self.windows_unread: frozenset[tuple[int, int]] = frozenset()
         self.press_result = True
         self.click_result = True
         self.raise_result = True

@@ -37,6 +37,9 @@ class Seen:
 
     controls: tuple[Control, ...] = ()
     numbered: tuple[Mark, ...] = ()
+    unread: frozenset[tuple[int, int]] = frozenset()
+    """(pid, window) of each window that may hold more than was listed."""
+    displays: tuple[Display, ...] = ()
 
 
 class Marks:
@@ -46,7 +49,12 @@ class Marks:
         self.seen = Seen()  # by the newest look
         self.changes = 0  # how often what is live was replaced
 
-    def issue(self, controls: Sequence[Control], displays: Sequence[Display]) -> tuple[Mark, ...]:
+    def issue(
+        self,
+        controls: Sequence[Control],
+        displays: Sequence[Display],
+        unread: frozenset[tuple[int, int]] = frozenset(),
+    ) -> tuple[Mark, ...]:
         """New numbers for the first `MAX_MARKS_PER_DISPLAY` controls of each display, in
         the order given. Every earlier number is stale from here on."""
         room = {display.index: MAX_MARKS_PER_DISPLAY for display in displays}
@@ -59,7 +67,7 @@ class Marks:
             self._highest += 1
             live[self._highest] = Mark(self._highest, display.index, control)
         self._live = live
-        self.seen = Seen(tuple(controls), tuple(live.values()))
+        self.seen = Seen(tuple(controls), tuple(live.values()), unread, tuple(displays))
         self.changes += 1
         return self.seen.numbered
 

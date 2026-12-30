@@ -173,6 +173,24 @@ def test_type_on_the_control_just_clicked_does_not_click_it_again():
     assert len(_batch(click, {"action": "press", "text": "tab"}, typed)) == 4
 
 
+def test_type_at_the_point_the_click_before_it_gave_does_not_click_it_again():
+    """The point beside a number is dropped from the click, and need not be on the control:
+    in run 4 it was in 1 of 5. That the model gave it twice says it means one thing."""
+    at = {"x": 80, "y": 140, "display": 3}
+    typed = {"action": "type", "text": "회의록", **at}
+    for target in ({"mark": 144}, {"name": "제목"}, {}):
+        clicked = {"action": "click", **target, **at}
+        steps = _batch(clicked, typed, {"action": "click", "mark": 146})
+        assert [step.action for step in steps] == ["click", "type", "click"]
+    clicked = {"action": "click", "mark": 144, **at}
+    assert len(_batch(clicked, {**typed, "x": 81})) == 3
+    assert len(_batch(clicked, {**typed, "display": 2})) == 3
+    assert len(_batch(clicked, {**typed, "name": "삭제"})) == 3
+    assert len(_batch({**clicked, "action": "right_click"}, typed)) == 3
+    main = {"action": "click", "mark": 144, "x": 80, "y": 140}
+    assert len(_batch(main, {**typed, "display": 1})) == 2
+
+
 def test_a_target_of_type_is_checked_like_that_of_a_click():
     for wrong in ({"mark": 0}, {"name": " "}, {"x": 1}, {"x": 1, "y": 1001}):
         assert "step 1" in _rejected(action="type", text="x", **wrong)
