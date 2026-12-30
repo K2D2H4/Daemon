@@ -562,6 +562,19 @@ async def test_a_label_in_another_language_is_pressed_by_its_number_when_the_poi
     assert it.driver.pressed == ["Skip invitation"]
 
 
+@pytest.mark.parametrize("label", ["좋아요 12", "Like"])
+@pytest.mark.parametrize("role", ["text", "image"])
+async def test_the_words_on_the_numbered_control_are_no_other_control(label, role):
+    inner = on_page("좋아요", 710, 475, role=role, w=60, h=20, pressable=False)
+    it = await shown(on_page(label, 700, 470), inner)
+    await it.tool.run(numbered(1, 720, 480, name="좋아요"))
+    assert it.driver.pressed == [label]
+    # Beside it they are where the model points.
+    it = await shown(on_page(label, 700, 470), replace(inner, x=810))
+    await it.tool.run(numbered(1, 820, 480, name="좋아요"))
+    assert it.driver.acts() == []
+
+
 async def test_or_by_the_label_that_the_refusal_told():
     it = await shown(on_page("Skip invitation", 700, 470))
     out = await it.tool.run(numbered(1, name="초대 건너뛰기"))
@@ -649,6 +662,8 @@ async def test_a_wrong_number_that_waited_for_a_look_is_not_pressed_either(wrong
     assert f"\nNot sent: number 2 is '{label}' (button), " in out.content
     assert "Stopped: step 2 was not sent. 1 of 3 steps were sent; 1 was not tried." in out.content
     assert out.images and out.content.endswith("\nChoose again from these pictures.")
+    # There are new pictures, and number 2 is an old one.
+    assert "If you mean number" not in out.content and "Choose again from the p" not in out.content
 
 
 async def test_a_text_for_a_number_that_is_on_something_else_is_not_typed():

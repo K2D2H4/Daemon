@@ -1127,6 +1127,8 @@ def _not_that(step: Step, control: Control, seen: Seen, waited: bool = False) ->
         # Without a display it is on the picture with the number, and not on the first.
         point = _point_of(replace(there, display=display or _display_of(step, seen)), seen)
         under = [] if point is None else _under(point, seen)
+        if control in under:  # the words on it are its own
+            under = [each for each in under if each.role not in ("text", "image")]
         on_name = name != label and any(_label(each.name) == name for each in under)
     wrong, instead = "", (
         f"If you mean number {number}, send it with its name '{its_name}' and no point. If the "
@@ -1148,6 +1150,8 @@ def _not_that(step: Step, control: Control, seen: Seen, waited: bool = False) ->
     if not wrong:
         return ""
     its = f"number {number} is '{its_name}' ({control.role})"
+    if waited:
+        return f"{its}, {wrong}"
     return f"{its}, {wrong}. {instead}. Choose again from the pictures"
 
 
