@@ -190,7 +190,7 @@ Three departures from Opensky, all the author's call:
   never within 160 points of the numbered control (0/25), and with an honest number it was 63/65. So
   a click by a number is not sent when its point is more than 160 points from that control, or when
   its name and the label have nothing in common (neither is part of the other; a control without a
-  label passes). The result says what the number is on, and to send the point with its name and no
+  label passes), or when the point is on another control with that very name. The result says what the number is on, and to send the point with its name and no
   number, or, when it was the name that did not fit, the number without it. It is not asked about first, whatever it would pay or delete, and `type` with a
   target is checked the same way. A point without `display` is read on the display of the number
   it came with: the two honest ones that were further off were such. Without a number it is on
@@ -245,7 +245,8 @@ their phases; a call that uses one is rejected as an unknown action.
   it in 11 of those 16, in 8 of them when handed the step back. The
   next click gets another look, and so on. Where that is not so - it is gone, it moved, there
   are two, it was not there before, another window came in front, its window could not be
-  listed to the end, only coordinates were given, or any step up to the next cut needs the
+  listed to the end, only coordinates were given, a point with a name was meant for other pictures than those of that
+  look (the model was not given it), or any step up to the next cut needs the
   owner's yes (§5) - the rest goes back to the model: the result says how many steps ran and
   that the others wait. The owner's voice or keyboard ends all of it, and it is one call with
   one audit row. Asked to choose the control again on the new pictures, the model finished 4
@@ -261,7 +262,8 @@ their phases; a call that uses one is rejected as an unknown action.
   settle and a look.
 - One call at a time; an identical batch repeated immediately is skipped once, except one of
   clicks alone (and `wait`) on a display that has changed by a pixel or more since the look it was
-  decided on: that is the next press, of the row that came to the same place. When skipped, the
+  decided on: that is the next press, of the row that came to the same place. So a "+" that the model presses
+  twice by mistake is pressed twice, by choice: the two cannot be told apart. When skipped, the
   result says so; at most 20 batches per spoken request.
 - A click or a key is sent at most once. Nothing is retried automatically.
 
@@ -361,7 +363,8 @@ owner's decision: the model sees every connected display, at the least delay.*
   sent: this click was just sent and changed nothing. …"), as long as the display stays so. When
   something else on the display differs, the line is "the screen changed, though not right around the
   click" and nothing is refused: the count of a "+" may stand far from it, and after a
-  list has moved up the next item is where the last one was and looks the same. Two presses in one batch are not a repeat. A batch whose last click did
+  list has moved up the next item is where the last one was and looks the same. Two presses in one batch are not a repeat, nor
+  is the same click in the next call once its display has changed (§2). A batch whose last click did
   nothing is not told to send what waits; its one ending is to say what happened if the
   pictures show it is done, and else to choose again from them. No share of
   the display tells an answer from a spinner: a digit is some 0.003 % of it and a spinner
@@ -398,7 +401,8 @@ owner's decision: the model sees every connected display, at the least delay.*
   of a call. A click on a point is not sent then, with or without a name: what it is on, and
   whether that needs a yes (§5), was judged on the look before. The same after a yes, when a
   look has come since the question, and for a named point that is on a control of a look the
-  model was not given. And what a click is on is judged once more as it is sent.
+  model was not given. What needs a yes is not asked about then: the model first gets new
+  pictures. And what a click is on is judged once more as it is sent.
 - **Nothing is sent when nothing changed**: a look whose pixels equal the last one
   sent is dropped. (A 64×36 thumbnail misses a changed label; compare the pictures.)
   One exception, `controls_coming`: for up to 5 s after an Electron or Chromium

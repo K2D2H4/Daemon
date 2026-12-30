@@ -235,6 +235,15 @@ class BatchRunner:
                 return refused.args[1]
         return ""
 
+    def not_on_theirs(self, steps: Sequence[Step], changes: int) -> str:
+        """Why a click on a point among these is not to be asked about, or "": the newest look is
+        not the one it was decided on, by `changes` or because the model was not given it."""
+        given = not self._given.displays or self._given is self.seen()
+        points = any(
+            step.action in _CLICKS and step.mark is None and step.x is not None for step in steps
+        )
+        return _NEWER if points and not (given and self.changes == changes) else ""
+
     def wrong_number(self, step: Step, seen: Seen) -> str:
         """Why a click by a number on that look is not to be sent, or "": for one that waited,
         before `aim_again` gives it the number and the name of the control."""
@@ -386,6 +395,8 @@ class BatchRunner:
         frame the same, and no other of that name and role in the window, then or now. The
         frame, because what a press opens inside the window can have a button of the same name."""
         click, newest = steps[0], self.seen()
+        if _is_named_point(click) and self._given.displays and self._given is not seen:
+            return None  # the model's point is on other pictures than those of `seen`
         aimed = _aimed_at(click, seen)
         if aimed is None or not aimed.name.strip():
             return None
@@ -1079,7 +1090,8 @@ def _not_that(step: Step, control: Control, seen: Seen) -> str:
     label, name = _label(control.name), _label(step.name or "")
     its = f"number {step.mark} is '{_shown(control.name)}' ({control.role})"
     wrong, instead = "", (
-        "If the target has no number on the pictures, send the point with its name and no number"
+        f"If you mean number {step.mark}, send it alone. If the target has no number on the "
+        "pictures, send the point with its name and no number"
     )
     if label and name and label not in name and name not in label:
         wrong = f"not '{_shown(step.name or '')}'"
@@ -1094,6 +1106,8 @@ def _not_that(step: Step, control: Control, seen: Seen) -> str:
         point = _point_of(replace(there, display=display or _display_of(step, seen)), seen)
         if point is None or _away(control, point) > _NEAR:
             wrong = f"but the point {_where(there)} is somewhere else"
+        elif name != label and any(_label(each.name) == name for each in _under(point, seen)):
+            wrong = f"but the point {_where(there)} is on '{_shown(step.name or '')}'"
     if not wrong:
         return ""
     return f"{its}, {wrong}. {instead}. Choose again from the pictures"

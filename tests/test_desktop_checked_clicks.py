@@ -399,8 +399,8 @@ NOT_CALLED = (
     "number. Choose again from the pictures."
 )
 NOT_THAT = (
-    " If the target has no number on the pictures, send the point with its name and no number. "
-    "Choose again from the pictures."
+    " If you mean number 1, send it alone. If the target has no number on the pictures, "
+    "send the point with its name and no number. Choose again from the pictures."
 )
 
 
@@ -425,6 +425,21 @@ async def test_a_number_that_is_on_something_else_is_not_pressed(call, why, labe
         assert out.content.split("\n")[0].endswith(NOT_THAT if "point" in why else NOT_CALLED)
         assert it.driver.acts() == [] and not it.tool.confirmation_pending()
         assert "send it now" not in out.content and "just sent" not in out.content
+
+
+@pytest.mark.parametrize("name", ["저장", " 저장 "])
+async def test_a_number_does_not_win_over_a_name_and_a_point_that_mean_its_neighbour(name):
+    it = await shown(on_page("저장 안 함", 700, 470), on_page("저장", 830, 470))
+    out = await it.tool.run(numbered(1, 860, 480, name=name))
+    assert it.driver.acts() == []
+    assert out.content.startswith(
+        "Not sent: number 1 is '저장 안 함' (button), but the point (569, 489) is on '저장'."
+    )
+    # On its own label, or on nothing of that very name, the number is good.
+    for point in ((720, 480), (820, 480)):
+        fresh = await shown(on_page("저장 안 함", 700, 470), on_page("저장", 830, 470))
+        await fresh.tool.run(numbered(1, *point, name=name))
+        assert fresh.driver.pressed == ["저장 안 함"]
 
 
 @pytest.mark.parametrize(
@@ -608,6 +623,46 @@ async def test_a_name_and_a_point_are_not_settled_on_pictures_the_model_was_not_
     assert it.driver.acts() == [] and "newer pictures of the screens" in out.content
     assert out.images and out.content.endswith("Choose again from these pictures.")
     assert "Sent: pressed '수락'" in (await it.tool.run(at(720, 320, "수락"))).content
+
+
+async def test_a_named_point_that_waited_is_not_settled_on_such_pictures_either():
+    it = await shown(on_page("수락", 700, 300), on_page("수락", 700, 430))
+    it.driver.found = [on_page("수락", 700, 300)]
+    await it.tool.look_for_speech()
+    out = await it.tool.run(
+        {"steps": [*keys("escape")["steps"], *at(720, 320, "수락")["steps"]]}
+    )
+    assert it.driver.acts() == ["chord"] and out.images
+    assert "1 more step waited for these pictures" in out.content
+
+
+@pytest.mark.parametrize("name", ["삭제", None])
+async def test_the_owner_is_asked_once_and_on_pictures_the_model_was_given(name):
+    """It was asked about first, and refused for its pictures after the yes."""
+    it = await painted(on_page("삭제", 700, 300), on_page("삭제", 700, 430))
+    it.driver.found = [on_page("삭제", 700, 300)]
+    await it.tool.look_for_speech()
+    call = at(720, 320, name)
+    out = await it.tool.run(call)
+    assert not it.tool.confirmation_pending() and "Ask the owner" not in out.content
+    assert out.content == (
+        "Not sent: newer pictures of the screens were taken before this could be."
+        f"\n{NOTE}\nChoose again from these pictures."
+    )
+    assert out.images and out.images_in_result and it.driver.acts() == []
+    assert "Ask the owner" in (await it.tool.run(call)).content
+    it.tool.new_request()
+    await it.tool.run(confirmed(call))
+    assert len(it.driver.acts()) == 1
+
+
+async def test_nor_is_the_owner_asked_when_a_look_lands_while_the_front_is_read():
+    it = rig(driver=Painted())
+    it.driver.found = [on_page("삭제", 700, 470)]
+    await it.tool.look_for_speech()  # and none was ever given
+    it.driver.on["front"] = looked(it, on_page("모두 삭제", 700, 470))
+    out = await it.tool.run(at(720, 480))
+    assert not it.tool.confirmation_pending() and "newer pictures" in out.content
 
 
 async def test_the_pictures_in_a_result_are_given_and_a_new_session_was_given_none():
