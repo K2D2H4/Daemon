@@ -194,19 +194,21 @@ Three departures from Opensky, all the author's call:
 - **A point that says what it is meant to press** (amended 2026-12-30: 14 of 14 calls in real
   use were bare points, and most of them missed). A click with `x`, `y` *and* `name` is settled
   on the look the batch was decided on, before anything is sent:
-  1. a control under the point whose label fits the name is pressed, as its number would press it;
-  2. else the one control whose label fits, in the same window and at most 160 points from the
+  1. a control under the point whose label is the name is pressed, as its number would press it;
+  2. else the one control whose label is the name, in the same window and at most 160 points from the
      point, is, and the result says "clicked '…' (moved from (x, y))"; not in a window that
      was not listed to the end, where the one meant may be missing from the list;
   3. else, when another named control is under the point, nothing is sent, and the result says
-     what is there;
+     what is there. A row, a cell, a text or a picture is no other control: what is in it may not
+     be listed. Nor is one whose label only has the name in it, or is part of it;
   4. else the point is clicked as it is: a canvas, or something without a label.
 
-  Labels fit when they are equal but for case and white space, or one is part of the other and
-  has two characters or more. The label itself goes before one that only holds it. When more
-  than one could be meant - two alike near the point, or a point on "저장 안 함" beside a "저장"
-  with the name 저장 - nothing is sent and both are named. A control found so is judged by its
-  own name for the owner's yes, is named in the audit preview, and in a cut batch is pressed
+  Labels are equal but for case and white space. (For half a day a label that only contained
+  the name was pressed as well: 저장 pressed "저장 안 함", OK "Book", and 수락 the middle of a
+  paragraph.) When more than one could be meant - two alike near the point, or a point on
+  "저장 안 함" beside a "저장" with the name 저장 - nothing is sent and both are named. A control
+  found so, or one under a point that is clicked as it is and whose label has the name in it, is
+  judged by its own name for the owner's yes, is named in the audit preview, and in a cut batch is pressed
   only if it is the very same control. Without a look, the name is looked up in front as
   before, with the point as the fallback.
 - **`open` takes any installed app**, not Opensky's fixed list of fifteen. The owner

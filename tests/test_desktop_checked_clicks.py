@@ -44,12 +44,65 @@ def at(x: int, y: int, name: str | None = None, action: str = "click", **fields:
 # --- A. a point that says what it is meant to press ---------------------------
 
 
-@pytest.mark.parametrize("name", ["건너뛰기", "  건너뛰기 ", "건너", "건너뛰기 버튼"])
+@pytest.mark.parametrize("name", ["건너뛰기", "  건너뛰기 "])
 async def test_a_named_point_on_its_control_presses_that_control(name):
     it = await shown(on_page("건너뛰기", 700, 470), on_page("수락", 900, 470))
     out = await it.tool.run(at(720, 480, name))
     assert it.driver.pressed == ["건너뛰기"] and it.driver.clicks == []
     assert out.content.startswith("Sent: pressed '건너뛰기'.\n")
+
+
+@pytest.mark.parametrize(
+    ("label", "name", "role"),
+    [
+        ("건너뛰기 안내", "건너뛰기", "button"),
+        ("건너뛰기", "건너뛰기 버튼", "button"),
+        ("김철수 요청 수락 건너뛰기", "건너뛰기", "link"),  # a card, its button not listed
+        ("김철수 요청 수락 건너뛰기", "건너뛰기", "row"),
+        ("김철수 요청", "건너뛰기", "row"),
+        ("요청을 수락하면 되돌릴 수 없습니다", "수락", "text"),
+        ("김철수 요청", "수락", "text"),
+        ("요청 사진", "수락", "image"),
+    ],
+)
+async def test_a_point_on_a_longer_label_or_in_a_container_stays_where_it_is(label, name, role):
+    """Not to the middle of it, and it is not another control either."""
+    it = await shown(on_page(label, 500, 200, role=role, w=500, h=120))
+    out = await it.tool.run(at(960, 280, name))
+    assert it.driver.acts() == ["click"] and it.driver.clicks == [(960, 280, 1, "left")]
+    assert out.content.startswith("Sent: clicked at (635, 285).\n")
+
+
+@pytest.mark.parametrize(
+    ("label", "name"),
+    [("저장 안 함", "저장"), ("Book", "OK"), ("Notifications", "No"), ("요청을 수락하면", "수락")],
+)
+async def test_a_named_point_never_moves_to_a_label_that_is_not_the_name(label, name):
+    it = await shown(on_page(label, 700, 470))
+    await it.tool.run(at(750, 560, name))
+    assert it.driver.acts() == ["click"] and it.driver.clicks == [(750, 560, 1, "left")]
+
+
+async def test_a_control_inside_a_card_that_carries_the_name_is_still_another_control():
+    card = on_page("김철수 요청 수락 건너뛰기", 500, 200, role="link", w=500, h=120)
+    it = await shown(card, on_page("수락", 900, 260))
+    out = await it.tool.run(at(920, 280, "건너뛰기"))
+    assert it.driver.acts() == [] and "the pictures show '수락' (button)" in out.content
+
+
+async def test_a_text_that_carries_the_name_inside_a_card_is_where_the_model_points():
+    card = on_page("김철수", 500, 200, role="link", w=500, h=120)
+    it = await shown(card, on_page("수락하기", 900, 260, role="text"))
+    await it.tool.run(at(930, 280, "수락"))
+    assert it.driver.clicks == [(930, 280, 1, "left")]
+
+
+async def test_a_card_that_lacks_its_own_button_does_not_lend_the_one_of_the_next():
+    card = on_page("김철수 요청 수락", 500, 200, role="row", w=500, h=120)
+    it = await shown(card, on_page("수락", 900, 380))
+    out = await it.tool.run(at(920, 280, "수락"))
+    assert it.driver.acts() == []
+    assert "'수락' (button), '김철수 요청 수락' (row)" in out.content
 
 
 async def test_white_space_and_case_do_not_matter():
@@ -159,17 +212,21 @@ async def test_the_text_of_a_control_inside_it_is_that_control():
     assert next(args[0].role for name, args in it.driver.calls if name == "press") == "link"
 
 
-@pytest.mark.parametrize("point", [(720, 480), (720, 540)], ids=["on it", "beside it"])
-async def test_a_delete_control_reached_by_a_point_is_asked_about_by_its_own_name(point):
+@pytest.mark.parametrize(
+    ("point", "name"),
+    [((720, 480), "영구 삭제하기"), ((720, 540), "영구 삭제하기"), ((720, 480), "영구")],
+    ids=["on it", "beside it", "on it, by a part of its name"],
+)
+async def test_a_delete_control_reached_by_a_point_is_asked_about_by_its_own_name(point, name):
     it = await shown(on_page("영구 삭제하기", 700, 470))
-    call = at(*point, "영구")
+    call = at(*point, name)
     assert '"영구 삭제하기"' in it.tool.preview(call)
     out = await it.tool.run(call)
     assert it.driver.acts() == [] and it.tool.confirmation_pending()
     assert 'This would click "영구 삭제하기" at (' in out.content
     it.tool.new_request()
     await it.tool.run(confirmed(call))
-    assert it.driver.pressed == ["영구 삭제하기"]
+    assert it.driver.acts() == (["click"] if name == "영구" else ["press"])
 
 
 async def test_a_control_behind_is_raised_as_for_its_number():
@@ -181,7 +238,7 @@ async def test_a_control_behind_is_raised_as_for_its_number():
 @pytest.mark.parametrize("action", ["double_click", "right_click"])
 async def test_the_other_clicks_are_checked_the_same_way(action):
     it = await shown(on_page("보고서.pdf", 700, 470), on_page("수락", 1100, 470))
-    await it.tool.run(at(720, 480, "보고서", action))
+    await it.tool.run(at(720, 480, "보고서.PDF", action))
     assert [control.name for control, _, _ in it.driver.clicked] == ["보고서.pdf"]
     assert (await it.tool.run(at(1120, 480, "보고서.pdf", action))).content.startswith("Not sent")
 
@@ -195,7 +252,7 @@ async def test_a_named_point_that_waits_goes_only_to_the_very_same_control(moved
             1, replace(it.driver.found[1], y=530)
         )
     typed = {"action": "type", "effect": "none", "text": "회의록", "mark": 1}
-    out = await it.tool.run({"steps": [typed, *at(720, 550, "저장")["steps"]]})
+    out = await it.tool.run({"steps": [typed, *at(720, 550, "저장하기")["steps"]]})
     assert it.driver.pressed == (["제목"] if moved else ["제목", "저장하기"])
     assert ("The screen changed" in out.content) is moved
     assert ("clicked '저장하기' (moved from (476, 560))" in out.content) is not moved

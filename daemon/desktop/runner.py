@@ -22,7 +22,7 @@ from typing import Any
 
 from daemon.desktop.driver import Control, DesktopDriver, Display, Front, UnknownApp
 from daemon.desktop.marks import Marks, Seen, StaleMark, UnknownMark
-from daemon.desktop.plan import GRID, Step, parse_chord
+from daemon.desktop.plan import GRID, Step, asks_first, parse_chord
 from daemon.desktop.stills import PATCH_SHARE, Frame, difference, long_edge, one_picture, patch
 
 log = logging.getLogger(__name__)
@@ -35,6 +35,7 @@ _CLICKS = {
 }
 _NEEDS_SAME_FRONT = frozenset({*_CLICKS, "move", "scroll", "press", "type"})
 _TYPED_IN = frozenset({"field", "combobox"})  # the roles that take text
+_HOLDERS = frozenset({"row", "cell", "text", "image"})  # what is in one may not be listed
 
 _REASONS = {
     "owner_spoke": "the owner spoke",
@@ -204,15 +205,17 @@ class BatchRunner:
         return tuple(map(pressed_by, steps, nothing))
 
     def names_seen(self, steps: Sequence[Step]) -> tuple[str | None, ...]:
-        """The control each click is on, for those that the newest look settles: by a number,
-        or by a point with a name."""
+        """What each click is on, for those that the newest look settles: the control it will
+        press, or the one its point is on."""
 
         def name(step: Step) -> str | None:
             try:
                 control = self._decided(step)
             except (StaleMark, UnknownMark, _Refused):  # it will not be sent
                 return None
-            return None if control is None else control.name
+            if control is not None:
+                return control.name
+            return _judged_at(step, self.seen()) if step.action in _CLICKS else None
 
         return tuple(map(name, steps))
 
@@ -935,53 +938,74 @@ def _fits(one: str, other: str) -> bool:
 
 
 def _meant(step: Step, seen: Seen) -> Control | None:
-    """As `BatchRunner._decided`, for a point with a name."""
+    """As `BatchRunner._decided`, for a point with a name. Only a control with that very label
+    is pressed for it: "저장" is part of "저장 안 함", and "OK" of "Book"."""
     point = _point_of(step, seen)
     if point is None:
         return None
     wanted = step.name or ""
-    named = [control for control in seen.controls if control.name.strip()]
-    under = [control for control in named if _shows_at(control, point)]
+    under = _under(point, seen)
     windows = {
         (control.pid, control.window)
         for control in seen.controls
         if any(_within(point, part) for part in control.shown)
     }
-    fit = [
+    near = [
         control
-        for control in named
-        if _fits(wanted, control.name)
+        for control in seen.controls
+        if _label(control.name) == _label(wanted)
         and _away(control, point) <= _NEAR
         # The window the point is on; where that is not known, any.
         and (not control.shown or (control.pid, control.window) in windows)
         # Beside the point only where no other of that label can have gone unlisted.
         and (control in under or (control.pid, control.window) not in seen.unread)
     ]
-    very = [control for control in fit if _label(control.name) == _label(wanted)]
-    on = [control for control in very or fit if control in under]
-    found = _the_one(on or very or fit)
-    if found is not None and not on:
-        # The label itself is near, and the point is on another that only holds it.
-        rivals = [each for each in fit if each in under and not _shows_at(each, found.centre)]
-        fit = [found, *rivals]
-        found = None if rivals else found
-    if found is not None:
+    on = [control for control in near if control in under]
+    if on and (found := _the_one(on)) is not None:
         return found
-    if fit:
-        both = ", ".join(f"'{_shown(each.name)}' ({each.role})" for each in fit[:_NAMES_LISTED])
+    carriers = [each for each in under if each not in near and _fits(wanted, each.name)]
+    if near:
+        # The point may be on another whose label has the name in it, with the one meant inside.
+        found = _the_one(near)
+        rivals = [each for each in carriers if found is None or not _shows_at(each, found.centre)]
+        if found is not None and not rivals:
+            return found
+        all_of_them = ", ".join(
+            f"'{_shown(each.name)}' ({each.role})" for each in [*near, *rivals][:_NAMES_LISTED]
+        )
         raise _Refused(
             "misaimed",
-            f"near {_where(step)} more than one control fits '{_shown(wanted)}': {both}. "
+            f"near {_where(step)} more than one control fits '{_shown(wanted)}': {all_of_them}. "
             "Choose again from the pictures",
         )
-    if under:
-        there = min(under, key=_area)
+    there = next((each for each in under if each.role not in _HOLDERS), None)
+    if there is not None and not any(_area(each) <= _area(there) for each in carriers):
         raise _Refused(
             "misaimed",
             f"at {_where(step)} the pictures show '{_shown(there.name)}' ({there.role}), not "
             f"'{_shown(wanted)}'. Choose again from the pictures",
         )
     return None
+
+
+def _under(point: tuple[int, int], seen: Seen) -> list[Control]:
+    """What that look shows at the point and has a name for, the smallest first."""
+    there = [each for each in seen.controls if each.name.strip() and _shows_at(each, point)]
+    return sorted(there, key=_area)
+
+
+def _judged_at(step: Step, seen: Seen) -> str | None:
+    """The name `asks_first` is to judge a click by that goes to its point as it is: of what is
+    there and carries the name it came with, one that asks if any does."""
+    point = _point_of(step, seen)
+    if point is None or step.name is None:
+        return None
+    names = [each.name for each in _under(point, seen) if _fits(step.name, each.name)]
+    return next(filter(_asks, names), names[0] if names else None)
+
+
+def _asks(name: str) -> bool:
+    return asks_first(Step("click", "none"), name)
 
 
 def _the_one(controls: Sequence[Control]) -> Control | None:

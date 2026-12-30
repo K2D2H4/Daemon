@@ -79,8 +79,9 @@ these are the parts somebody could undo by accident.
   has no screen share and no `see_screen`: any different picture earlier in the session costs
   coordinates their aim, and a second feed only adds more of them.
 - **A point carries the words of what it is meant to press**, and is checked against the
-  controls the model was shown: pressed as that control, moved to it when it is at most 160
-  points off, or not sent when something else is there. Only a point on nothing listed stays one.
+  controls the model was shown: a control with that very label is pressed when the point is on it
+  or at most 160 points off, and nothing is sent when another control is there. Otherwise the
+  point is clicked as it is.
   That one is not sent either when the screen around it is no longer what the pictures showed.
 - **A click that changed nothing near it is said to have**, and is refused once when repeated.
 - **It asks before paying or deleting, and only then.** Code asks when the step's `effect`
