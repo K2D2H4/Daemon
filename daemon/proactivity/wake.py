@@ -105,6 +105,15 @@ WAKE_SYSTEM = """지금은 유저가 말을 건 게 아니라, 네가 혼자 깨
 - 끝내기 전에 `next_wake_in`으로 언제 다시 볼지, 그때 무엇을 볼지 정한다. `stay_quiet`을 \
 부를 때는 같이 부른다."""
 
+WAKE_WITHOUT_TOOLS = """지금은 도구가 꺼져 있어서 찾아보는 도구(`recall`, `web_search` 등)와 \
+`hold`가 없다. 그러니 위에서 말한 조용히 있을 두 이유 대신, 아래 글을 읽고 따져 본 것이 \
+이유가 된다(무엇을 읽었는지 적는다). 말할 값이 있는데 지금이 때가 아닌 것은 미뤄 둘 수 \
+없으니, 그때에 맞춰 `next_wake_in`을 잡고 거기에 무엇을 말하려 했는지 적어 둔다."""
+"""Added after `WAKE_SYSTEM` when `hold` is not among the tools she is offered, which
+is `DAEMON_TOOLS_ENABLED=false`: that prompt allows silence only after looking with a
+tool or after `hold`, and here she has neither. With tools on the prompt is unchanged,
+so the replays that calibrated it (docs/adr/0024 section 7) still describe it."""
+
 
 @dataclass(frozen=True, slots=True)
 class WakeResult:
@@ -184,7 +193,10 @@ class Wake:
         specs = tuple(spec for spec in runner.specs() if spec.name in WAKE_TOOLS)
         turn = TurnContext(origin="agent", channel=AUDIT_CHANNEL, sender_id=None, kind=WAKE_TURN)
         persona = (await self._persona()).strip()
-        system = f"{persona}\n\n{WAKE_SYSTEM}" if persona else WAKE_SYSTEM
+        prompt = WAKE_SYSTEM
+        if not any(spec.name == "hold" for spec in specs):
+            prompt = f"{WAKE_SYSTEM}\n\n{WAKE_WITHOUT_TOOLS}"
+        system = f"{persona}\n\n{prompt}" if persona else prompt
         messages = [
             Message(role="system", content=system),
             Message(role="user", content=context.text),

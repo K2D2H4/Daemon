@@ -34,6 +34,7 @@ from daemon.proactivity.wake import (
     MAX_TOOL_ROUNDS,
     RETRY_AFTER,
     WAKE_SYSTEM,
+    WAKE_WITHOUT_TOOLS,
     Wake,
     WakeResult,
 )
@@ -579,6 +580,17 @@ async def test_tools_switched_off_offers_only_the_four_outcomes(world: World) ->
     assert len(world.provider.offered_tools[0]) == 4
     assert not result.entry.looked, "recall was not there to run"
     assert [m.text for m in world.channel.sent] == ["립싱크는 어떻게 됐어요?"]
+
+
+async def test_tools_switched_off_says_what_silence_then_rests_on(world: World) -> None:
+    wake = world.wake([quiet()], tools_enabled=False)
+
+    await wake.run("scheduled", now=NOW)
+
+    system = world.provider.calls[0][0].content
+    assert system.endswith(f"{WAKE_SYSTEM}\n\n{WAKE_WITHOUT_TOOLS}")
+    for word in ("hold", "recall", "next_wake_in"):
+        assert word in WAKE_WITHOUT_TOOLS
 
 
 async def test_an_unoffered_tool_call_is_refused_and_audited(world: World) -> None:
