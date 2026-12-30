@@ -23,7 +23,7 @@ from daemon.desktop.plan import (
     desktop_parameters,
     parse_batch,
 )
-from daemon.desktop.runner import BatchRunner, Report
+from daemon.desktop.runner import BatchRunner, Report, StepOutcome
 from daemon.llm.base import ImageBlock, ToolSpec
 from daemon.tools.base import Risk, ToolError, ToolOutput
 from daemon.tools.command_gate import ASK_AGAIN
@@ -40,6 +40,11 @@ _HAVE_PICTURES = "Find it in the newest pictures you have and use the number dra
 _NEW_PICTURES = "These are the screens now. Use a number drawn on them."
 _NOT_FOUND = "Not sent. Tell the owner you could not find it, and ask what to press."
 _AFTER_BATCH = (
+    "These are the owner's screens now. If what the owner asked for is not done yet, send the "
+    "next step from these pictures; if it is done, say what happened and do nothing more."
+)
+# The owner may have said to stop, so nothing here speaks of a next step.
+_AFTER_STOP = (
     "These are the owner's screens now. Say what happened, and do nothing more unless the "
     "owner asked for more."
 )
@@ -191,7 +196,7 @@ class DesktopTool:
                 ask = _ASK_FIRST.format(what=what)
                 return ToolOutput(f"{ask} {ASK_AGAIN}" if confirmed else ask)
         try:
-            return await self._send(batch, steps, waiting, held_front)
+            return await self._send(batch, steps, held_front)
         except asyncio.CancelledError as error:
             # For the audit row: input that has gone out is not taken back.
             raise asyncio.CancelledError(self._runner.so_far().text()) from error
@@ -200,22 +205,40 @@ class DesktopTool:
         self,
         batch: tuple[Step, ...],
         steps: tuple[Step, ...],
-        waiting: int,
         front: tuple[int, int] | None,
     ) -> ToolOutput:
-        report = await self._runner.run(
-            steps, should_stop=lambda: self._owner_spoke, front=front
-        )
-        # With `how`, a step that was not confirmed may have arrived all the same.
-        touched = any(outcome.sent or outcome.how for outcome in report.outcomes)
-        self._last_sent = batch if touched else None
-        if report.stopped == "stale_picture":
-            return await self._old_number(report)
+        """`steps` are the first of `batch`. The rest waits for a fresh look, and is sent
+        from here as long as each click is on a control the model has seen and that is
+        surely the same one: asked to choose it again on the new pictures, the model said
+        it was done, or pressed the button beside it (12 of 16 runs)."""
+        seen = self._runner.seen()  # what the model decided the batch on
+        done: tuple[StepOutcome, ...] = ()
+        rest = batch[len(steps) :]
+        while True:
+            report = await self._runner.run(
+                steps, should_stop=lambda: self._owner_spoke, front=front, before=done
+            )
+            # With `how`, a step that was not confirmed may have arrived all the same.
+            touched = any(outcome.sent or outcome.how for outcome in report.outcomes)
+            self._last_sent = batch if touched else None
+            if report.stopped == "stale_picture":
+                return await self._old_number(report)
+            look = None
+            if touched:
+                await asyncio.sleep(self._settle_seconds)
+                look = await self._looker.look(force=True)
+            if not rest or look is None or report.stopped or self._owner_spoke:
+                break
+            steps, _ = cut_for_fresh_look(rest)
+            again = await self._runner.aim_again(steps, seen)
+            # The click has its control's name now. What needs a yes is not asked about
+            # from here: the model sends it, and is told to ask.
+            if again is None or any(asks_first(step, None) for step in (*steps, *again[0])):
+                break
+            steps, front = again
+            done, rest = report.outcomes, rest[len(steps) :]
+        waiting = len(rest)
         text = report.text()
-        look = None
-        if touched:
-            await asyncio.sleep(self._settle_seconds)
-            look = await self._looker.look(force=True)
         # Of two orders in one result the model followed the last: told to do nothing more
         # beside a step that waited, it left the step and said it was done (14 of 16 runs).
         # The report knows only of words that kept a step from being sent; what is said after
@@ -231,7 +254,7 @@ class DesktopTool:
         shown = self._shown(text, look)
         if not shown.images:
             return shown
-        note = _AFTER_BATCH
+        note = _AFTER_STOP if report.stopped or self._owner_spoke else _AFTER_BATCH
         if go_on:
             steps_left, them = ("1 more step", "it") if waiting == 1 else (
                 f"{waiting} more steps", "them")

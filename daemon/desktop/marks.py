@@ -31,10 +31,19 @@ class Mark:
     control: Control
 
 
+@dataclass(frozen=True, slots=True)
+class Seen:
+    """What one look found: every control, and those that got a number."""
+
+    controls: tuple[Control, ...] = ()
+    numbered: tuple[Mark, ...] = ()
+
+
 class Marks:
     def __init__(self) -> None:
         self._highest = 0
         self._live: dict[int, Mark] = {}
+        self.seen = Seen()  # by the newest look
         self.changes = 0  # how often what is live was replaced
 
     def issue(self, controls: Sequence[Control], displays: Sequence[Display]) -> tuple[Mark, ...]:
@@ -50,8 +59,9 @@ class Marks:
             self._highest += 1
             live[self._highest] = Mark(self._highest, display.index, control)
         self._live = live
+        self.seen = Seen(tuple(controls), tuple(live.values()))
         self.changes += 1
-        return tuple(live.values())
+        return self.seen.numbered
 
     def resolve(self, number: int) -> Mark:
         if number in self._live:
@@ -60,7 +70,7 @@ class Marks:
 
     def reset(self) -> None:
         """For a new voice session, which starts again from 1."""
-        self._highest, self._live = 0, {}
+        self._highest, self._live, self.seen = 0, {}, Seen()
         self.changes += 1
 
 

@@ -756,10 +756,12 @@ class FakeServer:
             if step[0] == "type":
                 batch.append({"action": "type", "effect": "none", "text": step[1]})
                 continue
-            if batch:
+            # All of D2 at once, as the live model does: the daemon finishes a cut batch.
+            if batch and self._t.case != "D2":
                 await self._desktop(batch)
                 await asyncio.sleep(0.3)
-            batch = [{"action": "click", "effect": "none", "mark": self._mark(*step[1:])}]
+                batch = []
+            batch.append({"action": "click", "effect": "none", "mark": self._mark(*step[1:])})
         if batch:
             result = await self._desktop(batch)
             if OLD_NUMBER in result and len(batch) == 1:  # it called before it had a look

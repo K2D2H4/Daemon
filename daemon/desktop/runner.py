@@ -20,7 +20,7 @@ from functools import partial
 from typing import Any
 
 from daemon.desktop.driver import Control, DesktopDriver, Front, UnknownApp
-from daemon.desktop.marks import Marks, StaleMark, UnknownMark
+from daemon.desktop.marks import Marks, Seen, StaleMark, UnknownMark
 from daemon.desktop.plan import GRID, Step, parse_chord
 
 log = logging.getLogger(__name__)
@@ -128,7 +128,8 @@ class BatchRunner:
         self._settle = settle
         self._wait_seconds = wait_seconds
         self._abandoned: Future[Any] | None = None  # a call that overran
-        self._outcomes: list[StepOutcome] = []  # of the latest `run`
+        self._outcomes: list[StepOutcome] = []  # of the latest batch
+        self._keys: int | None = None  # the owner's keyboard count when that batch began
         # The runner's own, so that no other work in the daemon can hold an input
         # back until after the last `should_stop()`.
         self._worker = ThreadPoolExecutor(
@@ -191,8 +192,45 @@ class BatchRunner:
             return None
         return front.pid, front.window
 
+    def seen(self) -> Seen:
+        """What the newest look found, for `aim_again` after a newer one."""
+        return Seen() if self._marks is None else self._marks.seen
+
+    async def aim_again(
+        self, steps: Sequence[Step], seen: Seen
+    ) -> tuple[tuple[Step, ...], tuple[int, int]] | None:
+        """`steps` begin with a click that was decided on the look that found `seen`: the
+        same with that click on the number its control has on the newest look, and the
+        window it is in. None unless it surely is the same control: in the window that is
+        in front now, and the only one there with its name and role, then and now. A name
+        that was not there then is None too: the model has not seen what it would press."""
+        click, newest = steps[0], self.seen()
+        front = await self.front()
+        if front is None or not front[1]:
+            return None
+
+        def in_front(controls: Sequence[Control], name: str) -> list[Control]:
+            return [c for c in _matching(controls, name) if (c.pid, c.window) == front]
+
+        if click.mark is not None:
+            aimed = [mark.control for mark in seen.numbered if mark.number == click.mark]
+        else:
+            aimed = in_front(seen.controls, click.name or "")
+        if len(aimed) != 1 or not aimed[0].name.strip():
+            return None
+        name, role = aimed[0].name, aimed[0].role
+        then, now = (
+            [control for control in in_front(controls, name) if control.role == role]
+            for controls in (seen.controls, newest.controls)
+        )
+        numbers = [mark.number for mark in newest.numbered if [mark.control] == now]
+        if then != aimed or not numbers:
+            return None
+        click = replace(click, mark=numbers[0], name=name, x=None, y=None, display=None)
+        return (click, *steps[1:]), front
+
     def so_far(self) -> Report:
-        """What the latest `run` has done, for one that was cancelled."""
+        """What the latest batch has done, for one that was cancelled."""
         return Report(tuple(self._outcomes), "", 0)
 
     async def run(
@@ -201,16 +239,18 @@ class BatchRunner:
         *,
         should_stop: Callable[[], bool],
         front: tuple[int, int] | None = None,
+        before: Sequence[StepOutcome] = (),
     ) -> Report:
         """`front`: the (pid, window) the batch is meant for; by default, whichever is in
-        front when it begins."""
-        outcomes = self._outcomes = []
+        front when it begins. `before`: these steps go on with the latest batch, which
+        came this far; the report is then of all of it."""
+        outcomes = self._outcomes = list(before)
         if self._hung():
             # Its input may still arrive; nothing is sent on top of it.
-            return Report((), "not_answering", len(steps))
+            return Report(tuple(outcomes), "not_answering", len(steps))
         stopped = ""
         target = front  # (pid, window) the batch is aimed at
-        keys: int | None = None  # the owner's keyboard count when the batch began
+        keys = self._keys if before else None
 
         for index, step in enumerate(steps):
             if index:
@@ -223,7 +263,7 @@ class BatchRunner:
             sending = ""  # set just before an input is handed to the driver
             try:
                 if keys is None:
-                    keys = (await self._call(self._driver.owner_input)).keys
+                    keys = self._keys = (await self._call(self._driver.owner_input)).keys
 
                 # What the step is aimed at.
                 front = marked = None
@@ -328,7 +368,7 @@ class BatchRunner:
                 outcomes.append(StepOutcome(step, False, sending, note))
                 break
 
-        return Report(tuple(outcomes), stopped, len(steps) - len(outcomes))
+        return Report(tuple(outcomes), stopped, len(before) + len(steps) - len(outcomes))
 
     async def _prepare(
         self, step: Step, front: Front | None

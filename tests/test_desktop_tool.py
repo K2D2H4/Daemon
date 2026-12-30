@@ -7,7 +7,7 @@ import asyncio
 import threading
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -117,14 +117,15 @@ async def test_a_batch_runs_and_returns_the_new_pictures():
     it = rig("내보내기")
     out = await it.tool.run(click("내보내기"))
     assert "Sent: pressed '내보내기'" in out.content and NOTE in out.content
+    assert out.content.count("\n") == 2
     assert [image.data for image in out.images] == [b"one", b"two"]
     assert {image.media_type for image in out.images} == {"image/jpeg"}
     assert out.images_in_result
     assert out.content.endswith(
-        "These are the owner's screens now. Say what happened, and do nothing more unless "
-        "the owner asked for more."
+        "These are the owner's screens now. If what the owner asked for is not done yet, send "
+        "the next step from these pictures; if it is done, say what happened and do nothing "
+        "more."
     )
-    assert "next step" not in out.content
     assert it.looker.looks == [True]
 
 
@@ -202,6 +203,188 @@ async def test_a_cut_batch_without_a_look_does_not_speak_of_pictures():
     out = await it.tool.run({"steps": [*click("내보내기")["steps"], *click("저장")["steps"]]})
     assert "1 more step waits for a fresh look" in out.content
     assert "these pictures" not in out.content
+
+
+# --- a cut batch that is finished here ---------------------------------------
+
+
+def form(*names: str) -> Rig:
+    """A window with a field, number 1, and buttons, from number 2 on, before any look."""
+    it = rig("제목", *names)
+    it.driver.found[0] = replace(it.driver.found[0], role="field")
+    return it
+
+
+def fill_in(*then: dict[str, Any]) -> dict[str, Any]:
+    typed = {"action": "type", "effect": "none", "text": "회의록", "mark": 1}
+    return {"steps": [typed, *then]}
+
+
+async def test_a_waiting_click_is_made_on_the_same_control_in_the_fresh_look():
+    it = form("공유", "저장")
+    await it.tool.look_for_speech()
+    out = await it.tool.run(fill_in(*mark(3)["steps"]))
+    assert it.driver.pressed == ["제목", "저장"] and it.driver.count("type_text") == 1
+    assert out.content.startswith(
+        "Sent: pressed '제목'.\nSent: typed 3 characters.\nSent: pressed '저장'.\n"
+    )
+    assert "wait" not in out.content and "is not finished" not in out.content
+    assert out.content.endswith("do nothing more.")
+    assert it.looker.looks == [False, True, True] and out.images_in_result
+    # The numbers of the look in the result are the live ones.
+    assert "Sent: pressed '공유'" in (await it.tool.run(mark(8))).content
+
+
+async def test_a_waiting_name_is_found_again_the_same_way():
+    it = form("저장")
+    await it.tool.look_for_speech()
+    await it.tool.run(fill_in(*click("저장")["steps"], *keys("enter")["steps"]))
+    assert it.driver.acts() == ["press", "type_text", "press", "chord"]
+
+
+async def test_every_later_click_gets_a_look_of_its_own():
+    it = form("굵게", "저장")
+    await it.tool.look_for_speech()
+    out = await it.tool.run(fill_in(*mark(2)["steps"], *mark(3)["steps"]))
+    assert it.driver.pressed == ["제목", "굵게", "저장"]
+    assert it.looker.looks == [False, True, True, True]
+    assert out.content.count("Sent: ") == 4
+
+
+def another_window(it: Rig) -> None:
+    it.driver.window = Front(1, "Finder", 8)
+
+
+def renamed(it: Rig) -> None:
+    it.driver.found[1] = replace(it.driver.found[1], name="저장됨")
+
+
+def twice(it: Rig) -> None:
+    it.driver.found.append(replace(it.driver.found[1], ref=9))
+
+
+def another_kind(it: Rig) -> None:
+    it.driver.found[1] = replace(it.driver.found[1], role="menuitem")
+
+
+def moved_to_another_window(it: Rig) -> None:
+    it.driver.found[1] = replace(it.driver.found[1], window=8)
+
+
+@pytest.mark.parametrize("then", [mark(2), click("저장")], ids=["number", "name"])
+@pytest.mark.parametrize(
+    "change", [another_window, renamed, twice, another_kind, moved_to_another_window]
+)
+async def test_a_control_that_is_not_surely_the_same_is_left_to_the_model(change, then):
+    it = form("저장")
+    await it.tool.look_for_speech()
+    it.driver.on["type_text"] = lambda: change(it)
+    out = await it.tool.run(fill_in(*then["steps"]))
+    assert it.driver.pressed == ["제목"] and it.driver.count("raise_window") == 0
+    assert out.content.endswith(
+        "The owner's request is not finished: 1 more step waited for these pictures, so send "
+        "it now, with what the pictures show."
+    )
+
+
+async def test_one_of_two_alike_is_left_to_the_model_even_when_the_other_goes():
+    it = form("저장", "저장")
+    await it.tool.look_for_speech()
+    it.driver.on["type_text"] = lambda: it.driver.found.pop()
+    await it.tool.run(fill_in(*mark(2)["steps"]))
+    assert it.driver.pressed == ["제목"]
+
+
+async def test_a_name_the_model_had_not_seen_is_left_to_it():
+    """Such as the button of a dialog the batch itself opens."""
+    it = form("저장")
+    await it.tool.look_for_speech()
+    it.driver.on["type_text"] = lambda: it.driver.found.append(
+        Control(9, "button", "확인", 0, 0, 10, 10, pid=1, window=7)
+    )
+    await it.tool.run(fill_in(*click("확인")["steps"]))
+    assert it.driver.pressed == ["제목"]
+
+
+@pytest.mark.parametrize(
+    "then",
+    [mark(2), click("삭제"), mark(3, "delete"), mark(3, "pay"),
+     {"steps": [*mark(3)["steps"], *keys("cmd+backspace")["steps"]]}],
+    ids=["by its name", "named", "delete", "pay", "a chord after it"],
+)
+async def test_a_waiting_step_that_needs_a_yes_is_not_sent_here(then):
+    it = form("삭제", "저장")
+    await it.tool.look_for_speech()
+    out = await it.tool.run(fill_in(*then["steps"]))
+    assert it.driver.acts() == ["press", "type_text"]
+    assert "is not finished" in out.content
+    # Sent again on the new pictures it is held and asked about, as ever.
+    again = {"steps": [{**each, "mark": each["mark"] + 3} if "mark" in each else each
+                       for each in then["steps"]]}
+    assert (await it.tool.run(again)).content.startswith("Not sent. This would ")
+    assert it.driver.acts() == ["press", "type_text"]
+
+
+async def test_the_yes_to_a_batch_is_none_to_a_later_step_that_needs_one():
+    it = form("삭제", "저장", "휴지통")
+    await it.tool.look_for_speech()
+    batch = {"steps": [*mark(2)["steps"], *mark(3)["steps"], *mark(4)["steps"]]}
+    await it.tool.run(batch)
+    out = await yes(it, batch)
+    assert it.driver.pressed == ["삭제", "저장"]
+    assert "is not finished: 1 more step waited" in out.content
+
+
+@pytest.mark.parametrize("when", ["the typing", "the look", "the next press"])
+async def test_the_owner_speaking_stops_the_rest_of_a_batch_finished_here(when):
+    it = form("굵게", "저장")
+    await it.tool.look_for_speech()
+    if when == "the look":
+        it.looker.on_look = it.tool.owner_spoke
+    else:
+        method = "type_text" if when == "the typing" else "press"
+
+        def speak() -> None:
+            if when == "the typing" or it.driver.pressed == ["제목"]:
+                it.tool.owner_spoke()
+
+        it.driver.on[method] = speak
+    out = await it.tool.run(fill_in(*mark(2)["steps"], *mark(3)["steps"]))
+    assert it.driver.pressed == ["제목", "굵게"][: 1 + (when == "the next press")]
+    assert out.content.endswith("do nothing more unless the owner asked for more.")
+    assert "send" not in out.content
+
+
+async def test_words_just_before_a_waiting_click_stop_it():
+    """Between the look and the press the window in front is read, twice."""
+    it = form("저장")
+    await it.tool.look_for_speech()
+    it.looker.on_look = lambda: it.driver.on.update(front=it.tool.owner_spoke)
+    out = await it.tool.run(fill_in(*mark(2)["steps"]))
+    assert it.driver.pressed == ["제목"]
+    assert "Stopped: the owner spoke. 2 of 3 steps were sent; 1 was not tried." in out.content
+    assert out.content.endswith("do nothing more unless the owner asked for more.")
+
+
+async def test_the_owner_typing_during_the_look_stops_the_waiting_click():
+    it = form("저장")
+    await it.tool.look_for_speech()
+
+    def typed() -> None:
+        it.driver.keys += 1
+
+    it.looker.on_look = typed
+    out = await it.tool.run(fill_in(*mark(2)["steps"]))
+    assert it.driver.pressed == ["제목"] and "2 of 3 steps were sent" in out.content
+    assert out.content.endswith("do nothing more unless the owner asked for more.")
+
+
+async def test_nothing_waiting_is_sent_after_a_step_that_was_not():
+    it = form("저장")
+    await it.tool.look_for_speech()
+    it.driver.secure = True
+    out = await it.tool.run(fill_in(*mark(2)["steps"]))
+    assert it.driver.pressed == ["제목"] and "password" in out.content
 
 
 async def test_nothing_is_looked_at_when_nothing_was_sent():
@@ -843,6 +1026,42 @@ async def test_a_batch_cancelled_part_way_leaves_one_row_saying_what_was_sent(
     assert "Sent: pressed the keys a." in row["output_excerpt"]
     assert "keys z" not in row["output_excerpt"]
     assert ("may or may not have happened" in row["output_excerpt"]) is (when == "in a step")
+
+
+async def test_a_batch_finished_here_leaves_one_row_with_every_step(tmp_path: Path):
+    it = form("저장")
+    await it.tool.look_for_speech()
+    async with audited(it, tmp_path) as (companion, store):
+        call = ToolCall(id="1", name=DESKTOP_TOOL_NAME, arguments=fill_in(*mark(2)["steps"]))
+        await companion.run_tools([call], **OWNER)
+        (row,) = store.recent_tool_calls()
+    assert row["preview"].endswith("click #2")
+    for sent in ("pressed '제목'", "typed 3 characters", "pressed '저장'"):
+        assert f"Sent: {sent}." in row["output_excerpt"]
+
+
+async def test_a_batch_cancelled_after_a_waiting_click_says_all_that_was_sent(tmp_path: Path):
+    it = form("저장")
+    await it.tool.look_for_speech()
+    loop, pressed = asyncio.get_running_loop(), asyncio.Event()
+
+    def press() -> None:
+        if it.driver.pressed == ["제목"]:
+            it.tool._settle_seconds = 30
+            loop.call_soon_threadsafe(pressed.set)
+
+    it.driver.on["press"] = press
+    async with audited(it, tmp_path) as (companion, store):
+        call = ToolCall(id="1", name=DESKTOP_TOOL_NAME, arguments=fill_in(*mark(2)["steps"]))
+        running = asyncio.create_task(companion.run_tools([call], **OWNER))
+        await asyncio.wait_for(pressed.wait(), 5)
+        await asyncio.sleep(0.05)
+        running.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await running
+        (row,) = store.recent_tool_calls()
+    for sent in ("pressed '제목'", "typed 3 characters", "pressed '저장'"):
+        assert f"Sent: {sent}." in row["output_excerpt"]
 
 
 async def test_a_batch_cancelled_before_anything_was_sent_claims_nothing(tmp_path: Path):

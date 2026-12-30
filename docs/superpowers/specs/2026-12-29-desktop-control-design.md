@@ -201,7 +201,17 @@ their phases; a call that uses one is rejected as an unknown action.
 - Any malformed step rejects the entire batch and nothing is sent.
 - A click that follows a click, type, press, scroll or open *in the same batch* is cut
   off along with everything after it: that click has to be decided on a new picture.
-  The result says how many steps ran and that the rest need a fresh look.
+  The daemon takes that picture itself and goes on from there, without the model, when the
+  click is on a control the model has already seen and that is surely the same one: in the
+  window that is in front now, and the only one in it with its name and role, both on the
+  look the batch was decided on and on the fresh one. The next click gets another look, and
+  so on. Where that is not so - it is gone, there are two, it was not there before, another
+  window came in front, only coordinates were given, or any step up to the next cut needs the
+  owner's yes (§5) - the rest goes back to the model: the result says how many steps ran and
+  that the others wait. The owner's voice or keyboard ends all of it, and it is one call with
+  one audit row. Asked to choose the control again on the new pictures, the model finished 4
+  of 16: 8 stopped, most saying it was done, and 4 pressed the button beside it first. The
+  daemon's way has not been run live.
 - One call at a time; an identical batch repeated immediately is skipped once and the
   result says so; at most 20 batches per spoken request.
 - A click or a key is sent at most once. Nothing is retried automatically.
@@ -267,15 +277,19 @@ owner's decision: the model sees every connected display, at the least delay.*
   is not measured, and for the fresh look after an old number, it is the way the first
   version already described —
   tool response first, as text, then the pictures (`_deliver_images`; 0/20 → 19/20 for
-  this ordering). The result says what was sent, that these are the screens now, to say what
-  happened, and to do nothing more unless the owner asked for more. Opensky's own note ends
+  this ordering). The result says what was sent, that these are the screens now, and to send
+  the next step if what the owner asked for is not done yet, else to say what happened and do
+  nothing more. After a batch that stopped early, or during which the owner spoke, it only
+  says to say what happened and to do nothing more unless the owner asked for more. That
+  was the note after every batch until it, too, ended requests half-way (7 of 16 where the model
+  itself had sent only the first press); the present one has not been run live. Opensky's
+  own note ends
   with "otherwise do the next step": with it the model pressed an OK nobody had asked for in
   19 of 20 runs, with a neutral note in 2 of 10, and with the pictures inside the
   result in 0 of 30, whichever note was there; live through the voice loop, 0 of 16. When the
-  batch was cut for a fresh look and all it sent went out, that note is left out: beside a
-  waiting step the model obeyed it, left the step and said it was done (14 of 16 runs). The result
-  says instead that the request is not finished and to send the remaining steps now. That
-  wording has not been run live.
+  batch was cut for a fresh look, all it sent went out and the daemon could not go on by itself
+  (§2), the result says instead that the request is not finished and to send the remaining
+  steps now.
 - **Nothing is sent when nothing changed**: a look whose pixels equal the last one
   sent is dropped. (A 64×36 thumbnail misses a changed label; compare the pictures.)
   One exception, `controls_coming`: for up to 5 s after an Electron or Chromium
