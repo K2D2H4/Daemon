@@ -430,8 +430,9 @@ async def test_a_number_that_is_called_something_else_is_not_pressed(label):
     for _ in range(2):
         out = await it.tool.run(numbered(1, name="신고"))
         assert out.content.startswith(
-            f"Not sent: number 1 is '{label}' (button), not '신고'. Send the name of the control "
-            "you mean with x and y, and no number.\n"
+            f"Not sent: number 1 is '{label}' (button), not '신고'. If you mean that control, "
+            f"send number 1 with the name '{label}'. If you mean another, send its name with x "
+            "and y, and no number.\n"
         )
         assert it.driver.acts() == [] and not it.tool.confirmation_pending()
         assert "send it now" not in out.content and "just sent" not in out.content
@@ -495,7 +496,7 @@ async def test_a_number_is_not_offered_again_beside_new_pictures(before, wrong):
     it = await shown(on_page("날씨", 700, 470))
     out = await it.tool.run({"steps": [{"effect": "none", **before}, *wrong["steps"]]})
     assert out.images and "\nNot sent: number 1 " in out.content and it.driver.pressed == []
-    assert "Send the name" not in out.content and "say what number" not in out.content
+    assert "send its name" not in out.content and "say what number" not in out.content
 
 
 async def on_the_second_display() -> Rig:
@@ -555,7 +556,7 @@ async def test_a_wrong_number_that_waited_for_a_look_is_not_pressed_either(wrong
     assert "Stopped: step 2 was not sent. 1 of 3 steps were sent; 1 was not tried." in out.content
     assert out.images and out.content.endswith("\nChoose again from these pictures.")
     # There are new pictures, and number 2 is an old one.
-    assert "Send the name" not in out.content and "Choose again from the p" not in out.content
+    assert "send its name" not in out.content and "Choose again from the p" not in out.content
 
 
 # --- C. a bare point on a picture that has changed ------------------------------
@@ -772,7 +773,7 @@ async def test_steps_before_the_point_are_reported_and_those_after_it_wait():
     it.driver.on["move"] = removed(it)
     out = await it.tool.run({"steps": [move, *at(750, 430)["steps"], *at(750, 230)["steps"]]})
     assert it.driver.clicks == [] and "Sent: moved the pointer" in out.content
-    assert "1 more step waited for a fresh look and was not sent." in out.content
+    assert "Stopped: step 2 was not sent. 1 of 3 steps were sent; 1 was not tried." in out.content
     assert out.content.endswith(CHOOSE)
 
 
@@ -819,7 +820,7 @@ def test_only_what_is_around_the_point_counts():
 # --- D. what a click did ----------------------------------------------------------
 
 
-NOTHING = "no visible change on that display — do not repeat it or assume it worked"
+NOTHING = "no visible change on that display — do not assume it worked"
 NOT_NEAR = "the screen changed, though not right around the click"
 REPEATED = "Not sent: this click was just sent and changed nothing. Choose something else from the "
 OR_CHOOSE = (
@@ -1039,6 +1040,17 @@ async def test_a_batch_that_waits_after_a_click_that_did_nothing_has_one_ending(
         "again from them."
     )
     assert "do nothing more" not in out.content and "fresh look" not in out.content
+
+
+async def test_the_steps_that_waited_are_counted_with_those_that_were_not_tried():
+    """It said "1 of 2 steps were sent; 1 was not tried", and then "2 more steps waited"."""
+    it = await painted(on_page("저장", 700, 470), on_page("취소", 900, 470))
+    it.driver.on["press"] = it.tool.owner_spoke
+    steps = [numbered(1, name="저장"), keys("tab"), numbered(2, name="취소"), keys("tab")]
+    out = await it.tool.run({"steps": [step for each in steps for step in each["steps"]]})
+    assert it.driver.pressed == ["저장"]
+    assert "Stopped: the owner spoke. 1 of 4 steps were sent; 3 were not tried." in out.content
+    assert "more step" not in out.content
 
 
 async def test_a_press_that_showed_only_elsewhere_worked_and_what_waits_is_to_be_sent():

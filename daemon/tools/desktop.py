@@ -342,6 +342,8 @@ class DesktopTool:
             steps, front = again
             done, rest = report.outcomes, rest[len(steps) :]
         waiting = len(rest)
+        if report.stopped and waiting:  # one count of what did not go
+            report = replace(report, unsent=report.unsent + waiting)
         text = report.text()
         # Of two orders in one result the model followed the last: told to do nothing more
         # beside a step that waited, it left the step and said it was done (14 of 16 runs).
@@ -351,7 +353,8 @@ class DesktopTool:
         unstopped = waiting and look is not None and not (report.stopped or self._owner_spoke)
         # Not on top of a click that may have missed, unless the daemon can say what changed.
         go_on = unstopped and (changed is not None or not idle)
-        if waiting and not unstopped:  # told, and no order: the ending is the one there is
+        # Told, and no order: the ending is the one there is.
+        if waiting and not unstopped and not report.stopped:
             text += (
                 f"\n{waiting} more step{'s' if waiting > 1 else ''} waited for a fresh look and "
                 f"{'were' if waiting > 1 else 'was'} not sent."

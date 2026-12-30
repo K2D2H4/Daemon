@@ -19,7 +19,7 @@ from tests.test_desktop_checked_clicks import (
 )
 from tests.test_desktop_tool import click, confirmed, rig
 
-SEND_THE_NAME = "Send the name of the control you mean with x and y, and no number."
+SEND_THE_NAME = "If you mean another, send its name with x and y, and no number."
 
 
 # --- the number, the name and the point ---------------------------------------
@@ -72,8 +72,8 @@ async def test_the_label_is_the_name_whatever_the_case_the_spaces_and_the_signs(
     out = await it.tool.run(numbered(1, name=name))
     assert it.driver.pressed == ([label] if same else [])
     assert same or out.content.split("\n")[0] == (
-        f"Not sent: number 1 is '{' '.join(label.split())}' (button), not '{name}'. "
-        f"{SEND_THE_NAME}"
+        f"Not sent: number 1 is '{' '.join(label.split())}' (button), not '{name}'. If you mean "
+        f"that control, send number 1 with the name '{' '.join(label.split())}'. {SEND_THE_NAME}"
     )
 
 

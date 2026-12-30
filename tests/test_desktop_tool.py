@@ -255,8 +255,8 @@ async def test_a_cut_batch_that_stopped_early_is_not_told_to_go_on():
         *click("저장")["steps"],
     ]
     out = await it.tool.run({"steps": steps})
-    assert "Stopped: " in out.content
-    assert "1 more step waited for a fresh look and was not sent." in out.content
+    assert "Stopped: the owner spoke. 1 of 3 steps were sent; 2 were not tried." in out.content
+    assert "more step" not in out.content
     assert out.content.endswith("do nothing more unless the owner asked for more.")
     assert "is not finished" not in out.content
 

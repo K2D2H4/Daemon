@@ -94,7 +94,9 @@ these are the parts somebody could undo by accident.
   among controls of that name. A number whose label equals the name, case, white space and signs aside,
   is pressed, unless the point is on another control of that name or twice as near to one. Any other
   number, and one never given out, is forgotten for the name and the point; without a point nothing is
-  sent and its label is told. A number without a name is not sent: all 23 wrong presses of run 8 were
+  sent and its label is told, with both ways on: that number with that label, or the name with a
+  point. A label a sign apart is not the name beside a control that has exactly the name sent. A
+  number without a name is not sent: all 23 wrong presses of run 8 were
   such. This replaced five rounds of checks laid on the number (160 points from its control, a name
   that was part of the label, what was under the point), each of which left a hole: with the last of
   them, '운동 계획' sent with the number of '운동' was held and asked about in the owner's words (1 of 8

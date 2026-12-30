@@ -52,7 +52,7 @@ _MOST_CHANGED = 2  # times in a row that a point is not sent because the screen 
 _THIS_STEP = frozenset({"not_sent", "misaimed", "picture_changed", "repeated"})
 _SAME_PLACE = 8  # points between two clicks that are one
 _MISSED = ": no control there on the pictures"
-_NOTHING = "no visible change on that display — do not repeat it or assume it worked"
+_NOTHING = "no visible change on that display — do not assume it worked"
 _NOT_NEAR = "the screen changed, though not right around the click"
 _NEWER = "newer pictures of the screens were taken before this could be"
 _SEGMENT_CHARS = 200
@@ -1237,7 +1237,10 @@ def _not_that(step: Step, control: Control, seen: Seen, waited: bool = False) ->
     its = f"number {number} is '{_shown(control.name)}' ({control.role}), not '{_shown(step.name)}'"
     if waited:
         return its
-    return f"{its}. Send the name of the control you mean with x and y, and no number"
+    return (
+        f"{its}. If you mean that control, send number {number} with the name "
+        f"'{_shown(control.name)}'. If you mean another, send its name with x and y, and no number"
+    )
 
 
 def _under(point: tuple[int, int], seen: Seen) -> list[Control]:

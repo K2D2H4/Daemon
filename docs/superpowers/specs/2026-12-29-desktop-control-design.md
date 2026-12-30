@@ -193,17 +193,26 @@ Three departures from Opensky, all the author's call:
   on another control of that name, or at most half as far from one: that one is meant then. A number
   with another label, or one that was never given out, is forgotten, and the step is settled by its
   name and its point like any named point (below); without a point nothing is sent and the result
-  tells the number's label ("number N is '…' (button), not '…'. Send the name of the control you mean
-  with x and y, and no number"). A number without a name is not sent, with a point or without ("Say
+  tells the number's label and both ways on ("number N is '…' (button), not '…'. If you mean that
+  control, send number N with the name '…'. If you mean another, send its name with x and y, and no
+  number"): told only the second, the model sent the word it saw with a point and was refused once
+  more where the label is in another language. Such a label is always refused once, also with the
+  point on the control: by its role an icon cannot be told from a card, and a card is not pressed
+  for a point inside it (run 9: 3 of 8 had gone at once by the point). A label a sign apart is
+  not the name when another listed control has exactly the name sent ("A+" beside "A-", "1"
+  beside "-1"): that number is forgotten like any other. A number without a name is not sent, with a point or without ("Say
   what number N is — send its name with it. If the control you mean has no number, send its name
   with x and y"). An old number is an old number whatever came with it (§3): its point may be from
   the older picture too. Where the result brings new pictures - the number waited for a fresh look,
   or a step before it was sent - it is not told how to send that number again: it is an old one by
   then. None of this is asked about first, the question (§5) is about the control so settled and
-  never about the model's wording (the audit preview names it likewise), and `type` with a target is settled the same way. The owner's yes
+  never about the model's wording (the audit preview names it likewise; a text or a picture without a press of its own, inside
+  a button that asks first, is held and told as that button, for the pointer goes to its middle), and `type` with a target is settled the same way. The owner's yes
   is to the number, alone or with its name; called by another name nothing is sent and the yes is
   used up, and with a point that means another control it is another request. A point beside a number,
-  without `display`, is read on the display of that number. A named point without a number and
+  without `display`, is read on the display of that number when its label is the name. A number
+  with another label lends its display only when a control of the name is near the point there, or
+  on no display at all; else the point is on the one display where that name is near it. A named point without a number and
   without `display` is read on the one display where a control of that name is at most 160 points
   from it, and on the main display when no display or more than one has such (run 9, DL-3: the
   display left out, and the click went into nothing on the first).
@@ -375,7 +384,8 @@ owner's decision: the model sees every connected display, at the least delay.*
 - **The result says what a click did** (2026-12-30). What is around every click that was sent,
   the 240 x 108 points and all of the control, is compared with the look after the batch. When
   not one pixel of that differs, nor of the rest of the display, its line ends
-  "no visible change on that display — do not repeat it or assume it worked". That click, at the
+  "no visible change on that display — do not assume it worked" (the line is a fact; what to do
+  is in the ending, once). That click, at the
   same place to 8 points and of the same kind, is then refused once in the same request ("Not
   sent: this click was just sent and changed nothing. …"), as long as the display stays so. When
   something else on the display differs, the line is "the screen changed, though not right around the
@@ -518,7 +528,13 @@ exactly what will be deleted or paid. Then:
   (b) the window in front is the one it was held against; and (c) the owner began a
   new utterance after the question went out — so the model cannot confirm its own
   question in the same breath, and nothing on the screen can produce one. Otherwise
-  it is treated as a new request: held, and asked about again.
+  it is treated as a new request: held and asked about again when it asks first, sent at once
+  when it does not. So a `confirmed` call with the held number, another name and a point on a
+  control of that name presses that control - "#1 삭제" held, then #1 as 취소 with a point on 취소
+  presses 취소 - and the held batch does not run; with a point on another 삭제 the owner is asked
+  about that one. With the held number, no name and any point, what was held runs: nothing
+  contradicts it. A step that waited for a fresh look and stopped is counted with those that were
+  not tried ("1 of 4 steps were sent; 3 were not tried"), in one line.
 - A `confirmed` call with no matching hold is not an error the owner hears about: the
   batch is held afresh, and the model is told to ask, that the yes did not count, and that
   nothing is broken. Given only the text it had been given before its question, it told the

@@ -1106,7 +1106,7 @@ SIGNS = {
     "repeat refused": "was just sent and changed nothing",
     "no visible change": "no visible change",
     "changed elsewhere": "the screen changed, though not right around the click",
-    "number has another name": "Send the name of the control you mean",
+    "number has another name": "If you mean another, send its name with x and y",
     "number without a name": "say what number ",
     "the same, after a wait": " came without the name of its control",
     "newer pictures": "newer pictures of the screens were taken",
