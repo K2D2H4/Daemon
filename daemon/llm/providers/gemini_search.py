@@ -84,6 +84,8 @@ class GeminiSearch:
             if data is None:
                 return []
             found, queries = _read(data)
+            # Twice what is kept, so two chunks for one article still leave five.
+            found = found[: MAX_RESULTS * 2]
             urls = await asyncio.gather(*(self._resolve(uri) for _title, uri, _snippet in found))
         except Exception as exc:
             # The type only: a traceback through httpx can carry the request.

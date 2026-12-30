@@ -255,6 +255,17 @@ async def test_results_are_capped_one_line_each_and_untitled_ones_dropped() -> N
     assert results[0].url == "https://example.com/0"
 
 
+async def test_a_long_reply_does_not_fan_out_into_a_request_per_chunk() -> None:
+    chunks = [(f"제목 {n}", REDIRECT + str(n)) for n in range(30)]
+    hops = {REDIRECT + str(n): f"https://example.com/{n}" for n in range(30)}
+    web = Web(grounded(*chunks), hops=hops)
+
+    results = await searcher(web).search("MuseTalk")
+
+    assert len(results) == 5
+    assert len(web.elsewhere) <= 10 * 2, "ten addresses followed, two requests each"
+
+
 async def test_two_chunks_for_one_article_are_one_result() -> None:
     web = Web(
         grounded(("a", REDIRECT + "1"), ("b", REDIRECT + "2")),
