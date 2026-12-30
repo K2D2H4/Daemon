@@ -251,8 +251,9 @@ Three departures from Opensky, all the author's call:
     name). Else the point is clicked where the model put it, like a bare point, the patch check on a
     changed picture included; whether to ask first is judged on what it lands on, the question names
     that control, and so does the result ("Sent: clicked at (x, y) on '…'").
-  - The owner's yes to a number, repeated with a name that no listed control has, runs what was held;
-    with the name of another control it is another request, asked about anew.
+  - None of this decides whether a yes is to what was held: there a number counts only when its
+    label is the name, as before. Called by another name, listed or not, nothing is sent and the yes
+    is used up.
 
 - **`name` on the click actions.** Opensky gives Gemini Live coordinates only. The
   spike says a name is the reliable half, so: when `name` matches exactly one

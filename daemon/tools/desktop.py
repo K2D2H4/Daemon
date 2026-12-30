@@ -220,11 +220,20 @@ class DesktopTool:
             batch = parse_batch(arguments, self._runner.same_control)
         except PlanError as error:
             raise ToolError(str(error)) from error
-        batch = self._runner.read(batch)  # a number that is not its name is forgotten here
+        parsed = batch
+        batch = self._runner.read(parsed)  # a number that is not its name is forgotten here
         steps, waiting = cut_for_fresh_look(batch)
         decided_on = self._runner.changes  # a look that began earlier may still come
 
-        yes = held is not None and held.spoken_since and _acts(held.steps) == _acts(steps)
+        yes = False
+        if held is not None and held.spoken_since:
+            # Whether a yes is to what was held is never settled by the model's own wording: here
+            # a number counts only when its label is the name.
+            strictly = self._runner.read(parsed, strict=True)
+            yes = _acts(held.steps) == _acts(cut_for_fresh_look(strictly)[0])
+            if yes:
+                batch = strictly
+                steps, waiting = cut_for_fresh_look(batch)
         held_front = held.front if held is not None and yes else None
         if held is not None and held_front is not None:
             # Not `has_old_number`: nothing has looked since these were held, and if
@@ -233,9 +242,14 @@ class DesktopTool:
             if front != held_front:
                 return ToolOutput(_FRONT_UNREAD if front is None else _FRONT_CHANGED)
             # The name that comes with a number this time may say that it is something else. A
-            # number alone is the one that was asked about by its name.
-            said = [step for step in steps if step.mark is not None and step.name is not None]
-            if why_not := self._runner.misaimed(said):
+            # number alone is the one that was asked about by its name, and so is one that comes
+            # with the very name it was held with.
+            said = [
+                step
+                for step, asked in zip(steps, held.steps, strict=True)
+                if step.mark is not None and step.name not in (None, asked.name)
+            ]
+            if why_not := self._runner.misaimed(said, strict=True):
                 self._last_sent = None
                 return ToolOutput(f"Not sent: {why_not}.")
             steps, decided_on = held.steps, self._held_on  # as asked, with every name

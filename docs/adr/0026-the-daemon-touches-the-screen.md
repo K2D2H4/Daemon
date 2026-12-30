@@ -120,7 +120,8 @@ these are the parts somebody could undo by accident.
   the number of "저장 안 함" presses "저장 안 함" when no "저장" is listed, and a card's number with the
   name of an unlisted button in it presses the card. Unchanged: what pays or deletes is asked about
   first, by the label of the control that will be pressed, and the result and the audit name that
-  label. `scroll` takes a point, and `wait` and `open` drop what says nothing.
+  label; and a yes is matched to what was held by the label alone, never by this rule. `scroll`
+  takes a point, and `wait` and `open` drop what says nothing.
 - **A click that changed nothing near it is said to have**, and is refused once when repeated if
   its whole display stayed as it was. When that has changed, the same clicks sent again go
   through, by choice: it may be the next row, and a "+" doubled by mistake is pressed twice. What

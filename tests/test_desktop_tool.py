@@ -98,7 +98,9 @@ def rig(
     looker.settling = settling
     runner = BatchRunner(driver, settle=0, wait_seconds=0, marks=marks)
     read = runner.read
-    runner.read = lambda steps: read(named(steps, marks))  # type: ignore[method-assign]
+    runner.read = lambda steps, strict=False: read(  # type: ignore[method-assign]
+        named(steps, marks), strict
+    )
     held = Confirmations(now=now) if now else Confirmations()
     tool = DesktopTool(runner, looker=looker, confirmations=held, **settings)
     return Rig(driver, looker, runner, tool)

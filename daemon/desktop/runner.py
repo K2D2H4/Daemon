@@ -228,11 +228,12 @@ class BatchRunner:
 
         return tuple(map(name, steps))
 
-    def misaimed(self, steps: Sequence[Step]) -> str:
-        """Why one of these will not be sent for where its named point or its number is, or ""."""
+    def misaimed(self, steps: Sequence[Step], strict: bool = False) -> str:
+        """Why one of these will not be sent for where its named point or its number is, or "".
+        `strict`: as for `read`."""
         for step in steps:
             try:
-                self._decided(step)
+                self._decided(step, strict=strict)
             except (StaleMark, UnknownMark):
                 continue
             except _Refused as refused:
@@ -248,16 +249,18 @@ class BatchRunner:
         )
         return _NEWER if points and not (given and self.changes == changes) else ""
 
-    def read(self, steps: Sequence[Step]) -> tuple[Step, ...]:
+    def read(self, steps: Sequence[Step], strict: bool = False) -> tuple[Step, ...]:
         """Each click as it is settled from here on. The name is what it claims to press, and a
         number counts only when its label is that name, or when no listed control has the name:
         with one other of that name, the step is that one. So a number that came with a name and a
         point is forgotten, and the step is the named point, when the number was never given out,
         when its label is not the name, or when the point is on another control of that name or
-        clearly nearer to it. An old number stays: its point may be on the older picture too."""
-        return tuple(map(self._read, steps))
+        clearly nearer to it. An old number stays: its point may be on the older picture too.
+        `strict`: for a yes to what was held, a number counts only when its label is the name,
+        whatever else has that name or does not."""
+        return tuple(self._read(step, strict) for step in steps)
 
-    def _read(self, step: Step) -> Step:
+    def _read(self, step: Step, strict: bool = False) -> Step:
         seen = self.seen()
         if step.mark is None or step.name is None:
             return _on_its_display(step, seen)
@@ -268,7 +271,7 @@ class BatchRunner:
         except UnknownMark:
             control = None
         if step.beside is None:
-            called = control is None or _is_called(control, step.name, seen)
+            called = strict or control is None or _is_called(control, step.name, seen)
             return step if called else _by_its_name(step, control, seen)
         x, y, display = step.beside
         point = replace(step, mark=None, beside=None, x=x, y=y, display=display)
@@ -944,7 +947,9 @@ class BatchRunner:
             raise UnknownMark(number)
         return self._marks.resolve(number).control
 
-    def _decided(self, step: Step, waited: bool = False) -> Control | None:
+    def _decided(
+        self, step: Step, waited: bool = False, strict: bool = False
+    ) -> Control | None:
         """The control a click is on by the newest look alone, for a step that was `read`: that
         of its number, or the one that its point and its name both mean. None when the look does
         not settle it: a bare point, a bare name, or a name that nothing near the point has.
@@ -952,7 +957,7 @@ class BatchRunner:
         name do not agree. `waited`: as for `_not_that`."""
         if step.mark is not None:
             control = self._marked(step.mark)
-            if why_not := _not_that(step, control, self.seen(), waited):
+            if why_not := _not_that(step, control, self.seen(), waited, strict):
                 raise _Refused("misaimed", why_not)
             return control
         return _meant(step, self.seen()) if _is_named_point(step) else None
@@ -1321,12 +1326,14 @@ def _where_named(step: Step, seen: Seen) -> list[int]:
     ]
 
 
-def _not_that(step: Step, control: Control, seen: Seen, waited: bool = False) -> str:
+def _not_that(
+    step: Step, control: Control, seen: Seen, waited: bool = False, strict: bool = False
+) -> str:
     """Why `control`, which has the step's number, is not pressed for it, or "". For a target
     without a number the model makes one up, and the name beside it is right: so the number
     counts only when the label is that name or no listed control has the name (a label is often
     not the words that show), and a number alone says nothing. `waited`: by the time it is told,
-    there are new pictures and numbers."""
+    there are new pictures and numbers. `strict`: only the label counts, for a yes."""
     number = step.mark
     if step.name is None:
         if waited:
@@ -1340,8 +1347,8 @@ def _not_that(step: Step, control: Control, seen: Seen, waited: bool = False) ->
         )
     if _is_called(control, step.name, seen):
         return ""
-    others = _named_instead(step, control, seen)
-    if not others:
+    others = [] if strict else _named_instead(step, control, seen)
+    if not others and not strict:
         return ""  # the name is of nothing else: the number says what is meant
     if len(others) > 1:
         return _several(step.name, others, (), seen)

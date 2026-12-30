@@ -233,14 +233,22 @@ async def test_a_yes_that_calls_the_number_something_else_does_not_run_what_was_
     await it.tool.run(numbered(1, name="삭제"))
     it.tool.new_request()
     out = await it.tool.run(confirmed(numbered(1, name=name)))
-    if name != "삭제 취소":  # the name of nothing listed: the number, which the yes was to
-        assert it.driver.pressed == ["삭제"]
-        return
-    # The name of another control is another request, and that one is asked about.
-    assert 'This would click #2 "삭제 취소"' in out.content and it.driver.acts() == []
+    assert out.content.startswith(f"Not sent: number 1 is '삭제' (button), not '{name}'.")
+    assert it.driver.acts() == [] and not it.tool.confirmation_pending()
     # The yes is used up: the owner is asked again.
     out = await it.tool.run(confirmed(numbered(1, name="삭제")))
     assert out.content.startswith("Not sent. This would") and it.driver.acts() == []
+
+
+@pytest.mark.parametrize("found", [("삭제",), ("삭제", "취소")])
+async def test_a_yes_is_never_matched_to_its_hold_by_a_name_that_no_control_has(found):
+    """A name of nothing listed lets an ordinary call go by its number; a yes it does not."""
+    it = await shown(*(on_page(label, 700, 300 + 130 * i) for i, label in enumerate(found)))
+    await it.tool.run(numbered(1, name="삭제"))
+    it.tool.new_request()
+    out = await it.tool.run(confirmed(numbered(1, name="취소")))
+    assert out.content.startswith("Not sent: number 1 is '삭제' (button), not '취소'.")
+    assert it.driver.acts() == [] and not it.tool.confirmation_pending()
 
 
 async def test_a_yes_with_the_point_of_another_control_is_another_request():
