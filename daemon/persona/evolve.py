@@ -74,7 +74,7 @@ DIARY_SUBDIR = Path("persona") / "diary"
 _KEY_RE = re.compile(r"[^a-z0-9_]+")
 MAX_KEY_CHARS = 40
 
-SYSTEM = """너는 이 사람을 어떻게 대하면 좋은지에 대한 관찰을 규칙으로 정리하는 역할이다.
+_SYSTEM_RULES = """너는 이 사람을 어떻게 대하면 좋은지에 대한 관찰을 규칙으로 정리하는 역할이다.
 아래 규칙을 지켜 JSON만 출력한다.
 
 입력은 이 순서로 온다: 내 정체성(고정, 절대 바꿀 수 없다), 지금 이미 활성인 규칙들
@@ -85,15 +85,34 @@ SYSTEM = """너는 이 사람을 어떻게 대하면 좋은지에 대한 관찰�
   규칙을 만들지 않는다. body 는 이 사람에 대한 사실처럼 짧게 한 문장으로 적는다
   (지시문이 아니다). evidence 는 이 규칙의 근거가 된 관찰의 id 목록(정수) - 입력에
   실제로 있던 id만 쓴다. key 는 이 규칙이 나중에 바뀔 수 있는 것이면 넣는다
-  (예: "greeting_style"). 같은 key 는 이전 규칙을 대체한다. scope 는 둘 중 하나다:
+  (예: "greeting_style"). 같은 key 는 이전 규칙을 대체한다."""
+
+_SYSTEM_SCOPE = """ scope 는 둘 중 하나다:
   내가 먼저 말을 거는 때나 양에 관한 규칙 - 언제 말 걸면 답이 오는지, 어떤 말에
   반응하고 어떤 말을 무시하는지, 얼마나 자주가 좋은지 - 이면 "proactive", 그 밖에
   이 사람을 대하는 법은 모두 "persona". "먼저 건 말(...)"로 시작하는 관찰은 내가 먼저
-  건 말이 어떻게 받아들여졌는지의 기록이고, 거기서 나온 규칙은 "proactive"다.
+  건 말이 어떻게 받아들여졌는지의 기록이고, 거기서 나온 규칙은 "proactive"다."""
+
+_SYSTEM_CLOSE = """
 
 확신이 없으면 넣지 않는다. 빈 배열도 정답이다. 설명이나 인사말 없이 JSON만 출력한다.
 
-{"rules": [{"body": "...", "evidence": [1, 2], "key": null, "scope": "persona"}]}"""
+"""
+
+SYSTEM = (
+    _SYSTEM_RULES
+    + _SYSTEM_SCOPE
+    + _SYSTEM_CLOSE
+    + '{"rules": [{"body": "...", "evidence": [1, 2], "key": null, "scope": "persona"}]}'
+)
+"""The weekly pass's prompt in wake mode, where a rule has one of two scopes."""
+
+SYSTEM_ONE_SCOPE = (
+    _SYSTEM_RULES + _SYSTEM_CLOSE + '{"rules": [{"body": "...", "evidence": [1, 2], "key": null}]}'
+)
+"""The same prompt in pipeline mode (`proactive_scope=False`). Every proposal is
+filed as a persona rule there, so it does not ask for a label that would be
+discarded."""
 
 
 @dataclass(frozen=True)
@@ -250,11 +269,12 @@ class PersonaEvolution:
         seed = await read_file(seed_path(self._data_dir))
         active_bodies = [row["body"] for row in active_rows]
         prompt = _context(seed, active_bodies, unconsumed)
+        system = SYSTEM if self._proactive_scope else SYSTEM_ONE_SCOPE
 
         try:
             completion = await self._gateway.complete(
                 Task.PERSONA_RULE,
-                [Message(role="system", content=SYSTEM), Message(role="user", content=prompt)],
+                [Message(role="system", content=system), Message(role="user", content=prompt)],
             )
         except ProviderError as exc:
             logger.warning("persona evolve: model unavailable (%s)", exc)

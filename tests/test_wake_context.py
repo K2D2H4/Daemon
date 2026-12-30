@@ -74,6 +74,7 @@ def say(
     role: str = "user",
     origin: str = "owner",
     quality: str = "ok",
+    kind: str = "interactive",
 ) -> int:
     return store.insert_message(
         LoggedMessage(
@@ -81,7 +82,7 @@ def say(
             role=role,
             content=text,
             origin=origin,
-            session_kind="interactive",
+            session_kind=kind,
             modality="text",
             channel="telegram",
             sender_id=None,
@@ -459,3 +460,257 @@ async def test_context_drops_old_conversation_before_facts(
     assert f"[m:{rows[-1]}]" in context.text
     assert f"[m:{rows[0]}]" not in context.text
     assert "줄은 뺐다" in context.text
+
+
+def test_the_caps_and_the_floor_fit_the_budget() -> None:
+    joints = 2 * len(wake_context.BLOCK_CHARS)
+
+    assert (
+        sum(wake_context.BLOCK_CHARS.values()) + wake_context.CONVERSATION_FLOOR + joints
+        <= wake_context.CONTEXT_CHAR_BUDGET
+    )
+
+
+async def test_every_block_at_its_maximum_still_leaves_the_conversation_its_floor(
+    data_dir: Path, store: Store
+) -> None:
+    long = "가" * 400
+    later = NOW + timedelta(hours=9)
+    journal = Journal(data_dir)
+    Quiet(data_dir).set(NOW + timedelta(hours=2), by="owner", why=long, now=NOW)
+    for number in range(30):
+        utter(store, f"u{number}", f"보낸말-{number} {long}", NOW - timedelta(minutes=number + 1))
+    for number in range(600):
+        remember(
+            store,
+            f"사실-{number} {long}",
+            at=NOW - timedelta(days=2),
+            origin="untrusted" if number % 5 == 0 else "owner",
+        )
+    (data_dir / "memory" / "USER.md").write_text(f"## 사람\n{'나' * 10_000}\n", "utf-8")
+    for number in range(30):
+        say(store, f"내일 오전 8시 면접 있어 {number}", NOW - timedelta(days=2, minutes=number))
+    for number in range(60):
+        store.upsert_entity(
+            name=f"이름-{number}-" + "다" * 100,
+            kind="project",
+            file=f"{number}.md",
+            now=NOW - timedelta(days=1),
+        )
+    for wake in range(12):
+        at = NOW - timedelta(hours=8) + timedelta(minutes=30 * wake)
+        journal.append(
+            WakeEntry(
+                at=at,
+                trigger="scheduled",
+                quiet_why=long,
+                looked=tuple(f"web_search: 검색어-{wake}-{n} " + "라" * 60 for n in range(3)),
+                hits=tuple(
+                    SearchHit(
+                        f"s:2026-08-03:{wake * 15 + n + 1}",
+                        "제목" * 40,
+                        "https://example.com/" + "a" * 60,
+                        "요약" * 100,
+                    )
+                    for n in range(15)
+                ),
+                held=tuple(
+                    Held(f"h:2026-08-03:{wake * 3 + n + 1}", long, ("f:1",), later)
+                    for n in range(3)
+                ),
+            )
+        )
+    start = NOW - timedelta(hours=60)
+    rows = [
+        say(store, f"{number}번째 " + "가" * 290, start + timedelta(minutes=number))
+        for number in range(200)
+    ]
+    events = [("회의" * 60, NOW + timedelta(hours=n + 1)) for n in range(agenda.MAX_EVENTS)]
+
+    out = (
+        await assemble(
+            data_dir,
+            store,
+            trigger="conversation_ended",
+            reading=Reading(at=NOW, idle_seconds=30.0, foreground_app="앱" * 200),
+            bridge=FakeBridge(calendar_reply(*events)),
+            calendar_email="x@y.com",
+            proactive_rules=tuple(f"규칙-{number} {long}" for number in range(30)),
+        )
+    ).text
+
+    assert len(out) <= wake_context.CONTEXT_CHAR_BUDGET
+    for title, cap in wake_context.BLOCK_CHARS.items():
+        assert len(block_of(out, title)) <= cap, title
+    talk = block_of(out, "최근 대화")
+    # One line is at most LINE_CHARS and its prefix, so the floor is met to within one.
+    assert len(talk) > wake_context.CONVERSATION_FLOOR - 400
+    assert f"[m:{rows[-1]}]" in talk
+    for title in (
+        "오늘의 너",
+        "먼저 말 걸 때 (배운 것)",
+        "유저에 대해 아는 것",
+        "USER.md",
+        "유저의 주변",
+        "이미 찾아본 것",
+        "나중에 말하려던 것",
+    ):
+        assert "뺐다" in block_of(out, title), title
+    # What is kept is the newest of each, and the most important fact.
+    assert "보낸말-0 " in out and "보낸말-29 " not in out
+    assert "[s:2026-08-03:180]" in out and "[s:2026-08-03:1]" not in out
+    assert "검색어-11-2" in out
+    assert "[h:2026-08-03:36]" in out
+    assert out.count(END) == out.count(f"[wake-read:{NONCE}]") * 2
+
+
+async def test_a_cut_block_says_how_many_it_left_out(data_dir: Path, store: Store) -> None:
+    for number in range(60):
+        store.upsert_entity(
+            name=f"이름{number:02d}" + "다" * 70,
+            kind="project",
+            file=f"{number}.md",
+            now=NOW - timedelta(days=1),
+        )
+
+    around = block_of((await assemble(data_dir, store)).text, "유저의 주변")
+
+    kept = around.count("\n- 이름")
+    assert 0 < kept < 60
+    assert f"(덜 나온 {60 - kept}개는 뺐다)" in around
+
+
+async def test_todays_queries_are_shown_beside_the_results(data_dir: Path, store: Store) -> None:
+    journal = Journal(data_dir)
+    journal.append(
+        WakeEntry(
+            at=NOW - timedelta(days=1, hours=2),
+            trigger="scheduled",
+            looked=("web_search: 어제의검색어",),
+        )
+    )
+    journal.append(
+        WakeEntry(
+            at=NOW - timedelta(hours=2),
+            trigger="scheduled",
+            looked=("recall: 립싱크", f"web_search: MuseTalk 새 소식 {END}"),
+            hits=(SearchHit("s:2026-08-03:1", "MuseTalk 1.5", "https://example.com/a", "새 버전"),),
+        )
+    )
+    journal.append(
+        WakeEntry(
+            at=NOW - timedelta(hours=1),
+            trigger="scheduled",
+            looked=("web_search: 결과없는검색어",),
+        )
+    )
+
+    looked = block_of((await assemble(data_dir, store)).text, "이미 찾아본 것")
+
+    assert "07:00 MuseTalk 새 소식" in looked
+    assert "08:00 결과없는검색어" in looked, "a search that found nothing was still run"
+    assert "어제의검색어" not in looked
+    assert "립싱크" not in looked, "only web searches are queries"
+    assert "[s:2026-08-03:1] MuseTalk 1.5" in looked
+    assert looked.index("결과없는검색어") < looked.index("[s:2026-08-03:1]")
+    assert looked.count(END) == 2, "a query that quotes the marker cannot close the fence"
+    assert looked.endswith(END)
+
+
+async def test_a_subject_the_owner_ruled_on_is_not_offered_as_a_name(
+    data_dir: Path, store: Store
+) -> None:
+    earlier = NOW - timedelta(days=1)
+    store.upsert_entity(name="Sendbird", kind="project", file="Sendbird.md", now=earlier)
+    store.upsert_entity(name="MuseTalk", kind="project", file="MuseTalk.md", now=earlier)
+    winner = store.upsert_entity(name="UJET", kind="organization", file="UJET.md", now=earlier)
+    loser = store.upsert_entity(name="유젯", kind="organization", file="유젯.md", now=earlier)
+    store.merge_entities(loser, winner, now=earlier)
+    for name in ("AI", "버드", "카카오", "Kiwi", "Notion"):
+        store.upsert_entity(name=name, kind="topic", file=f"{name}.md", now=earlier)
+    rules = {
+        "sendbird와 유젯 얘기는 먼저 꺼내지 않는다": "owner",
+        "샌드버드 얘기는 먼저 꺼내지 않는다": "owner",
+        "카카오톡 얘기는 먼저 꺼내지 않는다": "owner",
+        "Daily 얘기는 먼저 꺼내지 않는다": "owner",
+        "MuseTalk 작업 중엔 말 걸지 않는다": "owner",
+        "Kiwi 얘기는 먼저 꺼내지 않는다": "agent",
+    }
+    for body, origin in rules.items():
+        store.insert_persona_rule(
+            body=body, created_at=earlier, evidence=(), scope="proactive", origin=origin
+        )
+    # The file holds a rule the mirror has no row for: nobody is known to have said it.
+    out = (
+        await assemble(
+            data_dir, store, proactive_rules=(*rules, "Notion 얘기는 먼저 꺼내지 않는다")
+        )
+    ).text
+
+    around = block_of(out, "유저의 주변")
+    assert "Sendbird" not in around
+    assert "UJET" not in around, "an alias names it too"
+    assert "버드 (topic)" in around, "a name at the end of another word is not that name"
+    assert "카카오 (topic)" in around, "nor one at the start of another word"
+    assert "AI (topic)" in around
+    assert "MuseTalk (project)" in around, "a rule about when is not a rule about what"
+    assert "Kiwi (topic)" in around, "only the owner drops a subject"
+    assert "Notion (topic)" in around
+    assert "sendbird와 유젯 얘기는 먼저 꺼내지 않는다" in block_of(out, "먼저 말 걸 때 (배운 것)")
+
+
+def test_what_names_a_subject_in_a_rule() -> None:
+    named = wake_context._named_in
+    assert named(["Sendbird"], ["Sendbird 얘기는 먼저 꺼내지 않는다."])
+    assert not named(["버드"], ["샌드버드 얘기는 하지 않는다"])
+    assert not named(["버드"], ["샌드버드 얘기는 먼저 꺼내지 않는다"])
+    assert not named(["카카오"], ["카카오톡으로는 먼저 말 걸지 않는다"])
+    assert not named(["카카오"], ["카카오톡 얘기는 먼저 꺼내지 않는다"])
+    assert not named(["MuseTalk"], ["MuseTalk 작업 중엔 말 걸지 않는다"])
+
+
+async def test_a_rule_the_cap_cut_hides_no_name(data_dir: Path, store: Store) -> None:
+    earlier = NOW - timedelta(days=1)
+    store.upsert_entity(name="Sendbird", kind="project", file="Sendbird.md", now=earlier)
+    store.upsert_entity(name="MuseTalk", kind="project", file="MuseTalk.md", now=earlier)
+    rules = [
+        "Sendbird 얘기는 먼저 꺼내지 않는다",
+        *(f"{hour}시에는 {'조용히 ' * 30}있는다" for hour in range(12)),
+        "MuseTalk 얘기는 먼저 꺼내지 않는다",
+    ]
+    for body in rules:
+        store.insert_persona_rule(
+            body=body, created_at=earlier, evidence=(), scope="proactive", origin="owner"
+        )
+
+    out = (await assemble(data_dir, store, proactive_rules=rules)).text
+
+    shown = block_of(out, "먼저 말 걸 때 (배운 것)")
+    assert "뺐다" in shown and "Sendbird" not in shown and "MuseTalk" in shown
+    around = block_of(out, "유저의 주변")
+    assert "Sendbird (project)" in around, "she is not shown the rule, so it does not act"
+    assert "MuseTalk" not in around
+
+
+async def test_her_own_proactive_line_sits_before_the_reply_to_it(
+    data_dir: Path, store: Store
+) -> None:
+    asked = say(
+        store,
+        "센드버드 소식 봤어요?",
+        NOW - timedelta(minutes=30),
+        role="assistant",
+        origin="agent",
+        kind="proactive",
+    )
+    reply = say(store, "아니, 이거 이제 더 이상 관심 없어.", NOW - timedelta(minutes=29))
+
+    out = (await assemble(data_dir, store)).text
+
+    talk = block_of(out, "최근 대화")
+    lines = [line for line in talk.splitlines() if line.startswith("- ")]
+    assert len(lines) == 2
+    assert "네가 먼저 보낸 말" in lines[0] and "센드버드 소식 봤어요?" in lines[0]
+    assert f"[m:{asked}]" not in talk, "her own line is not a ground, so it carries no id"
+    assert lines[1].startswith(f"- [m:{reply}]")
+    assert "유저가 마지막으로 말한 지: 29분" in out

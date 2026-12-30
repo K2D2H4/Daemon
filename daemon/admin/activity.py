@@ -347,13 +347,23 @@ def today_payload(store: Store, settings: Settings) -> dict[str, Any]:
         if candidate > now:
             next_allowed = utc_iso(candidate)
 
-    # A wake is limited by its message fuse, not by the pipeline's daily budget.
+    # A wake is limited by its message fuse, not by the pipeline's daily budget,
+    # and the pipeline's quiet hours and cooldown do not hold it at all.
+    wake = None
+    quiet_hours = _quiet_window(settings)
     if settings.proactive_mode == "wake":
         used, total = rails.messages_today(store, now), rails.MAX_MESSAGES_PER_DAY
+        # Built here from the data dir, as the Proactive view's route does.
+        wake = _wake_overview(
+            store, Journal(settings.data_dir), Quiet(settings.data_dir), now
+        )
+        quiet_hours = next_allowed = None
     else:
         used, total = len(spoken), settings.proactive_daily_budget
 
     return {
+        "mode": settings.proactive_mode,
+        "wake": wake,
         "rounds": len(rounds),
         "spoke": len(spoken),
         "declined": sum(int(row["declined"]) for row in rounds),
@@ -364,7 +374,7 @@ def today_payload(store: Store, settings: Settings) -> dict[str, Any]:
         "reflections": reflections,
         "budget": {"used": used, "total": total},
         "next_allowed_at": next_allowed,
-        "quiet_hours": _quiet_window(settings),
+        "quiet_hours": quiet_hours,
         "cooldown_minutes": cooldown,
         "enabled": settings.proactive_enabled,
         "marks": _marks(store, day_start, rounds=rounds, tool_calls=all_tool_calls),
@@ -424,6 +434,51 @@ def quiet_view(quiet: Quiet, now: datetime) -> dict[str, Any] | None:
     return _encodable({"until": utc_iso(hold.until), "by": hold.by, "why": hold.why})
 
 
+def _fuses(store: Store, journal: Journal, now: datetime) -> dict[str, Any]:
+    return {
+        "messages": {
+            "used": rails.messages_today(store, now),
+            "max": rails.MAX_MESSAGES_PER_DAY,
+        },
+        "wakes": {
+            "used": rails.wakes_today(journal, now),
+            "max": rails.MAX_WAKES_PER_DAY,
+        },
+    }
+
+
+def _outcome(entry: WakeEntry) -> str:
+    """How a wake ended, as one phrase for the Overview. Hers, not the journal's:
+    no text she or anyone else wrote is in it."""
+    if entry.sent:
+        count = len(entry.sent)
+        said = f"sent {count} message{'' if count == 1 else 's'}"
+        return f"{said}, then failed" if entry.failed else said
+    if entry.failed:
+        return "failed"
+    if entry.held:
+        return f"held {len(entry.held)} for later"
+    return "stayed quiet"
+
+
+def _wake_overview(
+    store: Store, journal: Journal, quiet: Quiet, now: datetime
+) -> dict[str, Any]:
+    """What the Overview shows in wake mode in place of the pipeline's budget card:
+    the last wake and how it ended, both fuses, and the owner's hold."""
+    entries = [e for e in journal.day(now.astimezone().date()) if e.at <= now]
+    last = max(entries, key=lambda entry: entry.at, default=None)
+    return _encodable({
+        "last": None if last is None else {
+            "at": utc_iso(last.at),
+            "trigger": last.trigger,
+            "outcome": _outcome(last),
+        },
+        "fuses": _fuses(store, journal, now),
+        "quiet": quiet_view(quiet, now),
+    })
+
+
 def wakes_payload(
     store: Store, journal: Journal, quiet: Quiet, settings: Settings, now: datetime
 ) -> dict[str, Any]:
@@ -449,16 +504,7 @@ def wakes_payload(
         "mode": settings.proactive_mode,
         "wakes": [_wake_view(entry) for entry in reversed(entries)],
         "quiet": quiet_view(quiet, now),
-        "fuses": {
-            "messages": {
-                "used": rails.messages_today(store, now),
-                "max": rails.MAX_MESSAGES_PER_DAY,
-            },
-            "wakes": {
-                "used": rails.wakes_today(journal, now),
-                "max": rails.MAX_WAKES_PER_DAY,
-            },
-        },
+        "fuses": _fuses(store, journal, now),
         "usage": {"input_tokens": tokens_in, "output_tokens": tokens_out, "cost_usd": cost},
         "searches": {
             "today": store.tool_runs_since(web_search.NAME, since=local_day_start(now)),
