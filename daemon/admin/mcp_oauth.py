@@ -35,8 +35,14 @@ and secret, and the SDK only registers when that answer is None. The pair lives 
 its own 0600 file beside the tokens (`<name>.client.json`), is never logged, and
 never travels back to the page. The endpoints and scopes still come from the
 server's metadata. Slack answers a refused token request with HTTP 200 and
-`{"ok": false, "error": ...}`, which the SDK reports as an invalid token response
-carrying that body - the reason is in the message, the secret is not.
+`{"ok": false, "error": ...}`, which the SDK would parse as a malformed token;
+`_refusal_of` turns it into one line naming who refused and why.
+
+The owner is a person. The connect is suspended in `callback_handler` for as long
+as the consent screen takes, up to `CALLBACK_TIMEOUT`, and the bridge is told so
+(`waiting_on_owner`) so that its thirty-second startup ceiling does not run
+meanwhile. A flow still pending holds the bridge's lock for that one server, which
+is why starting over or removing the server ends it first (`abandon_pending_flows`).
 
 The `mcp` SDK is imported lazily (inside `_build_provider` and `FileTokenStorage`'s
 methods) so importing this module - which the admin router does at process start -
@@ -49,6 +55,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -298,6 +305,10 @@ class PendingFlow:
     authorize_url: str = ""
     error: Exception | None = None
     task: asyncio.Task[None] | None = None
+    waiting_on_owner: bool = False
+    """True exactly while the connect is parked in `callback_handler`. The bridge
+    reads it to stop its startup ceiling for that long: thirty seconds is a hung
+    server, not a person reading a consent screen."""
 
 
 _FLOWS: dict[str, PendingFlow] = {}
@@ -313,6 +324,58 @@ def _state_of(url: str) -> str | None:
     return values[0] if values else None
 
 
+async def abandon_pending_flows(name: str) -> None:
+    """End every authorization still waiting on the owner for this server.
+
+    A pending connect holds the bridge's lock for this server until the owner
+    answers or `CALLBACK_TIMEOUT` passes. So pressing Connect again after closing
+    the consent tab, or pressing Remove, would queue behind it for up to five
+    minutes. Whoever is about to do either calls this first. Cancelling the task
+    releases the lock and closes the connection it had open; the abandoned tab, if
+    it ever comes back, is told its request is no longer pending."""
+    for state, flow in list(_FLOWS.items()):
+        if flow.name != name:
+            continue
+        _FLOWS.pop(state, None)
+        flow.error = flow.error or OAuthError(
+            f"{name}: this authorization was replaced by a newer attempt, or the "
+            "server was removed"
+        )
+        if flow.task is not None and not flow.task.done():
+            flow.task.cancel()
+            await asyncio.wait({flow.task})
+
+
+_REFUSAL_CODE = re.compile(r"[A-Za-z0-9_.:-]{1,80}")
+"""What a refusal's `error` must look like to be shown. Slack's are identifiers
+(`bad_client_secret`); the text lands on an HTML page, so anything else is not
+passed through."""
+
+
+def _refusal_of(host: str, content: bytes) -> str | None:
+    """One line for a token endpoint that said no with HTTP 200, or None.
+
+    Slack answers a refused exchange with status 200 and `{"ok": false, "error":
+    "invalid_client_id"}`. The SDK only treats a non-200 as a refusal, so it went on
+    to parse that body as a token and reported four lines of pydantic with the
+    reason inside an `input_value=` repr. Only the server's own `error` code is
+    used, and the request - which carries the client secret - is never consulted.
+    """
+    try:
+        body = json.loads(content)
+    except ValueError:
+        return None
+    if not isinstance(body, dict) or body.get("ok") is not False:
+        return None
+    code = body.get("error")
+    reason = (
+        code
+        if isinstance(code, str) and _REFUSAL_CODE.fullmatch(code)
+        else "(no readable reason given)"
+    )
+    return f"{host} refused the token exchange: {reason}"
+
+
 def _build_provider(
     server_url: str,
     redirect_uri: str,
@@ -324,8 +387,18 @@ def _build_provider(
     it (monkeypatch) with a fake that captures the handlers, keeping the network at
     the edge exactly as the model/embedder/telegram fakes do - the coordination
     around it is what these routes get wrong, not the SDK's own token exchange."""
-    from mcp.client.auth import OAuthClientProvider
+    from mcp.client.auth import OAuthClientProvider, OAuthTokenError
     from mcp.shared.auth import OAuthClientMetadata
+
+    class Provider(OAuthClientProvider):
+        # The one hook between the token endpoint's reply and the SDK parsing it.
+        # A private method, so an SDK that renames it simply stops calling this and
+        # the refusal falls back to the SDK's own (longer) message.
+        async def _handle_token_response(self, response: Any) -> None:
+            refusal = _refusal_of(response.request.url.host, await response.aread())
+            if refusal is not None:
+                raise OAuthTokenError(refusal)
+            await super()._handle_token_response(response)
 
     metadata = OAuthClientMetadata(
         client_name="Daemon admin",
@@ -334,7 +407,7 @@ def _build_provider(
         response_types=["code"],
         token_endpoint_auth_method="none",
     )
-    return OAuthClientProvider(
+    return Provider(
         server_url=server_url,
         client_metadata=metadata,
         storage=storage,
@@ -434,6 +507,9 @@ async def start_oauth_flow(
     """
     build = build_provider or _build_provider
     config = server_config_from_catalog(entry)
+    # Starting over replaces whatever was pending: the earlier connect is parked on
+    # a callback that may never come and would hold this server's lock until it does.
+    await abandon_pending_flows(entry.name)
     # Persist before connecting, exactly as the key path does (routes.py
     # `mcp_connect`): the entry survives a failed or abandoned flow, so it reads as
     # configured-but-not-connected and reconnects on the next start.
@@ -461,12 +537,15 @@ async def start_oauth_flow(
         # would otherwise suspend this connect on `flow.future` forever, holding its
         # connection and its `_FLOWS` entry. On timeout the connect below fails and its
         # `finally` evicts the registry entry, so the flow cleans itself up.
+        flow.waiting_on_owner = True
         try:
             return await asyncio.wait_for(flow.future, timeout=CALLBACK_TIMEOUT)
         except TimeoutError as exc:
             raise OAuthError(
                 f"{entry.name}: timed out waiting for the authorization callback"
             ) from exc
+        finally:
+            flow.waiting_on_owner = False
 
     provider = build(config.url, redirect_uri, storage, redirect_handler, callback_handler)
     # Same restart amnesia as the reconnect path: an owner pressing Connect on a
@@ -476,7 +555,11 @@ async def start_oauth_flow(
 
     async def connect() -> None:
         try:
-            await bridge.connect_server(config, auth=provider)
+            # `CALLBACK_TIMEOUT` above is the wait for the person; the bridge's own
+            # startup ceiling covers everything else and must not run during it.
+            await bridge.connect_server(
+                config, auth=provider, waiting_on_owner=lambda: flow.waiting_on_owner
+            )
         except Exception as exc:  # noqa: BLE001 - surfaced to whichever request is waiting
             flow.error = flow.error or exc
             logger.error("MCP OAuth connect for %r failed: %s", entry.name, exc)
@@ -539,9 +622,12 @@ async def complete_oauth_flow(code: str, state: str) -> str:
     if not flow.future.done():
         flow.future.set_result((code, state))
     if flow.task is not None:
-        # connect() swallows its own exception into flow.error, so awaiting it here
-        # cannot raise; it just lets the token exchange and 0600 persist complete.
-        await flow.task
+        # connect() swallows its own exception into flow.error, so this cannot raise
+        # for a failed connect; it just lets the token exchange and 0600 persist
+        # complete. `wait` rather than `await`: a flow replaced or removed while the
+        # exchange is in flight is *cancelled*, and that must reach this request as
+        # the flow's error, not as a cancellation of the request itself.
+        await asyncio.wait({flow.task})
     if flow.error is not None:
         raise OAuthError(str(flow.error)) from flow.error
     return flow.name

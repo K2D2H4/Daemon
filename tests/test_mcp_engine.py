@@ -889,3 +889,179 @@ async def test_connect_closes_the_stack_if_the_session_will_not_initialize(
         await bridge._connect(config)
     assert closed == [True]  # the transport was torn down
     assert "t" not in bridge._stacks  # and no dangling stack was kept
+
+
+# --- a connect that is waiting on a person is not a server that hung ---------
+#
+# An interactive OAuth connect suspends, inside the connect, until the owner has
+# finished the provider's consent screen. The startup ceiling exists to catch a
+# server that stopped answering, and a person reading a scope list is not that.
+# The ceiling is 0.2s in these tests and the owner takes 0.6s: three times over it.
+
+
+class _Owner:
+    """What the interactive flow hands the bridge: whether the connect is, right
+    now, suspended on a person rather than on the server."""
+
+    def __init__(self) -> None:
+        self.waiting = False
+
+    def __call__(self) -> bool:
+        return self.waiting
+
+    async def decide(self, seconds: float) -> None:
+        self.waiting = True
+        try:
+            await asyncio.sleep(seconds)
+        finally:
+            self.waiting = False
+
+
+async def _bridge_with_ceiling(monkeypatch: pytest.MonkeyPatch) -> tuple[McpBridge, Registry]:
+    monkeypatch.setattr(mcp_module, "STARTUP_TIMEOUT", 0.2)
+    bridge = McpBridge([])
+    registry = Registry()
+    await bridge.start(registry)
+    return bridge, registry
+
+
+async def test_a_connect_waiting_on_the_owner_outlives_the_startup_ceiling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bridge, registry = await _bridge_with_ceiling(monkeypatch)
+    owner = _Owner()
+
+    async def connect(config: ServerConfig, **_: Any) -> Any:
+        await owner.decide(0.6)
+        return Session([RemoteTool("search")])
+
+    monkeypatch.setattr(bridge, "_connect", connect)
+    landed = await bridge.connect_server(
+        ServerConfig(name="slack", url="https://x", auth="oauth"), waiting_on_owner=owner
+    )
+    assert landed == 1 and registry.names() == ("slack__search",)
+
+
+async def test_the_ceiling_still_counts_the_time_the_server_takes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The pause is for the person only. Once they have answered, a server that then
+    stops talking is cut off exactly as it would be at startup."""
+    bridge, _ = await _bridge_with_ceiling(monkeypatch)
+    owner = _Owner()
+
+    async def connect(config: ServerConfig, **_: Any) -> Any:
+        await owner.decide(0.6)
+        await asyncio.sleep(30)  # the token exchange that never comes back
+        return Session([])
+
+    monkeypatch.setattr(bridge, "_connect", connect)
+    with pytest.raises(ToolError, match="did not finish connecting"):
+        await asyncio.wait_for(
+            bridge.connect_server(
+                ServerConfig(name="slack", url="https://x", auth="oauth"),
+                waiting_on_owner=owner,
+            ),
+            timeout=5.0,
+        )
+
+
+async def test_the_session_handshake_waits_for_the_owner_too(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The real `_connect` has its own ceiling around `initialize()`, which is where
+    the SDK's authorization actually happens - so that one has to pause as well, or
+    the outer pause protects nothing."""
+    import mcp
+    import mcp.client.streamable_http as streamable
+
+    bridge, registry = await _bridge_with_ceiling(monkeypatch)
+    owner = _Owner()
+
+    class _ConsentingSession(_FakeSessionCM):
+        async def initialize(self) -> None:
+            await owner.decide(0.6)
+
+        async def list_tools(self) -> Any:
+            return Listing([RemoteTool("search")])
+
+    monkeypatch.setattr(streamable, "streamablehttp_client", lambda *a, **k: _FakeTransportCM())
+    monkeypatch.setattr(mcp, "ClientSession", lambda read, write: _ConsentingSession())
+
+    landed = await bridge.connect_server(
+        ServerConfig(name="slack", url="https://x", auth="oauth"), waiting_on_owner=owner
+    )
+    assert landed == 1 and registry.names() == ("slack__search",)
+    await bridge.aclose()
+
+
+async def test_one_server_waiting_on_the_owner_does_not_hold_up_another(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Five minutes of consent screen must not be five minutes in which nothing else
+    can be connected or removed: the connect lock is per server."""
+    bridge, registry = await _bridge_with_ceiling(monkeypatch)
+    owner = _Owner()
+
+    async def connect(config: ServerConfig, **_: Any) -> Any:
+        if config.name == "slack":
+            await owner.decide(30)
+        return Session([RemoteTool("read")])
+
+    monkeypatch.setattr(bridge, "_connect", connect)
+    pending = asyncio.create_task(
+        bridge.connect_server(
+            ServerConfig(name="slack", url="https://x", auth="oauth"), waiting_on_owner=owner
+        )
+    )
+    await asyncio.sleep(0.02)
+
+    landed = await asyncio.wait_for(
+        bridge.connect_server(ServerConfig(name="notes", command="x")), timeout=1.0
+    )
+    assert landed == 1 and registry.names() == ("notes__read",)
+    await asyncio.wait_for(bridge.disconnect_server("notes"), timeout=1.0)
+
+    pending.cancel()
+    await asyncio.wait({pending})
+
+
+async def test_cancelling_a_connect_ends_the_task_that_owns_its_transport(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A flow the owner walked away from is cancelled by whoever started it. The
+    transport lives in a task of its own, and cancelling the caller used to leave
+    that one running - parked on the consent screen, holding its connection."""
+    bridge, _ = await _bridge_with_ceiling(monkeypatch)
+    owner = _Owner()
+    ended: list[str] = []
+
+    async def connect(config: ServerConfig, **_: Any) -> Any:
+        try:
+            await owner.decide(30)
+        finally:
+            ended.append(config.name)
+        return Session([])
+
+    monkeypatch.setattr(bridge, "_connect", connect)
+    pending = asyncio.create_task(
+        bridge.connect_server(
+            ServerConfig(name="slack", url="https://x", auth="oauth"), waiting_on_owner=owner
+        )
+    )
+    await asyncio.sleep(0.02)
+    pending.cancel()
+    await asyncio.wait({pending})
+
+    assert ended == ["slack"]
+    # And the name is free again: a second attempt is not queued behind the first.
+    owner.waiting = False
+
+    async def quick(config: ServerConfig, **_: Any) -> Any:
+        return Session([RemoteTool("search")])
+
+    monkeypatch.setattr(bridge, "_connect", quick)
+    assert await asyncio.wait_for(
+        bridge.connect_server(ServerConfig(name="slack", url="https://x", auth="oauth")),
+        timeout=1.0,
+    ) == 1

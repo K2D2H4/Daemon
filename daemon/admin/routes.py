@@ -74,6 +74,7 @@ from daemon.admin.activity import (
 )
 from daemon.admin.mcp_oauth import (
     OAuthError,
+    abandon_pending_flows,
     complete_oauth_flow,
     load_client_credentials,
     oauth_redirect_uri,
@@ -103,7 +104,7 @@ from daemon.app import (
 )
 from daemon.config import GEMINI_LIVE_VOICES, OPENAI_REALTIME_VOICES, VOICE_PROVIDERS
 from daemon.llm.base import Message, ProviderError
-from daemon.mcp_catalog import CATALOG, lookup
+from daemon.mcp_catalog import CATALOG, CatalogEntry, lookup
 from daemon.memory.curated import CuratedMemory
 from daemon.memory.quality import OWNER_REASON, QUALITIES, QualityDoor, QualitySidecar
 from daemon.persona.rules import LearnedFileDiverged, LearnedRules
@@ -905,13 +906,21 @@ async def mcp_catalog(request: Request) -> JSONResponse:
     if not settings.mcp_enabled:
         return _mcp_off()
 
-    def client_of(name: str) -> dict[str, Any]:
+    def client_of(entry: CatalogEntry) -> dict[str, Any]:
         # For a server whose OAuth client the owner registers themselves: the exact
         # redirect URL to register, the saved client id, and *whether* a secret is
         # saved. The secret itself never travels back to the page.
+        name = entry.name
         saved = load_client_credentials(settings.data_dir, name)
+        origin = urlsplit(entry.url)
         return {
             "redirect_uri": oauth_redirect_uri(name, settings.host, settings.port),
+            # The flow asks for every scope the server advertises, so the owner's app
+            # has to hold them all. A link to the server's own list (RFC 9728) rather
+            # than a copy here that goes stale the day the server adds one.
+            "scopes_url": (
+                f"{origin.scheme}://{origin.netloc}/.well-known/oauth-protected-resource"
+            ),
             "client_id": saved[0] if saved else "",
             "secret_saved": saved is not None,
         }
@@ -925,7 +934,7 @@ async def mcp_catalog(request: Request) -> JSONResponse:
                     "auth": entry.auth,
                     "oauth_verified": entry.oauth_verified,
                     "client": (
-                        client_of(entry.name)
+                        client_of(entry)
                         if entry.oauth_client == "preregistered"
                         else None
                     ),
@@ -1251,6 +1260,10 @@ async def mcp_disconnect(request: Request, name: str) -> JSONResponse:
     # The same lock the connect route takes (finding #6), so persist+disconnect cannot
     # interleave with a concurrent persist+connect and lose an `mcp.json` update.
     async with request.app.state.mcp_persist_lock:
+        # An authorization still waiting on the owner holds this server's connect
+        # lock; without ending it first, the disconnect below would queue behind a
+        # consent screen for up to five minutes, with this lock held.
+        await abandon_pending_flows(name)
         removed = remove_server(request.app.state.settings.data_dir, name)
         bridge = request.app.state.mcp
         if bridge is not None:

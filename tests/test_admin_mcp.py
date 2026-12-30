@@ -83,7 +83,12 @@ class FakeBridge:
         return tuple(self.live)
 
     async def connect_server(
-        self, config: ServerConfig, *, secret: str | None = None, auth: Any = None
+        self,
+        config: ServerConfig,
+        *,
+        secret: str | None = None,
+        auth: Any = None,
+        waiting_on_owner: Any = None,
     ) -> int:
         self.connected.append((config, secret, auth))
         if self.fail_connect:
@@ -376,7 +381,12 @@ class _StoredTokenBridge(FakeBridge):
     `authorize_url` stays empty, and the connect simply finishes."""
 
     async def connect_server(
-        self, config: ServerConfig, *, secret: str | None = None, auth: Any = None
+        self,
+        config: ServerConfig,
+        *,
+        secret: str | None = None,
+        auth: Any = None,
+        waiting_on_owner: Any = None,
     ) -> int:
         self.connected.append((config, secret, auth))
         self.live.add(config.name)
@@ -610,7 +620,12 @@ class _StatelessBridge(FakeBridge):
     one the callback could never be matched to - so `start` must treat it as dead."""
 
     async def connect_server(
-        self, config: ServerConfig, *, secret: str | None = None, auth: Any = None
+        self,
+        config: ServerConfig,
+        *,
+        secret: str | None = None,
+        auth: Any = None,
+        waiting_on_owner: Any = None,
     ) -> int:
         self.connected.append((config, secret, auth))
         if auth is not None:
@@ -628,7 +643,12 @@ class _CountingBridge(FakeBridge):
         self._n = 0
 
     async def connect_server(
-        self, config: ServerConfig, *, secret: str | None = None, auth: Any = None
+        self,
+        config: ServerConfig,
+        *,
+        secret: str | None = None,
+        auth: Any = None,
+        waiting_on_owner: Any = None,
     ) -> int:
         self.connected.append((config, secret, auth))
         if auth is not None:
@@ -717,7 +737,12 @@ class _OrderBridge(FakeBridge):
         self.order: list[str] = []
 
     async def connect_server(
-        self, config: ServerConfig, *, secret: str | None = None, auth: Any = None
+        self,
+        config: ServerConfig,
+        *,
+        secret: str | None = None,
+        auth: Any = None,
+        waiting_on_owner: Any = None,
     ) -> int:
         self.order.append(f"start:{config.name}")
         await asyncio.sleep(0.02)
@@ -1125,6 +1150,7 @@ def test_catalog_shows_the_redirect_and_never_the_secret(tmp_path: Path) -> None
     assert card["notion"]["client"] is None
     assert card["slack"]["client"] == {
         "redirect_uri": SLACK_REDIRECT,
+        "scopes_url": "https://mcp.slack.com/.well-known/oauth-protected-resource",
         "client_id": "",
         "secret_saved": False,
     }
@@ -1213,3 +1239,196 @@ async def test_reconnect_uses_the_stored_client(tmp_path: Path) -> None:
     )
     info = await provider.storage.get_client_info()
     assert info.client_id == "111.222" and info.client_secret == "s3cret"
+
+
+# --- the owner is a person: the consent screen takes as long as it takes -------
+
+
+async def _real_bridge(monkeypatch: pytest.MonkeyPatch, *, ceiling: float) -> Any:
+    """The real `McpBridge` with a transport that drives the provider's handlers the
+    way the SDK does - so the engine's own startup ceiling is in play, which the
+    `FakeBridge` above has none of."""
+    from mcp.shared.auth import OAuthToken
+
+    from daemon.tools import mcp as engine
+    from daemon.tools.base import Registry
+    from tests.test_mcp import RemoteTool, Session
+
+    monkeypatch.setattr(engine, "STARTUP_TIMEOUT", ceiling)
+    bridge = engine.McpBridge([])
+    await bridge.start(Registry())
+    counter = iter(range(1, 100))
+
+    async def connect(config: ServerConfig, *, secret: Any = None, auth: Any = None) -> Any:
+        await auth.redirect_handler(f"https://slack.example/authorize?state=S{next(counter)}")
+        code, _state = await auth.callback_handler()
+        await auth.storage.set_tokens(OAuthToken(access_token=f"tok-{code}"))
+        return Session([RemoteTool("search")])
+
+    monkeypatch.setattr(bridge, "_connect", connect)
+    return bridge
+
+
+async def test_the_owner_may_answer_after_the_startup_ceiling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The defect: the bridge gives a connect 30 seconds, and the whole authorization
+    happens inside the connect - so an owner who took 31 on Slack's consent screen
+    came back to "no authorization is pending". Scaled by 100: a 0.30s ceiling, and
+    an owner who answers after 0.31s."""
+    bridge = await _real_bridge(monkeypatch, ceiling=0.30)
+    mcp_oauth.update_client_credentials(tmp_path, "slack", "111.222", "s3cret")
+
+    result = await mcp_oauth.start_oauth_flow(
+        bridge, tmp_path, lookup("slack"),
+        redirect_uri=SLACK_REDIRECT, build_provider=_fake_build_provider,
+    )
+    assert result.authorize_url is not None
+    await asyncio.sleep(0.31)
+
+    assert await mcp_oauth.complete_oauth_flow("the-code", "S1") == "slack"
+    assert bridge.is_connected("slack")
+    assert bridge.registered_tools("slack") == ("slack__search",)
+    await bridge.aclose()
+
+
+async def test_the_wait_for_the_owner_still_ends(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pausing the startup ceiling must not make the wait unbounded: an owner who
+    never comes back is given up on at `CALLBACK_TIMEOUT`, and the reason says so."""
+    monkeypatch.setattr(mcp_oauth, "CALLBACK_TIMEOUT", 0.1)
+    bridge = await _real_bridge(monkeypatch, ceiling=1.0)
+    mcp_oauth.update_client_credentials(tmp_path, "slack", "111.222", "s3cret")
+
+    await mcp_oauth.start_oauth_flow(
+        bridge, tmp_path, lookup("slack"),
+        redirect_uri=SLACK_REDIRECT, build_provider=_fake_build_provider,
+    )
+    for _ in range(200):
+        if not mcp_oauth._FLOWS:
+            break
+        await asyncio.sleep(0.02)
+    assert mcp_oauth._FLOWS == {}
+    assert "timed out waiting for the authorization callback" in bridge.failures["slack"]
+
+
+async def test_starting_over_replaces_the_flow_that_was_pending(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The owner closes the consent tab and presses Connect again. The first connect
+    is still parked on its callback, holding this server's connect lock for up to
+    five minutes - so the second has to end it, or it only ever times out."""
+    bridge = await _real_bridge(monkeypatch, ceiling=5.0)
+    mcp_oauth.update_client_credentials(tmp_path, "slack", "111.222", "s3cret")
+
+    async def start() -> Any:
+        return await asyncio.wait_for(
+            mcp_oauth.start_oauth_flow(
+                bridge, tmp_path, lookup("slack"),
+                redirect_uri=SLACK_REDIRECT, build_provider=_fake_build_provider,
+            ),
+            timeout=2.0,
+        )
+
+    await start()
+    first = mcp_oauth._FLOWS["S1"].task
+    second = await start()
+
+    assert "state=S2" in second.authorize_url
+    assert first.done() and "S1" not in mcp_oauth._FLOWS
+    with pytest.raises(mcp_oauth.OAuthError):  # the abandoned tab, coming back late
+        await mcp_oauth.complete_oauth_flow("old-code", "S1")
+    assert await mcp_oauth.complete_oauth_flow("new-code", "S2") == "slack"
+    saved = json.loads((tmp_path / "mcp_tokens" / "slack.json").read_text())
+    assert saved["tokens"]["access_token"] == "tok-new-code"
+    await bridge.aclose()
+
+
+def test_removing_a_server_ends_its_pending_authorization(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Remove, pressed while the consent tab is still open, must not queue behind a
+    connect that is waiting on the owner: it ends the flow and removes the server."""
+    monkeypatch.setattr(mcp_oauth, "_build_provider", _fake_build_provider)
+    app = create_app(_settings(tmp_path, mcp_enabled=True))
+    with TestClient(app, base_url=LOOPBACK) as client:
+        app.state.mcp = _CountingBridge()
+        start = client.post("/admin/api/mcp/oauth/start", json={"name": "notion"})
+        assert "state=S1" in start.json()["authorize_url"]
+
+        removed = client.delete("/admin/api/mcp/servers/notion")
+        assert removed.json() == {"removed": True}
+        assert mcp_oauth._FLOWS == {}
+        late = client.get("/admin/api/mcp/oauth/callback?code=x&state=S1")
+        assert "failed" in late.text.lower()
+    assert load_config(tmp_path).servers == []
+
+
+# --- a refused token exchange is one line, and says who refused and why -------
+
+
+async def _refused_exchange(tmp_path: Path, body: Any) -> Exception:
+    """Drive the real provider up to the token request, answer it the way Slack
+    answers a refusal - HTTP 200 and `ok: false` - and return what it raised."""
+    mcp_oauth.update_client_credentials(tmp_path, "slack", "111.222", "s3cret-VALUE")
+    storage = mcp_oauth.FileTokenStorage(tmp_path, "slack")
+    seen: dict[str, str] = {}
+
+    async def redirect_handler(url: str) -> None:
+        seen["authorize"] = url
+
+    async def callback_handler() -> tuple[str, str | None]:
+        return "the-code", mcp_oauth._state_of(seen["authorize"])
+
+    provider = mcp_oauth._build_provider(
+        "https://mcp.slack.com/mcp", SLACK_REDIRECT, storage, redirect_handler, callback_handler
+    )
+    flow = provider.async_auth_flow(httpx.Request("POST", "https://mcp.slack.com/mcp"))
+    request = await flow.__anext__()
+    request = await flow.asend(httpx.Response(401, request=request))
+    while "oauth.v2.user.access" not in str(request.url):
+        document = SLACK_PRM if "protected-resource" in str(request.url) else SLACK_ASM
+        request = await flow.asend(httpx.Response(200, json=document, request=request))
+    with pytest.raises(Exception) as caught:  # noqa: PT011 - the type is the SDK's
+        await flow.asend(httpx.Response(200, json=body, request=request))
+    return caught.value
+
+
+async def test_a_refused_token_exchange_reads_in_one_line(tmp_path: Path) -> None:
+    """Slack refuses with HTTP 200 and `{"ok": false, "error": ...}`. The SDK read
+    that as a malformed token and the owner got four lines of pydantic, with the
+    reason buried in an `input_value=` repr."""
+    error = await _refused_exchange(tmp_path, {"ok": False, "error": "invalid_client_id"})
+    assert str(error) == "slack.com refused the token exchange: invalid_client_id"
+    assert "s3cret-VALUE" not in str(error)
+
+
+async def test_a_refusal_never_echoes_what_the_server_sent_verbatim(tmp_path: Path) -> None:
+    """The reason lands on an HTML page. A Slack error code is a short identifier;
+    anything else is named as unreadable rather than passed through."""
+    error = await _refused_exchange(
+        tmp_path, {"ok": False, "error": "<script>alert(1)</script>\nsecond line"}
+    )
+    assert str(error) == "slack.com refused the token exchange: (no readable reason given)"
+
+
+def test_the_callback_page_shows_the_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _RefusingBridge(FakeBridge):
+        async def connect_server(self, config: ServerConfig, **kw: Any) -> int:
+            auth = kw["auth"]
+            await auth.redirect_handler("https://auth.example/authorize?state=STATE-XYZ")
+            await auth.callback_handler()
+            raise RuntimeError("slack.com refused the token exchange: bad_client_secret")
+
+    monkeypatch.setattr(mcp_oauth, "_build_provider", _fake_build_provider)
+    app = create_app(_settings(tmp_path, mcp_enabled=True))
+    with TestClient(app, base_url=LOOPBACK) as client:
+        app.state.mcp = _RefusingBridge()
+        mcp_oauth.update_client_credentials(tmp_path, "slack", "111.222", "s3cret")
+        client.post("/admin/api/mcp/oauth/start", json={"name": "slack"})
+        page = client.get("/admin/api/mcp/oauth/callback?code=x&state=STATE-XYZ").text
+    assert "slack.com refused the token exchange: bad_client_secret" in page
+    assert "validation error" not in page and "s3cret" not in page

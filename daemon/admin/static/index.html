@@ -2054,6 +2054,8 @@ function mcpCard(c){
       // URL the owner can only see half of is one they will mistype.
       action=`<div class="field"><span class="n">Redirect URL to register in your app</span>
           <div data-redirect="${esc(c.name)}" style="font-size:12px;word-break:break-all;user-select:all">${esc(c.client.redirect_uri)}</div></div>
+        <p class="desc" data-scopes="${esc(c.name)}" style="margin-top:10px">Your app must hold every scope the server advertises:
+          <a href="${esc(c.client.scopes_url)}" target="_blank" rel="noopener">see its scopes_supported list</a>.</p>
         <label class="field" style="margin-top:10px"><span class="n">Client ID</span>
           <input type="text" data-cid="${esc(c.name)}" value="${esc(c.client.client_id)}" placeholder="not set" autocomplete="off"></label>
         <label class="field" style="margin-top:10px"><span class="n">Client Secret ${c.client.secret_saved?'· saved':'· not set'}</span>

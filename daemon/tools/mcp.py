@@ -68,6 +68,56 @@ separate call and still gets its own full budget."""
 
 CALL_TIMEOUT = 60.0
 
+OWNER_WAIT_POLL = 0.25
+"""How often a connect that may be waiting on a person looks at whether it still
+is. Coarse on purpose: it only decides whether a slice of time counts against
+`STARTUP_TIMEOUT`, and a slice the owner was in at either end is not counted - so
+the error is at most one slice per wait, in the connect's favour."""
+
+
+async def _within_startup(awaitable: Any, waiting_on_owner: Any = None) -> Any:
+    """Await under `STARTUP_TIMEOUT`, with the clock stopped while a person decides.
+
+    The ceiling exists to catch a server that stopped answering. An interactive OAuth
+    connect is suspended *inside* the connect while the owner reads a consent screen,
+    and thirty seconds of that is not a hung server - it cut every authorization
+    that took a person longer than that, leaving the callback to report "no
+    authorization is pending". `waiting_on_owner()` says whether the connect is
+    parked on the person right now; time spent there is not counted, and everything
+    before and after it still is, against the one budget. The wait on the person
+    has its own ceiling where it is made (`admin/mcp_oauth.py:CALLBACK_TIMEOUT`).
+
+    With no `waiting_on_owner` - startup, a key server, a reconnect - this is the
+    plain `wait_for` it always was. Raises `TimeoutError` either way, and never
+    leaves the awaitable running.
+    """
+    if waiting_on_owner is None:
+        return await asyncio.wait_for(awaitable, timeout=STARTUP_TIMEOUT)
+    task = asyncio.ensure_future(awaitable)
+    remaining = STARTUP_TIMEOUT
+    was_waiting = bool(waiting_on_owner())
+    try:
+        while True:
+            step = min(remaining, OWNER_WAIT_POLL)
+            done, _ = await asyncio.wait({task}, timeout=step)
+            if done:
+                return task.result()
+            # A slice counts only if the person was not being waited on at either
+            # end of it. Charging the slice in which they answered would bill the
+            # server for the owner's time - and with one slice of budget left, cut
+            # a connect in the instant between their answer and its arrival here.
+            now_waiting = bool(waiting_on_owner())
+            if not (was_waiting or now_waiting):
+                remaining -= step
+                if remaining <= 0:
+                    raise TimeoutError
+            was_waiting = now_waiting
+    finally:
+        if not task.done():
+            task.cancel()
+            with suppress(BaseException):
+                await task
+
 
 @dataclass(frozen=True, slots=True)
 class ServerConfig:
@@ -489,12 +539,19 @@ class _ServerLink:
     """
 
     def __init__(
-        self, bridge: McpBridge, config: ServerConfig, *, secret: str | None, auth: Any
+        self,
+        bridge: McpBridge,
+        config: ServerConfig,
+        *,
+        secret: str | None,
+        auth: Any,
+        waiting_on_owner: Any = None,
     ) -> None:
         self._bridge = bridge
         self._config = config
         self._secret = secret
         self._auth = auth
+        self._waiting_on_owner = waiting_on_owner
         self._session: Any = None
         self._error: BaseException | None = None
         self._ready = asyncio.Event()
@@ -526,10 +583,21 @@ class _ServerLink:
         can ever close them - one orphaned stdio child per already-connected
         server, every tick, forever. A ceiling belongs here, where the task that
         owns the transport can be cancelled.
+
+        For the same reason a caller that is itself cancelled takes the task down
+        with it. An interactive OAuth connect can now sit here for minutes (see
+        `_within_startup`), and the admin cancels it when the owner starts over or
+        removes the server - which must end the connection parked on the consent
+        screen, not strand it.
         """
         self._task = asyncio.create_task(self._run())
         try:
-            await asyncio.wait_for(self._ready.wait(), timeout=STARTUP_TIMEOUT)
+            await _within_startup(self._ready.wait(), self._waiting_on_owner)
+        except asyncio.CancelledError:
+            self._task.cancel()
+            with suppress(BaseException):
+                await self._task
+            raise
         except TimeoutError:
             self._task.cancel()
             with suppress(BaseException):
@@ -587,8 +655,11 @@ class McpBridge:
 
     `register`, `unregister` and `specs` are synchronous and need no lock, but a rare
     cross-turn install (the admin route connecting while a turn is mid-flight) could
-    race the session and stack dicts, so those mutations are serialised by
-    `self._lock`.
+    race the session and stack dicts, so those mutations are serialised - **per
+    server** (`_lock_for`). Everything a connect or a teardown touches is keyed by
+    the server's name, so two servers have nothing to race over, and one lock for
+    all of them meant a connect parked on its owner's consent screen (minutes, see
+    `_within_startup`) froze every other server's connect and removal for as long.
     """
 
     def __init__(
@@ -619,7 +690,12 @@ class McpBridge:
         self._registry: Registry | None = None
         """The registry `start` was handed. Kept so a later hot connect/disconnect
         adds to and removes from the same one the app built."""
-        self._lock = asyncio.Lock()
+        self._locks: dict[str, asyncio.Lock] = {}
+        self._owner_waits: dict[str, Any] = {}
+        """Server name -> "is this connect parked on a person right now?", for the
+        length of one interactive connect. Read by `_connect` for its own ceiling;
+        kept here rather than added to `_connect`'s signature because the answer
+        belongs to one attempt, not to the server's configuration."""
         self.failures: dict[str, str] = dict(resolved.rejected)
         """Server name -> why it is not available, for `/health`. A silently absent
         tool is indistinguishable from a model that chose not to use it. Seeded with
@@ -648,8 +724,16 @@ class McpBridge:
                 continue
         return registered
 
+    def _lock_for(self, name: str) -> asyncio.Lock:
+        return self._locks.setdefault(name, asyncio.Lock())
+
     async def connect_server(
-        self, config: ServerConfig, *, secret: str | None = None, auth: Any = None
+        self,
+        config: ServerConfig,
+        *,
+        secret: str | None = None,
+        auth: Any = None,
+        waiting_on_owner: Any = None,
     ) -> int:
         """Connect one server after startup and register its tools; returns how many.
 
@@ -660,14 +744,25 @@ class McpBridge:
         collision guard does not refuse it. `auth` is the 2b seam: an
         `OAuthClientProvider` passed here reaches `streamablehttp_client(auth=...)`
         without any further rewrite.
+
+        `waiting_on_owner` is for the interactive OAuth connect only: a callable that
+        is true while the connect is suspended on the owner's consent, which stops
+        the startup ceiling's clock for that long (`_within_startup`). It holds this
+        server's lock for the whole wait - so a second connect or a removal of *this*
+        server queues behind it, which is why the admin cancels a pending flow before
+        starting either. No other server, and no tool call, waits on it.
         """
         if self._registry is None:
             raise ToolError("the MCP bridge has not started; there is no registry to register into")
-        async with self._lock:
+        async with self._lock_for(config.name):
             await self._teardown(config.name)
             try:
                 landed = await self._bring_up(
-                    config, self._registry, secret=secret, auth=auth
+                    config,
+                    self._registry,
+                    secret=secret,
+                    auth=auth,
+                    waiting_on_owner=waiting_on_owner,
                 )
             except Exception as exc:
                 reason = _leaf_message(exc)
@@ -684,7 +779,7 @@ class McpBridge:
         """Unregister a server's tools and close its session and stack. Idempotent -
         disconnecting a server that is not connected is a no-op, so it is safe to
         call after a persisted removal whether or not the connect ever succeeded."""
-        async with self._lock:
+        async with self._lock_for(name):
             await self._teardown(name)
             self.failures.pop(name, None)
 
@@ -715,6 +810,7 @@ class McpBridge:
         *,
         secret: str | None = None,
         auth: Any = None,
+        waiting_on_owner: Any = None,
     ) -> int:
         # An oauth server reconnects with its stored token: build the non-interactive
         # provider here (never at import - the factory is app.py's, which is the only
@@ -730,8 +826,15 @@ class McpBridge:
         # anyio's "exit the cancel scope in the task that entered it" rule holds even
         # when the later disconnect comes from a different request task. See
         # `_ServerLink`.
-        link = _ServerLink(self, config, secret=secret, auth=auth)
-        session = await link.open()
+        link = _ServerLink(
+            self, config, secret=secret, auth=auth, waiting_on_owner=waiting_on_owner
+        )
+        if waiting_on_owner is not None:
+            self._owner_waits[config.name] = waiting_on_owner
+        try:
+            session = await link.open()
+        finally:
+            self._owner_waits.pop(config.name, None)
         self._connections[config.name] = link
         self._sessions[config.name] = session
         # Registration is inside the same call as the connect, deliberately. It used
@@ -748,7 +851,7 @@ class McpBridge:
 
     async def _teardown(self, name: str) -> None:
         """Undo one server: unregister its tools, drop its session, close its stack.
-        Runs under `self._lock` (its callers hold it). The stack is closed by the
+        Runs under this server's lock (its callers hold it). The stack is closed by the
         server's own task (`_ServerLink.close`), never inline here, so a disconnect
         can run from any request task without tripping anyio's same-task exit rule."""
         if self._registry is not None:
@@ -818,7 +921,11 @@ class McpBridge:
                     )
                 )
             session = await stack.enter_async_context(client_session(read, write))
-            await asyncio.wait_for(session.initialize(), timeout=STARTUP_TIMEOUT)
+            # The SDK's whole authorization happens inside this first request, so a
+            # connect waiting on its owner has to stop this clock too.
+            await _within_startup(
+                session.initialize(), self._owner_waits.get(config.name)
+            )
         except BaseException:
             # A connect that got partway has a live child or socket on the stack;
             # close it before the error propagates rather than orphaning it.
