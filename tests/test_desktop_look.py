@@ -483,6 +483,19 @@ async def test_screens_that_cannot_be_captured_get_the_plain_wait_and_no_claim()
     assert 0.34 <= asyncio.get_running_loop().time() - began < 0.6
 
 
+async def test_a_capture_that_hangs_does_not_hold_the_look_past_its_time():
+    driver, over = Moving(), threading.Event()
+    it = looker(driver, long_edge=256)
+    await it.look()
+    driver.capture_one = lambda *_: over.wait(5) and b""
+    began = asyncio.get_running_loop().time()
+    try:
+        assert await it.settle(1, 0.6), "nothing is known of the screen, and nothing said"
+        assert 0.55 <= asyncio.get_running_loop().time() - began < 0.75
+    finally:
+        over.set()
+
+
 async def test_the_pictures_of_the_newest_look_are_kept_without_their_numbers():
     marks, driver = Marks(), FakeDriver()
     it = looker(driver, marks)

@@ -355,7 +355,9 @@ owner's decision: the model sees every connected display, at the least delay.*
   away is less than 0.1 % of a display and is not told from a spinner: that click is refused
   the once.
 - **A click by coordinates that meets no control says so**: "clicked at (x, y): no control
-  there on the pictures", and "…, and no visible change …" when that is so too. It is sent all the same, and nothing is moved to a neighbour. Said
+  there on the pictures", and "…, and no visible change …" when that is so too. It is sent all the same, and nothing is moved to a neighbour. When the
+  one control with the name it came with is further off, that is said as well: "…; '저장' is at
+  number 2". Said
   only when the newest look listed the window at that point to the end; a canvas or an
   unlabelled part of a page reads as a miss too, so the new pictures decide.
 - **The look after a batch waits for the screen to come to rest** (2026-12-30: it was taken a

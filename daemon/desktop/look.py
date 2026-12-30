@@ -90,7 +90,7 @@ class Looker:
         clock = asyncio.get_running_loop().time
         began, changing = clock(), False
         try:
-            async with asyncio.timeout(ceiling + self._timeout), self._one_at_a_time:
+            async with asyncio.timeout(ceiling), self._one_at_a_time:
                 await asyncio.sleep(_FIRST_POLL)
                 last, polled = None, began
                 while True:
@@ -103,10 +103,12 @@ class Looker:
                     if last is not None and not changing:
                         break
                     last = now
+        except TimeoutError:
+            log.warning("desktop: a capture outlasted the wait for a calm screen")
         except Exception:  # nothing is known of the screen, so nothing is said of it
             log.warning("desktop: could not watch the screen settle", exc_info=True)
         await asyncio.sleep(began + _AT_LEAST - clock())
-        return True
+        return not changing
 
     def _shots(self, display: int | None) -> tuple[bytes, ...]:
         if display is None:

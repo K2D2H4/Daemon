@@ -290,7 +290,7 @@ class BatchRunner:
                 same = await self._is_as_before(aim, aim.before, seen)
             if same:
                 note = outcome.note
-                joined = f"{note}, and " if note.endswith(_MISSED) else f"{note}: "
+                joined = f"{note}, and " if _MISSED in note else f"{note}: "
                 outcome = replace(outcome, note=f"{joined}{same}", did_nothing=True)
             if same == _NOTHING:
                 self._idle_now.append(replace(aim, before=b""))
@@ -679,6 +679,8 @@ class BatchRunner:
         moving = await self._keeps_changing(step, point)
         still = " (that part of the screen keeps changing)" if moving else ""
         missed = _MISSED if _on_nothing(point, self.seen()) else ""
+        if missed and step.name is not None and not looked_up:
+            missed += _elsewhere(step, point, self.seen())
         return "pointer", act_on, f"{done} at {where}{still}{missed}"
 
     def _on_its_look(self, step: Step, changes: int) -> None:
@@ -1054,6 +1056,22 @@ def _judged_at(step: Step, seen: Seen) -> str | None:
     pressed = [each.name for each in under if each.pressable][:1]
     names = [each.name for each in under if step.name is not None and _fits(step.name, each.name)]
     return next(filter(_asks, [*pressed, *names]), names[0] if names else None)
+
+
+def _elsewhere(step: Step, point: tuple[int, int], seen: Seen) -> str:
+    """Where the one control is that has the name of a point on nothing. Not of one near it, that
+    was not pressed for a reason: the one meant may be another, which was not listed."""
+    named = [each for each in seen.controls if _label(each.name) == _label(step.name or "")]
+    if len(named) != 1 or _away(named[0], point) <= _NEAR:
+        return ""
+    where = [f"number {mark.number}" for mark in seen.numbered if mark.control == named[0]]
+    x, y = named[0].centre
+    for display in seen.displays:
+        if not where and _within((x, y), (display.x, display.y, display.w, display.h)):
+            across = round((x - display.x) * GRID / display.w)
+            down = round((y - display.y) * GRID / display.h)
+            where = [f"({across}, {down}) on display {display.index}"]
+    return f"; '{_shown(named[0].name)}' is at {where[0]}" if where else ""
 
 
 def _asks(name: str) -> bool:

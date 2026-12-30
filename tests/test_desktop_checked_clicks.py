@@ -173,6 +173,22 @@ async def test_a_named_point_on_nothing_is_clicked_as_it_is():
     )
 
 
+async def test_where_the_control_of_that_name_is_instead_is_said():
+    it = await shown(on_page("열기", 200, 200), on_page("저장", 700, 300))
+    out = await it.tool.run(at(720, 900, "저장"))
+    assert it.driver.clicks == [(720, 900, 1, "left")]
+    assert out.content.startswith(
+        "Sent: clicked at (476, 916): no control there on the pictures; '저장' is at number 2.\n"
+    )
+    it.looker._marks._live.clear()
+    it.looker._marks.seen = replace(it.looker._marks.seen, numbered=())
+    out = await it.tool.run(at(720, 901, "저장"))
+    assert "; '저장' is at (496, 326) on display 1." in out.content
+    near = await shown(on_page("저장", 700, 300), unread=True)
+    out = await near.tool.run(at(720, 400, "저장"))
+    assert "number" not in out.content.split("\n")[0], "the one meant may be the one not listed"
+
+
 async def test_what_a_window_above_covers_is_not_under_the_point():
     covered = on_page("수락", 700, 470, window=8, shown=((0, 0, 100, 982),))
     it = await shown(on_page("닫기", 10, 10), covered)
@@ -619,6 +635,10 @@ async def test_a_miss_that_changed_nothing_is_said_in_one_go():
     out = await it.tool.run(at(200, 800))
     assert out.content.startswith(
         f"Sent: clicked at (132, 815): no control there on the pictures, and {NOTHING}.\n"
+    )
+    out = await it.tool.run(at(1200, 800, "요청 1"))
+    assert f": no control there on the pictures; '요청 1' is at number 4, and {NOTHING}." in (
+        out.content
     )
 
 
