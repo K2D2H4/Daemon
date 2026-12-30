@@ -436,8 +436,7 @@ def control(name: str, **more: Any) -> Control:
 async def test_a_marked_control_is_pressed_and_the_pointer_does_not_move():
     driver = FakeDriver()
     marks = numbered(driver, control("취소"), control("저장"))
-    # What came with the number is not looked at.
-    report = await run(driver, step("click", mark=2, name="취소", x=1, y=1), marks=marks)
+    report = await run(driver, step("click", mark=2), marks=marks)
     assert driver.pressed == ["저장"] and driver.acts() == ["press"]
     assert report.text() == "Sent: pressed '저장'."
     assert driver.count("controls") == 0

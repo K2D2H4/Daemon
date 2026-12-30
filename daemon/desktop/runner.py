@@ -22,7 +22,7 @@ from typing import Any
 
 from daemon.desktop.driver import Control, DesktopDriver, Display, Front, UnknownApp
 from daemon.desktop.marks import Marks, Seen, StaleMark, UnknownMark
-from daemon.desktop.plan import GRID, Step, parse_chord
+from daemon.desktop.plan import GRID, Step, asks_first, parse_chord
 from daemon.desktop.stills import PATCH_SHARE, Frame, difference, long_edge, one_picture, patch
 
 log = logging.getLogger(__name__)
@@ -35,6 +35,7 @@ _CLICKS = {
 }
 _NEEDS_SAME_FRONT = frozenset({*_CLICKS, "move", "scroll", "press", "type"})
 _TYPED_IN = frozenset({"field", "combobox"})  # the roles that take text
+_HOLDERS = frozenset({"row", "cell", "text", "image"})  # what is in one may not be listed
 
 _REASONS = {
     "owner_spoke": "the owner spoke",
@@ -51,7 +52,9 @@ _MOST_CHANGED = 2  # times in a row that a point is not sent because the screen 
 _THIS_STEP = frozenset({"not_sent", "misaimed", "picture_changed", "repeated"})
 _SAME_PLACE = 8  # points between two clicks that are one
 _MISSED = ": no control there on the pictures"
-_NOTHING = "no visible change near the click — do not repeat it or assume it worked"
+_NOTHING = "no visible change on that display — do not repeat it or assume it worked"
+_NOT_NEAR = "the screen changed, though not right around the click"
+_NEWER = "newer pictures of the screens were taken before this could be"
 _SEGMENT_CHARS = 200
 _OPEN_SECONDS = 10.0  # an application may take this long to launch
 _MAYBE = "; this may or may not have happened, so do not repeat it"
@@ -85,7 +88,7 @@ class StepOutcome:
     # `how` on an outcome that was not sent: the input was handed to the driver and
     # no answer came back, so it may have arrived.
     aim: _Aim | None = None  # of a click, until `judged`
-    did_nothing: bool = False  # by the look after it
+    did_nothing: bool = False  # near where it went, by the look after it
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,9 +106,10 @@ class Report:
       in front, a window that would not come to the front, a display that is not
       connected, nothing by that name to open).
     - "misaimed": the pictures show something else where a named point is, or more than
-      one control that it could mean.
-    - "picture_changed": where a bare point is, the screen is not what the newest look
-      showed any more.
+      one control that it could mean; or a number is not on what came with it.
+    - "picture_changed": where a bare point is, the screen is not what the model was
+      shown any more; or there was a newer look before a click on a point went out, or what
+      a click is on by now needs a yes that was not asked for.
     - "repeated": the step is a click that has just been sent and changed nothing.
     - "not_answering": a driver call missed its deadline, or an earlier one that did
       has still not returned.
@@ -160,6 +164,8 @@ class BatchRunner:
         self._abandoned: Future[Any] | None = None  # a call that overran
         self._changed = 0  # points in a row not sent because the screen there had changed
         self._aim: _Aim | None = None  # of the step being sent
+        self._given = Seen()  # by the look the model was last given, not the newest taken
+        self._asked = False  # whether the owner has said yes to what is being sent
         # Clicks that changed nothing: those the model has been told of, and the latest
         # batch's, which may well press one button twice.
         self._idle: list[_Aim] = []
@@ -204,20 +210,22 @@ class BatchRunner:
         return tuple(map(pressed_by, steps, nothing))
 
     def names_seen(self, steps: Sequence[Step]) -> tuple[str | None, ...]:
-        """The control each click is on, for those that the newest look settles: by a number,
-        or by a point with a name."""
+        """What each click is on, for those that the newest look settles: the control it will
+        press, or the one its point is on."""
 
         def name(step: Step) -> str | None:
             try:
                 control = self._decided(step)
             except (StaleMark, UnknownMark, _Refused):  # it will not be sent
                 return None
-            return None if control is None else control.name
+            if control is not None:
+                return control.name
+            return _judged_at(step, self.seen()) if step.action in _CLICKS else None
 
         return tuple(map(name, steps))
 
     def misaimed(self, steps: Sequence[Step]) -> str:
-        """Why one of these will not be sent for where its named point is, or ""."""
+        """Why one of these will not be sent for where its named point or its number is, or ""."""
         for step in steps:
             try:
                 self._decided(step)
@@ -226,6 +234,12 @@ class BatchRunner:
             except _Refused as refused:
                 return refused.args[1]
         return ""
+
+    def wrong_number(self, step: Step, seen: Seen) -> str:
+        """Why a click by a number on that look is not to be sent, or "": for one that waited,
+        before `aim_again` gives it the number and the name of the control."""
+        control = _aimed_at(step, seen) if step.mark is not None else None
+        return "" if control is None else _not_that(step, control, seen)
 
     def has_old_number(self, steps: Sequence[Step]) -> bool:
         """Whether a step names a number that is not on the newest look."""
@@ -257,8 +271,9 @@ class BatchRunner:
 
     async def judged(self, report: Report) -> Report:
         """The same, with what each click did by a look that has been taken since: when not
-        one pixel around it is different, it says so, and the click is remembered for as long
-        as what is there stays as it is: the next of a list may have come to the same place."""
+        one pixel around it is different, it says so. When nothing else on its display is
+        either, the click is remembered for as long as that stays so: a count may be far from
+        its "+", and the next of a list may have come to the same place, looking the same."""
         seen, outcomes = self.seen(), []
         earlier, on = (self._idle, self._idle_now), self._idle_on  # a new request drops them
         self._idle_on = seen.pictures
@@ -266,32 +281,38 @@ class BatchRunner:
             clicks[:] = [
                 each
                 for each in clicks
-                if await self._is_as_before(each, on[each.display.index - 1], seen)
+                if await self._is_as_before(each, on[each.display.index - 1], seen) == _NOTHING
             ]
         for outcome in report.outcomes:
             aim, outcome = outcome.aim, replace(outcome, aim=None)
-            if outcome.sent and aim is not None and await self._is_as_before(
-                aim, aim.before, seen
-            ):
+            same = ""
+            if outcome.sent and aim is not None:
+                same = await self._is_as_before(aim, aim.before, seen)
+            if same:
                 note = outcome.note
-                joined = f"{note}, and " if note.endswith(_MISSED) else f"{note}: "
-                outcome = replace(outcome, note=f"{joined}{_NOTHING}", did_nothing=True)
+                joined = f"{note}, and " if _MISSED in note else f"{note}: "
+                outcome = replace(outcome, note=f"{joined}{same}", did_nothing=True)
+            if same == _NOTHING and self._idle_on is seen.pictures:  # or a new request began
                 self._idle_now.append(replace(aim, before=b""))
             outcomes.append(outcome)
         self._outcomes = outcomes
         return replace(report, outcomes=tuple(outcomes))
 
-    async def _is_as_before(self, aim: _Aim, before: bytes, seen: Seen) -> bool:
+    async def _is_as_before(self, aim: _Aim, before: bytes, seen: Seen) -> str:
+        """What to say of a click by the look `seen`, or "" when it changed something near it."""
         index = aim.display.index - 1
         if seen.displays[index : index + 1] != (aim.display,) or index >= len(seen.pictures):
-            return False
+            return ""
+        now = seen.pictures[index]
         try:
-            return not await self._call(
-                difference, before, seen.pictures[index], aim.display, aim.area
-            )
+            if await self._call(difference, before, now, aim.display, aim.area):
+                return ""
+            # Not one pixel either: the digit a "+" counts up is fewer than a spinner's.
+            elsewhere = await self._call(difference, before, now) > 0
         except Exception:
             log.warning("desktop: could not compare the screen after a click", exc_info=True)
-            return False
+            return ""
+        return _NOT_NEAR if elsewhere else _NOTHING
 
     def _aimed(self, step: Step, point: tuple[int, int], control: Control | None = None) -> None:
         """Notes where a click is going. `_Refused` when it was just there and did nothing."""
@@ -309,6 +330,15 @@ class BatchRunner:
         for display, picture in zip(seen.displays, seen.pictures, strict=False):
             if _within(point, (display.x, display.y, display.w, display.h)):
                 self._aim = _Aim(step.action, point, area, display, picture)
+
+    @property
+    def changes(self) -> int:
+        """How many looks there have been: another number, and `seen` is another one."""
+        return 0 if self._marks is None else self._marks.changes
+
+    def given(self, seen: Seen) -> None:
+        """The model has the pictures of that look now, and its points are on them."""
+        self._given = seen
 
     def seen(self) -> Seen:
         """What the newest look found, for `aim_again` after a newer one."""
@@ -328,7 +358,7 @@ class BatchRunner:
             return False
         if target.mark is not None or target.name is not None:
             return _aimed_at(target, seen) == clicked
-        number = target.display or 1
+        number = target.display or (_display_of(click, seen) if same_point else None) or 1
         if number > len(seen.displays) or target.x is None or target.y is None:
             return False
         point = _on_display(target.x, target.y, seen.displays[number - 1])
@@ -423,6 +453,25 @@ class BatchRunner:
                 return step.action, display.index
         return step.action, None
 
+    async def is_as_it_was(self, seen: Seen, display: int | None) -> bool:
+        """Whether not one pixel of that display (None: of any) is different now from the look
+        `seen`. A screen that cannot be compared is taken to be the same."""
+        shown = dict(enumerate(seen.pictures, start=1))
+        if display is not None:
+            shown = {display: shown[display]} if display in shown else {}
+
+        def differs() -> bool:
+            return any(
+                difference(picture, one_picture(self._driver, number, long_edge(picture)))
+                for number, picture in shown.items()
+            )
+
+        try:
+            return not await self._call(differs)
+        except Exception:
+            log.warning("desktop: could not compare the screen with a look", exc_info=True)
+            return True
+
     def so_far(self) -> Report:
         """What the latest batch has done, for one that was cancelled."""
         return Report(tuple(self._outcomes), "", 0)
@@ -434,10 +483,16 @@ class BatchRunner:
         should_stop: Callable[[], bool],
         front: tuple[int, int] | None = None,
         before: Sequence[StepOutcome] = (),
+        changes: int | None = None,
+        asked: bool = False,
     ) -> Report:
         """`front`: the (pid, window) the batch is meant for; by default, whichever is in
         front when it begins. `before`: these steps go on with the latest batch, which
-        came this far; the report is then of all of it."""
+        came this far; the report is then of all of it. `changes`: the look the steps were
+        decided on, by default the newest; a point means nothing on another. `asked`: the
+        owner has said yes to these steps. Without it none is sent that `asks_first`."""
+        self._asked = asked
+        changes = self.changes if changes is None else changes
         outcomes = self._outcomes = list(before)
         self._was_front = None
         if not before:
@@ -465,7 +520,12 @@ class BatchRunner:
 
                 # What the step is aimed at.
                 front = None
+                self._on_its_look(step, changes)
                 marked = self._decided(step)
+                # What the daemon goes on with by itself is on a look of its own.
+                on_theirs = before or not self._given.displays or self._given is self.seen()
+                if marked is not None and step.mark is None and not on_theirs:
+                    raise _Refused("picture_changed", _NEWER)
                 looked_up = self._looked_up(step)
                 if step.action == "type" or marked or looked_up:
                     front = await self._call(self._driver.front)
@@ -498,9 +558,7 @@ class BatchRunner:
                         note = f"{_CLICKS[step.action][2]} '{_shown(marked.name)}' "
                         note += f"(moved from {_where(step)})"
                 else:
-                    # A point whose name is on nothing near it is only a point.
-                    bare = step if looked_up else replace(step, name=None)
-                    how, act, note = await self._prepare(bare, front)
+                    how, act, note = await self._prepare(step, front, looked_up)
 
                 # The last look: all of the above took time.
                 if act is not None and step.action in _NEEDS_SAME_FRONT:
@@ -519,6 +577,7 @@ class BatchRunner:
                 stopped = await self._interrupted(keys, should_stop)
                 if stopped:
                     break
+                self._on_its_look(step, changes)
 
                 # Nothing may be awaited between that answer and this send.
                 sending = how
@@ -578,12 +637,13 @@ class BatchRunner:
         return Report(tuple(outcomes), stopped, len(before) + len(steps) - len(outcomes))
 
     async def _prepare(
-        self, step: Step, front: Front | None
+        self, step: Step, front: Front | None, looked_up: bool
     ) -> tuple[str, Callable[[], Any] | None, str]:
         """(how, the one call that sends this step, what to say), for every action but
         `type` and a click on a control the look has settled. With no call, the step is not
         to be sent and the text says why.
-        `front` is given for a named click."""
+        `front` is given for a click whose name is to be `looked_up`. The name of another is on
+        nothing near its point, which is then only a point."""
         driver = self._driver
 
         def send(method: Callable[..., Any], *args: Any, **kwargs: Any) -> Callable[[], Any]:
@@ -609,8 +669,8 @@ class BatchRunner:
             return "pointer", send(driver.move, *point), f"moved the pointer to {where}"
 
         why_not = ""
-        if step.name is not None:
-            assert front is not None
+        if looked_up:
+            assert front is not None and step.name is not None
             if not front.window:
                 return "", None, "no window in front"
             controls = await self._call(driver.controls, front)
@@ -639,19 +699,37 @@ class BatchRunner:
         point, where = await self._point(step)
         if point is None:
             return "", None, where
+        self._needs_no_yes(step, _judged_at(step, self.seen()))
         self._aimed(step, point)
         count, button, done = _CLICKS[step.action]
         act_on = send(driver.click, *point, count=count, button=button)
         moving = await self._keeps_changing(step, point)
         still = " (that part of the screen keeps changing)" if moving else ""
         missed = _MISSED if _on_nothing(point, self.seen()) else ""
+        if missed and step.name is not None and not looked_up:
+            missed += _elsewhere(step, point, self.seen())
         return "pointer", act_on, f"{done} at {where}{still}{missed}"
 
+    def _on_its_look(self, step: Step, changes: int) -> None:
+        """`_Refused` for a click on a point when there has been a look since: one that began
+        as the owner spoke can end in the middle of a call. (A number is then an old one.)"""
+        a_point = step.action in _CLICKS and step.mark is None and step.x is not None
+        if a_point and self.changes != changes:
+            raise _Refused("picture_changed", _NEWER)
+
+    def _needs_no_yes(self, step: Step, name: str | None) -> None:
+        """What was judged before the batch may be something else by the time it is sent."""
+        if not self._asked and asks_first(step, name):
+            what = f"'{_shown(name or step.name or '')}'"
+            raise _Refused(
+                "picture_changed", f"this would press {what}, and the owner has not been asked"
+            )
+
     async def _keeps_changing(self, step: Step, point: tuple[int, int]) -> bool:
-        """Compares what is around a bare point now with the newest look. Another picture is
+        """Compares what is around a bare point now with what the model was given. Another is
         `_Refused`, but only so often in a row; then it is True, and the click goes. A screen
         that cannot be compared is taken to be the same."""
-        seen, number = self.seen(), step.display or 1
+        seen, number = self._given, step.display or 1
         if number > len(seen.pictures):
             return False
         shown, display = seen.pictures[number - 1], seen.displays[number - 1]
@@ -687,6 +765,7 @@ class BatchRunner:
         """As `_prepare`, for a click on a control that has been found."""
         driver = self._driver
         name = _shown(control.name)
+        self._needs_no_yes(step, control.name)
         self._aimed(step, control.centre, control)
         if step.action == "click" and control.pressable:
             return "accessibility", partial(self._call, driver.press, control), f"pressed '{name}'"
@@ -762,7 +841,10 @@ class BatchRunner:
         point, a bare name, or a name that nothing near the point has. Raises `_Refused` when
         the two do not agree."""
         if step.mark is not None:
-            return self._marked(step.mark)
+            control = self._marked(step.mark)
+            if why_not := _not_that(step, control, self.seen()):
+                raise _Refused("misaimed", why_not)
+            return control
         return _meant(step, self.seen()) if _is_named_point(step) else None
 
     def _looked_up(self, step: Step) -> bool:
@@ -935,51 +1017,127 @@ def _fits(one: str, other: str) -> bool:
 
 
 def _meant(step: Step, seen: Seen) -> Control | None:
-    """As `BatchRunner._decided`, for a point with a name."""
+    """As `BatchRunner._decided`, for a point with a name. Only a control with that very label
+    is pressed for it: "저장" is part of "저장 안 함", and "OK" of "Book"."""
     point = _point_of(step, seen)
     if point is None:
         return None
     wanted = step.name or ""
-    named = [control for control in seen.controls if control.name.strip()]
-    under = [control for control in named if _shows_at(control, point)]
+    under = _under(point, seen)
     windows = {
         (control.pid, control.window)
         for control in seen.controls
         if any(_within(point, part) for part in control.shown)
     }
-    fit = [
+    near = [
         control
-        for control in named
-        if _fits(wanted, control.name)
+        for control in seen.controls
+        if _label(control.name) == _label(wanted)
         and _away(control, point) <= _NEAR
         # The window the point is on; where that is not known, any.
         and (not control.shown or (control.pid, control.window) in windows)
+        # Beside the point only where no other of that label can have gone unlisted.
+        and (control in under or (control.pid, control.window) not in seen.unread)
     ]
-    very = [control for control in fit if _label(control.name) == _label(wanted)]
-    on = [control for control in very or fit if control in under]
-    found = _the_one(on or very or fit)
-    if found is not None and not on:
-        # The label itself is near, and the point is on another that only holds it.
-        rivals = [each for each in fit if each in under and not _shows_at(each, found.centre)]
-        fit = [found, *rivals]
-        found = None if rivals else found
-    if found is not None:
+    on = [control for control in near if control in under]
+    if on and (found := _the_one(on)) is not None:
         return found
-    if fit:
-        both = ", ".join(f"'{_shown(each.name)}' ({each.role})" for each in fit[:_NAMES_LISTED])
+    carriers = [each for each in under if each not in near and _fits(wanted, each.name)]
+    if near:
+        # The point may be on another whose label has the name in it, with the one meant inside.
+        found = _the_one(near)
+        rivals = [each for each in carriers if found is None or not _shows_at(each, found.centre)]
+        if found is not None and not rivals:
+            return found
+        all_of_them = ", ".join(
+            f"'{_shown(each.name)}' ({each.role})" for each in [*near, *rivals][:_NAMES_LISTED]
+        )
         raise _Refused(
             "misaimed",
-            f"near {_where(step)} more than one control fits '{_shown(wanted)}': {both}. "
+            f"near {_where(step)} more than one control fits '{_shown(wanted)}': {all_of_them}. "
             "Choose again from the pictures",
         )
-    if under:
-        there = min(under, key=_area)
+    there = next((each for each in under if each.role not in _HOLDERS), None)
+    if there is not None and not any(_area(each) <= _area(there) for each in carriers):
         raise _Refused(
             "misaimed",
             f"at {_where(step)} the pictures show '{_shown(there.name)}' ({there.role}), not "
             f"'{_shown(wanted)}'. Choose again from the pictures",
         )
     return None
+
+
+def _display_of(step: Step, seen: Seen) -> int | None:
+    """The display that the step's number is on."""
+    return next((mark.display for mark in seen.numbered if mark.number == step.mark), None)
+
+
+def _not_that(step: Step, control: Control, seen: Seen) -> str:
+    """Why `control`, which has the step's number, is not what the model meant by it, or "". For
+    a target without a number it makes one up, and the name or the point beside that is right.
+    Its name may be part of the label or hold it: nothing is chosen by it here."""
+    label, name = _label(control.name), _label(step.name or "")
+    its = f"number {step.mark} is '{_shown(control.name)}' ({control.role})"
+    wrong, instead = "", (
+        "If the target has no number on the pictures, send the point with its name and no number"
+    )
+    if label and name and label not in name and name not in label:
+        wrong = f"not '{_shown(step.name or '')}'"
+        instead = (
+            f"If you mean number {step.mark}, send it without the name. If not, send the name "
+            "with its point and no number"
+        )
+    elif step.beside is not None:
+        x, y, display = step.beside
+        there = Step(step.action, "none", x=x, y=y, display=display)
+        # Without a display it is on the picture with the number, and not on the first.
+        point = _point_of(replace(there, display=display or _display_of(step, seen)), seen)
+        if point is None or _away(control, point) > _NEAR:
+            wrong = f"but the point {_where(there)} is somewhere else"
+    if not wrong:
+        return ""
+    return f"{its}, {wrong}. {instead}. Choose again from the pictures"
+
+
+def _under(point: tuple[int, int], seen: Seen) -> list[Control]:
+    """What that look shows at the point and has a name for, the smallest first."""
+    there = [each for each in seen.controls if each.name.strip() and _shows_at(each, point)]
+    return sorted(there, key=_area)
+
+
+def _judged_at(step: Step, seen: Seen) -> str | None:
+    """The name `asks_first` is to judge a click by that goes to its point as it is: of what it
+    would press there, and of what is there and carries the name it came with, one that asks if
+    any does."""
+    point = _point_of(step, seen)
+    if point is None:
+        return None
+    under = _under(point, seen)
+    pressed = [each.name for each in under if each.pressable][:1]
+    # One that offers no press takes the click all the same, and so does what a picture is in.
+    pressed += [each.name for each in under if each.role not in ("text", "image")][:1]
+    names = [each.name for each in under if step.name is not None and _fits(step.name, each.name)]
+    return next(filter(_asks, [*pressed, *names]), names[0] if names else None)
+
+
+def _elsewhere(step: Step, point: tuple[int, int], seen: Seen) -> str:
+    """Where the one control is that has the name of a point on nothing. Not of one near it, that
+    was not pressed for a reason: the one meant may be another, which was not listed."""
+    named = [each for each in seen.controls if _label(each.name) == _label(step.name or "")]
+    if len(named) != 1 or _away(named[0], point) <= _NEAR:
+        return ""
+    where = [f"number {mark.number}" for mark in seen.numbered if mark.control == named[0]]
+    x, y = named[0].centre
+    for display in seen.displays:
+        if not where and _within((x, y), (display.x, display.y, display.w, display.h)):
+            across = round((x - display.x) * GRID / display.w)
+            down = round((y - display.y) * GRID / display.h)
+            where = [f"({across}, {down}) on display {display.index}"]
+    return f"; '{_shown(named[0].name)}' is at {where[0]}" if where else ""
+
+
+def _asks(name: str) -> bool:
+    return asks_first(Step("click", "none"), name)
 
 
 def _the_one(controls: Sequence[Control]) -> Control | None:

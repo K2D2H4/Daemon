@@ -403,17 +403,14 @@ async def settled(driver: Any, display: int | None = 1, ceiling: float = 1.2, **
     return rest, asyncio.get_running_loop().time() - began
 
 
-async def test_a_screen_that_changed_and_is_calm_gets_its_look_early():
-    driver = Moving(GREY, (200, 0, 0))
+@pytest.mark.parametrize("colours", [(), (GREY, (200, 0, 0))], ids=["unchanged", "changed"])
+async def test_a_calm_screen_gets_the_wait_it_always_had(colours):
+    """An answer that is late would otherwise be missed more often than before; and what has
+    changed at once may be the highlight of what was pressed."""
+    driver = Moving(*colours)
     rest, took = await settled(driver)
-    assert rest and 0.24 <= took < 0.34
-    assert driver.asked == [1, 1]
-
-
-async def test_a_screen_on_which_nothing_has_changed_yet_gets_the_wait_it_always_had():
-    """An answer that is late would otherwise be missed more often than before."""
-    rest, took = await settled(Moving())
     assert rest and 0.34 <= took < 0.42
+    assert driver.asked == [1, 1]
 
 
 async def test_the_look_waits_until_two_pictures_in_a_row_are_alike():
@@ -425,6 +422,18 @@ async def test_the_look_waits_until_two_pictures_in_a_row_are_alike():
 async def test_a_screen_that_never_rests_is_looked_at_when_the_time_is_up():
     rest, took = await settled(Moving(GREY, *reds(20)), ceiling=0.6)
     assert not rest and 0.45 <= took < 0.72
+
+
+@pytest.mark.parametrize("spoke_at", [0.1, 0.4])
+async def test_the_wait_ends_when_the_owner_speaks(spoke_at):
+    """Nor is a screen said to be changing that has been captured once at most."""
+    it = looker(Moving(GREY, *reds(20)), long_edge=256)
+    await it.look()
+    clock = asyncio.get_running_loop().time
+    began = clock()
+    rest = await it.settle(1, 1.2, should_stop=lambda: clock() - began > spoke_at)
+    assert spoke_at <= clock() - began < spoke_at + 0.2
+    assert rest is (spoke_at == 0.1)
 
 
 async def test_a_video_on_another_display_does_not_hold_the_look_back():
@@ -474,11 +483,24 @@ async def test_screens_that_cannot_be_captured_get_the_plain_wait_and_no_claim()
     assert 0.34 <= asyncio.get_running_loop().time() - began < 0.6
 
 
+async def test_a_capture_that_hangs_does_not_hold_the_look_past_its_time():
+    driver, over = Moving(), threading.Event()
+    it = looker(driver, long_edge=256)
+    await it.look()
+    driver.capture_one = lambda *_: over.wait(5) and b""
+    began = asyncio.get_running_loop().time()
+    try:
+        assert await it.settle(1, 0.6), "nothing is known of the screen, and nothing said"
+        assert 0.55 <= asyncio.get_running_loop().time() - began < 0.75
+    finally:
+        over.set()
+
+
 async def test_the_pictures_of_the_newest_look_are_kept_without_their_numbers():
     marks, driver = Marks(), FakeDriver()
     it = looker(driver, marks)
-    await it.look()
-    assert marks.seen.pictures == driver.capture(1024)
+    look = await it.look()
+    assert marks.seen.pictures == driver.capture(1024) and look.seen is marks.seen
     driver.colour = (1, 2, 3)
     await it.look()
     assert marks.seen.pictures == driver.capture(1024), "one look, not all of them"

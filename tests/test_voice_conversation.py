@@ -4478,6 +4478,7 @@ class _Desktop:
             images_in_result=True,
         )
         self.looks: list[Look | None | Exception] = []
+        self.given: list[Look] = []
         # The look at the start of the session, apart from those speech asks for.
         self.starts = 0
         self.start_look: Look | None = None
@@ -4520,6 +4521,9 @@ class _Desktop:
         if isinstance(look, Exception):
             raise look
         return look
+
+    def look_given(self, look: Look) -> None:
+        self.given.append(look)
 
 
 @dataclass
@@ -4660,8 +4664,23 @@ async def test_a_look_ready_after_the_owner_went_quiet_waits_for_the_turn_to_end
         it.desktop.look_gate.set()
         await _hear(it.audio, _ROOM, _ROOM)
         assert it.session.images == [], "the server is composing the answer by now"
+        assert it.desktop.given == [], "taken is not given"
         await it.session.say(b"\0" * 48, _said("저장 눌러 줘"), it.session.END)
         assert len(it.session.images) == 1
+        assert it.desktop.given == [Look((b"one",), "D")]
+
+
+async def test_a_look_that_could_not_be_sent_was_not_given(db: Any) -> None:
+    it = _room(db)
+    it.desktop.looks = [Look((b"one",), "D")]
+
+    async def fail(*args: Any, **kwargs: Any) -> None:
+        raise ConnectionError("gone")
+
+    it.session.send_images = fail  # type: ignore[method-assign]
+    async with _talking(it.conv):
+        await _hear(it.audio, *_TALK)
+        assert it.desktop.calls == ["new_request", "look"] and it.desktop.given == []
 
 
 async def test_the_pictures_after_a_batch_replace_a_look_not_yet_sent(db: Any) -> None:
@@ -4678,6 +4697,7 @@ async def test_the_pictures_after_a_batch_replace_a_look_not_yet_sent(db: Any) -
         it.desktop.release.set()
         await it.session.say(b"\0" * 48, it.session.END)
         assert [jpegs for jpegs, _ in it.session.images] == [[b"after"]]
+        assert it.desktop.given == []
 
 
 async def test_desktop_control_never_starts_the_screen_share(db: Any) -> None:

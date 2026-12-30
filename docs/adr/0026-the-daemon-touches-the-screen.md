@@ -79,14 +79,22 @@ these are the parts somebody could undo by accident.
   has no screen share and no `see_screen`: any different picture earlier in the session costs
   coordinates their aim, and a second feed only adds more of them.
 - **A point carries the words of what it is meant to press**, and is checked against the
-  controls the model was shown: pressed as that control, moved to it when it is at most 160
-  points off, or not sent when something else is there. Only a point on nothing listed stays one.
+  controls the model was shown: a control with that very label is pressed when the point is on it
+  or at most 160 points off, and nothing is sent when another control is there. Otherwise the
+  point is clicked as it is.
   That one is not sent either when the screen around it is no longer what the pictures showed.
-- **A click that changed nothing near it is said to have**, and is refused once when repeated.
+  Before the model has been given any look that cannot be compared, and the point is clicked.
+- **A number is not believed against its own point or name.** More than 160 points apart, or a name
+  that is no part of the label nor the other way round, and nothing is sent: the model makes up
+  numbers for what has none (52 of 52 wrong presses in run 7).
+- **A click that changed nothing near it is said to have**, and is refused once when repeated if
+  its whole display stayed as it was.
 - **It asks before paying or deleting, and only then.** Code asks when the step's `effect`
   says pay or delete, when the control's name does, or for a deleting key chord. The model can
-  add a question and cannot remove one. A click by bare coordinates, typed text and Return have no
-  name to check, so there only the model's own `effect` raises it.
+  add a question and cannot remove one. However the click reached it: bare coordinates on a listed
+  control that says delete are held like its number, and the question names it. (Until 2026-12-30
+  they were not.) Coordinates on something that was not listed, typed text and Return have no name
+  to check, so there only the model's own `effect` raises it.
 - **The model judges the owner's answer.** A yes is the model calling again with the same
   steps and `confirmed: true`. The daemon reads none of the words. It checks that the same
   steps were held less than a minute ago, that the same window is in front, and that the
@@ -134,8 +142,8 @@ delete in 5 of 16 runs, then in 2 of 16.
 
 **The yes is to the model's sentence.** It may name less than what is held: 3 of 40 held shell
 deletes in the last run that had them, and telling the model to name everything had no measurable
-effect ([ADR 0025](0025-the-owner-may-choose-a-shell.md)). A hold on a bare x, y cannot name the
-control at all: once the owner said yes to "삭제" and another application's control was clicked.
+effect ([ADR 0025](0025-the-owner-may-choose-a-shell.md)). A hold on an x, y where no control
+is listed cannot name it at all: once the owner said yes to "삭제" and another application's control was clicked.
 
 **A dialog can take a press meant for what is under it.** When the first press opened a dialog drawn
 inside the same window, with a button of the waiting one's name, that button was pressed in 7 of 8

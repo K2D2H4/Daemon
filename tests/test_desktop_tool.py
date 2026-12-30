@@ -44,9 +44,13 @@ class FakeLooker:
         self.settling = 0.0  # seconds
         self.rests = True
         self.settled: list[tuple[int | None, float]] = []
+        self.should_stop: Callable[[], bool] = lambda: False  # as given to the last settle
 
-    async def settle(self, display: int | None, ceiling: float) -> bool:
+    async def settle(
+        self, display: int | None, ceiling: float, should_stop: Callable[[], bool]
+    ) -> bool:
         self.settled.append((display, ceiling))
+        self.should_stop = should_stop
         await asyncio.sleep(self.settling)
         return self.rests
 
@@ -61,7 +65,7 @@ class FakeLooker:
             self._driver.windows_unread,
             self._driver.capture(1536) if hasattr(self._driver, "capture") else (),
         )
-        return Look((b"one", b"two"), NOTE)
+        return Look((b"one", b"two"), NOTE, self._marks.seen)
 
     def reset(self) -> None:
         self.resets += 1
@@ -185,6 +189,17 @@ async def test_what_was_sent_last_says_which_display_is_watched_and_how_long(
     await it.tool.look_for_speech()
     out = await it.tool.run({"steps": [{"effect": "none", **step} for step in steps]})
     assert "Stopped" not in out.content and it.looker.settled == [(display, ceiling)]
+
+
+async def test_the_owner_speaking_ends_the_wait_for_the_screen():
+    it = rig("내보내기")
+    heard = []
+    it.looker.on_look = lambda: heard.append(it.looker.should_stop())
+    await it.tool.run(click("내보내기"))
+    it.driver.on["press"] = it.tool.owner_spoke
+    it.tool.new_request()
+    await it.tool.run(click("내보내기"))
+    assert heard == [False, True]
 
 
 @pytest.mark.parametrize("rests", [True, False])
@@ -390,9 +405,13 @@ async def test_text_is_not_typed_after_a_click_whose_own_point_was_on_another_fi
     await it.tool.look_for_speech()
     out = await it.tool.run({"steps": click_then_type({**first, **ON_THE_BODY}, ON_THE_BODY)})
     assert it.driver.count("type_text") == 0
-    # 제목 is too far from the point for the name to win, and the point is on 본문.
-    refused = "Not sent: at (90, 331) the pictures show '본문' (field), not '제목'."
-    assert (refused if first == {"name": "제목"} else "is not finished") in out.content
+    # 제목 is too far from the point for the name or the number to win, and the point is on 본문.
+    expected = {
+        "name": "Not sent: at (90, 331) the pictures show '본문' (field), not '제목'.",
+        "mark": "Not sent: number 1 is '제목' (field), but the point (90, 331) is somewhere else.",
+    }
+    on_the_title = first in ({"name": "제목"}, {"mark": 1})
+    assert (expected[next(iter(first))] if on_the_title else "is not finished") in out.content
 
 
 async def test_a_name_that_may_have_a_twin_among_the_unread_is_not_known_to_be_the_field():

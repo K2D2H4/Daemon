@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from daemon.desktop.driver import DesktopDriver, Display
-from daemon.desktop.marks import Mark, Marks
+from daemon.desktop.marks import Mark, Marks, Seen
 from daemon.desktop.stills import REST_SHARE, difference, one_picture
 
 log = logging.getLogger(__name__)
@@ -25,13 +25,14 @@ _JPEG_QUALITY = 85
 _MEASURED_PX = 1024
 _MARK_FONT, _MARK_HEIGHT, _LABEL_FONT = 13, 14, 26
 _FIRST_POLL, _BETWEEN_POLLS = 0.15, 0.1  # seconds after the last input, and from one to the next
-_UNCHANGED = 0.35  # what a screen gets on which nothing has changed: the answer may be late
+_AT_LEAST = 0.35  # a calm screen gets this too: the answer may be late, or a highlight first
 
 
 @dataclass(frozen=True, slots=True)
 class Look:
     pictures: tuple[bytes, ...]  # one JPEG per display, the numbers drawn on
     note: str  # which picture is which display
+    seen: Seen = Seen()  # what it found, and the pictures without their numbers
 
 
 class Looker:
@@ -78,32 +79,37 @@ class Looker:
             log.warning("desktop: the look failed", exc_info=True)
         return None
 
-    async def settle(self, display: int | None, ceiling: float) -> bool:
+    async def settle(
+        self,
+        display: int | None,
+        ceiling: float,
+        should_stop: Callable[[], bool] = lambda: False,
+    ) -> bool:
         """Waits, from the last input on, until two pictures in a row of that display (None:
-        of all of them) are alike; at most `ceiling` seconds. False when they never were."""
+        of all of them) are alike; at most `ceiling` seconds, and no longer once `should_stop`.
+        False when it was seen to go on changing until then."""
         clock = asyncio.get_running_loop().time
-        began = clock()
+        began, changing = clock(), False
         try:
-            async with asyncio.timeout(ceiling + self._timeout), self._one_at_a_time:
-                seen = self._marks.seen.pictures
-                before = seen if display is None else seen[display - 1 : display]
+            async with asyncio.timeout(ceiling), self._one_at_a_time:
                 await asyncio.sleep(_FIRST_POLL)
                 last, polled = None, began
                 while True:
                     await asyncio.sleep(polled + _BETWEEN_POLLS - clock())
                     polled = clock()
-                    if polled - began > ceiling:
-                        return False
+                    if polled - began > ceiling or should_stop():
+                        return not changing
                     now = await self._call(self._shots, display)
-                    if last is not None and await self._call(_at_rest, last, now):
+                    changing = last is not None and not await self._call(_at_rest, last, now)
+                    if last is not None and not changing:
                         break
                     last = now
-                if before and not await self._call(_at_rest, before, now):
-                    return True
+        except TimeoutError:
+            log.warning("desktop: a capture outlasted the wait for a calm screen")
         except Exception:  # nothing is known of the screen, so nothing is said of it
             log.warning("desktop: could not watch the screen settle", exc_info=True)
-        await asyncio.sleep(began + _UNCHANGED - clock())
-        return True
+        await asyncio.sleep(began + _AT_LEAST - clock())
+        return not changing
 
     def _shots(self, display: int | None) -> tuple[bytes, ...]:
         if display is None:
@@ -129,11 +135,11 @@ class Looker:
             return None  # a new session began meanwhile, and 1 is for its own first look
         # Here and not on the thread: a call given up on must not issue numbers later.
         marks = self._marks.issue(controls, displays, unread, pictures)
-        changes = self._marks.changes
+        changes, seen = self._marks.changes, self._marks.seen
         drawn = await self._call(_draw_all, pictures, displays, marks)
         if not coming:  # or the controls on their way would wait for the screen to change
             self._last = (displays, pictures, changes)
-        return Look(drawn, _note(displays))
+        return Look(drawn, _note(displays), seen)
 
     async def _call(self, method: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
         """Off the event loop. One that is still running when the look is given up cannot
