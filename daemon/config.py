@@ -822,31 +822,19 @@ class Settings(BaseSettings):
     Off by default, and for a different reason than DAEMON_BROWSER_ENABLED,
     DAEMON_SCREEN_ENABLED and DAEMON_VOICE_ENABLED above: those are reach decisions,
     and this one is a cost decision. It reads nothing new and shows nothing `/face`
-    does not already show - it wants 1.70GB of pre-converted weights on disk and
-    realises 1.62GB of them for 693ms the first time it speaks
-    (2026-08-25-face-design.md, "전송과 로딩"; the 1.8/1.75GB the earlier prose quoted
-    predates that measurement). An install that never turns it on should pay nothing
-    for it existing - the same reasoning that has `daemon/app.py` import the face
-    routes lazily.
+    does not already show - it wants a prepared cache of 1.2-1.7GB per clip on disk
+    (`evals/face_talkinghead_prepare.py`, under `<data_dir>/face/talkinghead/`) and
+    holds 0.55-0.8GB per clip in a render process while it runs. An install that never
+    turns it on should pay nothing for it existing - the same reasoning that has
+    `daemon/app.py` import the face routes lazily. While it is on, the start of every
+    spoken answer is held back by `daemon/app.py:TALKINGHEAD_PLAYBACK_DELAY` so the
+    mouth can be ready when the sound is.
 
     A live toggle on purpose (2026-08-26-face-lipsync-design.md §6): the pass mark is
     whether the mouth *feels* right, and that can only be judged by turning it off and
     on inside one conversation. `/face/manifest` answers with it so the page follows
     the switch rather than guessing, and turning it off leaves the pre-rendered clips
     of face v1 - they are not a fallback, they are still the other half of the face."""
-
-    face_lipsync_engine: Literal["musetalk", "talkinghead"] = Field(
-        default="musetalk", alias="DAEMON_FACE_LIPSYNC_ENGINE"
-    )
-    """Which engine draws the mouth, when `face_lipsync_enabled` is on.
-
-    `musetalk` repaints the mouth region of each clip frame (`daemon/face_lipsync`)
-    and is the default because it is the one that has shipped. `talkinghead`
-    re-renders the face crop from the clip and takes only the expression from the
-    audio (`daemon/face_talkinghead`); it needs its own clip caches, built with
-    `evals/face_talkinghead_prepare.py` under `<data_dir>/face/talkinghead/`, and it
-    holds the start of every spoken answer back by `daemon/app.py:
-    TALKINGHEAD_PLAYBACK_DELAY` so the mouth can be ready when the sound is."""
 
     data_dir: Path = Field(default=Path("./data"), alias="DAEMON_DATA_DIR")
 

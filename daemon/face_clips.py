@@ -1,6 +1,6 @@
 """Which clip the face plays, and when it is allowed to change.
 
-Pure policy. No I/O, no numpy, and nothing from `daemon/face_lipsync/` (CONTRACTS 4) -
+Pure policy. No I/O, no numpy, and nothing from `daemon/face_talkinghead/` (CONTRACTS 4) -
 `daemon/app.py` assembles this against the renderer's drivers. It is deliberately not
 part of `daemon/face.py` either: that module is the bus, `face_routes.py` imports it,
 and a random pick plus a queue do not belong on the event path.
@@ -85,7 +85,7 @@ LIPSYNC_CLIPS: frozenset[str] = frozenset(
         *FLOURISHES,
     }
 )
-"""The ten clips the owner prepared caches for, under `<data_dir>/face/lipsync/`.
+"""The ten clips the owner prepared caches for, under `<data_dir>/face/talkinghead/`.
 
 All ten have now been judged by the owner with lip-sync on them (the last four -
 `thinking`, `sulky`, `curious`, `flourish_arms` - on 2026-09-01: "다 괜찮은듯"). A clip

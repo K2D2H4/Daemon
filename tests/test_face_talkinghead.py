@@ -20,12 +20,18 @@ from typing import Any
 import numpy as np
 import pytest
 
-from daemon.app import _build_talkinghead, _talkinghead_loop, _TalkingheadFrames
+from daemon.app import (
+    _build_talkinghead,
+    _talkinghead_loop,
+    _TalkingheadFrames,
+    create_app,
+)
 from daemon.config import Settings
 from daemon.face import FaceBus
-from daemon.face_lipsync.ring import Slot
 from daemon.face_talkinghead import FPS, cache
+from daemon.face_talkinghead.audio import resample_to_16k
 from daemon.face_talkinghead.paste import CROP, paste
+from daemon.face_talkinghead.slot import Slot
 
 # --- the cache ----------------------------------------------------------------
 
@@ -108,6 +114,60 @@ def test_a_crop_hanging_off_the_frame_is_clipped_not_an_error() -> None:
     out = paste(frame, crop, np.array([[0.25, 0.0, 40.0], [0.0, 0.25, -64.0]]))
     assert out.shape == frame.shape
     assert out[5, 99, 0] > 200
+
+
+# --- the slot and the resampler -------------------------------------------------
+
+
+def test_the_slot_keeps_only_the_latest_frame() -> None:
+    slot = Slot()
+    slot.put(b"first")
+    slot.put(b"second")
+    assert slot.get() == b"second"
+    assert slot.get() == b"second"
+
+
+def test_an_empty_slot_reports_nothing_rather_than_blocking() -> None:
+    assert Slot().get() is None
+
+
+def test_resample_hits_the_exact_output_length():
+    got = resample_to_16k(np.zeros(24_000, np.float32), rate=24_000)
+    assert got.size == 16_000
+    assert got.dtype == np.float32
+
+
+def test_resample_refuses_a_rate_it_was_not_verified_at():
+    """Silently accepting 48kHz would produce a plausible array at the wrong pitch."""
+    with pytest.raises(ValueError, match="24kHz"):
+        resample_to_16k(np.zeros(1000, np.float32), rate=48_000)
+
+
+def test_resample_preserves_a_tone_inside_the_band():
+    t = np.arange(24_000) / 24_000
+    out = resample_to_16k(np.sin(2 * np.pi * 1000 * t).astype(np.float32), rate=24_000)
+    spec = np.abs(np.fft.rfft(out * np.hanning(out.size)))
+    peak = np.fft.rfftfreq(out.size, 1 / 16_000)[spec.argmax()]
+    assert abs(peak - 1000) < 20
+
+
+def test_resample_rejects_content_above_the_new_nyquist():
+    """The anti-alias filter is the whole reason this is not `pcm[::3]` interpolated.
+
+    16kHz puts Nyquist at 8kHz, the top of the band the audio network reads, so a
+    9kHz tone that folded down would land inside the band the model reads and be
+    indistinguishable from speech.
+    """
+    t = np.arange(24_000) / 24_000
+
+    def rms(hz):
+        out = resample_to_16k(np.sin(2 * np.pi * hz * t).astype(np.float32), rate=24_000)
+        return float(np.sqrt((out**2).mean()))
+
+    # RMS, not peak: `np.convolve(mode="same")` leaves a transient at each edge that
+    # dominates the time-domain maximum (0.33 for a tone attenuated to 0.05 RMS), so a
+    # peak-based assertion would fail on a filter that works.
+    assert rms(9000) < rms(1000) / 5
 
 
 # --- which samples a motion step reads ----------------------------------------
@@ -227,7 +287,6 @@ def _settings(data_dir: Path, **changes: Any) -> Settings:
         "provider": "ollama",
         "data_dir": data_dir,
         "face_lipsync_enabled": True,
-        "face_lipsync_engine": "talkinghead",
     }
     return Settings(**{**values, **changes})
 
@@ -235,13 +294,123 @@ def _settings(data_dir: Path, **changes: Any) -> Settings:
 async def test_the_engine_is_absent_without_its_files_and_says_so(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
+    # Without the `face` extra the motion module does not import, and that is the
+    # other degradation - a logged exception - not the one this test is about.
+    pytest.importorskip("scipy")
     with caplog.at_level("INFO"):
         assert _build_talkinghead(_settings(tmp_path), FaceBus()) is None
-    assert "talking-head" in caplog.text, "an absent engine has to say what is missing"
+    assert "face_talkinghead_prepare" in caplog.text, "an absent engine has to say what builds it"
 
 
 async def test_the_switch_being_off_builds_nothing(tmp_path: Path) -> None:
     assert _build_talkinghead(_settings(tmp_path, face_lipsync_enabled=False), FaceBus()) is None
+
+
+def test_the_assembled_app_starts_with_no_mouth_and_no_sink(tmp_path: Path) -> None:
+    """`create_app` declares both as absent rather than leaving them to `getattr`.
+
+    Two readers depend on it - the transport and `_wake_round` - and a test that
+    builds the app without a lifespan is the case that used to see neither.
+    """
+    app = create_app(_settings(tmp_path, face_lipsync_enabled=False))
+    assert app.state.face_frames is None
+    assert app.state.face_pcm_sink is None
+
+
+# --- the sink reaches the voice path -------------------------------------------
+
+
+async def test_a_wake_round_hands_the_process_s_own_sink_to_the_voice_call(monkeypatch):
+    """The first link of the same chain, and it had no test at all.
+
+    `_wake_round` is what the resident's gate calls, and it is where `app.state` meets
+    `run_voice`. Nothing under `tests/` drove it before this, so a sink dropped here
+    would have left every assertion green and every spoken turn mouthless - the same
+    defect as a sink that raises on its first chunk, one signature earlier.
+
+    Both handles are read off `state` at call time rather than captured when the gate
+    came up, so the switch is a property of the process and not of the moment the wake
+    loop started.
+    """
+    from types import SimpleNamespace
+
+    from daemon import app as module
+
+    captured: dict[str, object] = {}
+
+    async def fake_run_voice(settings, **kwargs):
+        captured.update(kwargs)
+        return 0
+
+    class FakeGate:
+        async def listen(self):
+            yield SimpleNamespace(heard="\ubca8\ub77c", matched="\ubca8\ub77c", pcm=b"\x00\x01")
+
+    async def fake_build(settings):
+        async def close() -> bool:
+            # `-> bool`, not `None`: `_wake_round` drops the round when the release
+            # reports failure rather than opening a session on a wedged device, so a
+            # fake that returns None reads as "the microphone never came back" and
+            # `run_voice` is never reached. Main's own fakes use the same shape
+            # (tests/test_wake.py).
+            return True
+
+        return FakeGate(), close
+
+    monkeypatch.setattr(module, "run_voice", fake_run_voice)
+    monkeypatch.setattr(module, "build_wake_gate", fake_build)
+    monkeypatch.setattr(module, "WAKE_REARM_SETTLE_SECONDS", 0.0)
+
+    bus = FaceBus()
+
+    def sink(chunk: bytes, at: float) -> None:
+        return None
+
+    state = SimpleNamespace(face=bus, face_pcm_sink=sink, wake_gate=None)
+    await module._wake_round(_settings(Path("/tmp"), face_lipsync_enabled=False), state=state)
+
+    assert captured["pcm_sink"] is sink
+    assert captured["face"] is bus
+
+
+async def test_the_voice_path_carries_the_sink_to_the_conversation(monkeypatch):
+    """The seam that makes the whole feature work, and the one nothing else can see.
+
+    `SpeechClock` is the only place that computes when a chunk becomes *audible*
+    rather than when it was queued, so the engine has to be fed from there or the mouth
+    is dubbed. Between `app.state` and that clock sit two function signatures, and a
+    sink dropped at either of them leaves a renderer that runs, publishes frames
+    conditioned on silence, and reports nothing wrong.
+    """
+    from daemon.app import _voice_attempts
+
+    captured: dict[str, object] = {}
+
+    class FakeConversation:
+        def __init__(self, *args, **kwargs) -> None:
+            captured.update(kwargs)
+            self.ended = "test"
+            self.stats = type(
+                "Stats", (), {"played_seconds": 1.0, "describe": lambda self: "ok"}
+            )()
+
+        async def run(self) -> None:
+            return None
+
+    import daemon.voice.conversation as conversation_module
+
+    monkeypatch.setattr(conversation_module, "VoiceConversation", FakeConversation)
+
+    def sink(chunk: bytes, at: float) -> None:
+        return None
+
+    face = FaceBus()
+    code = await _voice_attempts(
+        lambda: object(), object(), object(), RuntimeError, face=face, pcm_sink=sink
+    )
+    assert code == 0
+    assert captured["pcm_sink"] is sink
+    assert captured["face"] is face
 
 
 # --- the render loop -----------------------------------------------------------
