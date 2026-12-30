@@ -1555,6 +1555,44 @@ def test_doctor_reports_active_persona_rules_and_unconsumed_observations(
     assert "next run would skip" not in out, "there is room and evidence; it should not skip"
 
 
+def test_doctor_counts_only_her_own_persona_rules_against_the_budget(
+    data_dir: Path,
+    reachable_ollama: None,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The weekly pass counts persona-scope agent rules against
+    `persona_max_active_rules`; doctor predicting a skip from the total would
+    say "budget full" about a pass that is going to run."""
+    monkeypatch.setenv("DAEMON_PERSONA_MAX_ACTIVE_RULES", "2")
+    _add_observations(data_dir, 6)
+    store = Store.open(data_dir / daemon_app.DB_FILENAME)
+    try:
+        store.insert_persona_rule(body="성격 규칙 0", created_at=NOW, evidence=[])
+        store.insert_persona_rule(
+            body="말 거는 규칙", created_at=NOW, evidence=[], scope="proactive"
+        )
+        store.insert_persona_rule(
+            body="주인이 한 말", created_at=NOW, evidence=[], origin="owner"
+        )
+    finally:
+        store.close()
+
+    assert cli.main(["doctor"]) == 0
+    out = capsys.readouterr().out
+    assert "[ok] persona: 3 active rule(s)" in out
+    assert "rule budget full" not in out
+
+    store = Store.open(data_dir / daemon_app.DB_FILENAME)
+    try:
+        store.insert_persona_rule(body="성격 규칙 1", created_at=NOW, evidence=[])
+    finally:
+        store.close()
+
+    assert cli.main(["doctor"]) == 0
+    assert "next run would skip: rule budget full (2/2)" in capsys.readouterr().out
+
+
 def test_doctor_reports_a_learned_file_diverged_from_an_empty_mirror(
     data_dir: Path, reachable_ollama: None, capsys: pytest.CaptureFixture[str]
 ) -> None:

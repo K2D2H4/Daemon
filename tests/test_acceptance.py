@@ -2705,6 +2705,11 @@ async def test_the_session_is_asked_for_the_judged_line_word_for_word(
         "turn that speaks it lands again as `voice` and the daemon's own line resets "
         "the silence clock it is measured against (daemon/memory/store.py)"
     )
+    assert opened.get("agent_opening") is True, (
+        "a session opened to speak her line is not the owner talking; without this "
+        "a tool call made before the owner answers runs as origin='owner' "
+        "(docs/CONTRACTS.md 10)"
+    )
 
 
 @pytest.mark.asyncio

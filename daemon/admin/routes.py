@@ -11,6 +11,8 @@ Endpoints (docs/design/2026-08-07-m5-admin-web-design.md, "JSON API"):
     GET   /admin/api/voice-sample/{provider}/{voice}  a preview clip (audio/mpeg), allowlist-gated
     GET   /admin/api/activity     the merged decision log (proactivity, tools, reflection)
     GET   /admin/api/proactive/today   today's rounds, budget and timeline marks
+    GET   /admin/api/proactive/wakes   today's wakes, the quiet hold, fuses, usage, rules
+    POST  /admin/api/proactive/quiet   {until: ISO | null} -> {quiet}; null lifts the hold
     GET   /admin/api/tools/log    tool calls and refusals with their policy decision
     GET   /admin/api/memory       USER.md, the last weekly tidy-up, curated facts,
                                   entity notes, the reflection history
@@ -53,6 +55,7 @@ import os
 import re
 import sqlite3
 from collections.abc import Iterable
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -64,8 +67,10 @@ from daemon import clock
 from daemon.admin.activity import (
     activity_payload,
     clamp_limit,
+    quiet_view,
     today_payload,
     tool_log_payload,
+    wakes_payload,
 )
 from daemon.admin.mcp_oauth import OAuthError, complete_oauth_flow, start_oauth_flow
 from daemon.admin.mind import memory_payload, persona_payload
@@ -101,6 +106,7 @@ from daemon.memory.curated import CuratedMemory
 from daemon.memory.quality import OWNER_REASON, QUALITIES, QualityDoor, QualitySidecar
 from daemon.persona.rules import LearnedFileDiverged, LearnedRules
 from daemon.proactivity import agenda
+from daemon.proactivity.journal import Journal, Quiet
 from daemon.setup import check_anthropic, check_gemini, check_openai
 from daemon.tasks import Task
 from daemon.tools.base import ToolError
@@ -440,6 +446,61 @@ async def proactive_today(request: Request) -> JSONResponse:
     with open_store(settings) as store:
         payload = today_payload(store, settings)
     return JSONResponse(payload)
+
+
+@router.get("/api/proactive/wakes")
+async def proactive_wakes(request: Request) -> JSONResponse:
+    """The Proactive view in wake mode. `Journal` and `Quiet` are built here from the
+    data dir rather than shared with the lifespan: this only reads the journal (ids
+    are issued by the writer's instance), `Quiet` re-reads its file every time, and
+    the page must also work when proactivity is off and the lifespan built neither."""
+    settings = request.app.state.settings
+    with open_store(settings) as store:
+        payload = wakes_payload(
+            store,
+            Journal(settings.data_dir),
+            Quiet(settings.data_dir),
+            settings,
+            clock.now(),
+        )
+    return JSONResponse(payload)
+
+
+@router.post("/api/proactive/quiet")
+async def proactive_quiet(request: Request) -> JSONResponse:
+    """Pause her until a time, or lift the hold with an explicit `null`."""
+    try:
+        body = await request.json()
+    except (json.JSONDecodeError, ValueError):
+        return JSONResponse({"detail": "body must be valid JSON"}, status_code=400)
+    # A missing key is refused: read as `null` it would lift the owner's hold.
+    if not isinstance(body, dict) or "until" not in body:
+        return JSONResponse({"detail": "body must be {until: ISO time | null}"}, status_code=400)
+
+    quiet = Quiet(request.app.state.settings.data_dir)
+    now = clock.now()
+    until = None
+    if body["until"] is not None:
+        try:
+            until = datetime.fromisoformat(body["until"])
+        except (TypeError, ValueError):
+            until = None
+        if until is None or until.tzinfo is None or until <= now:
+            return JSONResponse(
+                {"detail": "until must be a future ISO-8601 time with an offset"},
+                status_code=400,
+            )
+    try:
+        if until is None:
+            quiet.clear()
+        else:
+            quiet.set(until, by="admin", why="paused from the admin page", now=now)
+    except OSError as exc:
+        raise HTTPException(
+            status_code=500,
+            detail=f"the hold was not changed: quiet.md could not be written ({exc.strerror})",
+        ) from exc
+    return JSONResponse({"quiet": quiet_view(quiet, now)})
 
 
 @router.get("/api/tools/log")

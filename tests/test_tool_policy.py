@@ -23,6 +23,10 @@ from daemon.tools.policy import (
     ANY_CHANNEL,
     APPROVAL_TTL,
     MODES,
+    WAKE_OUTCOME_TOOLS,
+    WAKE_SWITCHED_TOOLS,
+    WAKE_TOOLS,
+    WAKE_TURN,
     Command,
     ToolPolicy,
     fingerprint,
@@ -875,3 +879,135 @@ async def test_a_broken_preview_does_not_stop_a_code_being_minted(
         )
     assert approval is not None
     assert "odd(" in approval.preview
+
+
+# --- the wake exception (docs/CONTRACTS.md 10, docs/adr/0024) ----------------
+#
+# One kind of origin-agent turn may run tools: a proactive wake, and only the nine
+# named for it. It is the first hole ever cut in the origin gate, so each test
+# below is a way it could have been wider.
+
+
+def named(name: str, risk: str = "guarded") -> Any:
+    """A tool the policy can read: a name and a risk, with no argv.
+
+    `guarded` by default, and on purpose: a wake tool is allowed by its name on a
+    wake turn, never because it happens to be `safe`, so a test that used a safe
+    stub could not tell the two apart."""
+
+    class Named:
+        spec = ToolSpec(name=name, description="", parameters={})
+
+        def preview(self, arguments: Any) -> str:
+            return name
+
+        async def run(self, arguments: Any) -> str:  # pragma: no cover - never reached
+            return ""
+
+    tool = Named()
+    tool.risk = risk  # type: ignore[attr-defined]
+    return tool
+
+
+def test_the_wake_tools_are_exactly_the_nine() -> None:
+    assert WAKE_TURN == "proactive_wake"
+    assert WAKE_OUTCOME_TOOLS == {"say", "offer", "stay_quiet", "next_wake_in"}
+    assert WAKE_SWITCHED_TOOLS == {
+        "recall", "calendar_read", "notes_read", "search_news", "hold"
+    }
+    assert WAKE_TOOLS == WAKE_OUTCOME_TOOLS | WAKE_SWITCHED_TOOLS
+    assert len(WAKE_TOOLS) == 9
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_wake_turn_allows_a_read_tool_in_every_mode(store: StubStore, mode: str) -> None:
+    """`off` included. The mode is the owner's answer to "what may run on my word";
+    a wake is not their word, so the mode has nothing to say about it either way."""
+    decided = policy(store, mode=mode).decide(
+        named("recall"), {"query": "면접"}, origin="agent", turn_kind=WAKE_TURN
+    )
+    assert decided.verdict == "allow"
+
+
+@pytest.mark.parametrize("name", sorted(WAKE_TOOLS))
+async def test_wake_turn_allows_each_of_its_tools(store: StubStore, name: str) -> None:
+    decided = policy(store, mode="allowlist").decide(
+        named(name), {}, origin="agent", turn_kind=WAKE_TURN
+    )
+    assert decided.verdict == "allow"
+
+
+async def test_wake_turn_refuses_every_other_tool(
+    store: StubStore, run_command: RunCommand, scope: PathScope
+) -> None:
+    """`full`, an allowlist entry and standing grants are all in force here, and a
+    `safe` tool is among those tried: none of them is how a wake gets a tool."""
+    store.grants["google__send_gmail_message"] = [ANY_CHANNEL]
+    store.grants["write_file"] = [ANY_CHANNEL]
+    guard = policy(store, mode="full", allowlist=["ls"])
+    tried = [
+        (run_command, {"command": "ls"}),
+        (WriteFile(scope), {"path": "notes.md", "content": "hi"}),
+        (named("correct_memory", risk="safe"), {"fact_id": 1, "action": "retire"}),
+        (named("google__send_gmail_message"), {"to": "x@example.com"}),
+    ]
+    for tool, arguments in tried:
+        decided = guard.decide(tool, arguments, origin="agent", turn_kind=WAKE_TURN)
+        assert decided.verdict == "deny", tool.spec.name
+        assert decided.reason == "not a wake tool"
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("name", sorted(WAKE_TOOLS))
+async def test_agent_turn_without_the_wake_kind_is_still_toolless(
+    store: StubStore, mode: str, name: str
+) -> None:
+    """Every other agent turn - reflection, evolution, the old judge, a voice
+    opening - is exactly as toolless as before, for the wake's own tools too."""
+    guard = policy(store, mode=mode)
+    tool = named(name, risk="safe")
+    assert guard.decide(tool, {}, origin="agent").verdict == "deny"
+    assert guard.decide(tool, {}, origin="agent", turn_kind="voice").verdict == "deny"
+
+
+@pytest.mark.parametrize("origin", ["untrusted", "system", ""])
+@pytest.mark.parametrize("name", sorted(WAKE_TOOLS))
+async def test_untrusted_origin_cannot_claim_a_wake(
+    store: StubStore, origin: str, name: str
+) -> None:
+    """The turn kind alone opens nothing. A forwarded message that somehow carried
+    the kind is still a forwarded message."""
+    decided = policy(store, mode="full").decide(
+        named(name, risk="safe"), {}, origin=origin, turn_kind=WAKE_TURN
+    )
+    assert decided.verdict == "deny"
+
+
+async def test_tools_switched_off_leaves_only_the_four_outcomes(store: StubStore) -> None:
+    """`DAEMON_TOOLS_ENABLED=false` still wins over everything that reads or
+    searches. What is left is how a wake ends - speak, offer, stay quiet, say when
+    to look again - without which it could not end at all."""
+    guard = policy(store, mode="full", enabled=False)
+    for name in sorted(WAKE_OUTCOME_TOOLS):
+        decided = guard.decide(named(name), {}, origin="agent", turn_kind=WAKE_TURN)
+        assert decided.verdict == "allow", name
+        assert decided.reason == "wake outcome; goes only to the owner"
+    for name in sorted(WAKE_SWITCHED_TOOLS):
+        decided = guard.decide(named(name), {}, origin="agent", turn_kind=WAKE_TURN)
+        assert decided.verdict == "deny", name
+        assert "DAEMON_TOOLS_ENABLED" in decided.reason
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize("name", sorted(WAKE_TOOLS))
+async def test_owner_turn_cannot_run_a_wake_tool(
+    store: StubStore, enabled: bool, name: str
+) -> None:
+    """The exception does not run backwards. `say` on an owner turn would be a
+    second way to send a proactive message, past the wake's grounding and fuses -
+    and an owner turn that names the wake kind is still not a wake."""
+    store.grants[name] = [ANY_CHANNEL]
+    guard = policy(store, mode="full", enabled=enabled)
+    tool = named(name, risk="safe")
+    assert guard.decide(tool, {}, origin="owner").verdict == "deny"
+    assert guard.decide(tool, {}, origin="owner", turn_kind=WAKE_TURN).verdict == "deny"

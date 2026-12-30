@@ -8,11 +8,13 @@ rests on being able to read back *why* nothing spoke.
 from __future__ import annotations
 
 import json
+import sqlite3
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
 
+from daemon.memory.base import LoggedMessage
 from daemon.memory.store import Store
 
 NOW = datetime(2026, 8, 4, 12, 0, tzinfo=UTC)
@@ -286,3 +288,99 @@ def test_recent_bad_labels_respects_the_since_boundary(store: Store) -> None:
     store.label_utterance("old", "bad", now=NOW - timedelta(hours=30))
 
     assert store.recent_bad_labels(since=NOW - timedelta(hours=24)) == []
+
+
+# --- how a wake's message landed (docs/adr/0024) ------------------------------
+
+
+def owner_wrote(store: Store, at: datetime, **kwargs: Any) -> int:
+    fields: dict[str, Any] = {
+        "role": "user",
+        "origin": "owner",
+        "session_kind": "interactive",
+        "modality": "text",
+        **kwargs,
+    }
+    quality = fields.pop("quality", "ok")
+    return store.insert_message(
+        LoggedMessage(ts=at, content="응 고마워", channel="telegram", **fields),
+        log_file="memory/log/x.md",
+        quality=quality,
+    )
+
+
+def test_pending_is_a_wakes_unsettled_messages_up_to_now(store: Store) -> None:
+    utterance(store, "pipeline", kind="silence", at=NOW - timedelta(hours=3))
+    utterance(store, "second", kind="offer", at=NOW - timedelta(hours=1))
+    utterance(store, "first", kind="say", at=NOW - timedelta(hours=2))
+    utterance(store, "settled", kind="say", at=NOW - timedelta(hours=4))
+    store.set_utterance_outcome("settled", "ignored")
+    utterance(store, "later", kind="say", at=NOW + timedelta(seconds=1))
+
+    assert [row["id"] for row in store.pending_utterances(now=NOW)] == ["first", "second"]
+
+
+def test_the_first_owner_message_after_is_the_owners_own_and_inside_the_window(
+    store: Store,
+) -> None:
+    owner_wrote(store, NOW)  # not after
+    owner_wrote(store, NOW + timedelta(minutes=1), origin="untrusted")
+    owner_wrote(store, NOW + timedelta(minutes=2), role="assistant", origin="agent")
+    owner_wrote(store, NOW + timedelta(minutes=3), session_kind="voice", quality="ambient")
+    owner_wrote(store, NOW + timedelta(minutes=4), session_kind="reflection")
+    spoken = owner_wrote(store, NOW + timedelta(minutes=5), session_kind="voice", modality="voice")
+    owner_wrote(store, NOW + timedelta(minutes=6))
+
+    found = store.first_owner_message_after(NOW, until=NOW + timedelta(hours=1))
+    assert found is not None and found["id"] == spoken
+
+    assert store.first_owner_message_after(NOW, until=NOW + timedelta(minutes=4)) is None
+    at_the_bound = store.first_owner_message_after(NOW, until=NOW + timedelta(minutes=5))
+    assert at_the_bound is not None and at_the_bound["id"] == spoken
+
+
+def test_an_outcome_is_set_once(store: Store) -> None:
+    utterance(store, "u1", kind="say")
+
+    assert store.set_utterance_outcome("u1", "replied", latency_s=180) is True
+    assert store.set_utterance_outcome("u1", "ignored") is False
+    assert store.set_utterance_outcome("nobody", "ignored") is False
+
+    row = store.utterances_since(since=NOW)[0]
+    assert (row["outcome"], row["reply_latency_s"], row["responded"]) == ("replied", 180, 1)
+    assert store.label_counts()["responded"] == 1
+
+
+def test_only_a_reply_marks_it_responded(store: Store) -> None:
+    utterance(store, "u1", kind="say")
+    utterance(store, "u2", kind="offer")
+    store.set_utterance_outcome("u1", "ignored")
+    store.set_utterance_outcome("u2", "stopped")
+
+    assert store.label_counts()["responded"] == 0
+
+
+def test_an_outcome_is_one_of_the_three(store: Store) -> None:
+    utterance(store, "u1", kind="say")
+
+    with pytest.raises(sqlite3.IntegrityError):
+        store.set_utterance_outcome("u1", "liked")
+
+
+def test_settled_messages_wait_to_be_observed_once(store: Store) -> None:
+    utterance(store, "pipeline", kind="silence", at=NOW - timedelta(hours=3))
+    utterance(store, "b", kind="offer", at=NOW - timedelta(hours=1))
+    utterance(store, "a", kind="say", at=NOW - timedelta(hours=2))
+    utterance(store, "open", kind="say")
+    store.set_utterance_outcome("a", "ignored")
+    store.set_utterance_outcome("b", "replied", latency_s=60)
+    # Nothing settles a pipeline row; even one that somehow carried an outcome is
+    # not a wake's message.
+    store.conn.execute("UPDATE proactive_utterances SET outcome = 'ignored' WHERE id = 'pipeline'")
+
+    assert [row["id"] for row in store.unobserved_settled_utterances()] == ["a", "b"]
+
+    store.mark_utterances_observed(["a"])
+    store.mark_utterances_observed([])
+
+    assert [row["id"] for row in store.unobserved_settled_utterances()] == ["b"]

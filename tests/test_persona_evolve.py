@@ -20,8 +20,8 @@ from daemon.config import Route
 from daemon.llm.gateway import LLMGateway
 from daemon.memory.store import Store
 from daemon.persona.evolve import PersonaEvolution, _week_start
-from daemon.persona.loader import learned_path, seed_path
-from daemon.persona.rules import LearnedFileDiverged, LearnedRules
+from daemon.persona.loader import learned_path, load_persona, seed_path
+from daemon.persona.rules import LearnedFileDiverged, LearnedRules, Proposal
 from daemon.persona.rules import rebuild as rebuild_persona_rules
 from daemon.persona.rules import render as render_learned
 from daemon.tasks import Task
@@ -114,12 +114,275 @@ async def test_a_full_rule_budget_makes_no_model_call(data_dir: Path, store: Sto
 
     provider = FakeProvider(FULL_REPLY)
     evolution = PersonaEvolution(
-        data_dir, store, gateway_for(provider), min_observations=5, max_active=2
+        data_dir,
+        store,
+        gateway_for(provider),
+        min_observations=5,
+        max_active=2,
+        proactive_max_active=0,
     )
     result = await evolution.run(now=NOW)
 
     assert result.skipped.startswith("rule budget full")
     assert provider.calls == []
+
+
+# --- two budgets: who she is, and when she speaks first -----------------------
+
+
+def _scoped_reply(persona: int, proactive: int) -> str:
+    rules = [{"body": f"성격 규칙 {n}", "evidence": [], "scope": "persona"} for n in range(persona)]
+    rules += [
+        {"body": f"말 거는 규칙 {n}", "evidence": [], "scope": "proactive"}
+        for n in range(proactive)
+    ]
+    return json.dumps({"rules": rules}, ensure_ascii=False)
+
+
+def _scopes(store: Store) -> dict[str, list[str]]:
+    return {
+        scope: [row["body"] for row in store.active_persona_rules(scope)]
+        for scope in ("persona", "proactive")
+    }
+
+
+async def test_proactive_proposals_have_their_own_cap(data_dir: Path, store: Store) -> None:
+    add_observations(store, 10)
+    evolution = pass_for(data_dir, store, _scoped_reply(3, 3), min_observations=5, max_new=3)
+
+    result = await evolution.run(now=NOW)
+
+    assert result.proposed == 6
+    assert result.added == 5
+    assert _scopes(store) == {
+        "persona": ["성격 규칙 0", "성격 규칙 1", "성격 규칙 2"],
+        "proactive": ["말 거는 규칙 0", "말 거는 규칙 1"],
+    }
+    assert any("dropped" in problem and "proactive" in problem for problem in result.problems)
+    text = learned_path(data_dir).read_text(encoding="utf-8")
+    heading = text.index("## 먼저 말 걸 때")
+    assert text.index("- 성격 규칙 2") < heading < text.index("- 말 거는 규칙 0")
+
+
+async def test_owner_rules_do_not_spend_either_cap(data_dir: Path, store: Store) -> None:
+    """What the owner said in words is theirs: it takes no room from what she may
+    work out herself, in either budget."""
+    add_observations(store, 10)
+    await LearnedRules(data_dir, store).add(
+        [
+            Proposal(body=f"주인이 한 말 {n}", evidence=(), scope=scope, origin="owner")
+            for n, scope in enumerate(["persona", "persona", "proactive", "proactive"])
+        ],
+        now=NOW,
+    )
+    evolution = pass_for(
+        data_dir,
+        store,
+        _scoped_reply(1, 1),
+        min_observations=5,
+        max_active=1,
+        proactive_max_active=1,
+    )
+
+    result = await evolution.run(now=NOW)
+
+    assert result.skipped == ""
+    assert result.added == 2
+    assert result.problems == ()
+    assert store.count_active_persona_rules(origin="agent") == 2
+    assert store.count_active_persona_rules(origin="owner") == 4
+
+
+async def test_unknown_scope_falls_back_to_persona(data_dir: Path, store: Store) -> None:
+    add_observations(store, 10)
+    reply = json.dumps(
+        {
+            "rules": [
+                {"body": "범위가 이상한 규칙", "evidence": [], "scope": "everything"},
+                {"body": "범위가 없는 규칙", "evidence": []},
+                {"body": "범위가 숫자인 규칙", "evidence": [], "scope": 7},
+            ]
+        },
+        ensure_ascii=False,
+    )
+
+    await pass_for(data_dir, store, reply, min_observations=5).run(now=NOW)
+
+    assert _scopes(store) == {
+        "persona": ["범위가 이상한 규칙", "범위가 없는 규칙", "범위가 숫자인 규칙"],
+        "proactive": [],
+    }
+
+
+async def test_full_persona_budget_does_not_block_a_proactive_rule(
+    data_dir: Path, store: Store
+) -> None:
+    add_observations(store, 10)
+    await LearnedRules(data_dir, store).add(
+        [Proposal(body=f"규칙 {n}", evidence=()) for n in range(2)], now=NOW
+    )
+    provider = FakeProvider(_scoped_reply(1, 1))
+    evolution = PersonaEvolution(
+        data_dir, store, gateway_for(provider), min_observations=5, max_active=2
+    )
+
+    result = await evolution.run(now=NOW)
+
+    assert len(provider.calls) == 1
+    assert result.skipped == ""
+    assert result.added == 1
+    assert _scopes(store) == {
+        "persona": ["규칙 0", "규칙 1"],
+        "proactive": ["말 거는 규칙 0"],
+    }
+    assert any("dropped" in problem and "persona" in problem for problem in result.problems)
+
+
+async def test_a_full_proactive_budget_does_not_block_a_persona_rule(
+    data_dir: Path, store: Store
+) -> None:
+    add_observations(store, 10)
+    await LearnedRules(data_dir, store).add(
+        [Proposal(body="말 거는 규칙", evidence=(), scope="proactive")], now=NOW
+    )
+    evolution = pass_for(
+        data_dir, store, _scoped_reply(1, 1), min_observations=5, proactive_max_active=1
+    )
+
+    result = await evolution.run(now=NOW)
+
+    assert result.added == 1
+    assert _scopes(store) == {"persona": ["성격 규칙 0"], "proactive": ["말 거는 규칙"]}
+
+
+# --- pipeline mode keeps one scope ---------------------------------------------
+
+
+async def test_pipeline_mode_writes_a_proactive_proposal_as_a_persona_rule(
+    data_dir: Path, store: Store
+) -> None:
+    """No wake exists in pipeline mode to read `## 먼저 말 걸 때`, and
+    `load_persona` drops that section - a rule filed there would reach nobody."""
+    add_observations(store, 10)
+    evolution = pass_for(
+        data_dir, store, _scoped_reply(0, 1), min_observations=5, proactive_scope=False
+    )
+
+    result = await evolution.run(now=NOW)
+
+    assert result.added == 1
+    assert _scopes(store) == {"persona": ["말 거는 규칙 0"], "proactive": []}
+    assert "## 먼저 말 걸 때" not in learned_path(data_dir).read_text(encoding="utf-8")
+    assert "- 말 거는 규칙 0" in await load_persona(data_dir)
+
+
+async def test_pipeline_mode_applies_only_the_persona_cap(data_dir: Path, store: Store) -> None:
+    add_observations(store, 10)
+    evolution = pass_for(
+        data_dir, store, _scoped_reply(3, 3), min_observations=5, max_new=3, proactive_scope=False
+    )
+
+    result = await evolution.run(now=NOW)
+
+    assert result.proposed == 6
+    assert result.added == 3, "3 a week, as before the wake - not 3+2"
+    assert _scopes(store)["proactive"] == []
+    assert any("3 persona proposal(s) dropped" in problem for problem in result.problems)
+
+
+async def test_pipeline_mode_with_a_full_persona_budget_makes_no_model_call(
+    data_dir: Path, store: Store
+) -> None:
+    add_observations(store, 10)
+    for n in range(2):
+        store.insert_persona_rule(body=f"규칙 {n}", created_at=NOW, evidence=[])
+    provider = FakeProvider(FULL_REPLY)
+    evolution = PersonaEvolution(
+        data_dir,
+        store,
+        gateway_for(provider),
+        min_observations=5,
+        max_active=2,
+        proactive_scope=False,
+    )
+
+    result = await evolution.run(now=NOW)
+
+    assert result.skipped == "rule budget full (2/2)"
+    assert provider.calls == []
+
+
+async def test_wake_mode_still_files_a_proactive_proposal_under_its_own_heading(
+    data_dir: Path, store: Store
+) -> None:
+    add_observations(store, 10)
+    evolution = pass_for(
+        data_dir, store, _scoped_reply(0, 1), min_observations=5, proactive_scope=True
+    )
+
+    await evolution.run(now=NOW)
+
+    assert _scopes(store) == {"persona": [], "proactive": ["말 거는 규칙 0"]}
+    assert "- 말 거는 규칙 0" not in await load_persona(data_dir)
+
+
+def test_the_prompt_says_what_a_proactive_rule_is() -> None:
+    from daemon.persona.evolve import SYSTEM
+
+    assert '"scope"' in SYSTEM
+    assert "proactive" in SYSTEM and "persona" in SYSTEM
+    assert "먼저 말" in SYSTEM
+
+
+async def test_an_owner_rule_is_not_retired_by_a_proposal_with_its_key(
+    data_dir: Path, store: Store
+) -> None:
+    """The owner's word wins: what they said in words stands until they say
+    otherwise, whatever key the weekly pass happens to choose."""
+    add_observations(store, 10)
+    [owner_id] = await LearnedRules(data_dir, store).add(
+        [
+            Proposal(
+                body="아침엔 말 걸지 않는다",
+                evidence=(),
+                supersession_key="morning",
+                scope="proactive",
+                origin="owner",
+            )
+        ],
+        now=NOW,
+    )
+    reply = json.dumps(
+        {
+            "rules": [
+                {
+                    "body": "아침에 말 걸면 답이 빠르다",
+                    "evidence": [1, 2],
+                    "key": "Morning",
+                    "scope": "proactive",
+                },
+                {"body": "기술 소식엔 반응이 좋다", "evidence": [3], "scope": "proactive"},
+                # Same key in the other scope is another rule altogether.
+                {"body": "아침엔 짧게 말한다", "evidence": [4], "key": "morning"},
+            ]
+        },
+        ensure_ascii=False,
+    )
+
+    result = await pass_for(data_dir, store, reply, min_observations=5).run(now=NOW)
+
+    assert result.proposed == 3
+    assert result.added == 2
+    assert result.retired == 0
+    assert any("'morning'" in problem and "owner" in problem for problem in result.problems)
+    assert store.retired_persona_rules() == []
+    assert [(int(row["id"]), row["body"]) for row in store.active_persona_rules("proactive")] == [
+        (owner_id, "아침엔 말 걸지 않는다"),
+        (owner_id + 1, "기술 소식엔 반응이 좋다"),
+    ]
+    assert "아침에 말 걸면 답이 빠르다" not in learned_path(data_dir).read_text(encoding="utf-8")
+    # Its evidence was not spent on a rule that never landed.
+    assert {int(row["id"]) for row in store.unconsumed_observations()} >= {1, 2}
 
 
 # --- the happy path -----------------------------------------------------

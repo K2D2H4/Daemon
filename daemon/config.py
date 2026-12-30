@@ -169,7 +169,7 @@ ENV_FILE_KEYS: set[str] = set()
 """Names in `os.environ` whose value came from `ENV_FILE` rather than from whoever
 started the process. Filled by whatever copies them across (daemon/cli.py at boot,
 daemon/admin/routes.py on a connect), read by the shell in daemon/tools/builtin.py,
-which does not hand them to a command (docs/adr/0024)."""
+which does not hand them to a command (docs/adr/0025)."""
 
 
 SERVICE_LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
@@ -618,6 +618,25 @@ class Settings(BaseSettings):
     owner_address_form: str = Field(default="", alias="DAEMON_OWNER_ADDRESS_FORM")
     """What to call them ("민수 님"). Empty falls back to `owner_name` + " 님"."""
 
+    assistant_name: str = Field(default="벨라", alias="DAEMON_ASSISTANT_NAME")
+    """The daemon's own name, so she is never a topic to herself (docs/adr/0024).
+    A blank line is unset and means the default."""
+
+    proactive_mode: Literal["wake", "pipeline"] = Field(
+        default="pipeline", alias="DAEMON_PROACTIVE_MODE"
+    )
+    """`wake`: she wakes and decides (docs/adr/0024). `pipeline`: the candidate,
+    gate and judge loop, which stays the default until the replay has been read."""
+
+    proactive_price_in: float = Field(default=0.0, alias="DAEMON_PROACTIVE_PRICE_IN")
+    proactive_price_out: float = Field(default=0.0, alias="DAEMON_PROACTIVE_PRICE_OUT")
+    """USD per million input and output tokens of the model a wake runs on. The repo
+    holds no price table, so the owner supplies them; with both at 0 the admin shows
+    tokens and no cost."""
+
+    notes_dir: Path | None = Field(default=None, alias="DAEMON_NOTES_DIR")
+    """The one folder of the owner's notes a wake may read. Unset = no notes tool."""
+
     calendar_email: str = Field(default="", alias="DAEMON_CALENDAR_EMAIL")
     """The Google account whose calendar the `calendar` kind reads. Empty = off.
 
@@ -694,7 +713,7 @@ class Settings(BaseSettings):
     guarded tool runs without asking (see that field for the trade and how to make it
     cautious again); the boundary that always holds is the origin gate - no tool at
     all runs on a turn that is not recorded as the owner's (tools/policy.py), which says
-    nothing about what the model reads during one that is (docs/adr/0024). The one
+    nothing about what the model reads during one that is (docs/adr/0025). The one
     capability that reads an authenticated session the owner never named - the
     browser group - stays off behind its own switch; MCP has its own switch too but
     defaults on, because it launches nothing until the owner has configured a server.
@@ -718,7 +737,7 @@ class Settings(BaseSettings):
     stays is the one that cannot be configured off - **no tool runs on a turn that
     is not recorded as the owner's** (tools/policy.py's origin gate), so a forward or an
     inline-bot result starts nothing on the turn it arrives on. What the model reads
-    during an owner's turn, recall included, is not gated (docs/adr/0024).
+    during an owner's turn, recall included, is not gated (docs/adr/0025).
 
     The cautious settings are one line away and `daemon doctor` prints which is in
     force: `ask` asks about anything that changes the machine (each request carries a
@@ -727,7 +746,7 @@ class Settings(BaseSettings):
     worth a prompt to you."""
 
     tools_shell: bool = Field(default=False, alias="DAEMON_TOOLS_SHELL")
-    """Whether `run_command` is a zsh command line (docs/adr/0024).
+    """Whether `run_command` is a zsh command line (docs/adr/0025).
 
     Off, it runs one program from an argv vector and a pipe is refused. On, the command
     is a string `/bin/zsh -lc` reads, so pipes, `&&` and `$(...)` work, and so does
@@ -830,31 +849,19 @@ class Settings(BaseSettings):
     Off by default, and for a different reason than DAEMON_BROWSER_ENABLED,
     DAEMON_SCREEN_ENABLED and DAEMON_VOICE_ENABLED above: those are reach decisions,
     and this one is a cost decision. It reads nothing new and shows nothing `/face`
-    does not already show - it wants 1.70GB of pre-converted weights on disk and
-    realises 1.62GB of them for 693ms the first time it speaks
-    (2026-08-25-face-design.md, "전송과 로딩"; the 1.8/1.75GB the earlier prose quoted
-    predates that measurement). An install that never turns it on should pay nothing
-    for it existing - the same reasoning that has `daemon/app.py` import the face
-    routes lazily.
+    does not already show - it wants a prepared cache of 1.2-1.7GB per clip on disk
+    (`evals/face_talkinghead_prepare.py`, under `<data_dir>/face/talkinghead/`) and
+    holds 0.55-0.8GB per clip in a render process while it runs. An install that never
+    turns it on should pay nothing for it existing - the same reasoning that has
+    `daemon/app.py` import the face routes lazily. While it is on, the start of every
+    spoken answer is held back by `daemon/app.py:TALKINGHEAD_PLAYBACK_DELAY` so the
+    mouth can be ready when the sound is.
 
     A live toggle on purpose (2026-08-26-face-lipsync-design.md §6): the pass mark is
     whether the mouth *feels* right, and that can only be judged by turning it off and
     on inside one conversation. `/face/manifest` answers with it so the page follows
     the switch rather than guessing, and turning it off leaves the pre-rendered clips
     of face v1 - they are not a fallback, they are still the other half of the face."""
-
-    face_lipsync_engine: Literal["musetalk", "talkinghead"] = Field(
-        default="musetalk", alias="DAEMON_FACE_LIPSYNC_ENGINE"
-    )
-    """Which engine draws the mouth, when `face_lipsync_enabled` is on.
-
-    `musetalk` repaints the mouth region of each clip frame (`daemon/face_lipsync`)
-    and is the default because it is the one that has shipped. `talkinghead`
-    re-renders the face crop from the clip and takes only the expression from the
-    audio (`daemon/face_talkinghead`); it needs its own clip caches, built with
-    `evals/face_talkinghead_prepare.py` under `<data_dir>/face/talkinghead/`, and it
-    holds the start of every spoken answer back by `daemon/app.py:
-    TALKINGHEAD_PLAYBACK_DELAY` so the mouth can be ready when the sound is."""
 
     data_dir: Path = Field(default=Path("./data"), alias="DAEMON_DATA_DIR")
 
@@ -967,6 +974,23 @@ class Settings(BaseSettings):
         """
         if isinstance(value, str) and not value.strip():
             return None
+        return value
+
+    @field_validator("assistant_name", mode="before")
+    @classmethod
+    def _blank_is_the_default_name(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return "벨라"
+        return value
+
+    @field_validator("notes_dir", mode="before")
+    @classmethod
+    def _clean_notes_dir(cls, value: object) -> object:
+        """A blank line is unset (`Path("")` would be the working directory), and a
+        typed `~` is the home directory."""
+        if isinstance(value, str):
+            text = value.strip()
+            return Path(text).expanduser() if text else None
         return value
 
     @field_validator("wake_aliases", mode="before")
@@ -1170,6 +1194,8 @@ class Settings(BaseSettings):
         for name, value in (
             ("DAEMON_PROACTIVE_DAILY_BUDGET", self.proactive_daily_budget),
             ("DAEMON_PROACTIVE_COOLDOWN_MINUTES", self.proactive_cooldown_minutes),
+            ("DAEMON_PROACTIVE_PRICE_IN", self.proactive_price_in),
+            ("DAEMON_PROACTIVE_PRICE_OUT", self.proactive_price_out),
         ):
             if value < 0:
                 problems.append(f"{name} is {value}; it cannot be negative")
@@ -1263,6 +1289,12 @@ class Settings(BaseSettings):
                 "expected letters, digits, dot, dash or underscore"
             )
 
+        if self.notes_dir is not None and not self.notes_dir.is_dir():
+            problems.append(
+                f"DAEMON_NOTES_DIR is {str(self.notes_dir)!r}, which is not an existing "
+                "directory"
+            )
+
         # Only tasks that can actually be requested are validated, so an M1a
         # text-only install is not forced to hold a voice key it never uses.
         for task in self.active_tasks:
@@ -1319,6 +1351,7 @@ class Settings(BaseSettings):
     # toggle says otherwise; embed is always local; voice is its own axis (ADR 0012).
     _HOSTED_ROLE_TASKS = (
         Task.CHAT_TEXT, Task.RECALL_ESCALATION, Task.REFLECTION, Task.PERSONA_RULE,
+        Task.PROACTIVE_WAKE,
     )
 
     @property

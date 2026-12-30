@@ -33,7 +33,7 @@ from daemon.memory.log import from_iso, local_date, utc_iso
 logger = logging.getLogger(__name__)
 
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 ENTITY_KINDS = frozenset(
     {"person", "pet", "organization", "project", "place", "topic", "self", "assistant"}
@@ -125,7 +125,7 @@ class Store:
 
     def _migrate(self, found: int) -> None:
         """Bring an older file up to SCHEMA_VERSION, additively."""
-        if found < 10:
+        if found < 11:
             self._backup_before_migration(found)
         existing = {row["name"] for row in self.conn.execute("PRAGMA table_info(messages)")}
         if found < 2:
@@ -216,6 +216,8 @@ class Store:
                 self.conn.commit()
         if found < 10:
             self._migrate_v10(existing)
+        if found < 11:
+            self._migrate_v11()
         self.conn.execute(
             "INSERT INTO schema_version (version, applied_at) VALUES (?, ?)",
             (SCHEMA_VERSION, utc_iso(datetime.now(UTC))),
@@ -413,6 +415,50 @@ class Store:
             self.conn.commit()
             self.conn.execute("PRAGMA foreign_keys = ON")
 
+    def _migrate_v11(self) -> None:
+        """v11 (docs/adr/0024): rule scope and origin on `persona_rules`, outcomes
+        and grounds on `proactive_utterances`.
+
+        Only `ADD COLUMN`, so no table is rebuilt and every row lands at the
+        defaults. One explicit transaction for both tables, as in v10. A table a
+        file is too old to have is skipped; schema.sql creates it in this shape.
+        """
+        added = (
+            (
+                "persona_rules",
+                "scope",
+                "TEXT NOT NULL DEFAULT 'persona' CHECK (scope IN ('persona', 'proactive'))",
+            ),
+            (
+                "persona_rules",
+                "origin",
+                "TEXT NOT NULL DEFAULT 'agent' CHECK (origin IN ('owner', 'agent'))",
+            ),
+            (
+                "proactive_utterances",
+                "outcome",
+                "TEXT CHECK (outcome IS NULL OR outcome IN ('replied', 'ignored', 'stopped'))",
+            ),
+            ("proactive_utterances", "reply_latency_s", "INTEGER"),
+            (
+                "proactive_utterances",
+                "grounds",
+                "TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(grounds))",
+            ),
+            ("proactive_utterances", "observed", "INTEGER NOT NULL DEFAULT 0"),
+        )
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            for table, column, ddl in added:
+                names = {r["name"] for r in self.conn.execute(f"PRAGMA table_info({table})")}
+                if names and column not in names:
+                    self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+        except BaseException:
+            self.conn.rollback()
+            raise
+        else:
+            self.conn.commit()
+
     def _backup_before_migration(self, found: int) -> Path | None:
         """Copy the file aside before v10 rewrites it, or refuse to migrate.
 
@@ -420,7 +466,8 @@ class Store:
         (see `_migrate_v10`), and a build older than this one refuses a v10 file
         outright - so without a copy of the v9 file, starting once on this build
         is a one-way door. The copy is the way back: stop the daemon, put
-        `daemon.sqlite3.bak-v9-<stamp>` back as `daemon.sqlite3`.
+        `daemon.sqlite3.bak-v9-<stamp>` back as `daemon.sqlite3`. v11 takes one
+        too, for the same one-way door (`bak-v10-<stamp>`).
 
         * **sqlite's online backup, not a file copy.** The file is in WAL mode, so
           its most recent rows live in `-wal`; copying the main file alone loses
@@ -1137,6 +1184,14 @@ class Store:
         ).fetchall()
         rows.reverse()
         return rows
+
+    def newest_message(self, *, until: datetime) -> sqlite3.Row | None:
+        """The last message written at or before `until`, whoever wrote it. The
+        bound is for a replay, which steps the clock over a log that runs on."""
+        return self.conn.execute(
+            "SELECT * FROM messages WHERE ts <= ? ORDER BY ts DESC, id DESC LIMIT 1",
+            (utc_iso(until),),
+        ).fetchone()
 
     def messages_by_ids(self, ids: Sequence[int]) -> dict[int, sqlite3.Row]:
         """Rows for a set of ids, keyed by id. The vector lane produces ids and
@@ -1980,23 +2035,40 @@ class Store:
         created_at: datetime,
         evidence: Sequence[int],
         supersession_key: str | None = None,
+        scope: str = "persona",
+        origin: str = "agent",
     ) -> int:
         """Append one persona rule to the mirror. Self-commits: the caller
         (`persona.rules.LearnedRules.add`) writes and fsyncs `learned.md`
         *before* calling this, so nothing here needs to defer a commit the way
-        `insert_entry` does for the curated tier."""
+        `insert_entry` does for the curated tier.
+
+        `scope` is what the rule is about - `persona`, or `proactive` for when and
+        how much she speaks first. `origin` is who decided it: `agent` for the
+        weekly pass and for a rebuilt row, `owner` for the owner's own word."""
         cursor = self.conn.execute(
-            "INSERT INTO persona_rules (body, created_at, evidence, supersession_key) "
-            "VALUES (?, ?, ?, ?)",
-            (body, utc_iso(created_at), json.dumps(list(evidence)), supersession_key),
+            "INSERT INTO persona_rules "
+            "(body, created_at, evidence, supersession_key, scope, origin) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                body,
+                utc_iso(created_at),
+                json.dumps(list(evidence)),
+                supersession_key,
+                scope,
+                origin,
+            ),
         )
         self.conn.commit()
         return int(cursor.lastrowid or 0)
 
-    def active_persona_rules(self) -> list[sqlite3.Row]:
-        """Active rules, oldest first - reads as an accumulated history."""
+    def active_persona_rules(self, scope: str | None = None) -> list[sqlite3.Row]:
+        """Active rules, oldest first - reads as an accumulated history. Every
+        scope unless one is named."""
         return self.conn.execute(
-            "SELECT * FROM persona_rules WHERE status = 'active' ORDER BY created_at ASC, id ASC"
+            "SELECT * FROM persona_rules WHERE status = 'active' "
+            "AND (? IS NULL OR scope = ?) ORDER BY created_at ASC, id ASC",
+            (scope, scope),
         ).fetchall()
 
     def retire_persona_rule(self, rule_id: int, *, when: datetime, why: str) -> bool:
@@ -2011,9 +2083,14 @@ class Store:
         self.conn.commit()
         return cursor.rowcount > 0
 
-    def count_active_persona_rules(self) -> int:
+    def count_active_persona_rules(
+        self, scope: str | None = None, origin: str | None = None
+    ) -> int:
+        """How many rules are active - of one scope, of one origin, or both."""
         row = self.conn.execute(
-            "SELECT COUNT(*) AS n FROM persona_rules WHERE status = 'active'"
+            "SELECT COUNT(*) AS n FROM persona_rules WHERE status = 'active' "
+            "AND (? IS NULL OR scope = ?) AND (? IS NULL OR origin = ?)",
+            (scope, scope, origin, origin),
         ).fetchone()
         return int(row["n"])
 
@@ -2326,14 +2403,27 @@ class Store:
         route: str,
         gate_snapshot: str,
         now: datetime,
+        grounds: Sequence[str] = (),
     ) -> None:
         """Record one proactive utterance. `utterance_id` is a uuid the label
-        button echoes back, so it is chosen by the caller rather than by sqlite."""
+        button echoes back, so it is chosen by the caller rather than by sqlite.
+
+        `grounds` are the ids a wake's message cited (docs/adr/0024); the old
+        pipeline passes none."""
         self.conn.execute(
             "INSERT INTO proactive_utterances "
-            "(id, candidate_id, kind, text, spoken_at, route, gate_snapshot) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (utterance_id, candidate_id, kind, text, utc_iso(now), route, gate_snapshot),
+            "(id, candidate_id, kind, text, spoken_at, route, gate_snapshot, grounds) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                utterance_id,
+                candidate_id,
+                kind,
+                text,
+                utc_iso(now),
+                route,
+                gate_snapshot,
+                json.dumps(list(grounds), ensure_ascii=False),
+            ),
         )
         self.conn.commit()
 
@@ -2401,6 +2491,65 @@ class Store:
         """The user replied to it, which is a label nobody had to press."""
         self.conn.execute(
             "UPDATE proactive_utterances SET responded = 1 WHERE id = ?", (utterance_id,)
+        )
+        self.conn.commit()
+
+    # --- how a wake's message landed (docs/adr/0024) -------------------------
+    # Only a wake's rows, `kind IN ('say', 'offer')`: the old pipeline's rows are
+    # never settled and never observed.
+
+    def pending_utterances(self, *, now: datetime) -> list[sqlite3.Row]:
+        """A wake's messages that have no outcome yet, oldest first. Nothing spoken
+        later than `now` is read, because a replay steps the clock through this."""
+        return self.conn.execute(
+            "SELECT * FROM proactive_utterances WHERE kind IN ('say', 'offer') "
+            "AND outcome IS NULL AND spoken_at <= ? ORDER BY spoken_at ASC, id ASC",
+            (utc_iso(now),),
+        ).fetchall()
+
+    def first_owner_message_after(self, ts: datetime, *, until: datetime) -> sqlite3.Row | None:
+        """The first thing the owner said to the daemon after `ts`, up to and
+        including `until`.
+
+        The columns `owner_rows_since` reads, for its reason: a forward is
+        `role='user'` too, and a voice row is `origin='owner'` whatever the
+        microphone heard, so only `quality='ok'` makes it the owner talking."""
+        return self.conn.execute(
+            "SELECT * FROM messages WHERE session_kind IN ('interactive', 'voice') "
+            "AND role = 'user' AND origin = 'owner' AND quality = 'ok' "
+            "AND ts > ? AND ts <= ? ORDER BY ts ASC, id ASC LIMIT 1",
+            (utc_iso(ts), utc_iso(until)),
+        ).fetchone()
+
+    def set_utterance_outcome(
+        self, utterance_id: str, outcome: str, *, latency_s: int | None = None
+    ) -> bool:
+        """Record how a message landed. False, and nothing changes, when it already
+        has an outcome: the first one stands.
+
+        `replied` also sets `responded`, the column `mark_responded` was meant to
+        fill and nothing calls."""
+        cursor = self.conn.execute(
+            "UPDATE proactive_utterances SET outcome = ?, reply_latency_s = ?, "
+            "responded = CASE WHEN ? = 'replied' THEN 1 ELSE responded END "
+            "WHERE id = ? AND outcome IS NULL",
+            (outcome, latency_s, outcome, utterance_id),
+        )
+        self.conn.commit()
+        return cursor.rowcount > 0
+
+    def unobserved_settled_utterances(self) -> list[sqlite3.Row]:
+        """A wake's messages with an outcome that no observation has been written
+        from yet, oldest first."""
+        return self.conn.execute(
+            "SELECT * FROM proactive_utterances WHERE kind IN ('say', 'offer') "
+            "AND outcome IS NOT NULL AND observed = 0 ORDER BY spoken_at ASC, id ASC"
+        ).fetchall()
+
+    def mark_utterances_observed(self, ids: Sequence[str]) -> None:
+        self.conn.executemany(
+            "UPDATE proactive_utterances SET observed = 1 WHERE id = ?",
+            [(utterance_id,) for utterance_id in ids],
         )
         self.conn.commit()
 

@@ -33,6 +33,7 @@ import asyncio
 import json
 import logging
 import subprocess
+import wave
 from pathlib import Path
 
 import cv2
@@ -40,7 +41,75 @@ import httpx
 import numpy as np
 import uvicorn
 
-from evals.face_lipsync_live import PUMP_HZ, FrameReader, read_wav
+PUMP_HZ = 25.0
+"""`daemon/voice/conversation.py:_face_pump`'s own rate, so `speaking` rises and falls
+here exactly as it does in a real conversation."""
+
+
+def read_wav(path: Path) -> tuple[bytes, int]:
+    """16-bit mono PCM and its rate. Refuses anything else rather than resampling:
+    the ring is built at the voice path's 24kHz and `resample_to_whisper` will not
+    take another rate."""
+    with wave.open(str(path), "rb") as handle:
+        if handle.getnchannels() != 1 or handle.getsampwidth() != 2:
+            raise SystemExit(
+                f"{path}: need 16-bit mono, got {handle.getnchannels()}ch "
+                f"{handle.getsampwidth() * 8}-bit"
+            )
+        return handle.readframes(handle.getnframes()), handle.getframerate()
+
+
+class FrameReader:
+    """Everything `/face/frames` sent, with the time each one arrived.
+
+    The arrival time is the measurement. A generator that produced 24 frames a second
+    into a socket nobody drained would look identical from the renderer's side, which
+    is why this is read over a real connection rather than out of the `Slot`.
+    """
+
+    def __init__(self) -> None:
+        self.frames: list[bytes] = []
+        self.arrivals: list[float] = []
+        self.keepalives = 0
+        self.closed_at: float | None = None
+        self.status: int | None = None
+
+    async def run(self, base_url: str) -> None:
+        loop = asyncio.get_running_loop()
+        timeout = httpx.Timeout(None)
+        async with httpx.AsyncClient(base_url=base_url, timeout=timeout) as client:
+            async with client.stream("GET", "/face/frames") as response:
+                self.status = response.status_code
+                if response.status_code != 200:
+                    self.closed_at = loop.time()
+                    return
+                # multipart/x-mixed-replace, parsed by the declared Content-Length
+                # rather than by scanning for the next boundary: a JPEG is binary and
+                # may contain the boundary bytes, and a scanner would truncate exactly
+                # the frames this is meant to measure.
+                buf = b""
+                async for chunk in response.aiter_bytes():
+                    buf += chunk
+                    while True:
+                        head_end = buf.find(b"\r\n\r\n")
+                        if head_end < 0:
+                            break
+                        head = buf[:head_end]
+                        length = None
+                        for hline in head.split(b"\r\n"):
+                            if hline.lower().startswith(b"content-length"):
+                                length = int(hline.split(b":")[1])
+                        if length is None:
+                            if b"--\r\n" in head or head.endswith(b"--"):
+                                buf = b""
+                            break
+                        body_at = head_end + 4
+                        if len(buf) < body_at + length:
+                            break
+                        self.frames.append(buf[body_at : body_at + length])
+                        self.arrivals.append(loop.time())
+                        buf = buf[body_at + length :]
+        self.closed_at = loop.time()
 
 
 async def answer(
@@ -165,7 +234,6 @@ async def main() -> int:
         provider="ollama",
         data_dir=args.data_dir,
         face_lipsync_enabled=True,
-        face_lipsync_engine="talkinghead",
         voice_enabled=False,
         wake_enabled=False,
         proactive_enabled=False,

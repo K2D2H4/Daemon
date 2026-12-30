@@ -1,5 +1,5 @@
 """`run_command` with `DAEMON_TOOLS_SHELL` on, and the time and output rules both modes
-share (docs/adr/0024).
+share (docs/adr/0025).
 
 The shell is the platform's real one (zsh on a Mac, bash elsewhere, so CI runs this too)
 with harmless commands. `HOME` and `ZDOTDIR` point at

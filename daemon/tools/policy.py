@@ -23,6 +23,14 @@ That is why `decide` takes an origin, and why nothing below it - not a mode, not
 an allowlist, not a standing grant - can reach past it. (The `_enabled` check runs
 first, because tools being switched off refuses everything anyway; origin is the first
 check that can distinguish one turn from another.)
+
+**The wake exception** (docs/CONTRACTS.md 10, docs/adr/0024). One kind of
+origin-agent turn may run tools: a proactive wake, and only the nine in
+`WAKE_TOOLS`. It is decided by the tool's name and the turn's kind and by nothing
+else - not the mode, not the allowlist, not a grant, not `tool.risk` - so no
+setting can widen it and no setting is needed to get it. Every other agent turn is
+exactly as toolless as the paragraph above says. Four of the nine - the ways a wake
+ends - are decided above the `_enabled` check; `WAKE_OUTCOME_TOOLS` says why.
 """
 
 from __future__ import annotations
@@ -68,6 +76,21 @@ APPROVE_COMMAND = "/approve"
 DENY_COMMAND = "/deny"
 ALWAYS = "always"
 """`/approve CODE always` also writes a standing allowlist entry."""
+
+WAKE_TURN = "proactive_wake"
+"""The one turn kind the wake exception applies to (`TurnContext.kind`)."""
+
+WAKE_OUTCOME_TOOLS = frozenset({"say", "offer", "stay_quiet", "next_wake_in"})
+"""How a wake ends. Allowed even with `DAEMON_TOOLS_ENABLED` off, because they are
+not tool use in the sense that switch is about: `say` and `offer` go only to the
+owner, the other two reach nothing at all, and without them a wake could neither
+speak nor say when to look again - the switch would silently turn proactivity off."""
+
+WAKE_SWITCHED_TOOLS = frozenset({"recall", "calendar_read", "notes_read", "search_news", "hold"})
+"""What a wake may look at or set aside. These do obey the off switch."""
+
+WAKE_TOOLS = WAKE_OUTCOME_TOOLS | WAKE_SWITCHED_TOOLS
+"""Everything a wake may run, and the names nothing but a wake may run."""
 
 ANY_CHANNEL = "*"
 """A grant that is not about one channel. The only value written today.
@@ -241,10 +264,33 @@ class ToolPolicy:
         *,
         origin: str,
         channel: str = "",
+        turn_kind: str = "",
     ) -> Decision:
         """The whole decision. No model call, and no I/O beyond standing grants."""
+        name = tool.spec.name
+        # Both halves, and nothing else: the kind alone is not a wake, so an owner
+        # or untrusted turn that carried it gets no exception.
+        wake = origin == "agent" and turn_kind == WAKE_TURN
+
+        if wake and name in WAKE_OUTCOME_TOOLS:
+            # Above the off switch on purpose; `WAKE_OUTCOME_TOOLS` says why.
+            return Decision("allow", "wake outcome; goes only to the owner")
+
         if not self._enabled:
             return Decision("deny", "tool use is switched off (DAEMON_TOOLS_ENABLED)")
+
+        if wake:
+            # Returns either way, so nothing below - mode, allowlist, grants,
+            # `tool.risk` - is ever read for a wake. That is what keeps the
+            # exception from being widened by a setting.
+            if name in WAKE_SWITCHED_TOOLS:
+                return Decision("allow", "wake tool")
+            return Decision("deny", "not a wake tool")
+
+        if name in WAKE_TOOLS:
+            # The exception does not run backwards: `say` on an owner turn would be
+            # a second way to send a proactive message, past the wake's own checks.
+            return Decision("deny", f"{name} only runs on a proactive wake")
 
         if origin != "owner":
             # The gate this module exists for. Deliberately above the mode check,

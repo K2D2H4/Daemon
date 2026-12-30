@@ -14,7 +14,7 @@ and a metacharacter is a parse error rather than a second command. This costs pi
 class. Policy mode `full` does not change it: `full` means "do not ask", not "add a
 shell".
 
-`DAEMON_TOOLS_SHELL` does (docs/adr/0024). With it on, the command is one string
+`DAEMON_TOOLS_SHELL` does (docs/adr/0025). With it on, the command is one string
 handed to a login shell, and the injection class is back for turns that count as the
 owner's: a filename or a line of a web page the model pastes into a command is read by
 the shell. The origin gate (tools/policy.py) keeps a forwarded message's own turn away
@@ -272,7 +272,7 @@ def shell_would_act_on(name: str) -> bool:
     string, or a separator that is not everyday in names. A leading `-` is read as an option.
 
     `(`, `[`, `&`, `*` and the like act only when the name is left wholly unquoted, and they
-    are everyday in names, so they are left to the model's quoting (docs/adr/0024).
+    are everyday in names, so they are left to the model's quoting (docs/adr/0025).
     """
     return name.startswith("-") or any(
         char in "`$\\\"';|<>" or unicodedata.category(char) == "Cc" for char in name
@@ -281,7 +281,7 @@ def shell_would_act_on(name: str) -> bool:
 
 class ListDir:
     risk: Risk = "safe"
-    # Unless a name is one the shell would act on; `run` says so then (docs/adr/0024).
+    # Unless a name is one the shell would act on; `run` says so then (docs/adr/0025).
     brings_outside_content = False
     spec = ToolSpec(
         name="list_dir",
@@ -458,7 +458,7 @@ one that waits for a yes."""
 class RunCommand:
     risk: Risk = "guarded"
     # Its output can hold anything, but a job of several commands would ask at each one
-    # (measured, docs/adr/0024).
+    # (measured, docs/adr/0025).
     brings_outside_content = False
     spec = ToolSpec(
         name="run_command",
@@ -549,7 +549,7 @@ class RunCommand:
         return True
 
     def destroys(self, arguments: Mapping[str, Any]) -> bool:
-        """The model's word for it: nothing here reads the command (docs/adr/0024)."""
+        """The model's word for it: nothing here reads the command (docs/adr/0025)."""
         return self._shell and arguments.get("effect") == "delete"
 
     def preview(self, arguments: Mapping[str, Any]) -> str:

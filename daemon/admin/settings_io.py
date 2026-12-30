@@ -97,6 +97,10 @@ STR_FIELDS: dict[str, str] = {
     # Who the owner is, put in front of every path that speaks (config.py).
     "owner_name": "DAEMON_OWNER_NAME",
     "owner_address_form": "DAEMON_OWNER_ADDRESS_FORM",
+    # The wake's three (docs/adr/0024). `notes_dir` empty means unset.
+    "assistant_name": "DAEMON_ASSISTANT_NAME",
+    "proactive_mode": "DAEMON_PROACTIVE_MODE",
+    "notes_dir": "DAEMON_NOTES_DIR",
 }
 BOOL_FIELDS: dict[str, str] = {
     "voice_enabled": "DAEMON_VOICE_ENABLED",
@@ -122,7 +126,11 @@ LIST_FIELDS: dict[str, str] = {"wake_aliases": "DAEMON_WAKE_ALIASES"}
 as the comma-separated form, which is what `daemon wake calibrate` writes and what a
 person types - the JSON array a naive round-trip would produce is neither."""
 INT_FIELDS: dict[str, str] = {"recall_limit": "DAEMON_RECALL_LIMIT"}
-FLOAT_FIELDS: dict[str, str] = {"recall_half_life_days": "DAEMON_RECALL_HALF_LIFE_DAYS"}
+FLOAT_FIELDS: dict[str, str] = {
+    "recall_half_life_days": "DAEMON_RECALL_HALF_LIFE_DAYS",
+    "proactive_price_in": "DAEMON_PROACTIVE_PRICE_IN",
+    "proactive_price_out": "DAEMON_PROACTIVE_PRICE_OUT",
+}
 SECRET_FIELDS: dict[str, str] = {
     "anthropic_api_key": "ANTHROPIC_API_KEY",
     "openai_api_key": "OPENAI_API_KEY",
@@ -183,7 +191,7 @@ def current_settings_payload(settings: Settings, env_path: Path | None = None) -
     editable: dict[str, Any] = {
         name: getattr(settings, name) for name in (*STR_FIELDS, *BOOL_FIELDS, *INT_FIELDS)
     }
-    editable["recall_half_life_days"] = settings.recall_half_life_days
+    editable.update({name: getattr(settings, name) for name in FLOAT_FIELDS})
     for name in LIST_FIELDS:
         editable[name] = ",".join(getattr(settings, name))
     editable[ROUTE_OVERRIDES] = {
@@ -224,6 +232,7 @@ def current_settings_payload(settings: Settings, env_path: Path | None = None) -
             "providers": ["", *HOSTED_PROVIDERS, "ollama"],
             "model_suggestions": {k: list(v) for k, v in MODEL_SUGGESTIONS.items()},
             "tool_modes": list(TOOL_MODES),
+            "proactive_modes": ["pipeline", "wake"],
             "gemini_live_voices": ["", *sorted(GEMINI_LIVE_VOICES)],
             "gemini_live_transports": list(GEMINI_LIVE_TRANSPORTS),
             # What each transport can actually serve. The API-key list is probed

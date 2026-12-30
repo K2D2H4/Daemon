@@ -323,8 +323,14 @@ CREATE TABLE IF NOT EXISTS persona_rules (
     retired_at   TEXT,
     retired_why  TEXT,
     supersession_key TEXT,
-    evidence     TEXT    NOT NULL DEFAULT '[]' CHECK (json_valid(evidence))
+    evidence     TEXT    NOT NULL DEFAULT '[]' CHECK (json_valid(evidence)),
                  -- observation ids this rule was derived from, for the diff diary
+
+    -- v11 (docs/adr/0024). Columns, not headings in learned.md (CONTRACTS 3).
+    -- Added columns go last: `ALTER TABLE ADD COLUMN` appends them.
+    scope        TEXT    NOT NULL DEFAULT 'persona'
+                 CHECK (scope IN ('persona', 'proactive')),
+    origin       TEXT    NOT NULL DEFAULT 'agent' CHECK (origin IN ('owner', 'agent'))
 ) STRICT;
 
 CREATE INDEX IF NOT EXISTS idx_persona_active ON persona_rules (status, created_at);
@@ -378,7 +384,13 @@ CREATE TABLE IF NOT EXISTS proactive_utterances (
 
     label          TEXT    CHECK (label IN ('good', 'bad')),
     labeled_at     TEXT,
-    responded      INTEGER NOT NULL DEFAULT 0
+    responded      INTEGER NOT NULL DEFAULT 0,
+
+    -- v11 (docs/adr/0024): how a message landed and what it was about
+    outcome        TEXT    CHECK (outcome IS NULL OR outcome IN ('replied', 'ignored', 'stopped')),
+    reply_latency_s INTEGER,
+    grounds        TEXT    NOT NULL DEFAULT '[]' CHECK (json_valid(grounds)),
+    observed       INTEGER NOT NULL DEFAULT 0   -- written to `observations` already
 ) STRICT;
 
 CREATE INDEX IF NOT EXISTS idx_utterances_label ON proactive_utterances (spoken_at, label);

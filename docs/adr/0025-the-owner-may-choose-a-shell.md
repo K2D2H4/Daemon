@@ -1,4 +1,4 @@
-# 0024 — The owner may choose a shell
+# 0025 — The owner may choose a shell
 
 **Status:** accepted · 2026-12-30 · reverses "there is no shell" behind a switch
 
@@ -227,7 +227,9 @@ to ask by itself. With everyday Korean names nothing was held and 40 of 40 finis
   not counted either, for the same reason.
 - **What the daemon says first.** A proactive line built from a calendar title or a web
   search is stored as the daemon's own words. Neither the turn that answers it nor a voice
-  session opened by it is marked.
+  session opened by it is marked. A wake's `say` and `offer`
+  ([ADR 0024](0024-she-wakes-and-decides.md)) are the same: the wake itself is refused every
+  command, but the owner's yes to an `offer` is an ordinary turn that has read nothing.
 - **One yes, two questions.** On voice, one utterance counts as an answer to a held command
   and to a held `desktop` batch. Each still runs only on a confirmed call of its own, so which
   of them the owner meant is the model's judgement.

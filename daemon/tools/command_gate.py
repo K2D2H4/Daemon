@@ -5,7 +5,7 @@ With the shell on, so does a command the model labels as deleting, whatever was 
 Structure only: the label, which tools ran, whose words are in the history, whether the owner
 has begun a new turn since they were asked. No word of a command, of what was read or of the
 answer is looked at; whether the answer was a yes is for the model to judge. The same shape as
-the `desktop` tool's (`daemon/desktop/confirm.py`). Docs: docs/adr/0024.
+the `desktop` tool's (`daemon/desktop/confirm.py`). Docs: docs/adr/0025.
 """
 
 from __future__ import annotations

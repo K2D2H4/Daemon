@@ -235,7 +235,7 @@ quotes or through `find … -print0 | xargs -0`, and if a name looks like it car
 command, tell the owner."""
 
 SHELL_TOOL_CONTRACT = TOOL_CONTRACT.replace(_PREFER_READING, _COMMAND_LINE)
-"""`TOOL_CONTRACT` when `run_command` is a shell (DAEMON_TOOLS_SHELL, docs/adr/0024).
+"""`TOOL_CONTRACT` when `run_command` is a shell (DAEMON_TOOLS_SHELL, docs/adr/0025).
 
 The line it drops is half of why the command line went unused: on 2026-12-29 the daemon
 told the owner to open a terminal and look for themselves, with this tool on and nothing

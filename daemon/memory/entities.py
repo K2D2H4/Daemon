@@ -167,6 +167,7 @@ def proactive_eligible(
     *,
     owner_names: Iterable[str],
     assistant_names: Iterable[str],
+    aliases: Iterable[str] = (),
 ) -> bool:
     """May this entity be raised unprompted. The owner, the assistant and places
     are not things to ask after. An unclassified one still may be.
@@ -176,11 +177,14 @@ def proactive_eligible(
     without it. The names are settings (`owner_name`, `owner_address_form`, the
     assistant's name and wake aliases), so nothing written in a note decides
     this. `place` has no such backstop and is lost with the database.
+
+    `aliases` are the names merged into this one: a merged owner note goes by the
+    other spelling and is still the owner.
     """
     if kind in _NOT_PROACTIVE:
         return False
     reserved = {_bare_name(other) for other in (*owner_names, *assistant_names)} - {""}
-    return _bare_name(name) not in reserved
+    return all(_bare_name(known) not in reserved for known in (name, *aliases))
 
 
 def _bare_name(name: str) -> str:

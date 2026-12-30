@@ -42,6 +42,8 @@ PENDING_PROVIDERS: dict[str, str] = {
 
 PENDING_TASKS = {
     Task.RECALL_ESCALATION: "M1b+ - Lane 2 is specified, Lane 1 ships first",
+    # `Task.PROACTIVE_WAKE` was here until Part 2's Task 7: `daemon/proactivity/wake.py`
+    # routes to it now, and `Wake` is built by `app.build_wake` (WIRED_CLASSES below).
 }
 
 PENDING_CLASSES: dict[str, str] = {
@@ -63,27 +65,10 @@ PENDING_CLASSES: dict[str, str] = {
     # `send_tool_response`, and `daemon/app.py`'s `run_voice` offers the session the
     # owner's tool specs, pinned to `allowlist`.
     #
-    # Empty again, and the four face lip-sync entries that were here are the reason
-    # this direction of the check exists: `Cache`, `PcmRing`, `Slot` and `Renderer`
-    # were built, unit-tested and constructed by nothing, and this file failing on all
-    # four the moment `daemon/app.py` assembled them is what moved them into
+    # Empty again. The face lip-sync classes that were here are why this direction of
+    # the check exists: built, unit-tested and constructed by nothing, until this file
+    # failing on them the moment `daemon/app.py` assembled them moved them into
     # WIRED_CLASSES below.
-    #
-    # `LipsyncEngine` was the fifth and is now on neither list, deliberately. It is a
-    # Protocol, so nothing ever constructs it by name: `daemon/app.py` calls
-    # `face_lipsync.engine.load(...)` and gets an `MlxEngine`, and `_constructed`
-    # cannot see either half of that - not a Protocol nobody instantiates, and not a
-    # class reached through a factory function. Same structural blind spot as
-    # `FaceState`/`OneShot` and `CaptureChannel` above, so listing it here would fail
-    # the way a stale PENDING entry does, and listing `MlxEngine` in WIRED_CLASSES
-    # would fail because no file writes `MlxEngine(`. What covers it instead is
-    # `test_the_lipsync_path_is_reachable_from_settings` below, which asserts the two
-    # things a factory-built engine can still be checked for: that `app.py` calls the
-    # loader, and that it reads the switch.
-    #
-    # `ClipQueue` was here until the multi-clip plan's task 4, and this test failing
-    # on it is what said so: `daemon/app.py:_lipsync_loop` builds one per render loop
-    # now. Deleting the entry is the file working.
 }
 
 PENDING_WIRING = {
@@ -94,6 +79,9 @@ PENDING_WIRING = {
     # The grant table's write, view and revocation were here until 2026-12-30:
     # `daemon setup` writes one for `desktop`, `daemon doctor` lists them and
     # `daemon tools forget` removes them.
+    # `mark_stopped` was here through Part 2 Task 9 and is gone now: the
+    # `quiet_until` tool the owner's "그만" reaches calls it
+    # (`daemon/tools/proactive_tool.py`).
 }
 """Built, tested, and called by nothing - declared the way PENDING_CLASSES declares
 an unbuilt class, because these are functions and that dict only holds types.
@@ -177,6 +165,17 @@ WIRED_CLASSES = (
     "Judge",
     "LocalSpeaker",
     "ProactiveDelivery",
+    # What one wake's tools share. `daemon/proactivity/wake.py` builds one per wake.
+    "WakeSession",
+    # Wake mode (ADR 0024). `app._lifespan` builds the journal, the quiet hold and
+    # the schedule; `app.build_wake` builds the wake, and its registry through
+    # `wake_registry`. The nine tools are built inside their own module, which
+    # `_constructed` skips, so they are on neither list - `test_e2e.py`'s wake-mode
+    # journey is what runs them from the assembled app.
+    "Wake",
+    "WakeSchedule",
+    "Journal",
+    "Quiet",
     # M4: the weekly pass, and its one write path for persona/learned.md.
     # `app.build_persona_evolution` constructs the pass for both the Monday job
     # and `daemon persona evolve` - a scheduled pass nobody can run by hand is a
@@ -230,6 +229,11 @@ WIRED_CLASSES = (
     "Looker",
     "Confirmations",
     "DesktopTool",
+    # How the owner turns her down, up or off in words (`_build_tools`, beside
+    # `correct_memory`, when `DAEMON_PROACTIVE_MODE=wake`): the hold a wake obeys
+    # and the rules about speaking first that it reads.
+    "QuietUntil",
+    "ProactivePreference",
 
     # The face: `create_app` builds the one bus for the process and hands it to
     # `ConversationLoop`, `ToolRunner` and the voice conversation, all by keyword.
@@ -239,21 +243,11 @@ WIRED_CLASSES = (
     # listing them here would just fail the way a stale PENDING entry does.
     "FaceBus",
 
-    # The face's second mouth. All five were declared pending above until
-    # `daemon/app.py:_build_lipsync` assembled them, which is the shape this file is
-    # for: a render path verified against MuseTalk's own pipeline at cosine 0.999707,
-    # unit-tested against a fake engine, and reachable from nothing. `FrameClock` is
-    # here without ever having been pending - it was written in the same plan and the
-    # declaration missed it, which is the reason to name it now rather than quietly.
-    "Cache",
-    "PcmRing",
+    # The face's second mouth (`daemon/face_talkinghead`), assembled by
+    # `daemon/app.py:_build_talkinghead`. `Slot` is what the transport reads; the
+    # other two are the halves that hold a model: `Motion` (ONNX, in process) and
+    # `RenderWorker` (the handle on the Core ML child process, docs/adr/0023).
     "Slot",
-    "Renderer",
-    "FrameClock",
-    # The second face engine (`daemon/face_talkinghead`), assembled by
-    # `daemon/app.py:_build_talkinghead` behind `DAEMON_FACE_LIPSYNC_ENGINE`. The two
-    # halves that hold a model: `Motion` (ONNX, in process) and `RenderWorker` (the
-    # handle on the Core ML child process, docs/adr/0023).
     "Motion",
     "RenderWorker",
     # The local Ollama the daemon starts at boot when nothing else already answers
@@ -649,17 +643,12 @@ def test_the_lipsync_path_is_reachable_from_settings() -> None:
     """The switch, the loader and the sink, in the one file allowed to assemble them.
 
     Written the same way as the tool check above and for the same reason - "a setting
-    nothing reads is a setting that lies" - but it also carries what the class checks
-    structurally cannot. The model behind `LipsyncEngine` is built by a *function*
-    (`face_lipsync.engine.load`), so no `_constructed` lookup can see it; a whole
-    render path could sit there with the switch on and nothing would fail. These four
-    lines are what would.
+    nothing reads is a setting that lies".
     """
     app = (DAEMON / "app.py").read_text(encoding="utf-8")
     assert "face_lipsync_enabled" in app, "a setting nothing reads is a setting that lies"
-    assert "load_engine" in app, "the MLX engine is built by a factory, not a class"
     assert "face_frames" in app, "/face/frames reads an injected source; app.py injects it"
-    assert "pcm_sink" in app, "the ring is fed from SpeechClock through the voice path"
+    assert "pcm_sink" in app, "the engine is fed from SpeechClock through the voice path"
 
 
 def test_the_memory_review_is_reachable_from_the_command_line() -> None:

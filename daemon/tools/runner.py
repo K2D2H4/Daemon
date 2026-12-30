@@ -86,6 +86,10 @@ class TurnContext:
     commands: CommandGate | None = None
     """What this conversation has read, and the command waiting for a yes. `Companion`
     always gives one."""
+    kind: str = ""
+    """What sort of turn this is, when that changes what may run. Only
+    `policy.WAKE_TURN` means anything today; it is not written to the audit row,
+    where `channel` already says it."""
 
 
 @dataclass(slots=True)
@@ -191,6 +195,7 @@ class ToolRunner:
             # one channel is matched on the value the row will later say it was
             # matched on.
             channel=context.channel,
+            turn_kind=context.kind,
         )
         preview = _preview(tool, call.arguments)
 

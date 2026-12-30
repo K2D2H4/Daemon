@@ -208,19 +208,11 @@ class CorrectMemory:
                 "was changed. It is no longer something you know about the owner."
             )
 
-        turn = self._turn_row()
-        if turn is not None and (turn["origin"] != "owner" or turn["quality"] != "ok"):
-            logger.info(
-                "correct_memory refused: turn row %d is origin=%s quality=%s",
-                turn["id"], turn["origin"], turn["quality"],
-            )
-            raise ToolError(
-                "the message this turn is answering is not something the owner "
-                f"said to you (origin={turn['origin']}, quality={turn['quality']}), "
-                "so nothing was changed. A remembered fact is only corrected on the "
-                "owner's own words"
-            )
-
+        turn = owner_turn_row(
+            self._store,
+            tool=CORRECT_TOOL_NAME,
+            rule="A remembered fact is only corrected on the owner's own words",
+        )
         if turn is not None:
             # Uncommitted, so it rides `set_status`'s transaction: a correction
             # that never reached core.md leaves no evidence behind either.
@@ -244,38 +236,64 @@ class CorrectMemory:
             "can restore it from the admin Memory tab."
         )
 
-    def _turn_row(self) -> sqlite3.Row | None:
-        """The message this turn is answering, when the log already has it.
+def _turn_row(store: Store) -> sqlite3.Row | None:
+    """The message this turn is answering, when the log already has it.
 
-        **Text: always.** `daemon/loop.py` records the owner's message before it
-        calls the model, so while a tool runs the newest row in the log is that
-        message - its id is the evidence and its label is checked.
+    **Text: always.** `daemon/loop.py` records the owner's message before it
+    calls the model, so while a tool runs the newest row in the log is that
+    message - its id is the evidence and its label is checked.
 
-        **Voice: never, and that is the transport, not an oversight.** A spoken
-        turn's transcript is accumulated and written at the turn boundary
-        (`daemon/voice/gemini_live.py:_flush`), and the tool call arrives before
-        any of it: the model generates nothing until the call is answered. So
-        during a spoken tool call the newest `voice` row is the utterance
-        *before* this one. Judging by it would refuse the owner because the
-        television spoke last, and citing it would record a sentence that did
-        not ask for this. Returning None is the honest answer: the origin gate
-        has already passed the turn, there is no row to check a label on yet,
-        and none is cited. An overheard session is in the same position for a
-        second reason - `ambient` is decided when the session *ends*
-        (`Companion.label_voice_session`). Both are accepted because the change
-        is one click from undone.
+    **Voice: never, and that is the transport, not an oversight.** A spoken
+    turn's transcript is accumulated and written at the turn boundary
+    (`daemon/voice/gemini_live.py:_flush`), and the tool call arrives before
+    any of it: the model generates nothing until the call is answered. So
+    during a spoken tool call the newest `voice` row is the utterance
+    *before* this one. Judging by it would refuse the owner because the
+    television spoke last, and citing it would record a sentence that did
+    not ask for this. Returning None is the honest answer: the origin gate
+    has already passed the turn, there is no row to check a label on yet,
+    and none is cited. An overheard session is in the same position for a
+    second reason - `ambient` is decided when the session *ends*
+    (`Companion.label_voice_session`). Both are accepted because the change
+    is one click from undone.
 
-        Likewise None when the newest row is not a user row at all (the daemon's
-        own reply, a proactive line): whatever asked for this is not written
-        down yet.
-        """
-        rows = self._store.recent(1)
-        if not rows:
-            return None
-        row = rows[0]
-        if row["role"] != "user" or row["session_kind"] == "voice":
-            return None
-        return row
+    Likewise None when the newest row is not a user row at all (the daemon's
+    own reply, a proactive line): whatever asked for this is not written
+    down yet.
+    """
+    rows = store.recent(1)
+    if not rows:
+        return None
+    row = rows[0]
+    if row["role"] != "user" or row["session_kind"] == "voice":
+        return None
+    return row
+
+
+def owner_turn_row(store: Store, *, tool: str, rule: str) -> sqlite3.Row | None:
+    """The row of the message this turn is answering, or None when the log does
+    not have it yet (`_turn_row`). Raises `ToolError` when that row is not the
+    owner talking to the daemon: another origin, or set aside as `ambient` or
+    `noise`.
+
+    The one check every tool that acts on the owner's word makes after the origin
+    gate has passed the turn - `correct_memory` here, and `quiet_until` and
+    `proactive_preference` in `daemon/tools/proactive_tool.py`. Call it before
+    anything is changed. `tool` names the caller in the log line; `rule` is the
+    sentence that tells the model what this tool needs instead.
+    """
+    turn = _turn_row(store)
+    if turn is not None and (turn["origin"] != "owner" or turn["quality"] != "ok"):
+        logger.info(
+            "%s refused: turn row %d is origin=%s quality=%s",
+            tool, turn["id"], turn["origin"], turn["quality"],
+        )
+        raise ToolError(
+            "the message this turn is answering is not something the owner "
+            f"said to you (origin={turn['origin']}, quality={turn['quality']}), "
+            f"so nothing was changed. {rule}"
+        )
+    return turn
 
 
 def _fact_id(raw: Any) -> int:

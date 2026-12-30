@@ -488,7 +488,9 @@ def persona_payload(store: Store, data_dir: Path, settings: Settings) -> dict[st
 
     return {
         "anchor": {
-            "active": store.count_active_persona_rules(),
+            # The count `max_active` bounds (`PersonaEvolution` gate 3): the
+            # persona-scope rules she inferred. `rules_active` is every active rule.
+            "active": store.count_active_persona_rules("persona", "agent"),
             "max_active": settings.persona_max_active_rules,
             "max_new_per_cycle": settings.persona_max_new_per_cycle,
             "min_observations": settings.persona_min_observations,

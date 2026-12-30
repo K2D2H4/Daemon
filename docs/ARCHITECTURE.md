@@ -36,7 +36,8 @@ flowchart LR
     RULES["rules.py<br/>learned.md + persona_rules mirror · the only write path"]
   end
 
-  subgraph proact["proactivity/ · every 5 min"]
+  subgraph proact["proactivity/ · pipeline mode: every 5 min · wake mode: a 1-min poll"]
+    WAKE["wake.py<br/>wake mode only · one bounded turn · nine tools · three rails"]
     TICK["tick.py<br/>generate → gate → at most one utterance"]
     CAND["candidates.py<br/>4 kinds · no model call"]
     PRES["presence.py<br/>idle · foreground app · audio"]
@@ -151,7 +152,7 @@ A voice session with desktop control has neither path. It sees as described next
 
 `desktop` clicks, types and opens things on this Mac, by voice only, behind
 `DAEMON_DESKTOP_ENABLED` (which needs `DAEMON_TOOLS_ENABLED` and `DAEMON_SCREEN_ENABLED`).
-Why, and what it costs: [ADR 0025](adr/0025-the-daemon-touches-the-screen.md).
+Why, and what it costs: [ADR 0026](adr/0026-the-daemon-touches-the-screen.md).
 
 `app._build_desktop` builds it once, for the runtime the resident's voice sessions share:
 those the wake word opens and those the daemon opens to speak first. It does so only on a
@@ -247,7 +248,7 @@ fact plus the owner's last seven days; each ruling - keep, confirm, retire,
 expire, merge, re-kind - is applied by code only on the owner's cited words, at
 most five removals a run, announced in `data/memory/consolidation/` and
 reversible from the admin. It then regenerates `data/memory/USER.md`, a view
-nothing reads back. Design and the override of ADR 0010:
+whose one reader is a wake's context (`daemon/proactivity/wake_context.py`). Design and the override of ADR 0010:
 `docs/design/2026-12-29-memory-foundation-design.md` §4, `docs/adr/0022-facts-carry-age-and-evidence.md`.
 
 `daemon/memory/review.py` is the same idea run once, by hand, over a store that
@@ -389,6 +390,48 @@ and deliver. `daemon doctor` reports whether it is on, the budgets, and the labe
 tally with precision — plus a **blocker** if `data/persona/seed.md` is missing, because
 the judge declines every candidate without one and proactivity would otherwise look
 switched on and never say a word.
+
+## Proactivity in wake mode: she wakes and decides
+
+Behind `DAEMON_PROACTIVE_MODE=wake`. The default is `pipeline`, which is everything
+in the section above, unchanged; in wake mode the five-minute tick is not registered
+and this runs instead ([ADR 0024](adr/0024-she-wakes-and-decides.md), design in
+`docs/design/2026-12-30-proactivity-design.md`).
+
+```
+poll (60 s, no model call)            app._proactive_wake_poll
+  └─ schedule: is it time?            wake_schedule.py   her own next time, a calendar event entering
+       │                                                 its next hour, 10 min after a conversation,
+       │                                                 the owner back from 30 min idle, a retry
+       └─ wake: one bounded turn      wake.py            ≤ 6 rounds of Task.PROACTIVE_WAKE
+            ├─ context                wake_context.py    presence, calendar, recent talk, USER.md, her
+            │                                            later list, how earlier messages landed,
+            │                                            the proactive rules
+            ├─ nine tools             wake_tools.py      recall · calendar_read · notes_read ·
+            │    via ToolRunner → ToolPolicy.decide      search_news · say · offer · hold ·
+            │                                            stay_quiet · next_wake_in
+            ├─ grounds, rails         grounds.py         every say/offer cites something code resolves
+            │                         rails.py           quiet hold · voice route · day fuses
+            ├─ delivery               delivery.py        sqlite row first, then Telegram or the speaker
+            └─ journal                journal.py         one block per wake in memory/proactive/YYYY-MM-DD.md
+outcomes                              outcomes.py        replied · ignored after 6 h · stopped, as columns
+  └─ nightly, after reflection        app._observe_outcomes   one origin='system' observation per
+       │                                                      settled message, from columns only
+       └─ weekly persona pass         persona/evolve.py  proactive-scope rules under
+                                                         `## 먼저 말 걸 때`, read by the next wake
+```
+
+Code supplies what she sees, what she may call, and three rails; it does not decide
+whether she speaks. Text outside a tool goes nowhere. A wake that fails is journalled
+and tried again in 30 minutes - unless it had already sent something, in which case
+the next wake comes when she asked for it. The journal, her later list and the quiet
+hold are markdown only, so `daemon reindex` cannot lose them. The owner's "그만" and
+"아침엔 말 걸지 마" reach a wake through two owner-turn tools
+(`daemon/tools/proactive_tool.py`), registered in this mode only. In pipeline mode the
+weekly pass keeps one rule scope, because nothing there reads the proactive section.
+
+`python3 -m evals.proactive_replay` runs a past day through this same code with the
+clock stepped and messages recorded instead of sent.
 
 ## Write order, and why it is not negotiable
 
@@ -563,12 +606,14 @@ leads is the decision worth knowing:
 [ADR 0017](adr/0017-the-neutral-moment-not-the-matched-pose.md).
 
 The mouth has a second implementation behind `DAEMON_FACE_LIPSYNC_ENABLED`, off by
-default. `daemon/face_lipsync/` renders it from the audio being spoken - MuseTalk's
-UNet, whisper's encoder and TAESD, all in MLX - and imports nothing from `daemon/`,
-so `daemon/app.py` is the only file that names it (CONTRACTS 4). `_build_lipsync`
-assembles the clip cache, the engine, a PCM ring and a renderer when the weights and
-a prepared cache are both present; `SpeechClock` feeds the ring through the
-`pcm_sink` the voice conversation already accepts, an in-process task renders one
-frame per tick while the bus says `speaking`, and `/face/frames` streams the crop
-box the page lays over the driving clip. Anything missing - the switch, the weights,
+default. `daemon/face_talkinghead/` renders it from the audio being spoken - each
+clip is passed through a small face model and only the expression is driven by the
+sound - and imports nothing from `daemon/`, so `daemon/app.py` is the only file that
+names it (CONTRACTS 4). `_build_talkinghead` assembles the clip caches, the motion
+networks (ONNX, in process) and the renderer (Core ML, in a child process the daemon
+owns - [ADR 0023](adr/0023-the-renderer-is-a-child-process.md)) when the models and a
+prepared cache are both present; `SpeechClock` feeds it through the `pcm_sink` the
+voice conversation already accepts, the start of each answer is held back 0.3s so the
+mouth is ready when the sound is, and `/face/frames` streams whole frames at 25fps -
+pre-rendered ones while nothing is said. Anything missing - the switch, the models,
 the cache - degrades to the pre-rendered clips with one log line.

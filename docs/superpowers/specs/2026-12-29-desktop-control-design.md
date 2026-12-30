@@ -432,7 +432,7 @@ exactly what will be deleted or paid. Then:
   daemon does not know that a question is open, and a bare "응" may not be heard. The owner has
   to say a few more syllables ("응, 지워 줘"). So the rules for a shell command that deletes have
   the model call and let the hold ask
-  ([ADR 0024](../../adr/0024-the-owner-may-choose-a-shell.md)).
+  ([ADR 0025](../../adr/0025-the-owner-may-choose-a-shell.md)).
 - The audit row of a confirmed run shows the steps as the confirming call labelled them,
   `effect` included, which may differ from the label they were held under.
 
@@ -505,14 +505,14 @@ Three things on the same branch were built from their own briefs. Their decision
 measurements are in the documents named; nothing here adds to them.
 
 - **The shell** (`DAEMON_TOOLS_SHELL`, off by default): `run_command` as a login-shell command
-  line, with a required `effect` that holds a `delete` for a yes. ADR 0024, CONTRACTS 13.
+  line, with a required `effect` that holds a `delete` for a yes. ADR 0025, CONTRACTS 13.
 - **The command gate** (`daemon/tools/command_gate.py`): `run_command`, and `open_path` on
   anything but a web address, wait for a yes once something that is not the owner's has been
-  read. ADR 0024, CONTRACTS 10.
+  read. ADR 0025, CONTRACTS 10.
 - **Voice-loop fixes**: the microphone held for the whole of a tool, the idle budget that waits
   for a tool, the look inside the function result, and the shorter gate while a yes is awaited
-  (§3, §5). ADR 0024 and
-  [ADR 0025](../../adr/0025-the-daemon-touches-the-screen.md), and
+  (§3, §5). ADR 0025 and
+  [ADR 0026](../../adr/0026-the-daemon-touches-the-screen.md), and
   [CONTRACTS](../../CONTRACTS.md) for `VoiceSession`.
 
 ## Contracts this changes, said out loud

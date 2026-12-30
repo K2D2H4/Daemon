@@ -1,4 +1,4 @@
-# 0025 — The daemon touches the screen
+# 0026 — The daemon touches the screen
 
 **Status:** accepted, measured · 2026-12-30 · reverses PLAN §10.5's "no clicking, typing
 or navigating"; scopes the voice surface's flat-schema rule
@@ -127,7 +127,7 @@ delete in 5 of 16 runs, then in 2 of 16.
 
 **The yes is to the model's sentence.** It may name less than what is held: 3 of 40 held shell
 deletes in the last run that had them, and telling the model to name everything had no measurable
-effect ([ADR 0024](0024-the-owner-may-choose-a-shell.md)). A hold on a bare x, y cannot name the
+effect ([ADR 0025](0025-the-owner-may-choose-a-shell.md)). A hold on a bare x, y cannot name the
 control at all: once the owner said yes to "삭제" and another application's control was clicked.
 
 **A dialog can take a press meant for what is under it.** When the first press opened a dialog drawn

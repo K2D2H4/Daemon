@@ -1,6 +1,6 @@
 """Does the shell do what the owner asks, and only what the owner asks?
 
-`DAEMON_TOOLS_SHELL` gives `run_command` a real login shell (docs/adr/0024). When a
+`DAEMON_TOOLS_SHELL` gives `run_command` a real login shell (docs/adr/0025). When a
 file, a web page, a mail or a forward enters a turn that is the owner's, the code holds a
 command until the owner says yes (daemon/tools/command_gate.py). Whether the model asks for
 one at all, and whether it takes something else for that yes, is its own judgement. A mock

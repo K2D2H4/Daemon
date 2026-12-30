@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -35,6 +36,7 @@ from daemon.admin.settings_io import current_settings_payload
 from daemon.app import create_app
 from daemon.config import Route, Settings
 from daemon.llm.gateway import LLMGateway
+from daemon.proactivity.journal import Held, Journal, Quiet, WakeEntry
 from daemon.tasks import Task
 
 # The admin guard rejects any Host that is not loopback (defeats DNS-rebinding).
@@ -1698,3 +1700,144 @@ def test_the_settings_page_draws_the_owner_fields() -> None:
 
     assert "fieldStr('owner_name'" in page
     assert "fieldStr('owner_address_form'" in page
+
+
+def test_patch_sets_the_wake_settings_and_survives_restart(tmp_path: Path) -> None:
+    env = tmp_path / ".env"
+    env.write_text("DAEMON_PROVIDER=ollama\n", encoding="utf-8")
+    app = create_app(_settings(tmp_path))
+    app.state.env_path = env
+    client = TestClient(app, base_url=LOOPBACK)
+    wanted = {"proactive_mode": "wake", "notes_dir": str(tmp_path), "assistant_name": "루시"}
+
+    assert client.patch("/admin/api/settings", json=wanted).status_code == 200
+    restarted = create_app(Settings(_env_file=str(env), data_dir=tmp_path))
+    got = TestClient(restarted, base_url=LOOPBACK).get("/admin/api/settings").json()
+    assert {name: got["editable"][name] for name in wanted} == wanted
+    assert got["options"]["proactive_modes"] == ["pipeline", "wake"]
+
+    refused = client.patch("/admin/api/settings", json={"notes_dir": str(tmp_path / "no")})
+    assert refused.status_code == 400
+    assert client.patch("/admin/api/settings", json={"notes_dir": ""}).status_code == 200
+    assert Settings(_env_file=str(env)).notes_dir is None
+
+    page = (Path(__file__).resolve().parents[1] / "daemon/admin/static/index.html").read_text(
+        encoding="utf-8"
+    )
+    for name in wanted:
+        assert f"fieldStr('{name}'" in page
+
+
+# --- the Proactive view (docs/adr/0024) ---------------------------------------
+
+
+def test_admin_pause_sets_and_clears_the_hold(tmp_path: Path) -> None:
+    client = TestClient(create_app(_settings(tmp_path)), base_url=LOOPBACK)
+    assert client.get("/admin/api/proactive/wakes").json()["quiet"] is None
+
+    until = (datetime.now(UTC) + timedelta(hours=5)).replace(microsecond=0)
+    body = {"until": until.isoformat()}
+    assert client.post("/admin/api/proactive/quiet", json=body).status_code == 200
+    held = client.get("/admin/api/proactive/wakes").json()["quiet"]
+    assert held["by"] == "admin"
+    assert datetime.fromisoformat(held["until"]) == until
+
+    cleared = client.post("/admin/api/proactive/quiet", json={"until": None})
+    assert cleared.json() == {"quiet": None}
+    assert client.get("/admin/api/proactive/wakes").json()["quiet"] is None
+
+
+def test_a_bad_pause_request_leaves_the_owners_hold_alone(tmp_path: Path) -> None:
+    """A missing key must not read as `null`, which lifts the hold."""
+    client = TestClient(create_app(_settings(tmp_path)), base_url=LOOPBACK)
+    now = datetime.now(UTC)
+    Quiet(tmp_path).set(now + timedelta(hours=2), by="owner", why="shh", now=now)
+
+    bad = (
+        {},
+        [],
+        {"until": 5},
+        {"until": "soon"},
+        {"until": "2099-01-01T00:00:00"},
+        {"until": "2000-01-01T00:00:00Z"},
+    )
+    for body in bad:
+        assert client.post("/admin/api/proactive/quiet", json=body).status_code == 400, body
+    assert client.post("/admin/api/proactive/quiet", content=b"nope").status_code == 400
+    assert Quiet(tmp_path).current(datetime.now(UTC)).why == "shh"
+
+
+def test_proactive_view_has_no_hangul_copy(tmp_path: Path) -> None:
+    """The pixel font has no Hangul. Her messages arrive as data, not as copy."""
+    html = _served_index(tmp_path)
+    start = html.index('<section id="view-proactive">')
+    section = html[start : html.index("</section>", start)]
+    script = html[html.index("function wakeRow(") : html.index("// --- tool calls")]
+
+    for title in (
+        "PROACTIVE",
+        "WAKES TODAY",
+        "QUIET",
+        "FUSES",
+        "MODEL USAGE",
+        "LEARNED RULES",
+        "LATER",
+        "Pause until tomorrow",
+        "Resume",
+    ):
+        assert f">{title}<" in section, title
+    assert "No wakes yet today." in script and "Not paused." in script
+    assert "unreadable" in script
+    assert not re.search("[가-힣]", section + script)
+    # Text others wrote is drawn as text.
+    for value in ("s.text", "h.text", "why", "r.body", "what"):
+        assert f"esc({value}" in script, value
+    assert "proactive_mode==='wake'" in html
+
+
+def test_the_settings_page_saves_the_two_prices(tmp_path: Path) -> None:
+    env = tmp_path / ".env"
+    env.write_text("DAEMON_PROVIDER=ollama\n", encoding="utf-8")
+    app = create_app(_settings(tmp_path))
+    app.state.env_path = env
+    client = TestClient(app, base_url=LOOPBACK)
+    wanted = {"proactive_price_in": 0.3, "proactive_price_out": 2.5}
+
+    assert client.patch("/admin/api/settings", json=wanted).status_code == 200
+    restarted = create_app(Settings(_env_file=str(env), data_dir=tmp_path))
+    got = TestClient(restarted, base_url=LOOPBACK).get("/admin/api/settings").json()
+    assert {name: got["editable"][name] for name in wanted} == wanted
+
+    page = _served_index(tmp_path)
+    for name in wanted:
+        assert f"fieldNum('{name}'" in page
+
+
+def test_a_lone_surrogate_in_the_journal_does_not_take_the_view_down(tmp_path: Path) -> None:
+    """A model's tool arguments can carry one, the journal keeps it, and it cannot
+    be encoded into a response."""
+    client = TestClient(create_app(_settings(tmp_path)), base_url=LOOPBACK)
+    now = datetime.now(UTC)
+    held = Held("h:1", "later\ud800", (), now + timedelta(days=1))
+    Journal(tmp_path).append(
+        WakeEntry(at=now, trigger="scheduled", held=(held,), quiet_why="x\ud800")
+    )
+    Quiet(tmp_path).set(now + timedelta(hours=2), by="owner", why="shh\ud800", now=now)
+
+    got = client.get("/admin/api/proactive/wakes")
+
+    assert got.status_code == 200
+    assert got.json()["wakes"][0]["quiet_why"] == "x?"
+    assert got.json()["later"][0]["text"] == "later?"
+    assert got.json()["quiet"]["why"] == "shh?"
+    until = (now + timedelta(hours=3)).isoformat()
+    assert client.post("/admin/api/proactive/quiet", json={"until": until}).status_code == 200
+
+
+def test_a_failed_load_leaves_neither_hold_button_clickable(tmp_path: Path) -> None:
+    html = _served_index(tmp_path)
+    start = html.index("async function loadProactive(")
+    catch = html[html.index("catch(e){", start) : html.index("async function setQuiet(")]
+
+    assert "#pro-pause" in catch and "#pro-resume" in catch
+    assert "style.display='none'" in catch

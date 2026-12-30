@@ -1,10 +1,10 @@
 """The talking-head mouth: a clip passed through a small face model, driven by audio.
 
-The second lip-sync engine, chosen by `DAEMON_FACE_LIPSYNC_ENGINE=talkinghead`. Where
-`daemon/face_lipsync` repaints a mouth-sized patch of each clip frame, this re-renders
-the whole face crop from the clip's own appearance and head pose and takes only the
+The lip-sync engine, behind `DAEMON_FACE_LIPSYNC_ENABLED`. It re-renders the whole
+face crop from the clip's own appearance and head pose and takes only the
 **expression** from the audio - so a clip keeps its hair, hands and head motion, and
-can be spoken over while it plays.
+can be spoken over while it plays. (It replaced a MuseTalk engine that repainted a
+mouth-sized patch of each frame; that one is in the history up to v0.1.91.)
 
 **Imports nothing from `daemon/`** (CONTRACTS 4), and only `daemon/app.py` imports it.
 

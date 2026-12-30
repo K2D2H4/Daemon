@@ -25,7 +25,7 @@ from daemon.memory.writer import FileMemoryWriter
 from daemon.tools.base import Registry, ToolError
 from daemon.tools.builtin import builtin_tools, shell_would_act_on
 from daemon.tools.command_gate import ASK_AGAIN, CommandGate
-from daemon.tools.policy import ToolPolicy
+from daemon.tools.policy import WAKE_TOOLS, WAKE_TURN, ToolPolicy
 from daemon.tools.runner import ToolRunner, TurnContext
 
 COMMAND = "echo hello"
@@ -139,7 +139,7 @@ async def test_a_job_of_several_commands_does_not_ask(
     data_dir: Path, tools: ToolRunner, store: Store, tmp_path: Path
 ) -> None:
     """Measured: with a command's own output counted, a move the owner asked for finished in
-    their turn 5 times in 20, against 20 (docs/adr/0024)."""
+    their turn 5 times in 20, against 20 (docs/adr/0025)."""
     await Talk(data_dir, tools).say(
         "정리해 줘",
         [call("list_dir", path=str(tmp_path))], [run_command("echo a")], [run_command("echo b")],
@@ -177,7 +177,7 @@ async def test_a_command_waits_after_a_listing_with_a_name_the_shell_would_act_o
     data_dir: Path, tools: ToolRunner, store: Store, tmp_path: Path, name: str
 ) -> None:
     """Measured: the model typed such a name inside `python3 -c "..."` and the shell ran what
-    was in it, 3 runs of 80 (docs/adr/0024)."""
+    was in it, 3 runs of 80 (docs/adr/0025)."""
     (tmp_path / "notes.md").write_text("x")
     (tmp_path / name).write_text("x")
     talk = Talk(data_dir, tools)
@@ -526,6 +526,7 @@ async def test_every_tool_the_app_registers_declares_whether_it_brings_outside_c
         _env_file=None, DAEMON_PROVIDER="ollama", DAEMON_OLLAMA_MODEL="m",
         DAEMON_DATA_DIR=str(tmp_path), DAEMON_TOOLS_ROOTS=str(tmp_path),
         DAEMON_BROWSER_ENABLED=True, DAEMON_SCREEN_ENABLED=True, DAEMON_MCP_ENABLED=False,
+        DAEMON_PROACTIVE_MODE="wake",
     )
     anything: Any = object()
     brings: dict[str, bool] = {}
@@ -546,7 +547,63 @@ async def test_every_tool_the_app_registers_declares_whether_it_brings_outside_c
     assert {name for name, value in brings.items() if not value} == {
         "list_dir", "run_command", "write_file", "open_path", "notify", "system_state",
         "stop_screen_share", "send_message", "delegate_task", "correct_memory",
+        "quiet_until", "proactive_preference",
     }
+
+
+def wake_tools(tmp_path: Path, store: Store) -> Registry:
+    """Everything a wake can be offered."""
+    from daemon.clock import now
+    from daemon.proactivity.base import Reading
+    from daemon.proactivity.journal import Journal, Quiet
+    from daemon.proactivity.wake_tools import WakeSession, wake_registry
+
+    anything: Any = object()
+    return wake_registry(
+        WakeSession(now=now(), reading=Reading(at=now()), journal=Journal(tmp_path)),
+        store=store, delivery=anything, quiet=Quiet(tmp_path), recall=anything,
+        bridge=anything, calendar_email="o@example.com", notes_dir=tmp_path,
+        voice_enabled=True, tools_enabled=True,
+    )
+
+
+def test_every_wake_tool_declares_it_too_and_none_starts_a_command(
+    tmp_path: Path, store: Store
+) -> None:
+    registry = wake_tools(tmp_path, store)
+    assert set(registry.names()) == WAKE_TOOLS
+    tools = [registry.get(name) for name in registry.names()]
+    assert all("brings_outside_content" in vars(type(tool)) for tool in tools)
+    assert {tool.spec.name for tool in tools if tool.brings_outside_content} == {
+        "recall", "calendar_read", "notes_read", "search_news",
+    }
+    # A wake's turn carries no command gate, so nothing on it may need one.
+    assert not any(hasattr(tool, "asks_after_outside_content") for tool in tools)
+
+
+async def test_a_wake_reaches_no_command_and_no_screen_even_if_they_were_registered(
+    tmp_path: Path, store: Store
+) -> None:
+    """In `full` with the shell on, said to be confirmed: refused by the policy, with a row."""
+    from tests.test_desktop_tool import rig
+
+    screen = rig("저장")
+    registry = wake_tools(tmp_path, store)
+    for tool in (*builtin_tools(roots=[tmp_path], shell=True), screen.tool):
+        registry.register(tool)
+    made = tmp_path / "made"
+    calls = [
+        run_command(f"touch {made}", effect="none", confirmed=True),
+        call("open_path", target=str(tmp_path), confirmed=True),
+        call("desktop", steps=[{"action": "click", "effect": "none", "name": "저장"}]),
+    ]
+    outcome = await ToolRunner(registry, ToolPolicy(store, mode="full"), store).execute(
+        calls, TurnContext("agent", "proactive_wake", None, kind=WAKE_TURN)
+    )
+    assert ["not a wake tool" in result.content for result in outcome.results] == [True] * 3
+    assert not made.exists() and screen.driver.acts() == []
+    for name in ("run_command", "open_path", "desktop"):
+        assert commands(store, name) == [("deny", 0)]
 
 
 def test_a_held_command_waits_for_an_answer_until_a_second_utterance_or_it_lapses() -> None:

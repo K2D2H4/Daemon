@@ -886,7 +886,7 @@ async def test_no_repeated_phrase_means_no_tic_block(data_dir: Path) -> None:
     assert not [block for block in blocks if block.startswith("[verbal-tics]")]
 
 
-# --- the command line (DAEMON_TOOLS_SHELL, docs/adr/0024) ---------------------
+# --- the command line (DAEMON_TOOLS_SHELL, docs/adr/0025) ---------------------
 
 
 @pytest.mark.parametrize("surface", ["text", "voice"])
