@@ -216,6 +216,10 @@ their phases; a call that uses one is rejected as an unknown action.
   one audit row. Asked to choose the control again on the new pictures, the model finished 4
   of 16: 8 stopped, most saying it was done, and 4 pressed the button beside it first. The
   daemon's way has not been run live.
+- **Known and accepted:** a control of the same name in the same place on a *new page* of the
+  same window (a wizard's 계속, then 계속) is pressed without the model having seen that page;
+  it cannot be told from pressing + twice. And each click the daemon goes on with costs a
+  settle and a look.
 - One call at a time; an identical batch repeated immediately is skipped once and the
   result says so; at most 20 batches per spoken request.
 - A click or a key is sent at most once. Nothing is retried automatically.
