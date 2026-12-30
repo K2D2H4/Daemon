@@ -175,20 +175,29 @@ def test_type_on_the_control_just_clicked_does_not_click_it_again():
 
 def test_type_at_the_point_the_click_before_it_gave_does_not_click_it_again():
     """The point beside a number is dropped from the click, and need not be on the control:
-    in run 4 it was in 1 of 5. That the model gave it twice says it means one thing."""
+    in run 4 it was in 1 of 5. Whether the text can go to that control is for
+    `same_control` to say, which is told that the point is the same."""
     at = {"x": 80, "y": 140, "display": 3}
     typed = {"action": "type", "text": "회의록", **at}
-    for target in ({"mark": 144}, {"name": "제목"}, {}):
+
+    def count(click, text, same=lambda click, target, same_point: same_point):
+        steps = [{"effect": "none", **step} for step in (click, text)]
+        return len(parse_batch({"steps": steps}, same))
+
+    for target in ({"mark": 144}, {"name": "제목"}):
         clicked = {"action": "click", **target, **at}
-        steps = _batch(clicked, typed, {"action": "click", "mark": 146})
-        assert [step.action for step in steps] == ["click", "type", "click"]
+        assert count(clicked, typed) == 2
+        assert count(clicked, typed, lambda *_: False) == 3
     clicked = {"action": "click", "mark": 144, **at}
-    assert len(_batch(clicked, {**typed, "x": 81})) == 3
-    assert len(_batch(clicked, {**typed, "display": 2})) == 3
-    assert len(_batch(clicked, {**typed, "name": "삭제"})) == 3
-    assert len(_batch({**clicked, "action": "right_click"}, typed)) == 3
+    assert count(clicked, {**typed, "x": 81}) == 3
+    assert count(clicked, {**typed, "display": 2}) == 3
+    assert count(clicked, {**typed, "name": "삭제"}) == 3
+    assert count({**clicked, "action": "right_click"}, typed) == 3
     main = {"action": "click", "mark": 144, "x": 80, "y": 140}
-    assert len(_batch(main, {**typed, "display": 1})) == 2
+    assert count(main, {**typed, "display": 1}) == 2
+    # A click on nothing but that point needs no look to say so.
+    bare = {"action": "click", "x": 80, "y": 140}
+    assert count(bare, {**typed, "display": 1}, lambda *_: False) == 2
 
 
 def test_a_target_of_type_is_checked_like_that_of_a_click():

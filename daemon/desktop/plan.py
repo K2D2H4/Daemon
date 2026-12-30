@@ -234,14 +234,14 @@ def desktop_parameters() -> dict[str, Any]:
 
 def parse_batch(
     arguments: Mapping[str, Any],
-    same_control: Callable[[Step, Step], bool] = lambda click, target: False,
+    same_control: Callable[[Step, Step, bool], bool] = lambda click, target, same_point: False,
 ) -> tuple[Step, ...]:
     """Every step, or `PlanError` - one bad step means nothing is sent. A step sent
     flat, without "steps" around it, is a batch of one: the model does that sometimes.
     `type` with a target becomes a click on it and then the typing, but only the typing
     right after a click on the same thing; `same_control` says whether two clicks that
-    name it differently are that. A display that comes with `type` or `press` and no
-    target says nothing and is dropped."""
+    name it differently are that, and is told when both came with one point. A display
+    that comes with `type` or `press` and no target says nothing and is dropped."""
     if isinstance(arguments, Mapping) and "action" in arguments and "steps" not in arguments:
         arguments = {"steps": [arguments]}
     steps = arguments.get("steps") if isinstance(arguments, Mapping) else None
@@ -260,11 +260,16 @@ def parse_batch(
                 click = {"action": "click", "effect": "none", **target, **display}
                 first = _parse_step(click, number)
                 # Already clicked by the step before: once more would wait for a new picture.
-                again = bool(parsed) and parsed[-1].action == "click" and (
-                    _same_click(parsed[-1], first)
-                    or _same_point(steps[number - 2], first)
-                    or same_control(parsed[-1], first)
-                )
+                again = False
+                if parsed and parsed[-1].action == "click":
+                    before = parsed[-1]
+                    same_point = _same_point(steps[number - 2], first)
+                    bare = before.mark is None and before.name is None
+                    again = (
+                        _same_click(before, first)
+                        or (same_point and bare)
+                        or same_control(before, first, same_point)
+                    )
                 if not again:
                     parsed.append(first)
         parsed.append(_parse_step(raw, number))

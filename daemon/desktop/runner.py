@@ -32,6 +32,7 @@ _CLICKS = {
     "right_click": (1, "right", "right-clicked"),
 }
 _NEEDS_SAME_FRONT = frozenset({*_CLICKS, "move", "scroll", "press", "type"})
+_TYPED_IN = frozenset({"field", "combobox"})  # the roles that take text
 
 _REASONS = {
     "owner_spoke": "the owner spoke",
@@ -196,14 +197,16 @@ class BatchRunner:
         """What the newest look found, for `aim_again` after a newer one."""
         return Seen() if self._marks is None else self._marks.seen
 
-    def same_control(self, click: Step, target: Step) -> bool:
+    def same_control(self, click: Step, target: Step, same_point: bool = False) -> bool:
         """Whether `target`, where a text is to go, is on the newest look the control that
         `click` is on. A point is on the smallest control around it, labels and pictures
-        aside: the button inside a field is not the field."""
+        aside: the button inside a field is not the field. With `same_point` the click came
+        with the target's point too. The model is often off with it, so on no control at all
+        it still means the one clicked, if that takes text."""
         seen = self.seen()
         clicked = _aimed_at(click, seen)
-        if clicked is None:
-            return False
+        if clicked is None or (click.mark is None and seen.unread):
+            return False  # another by that name may be among what was not listed
         if target.name is not None and _plain(target.name) != _plain(clicked.name):
             return False
         if target.mark is not None or target.name is not None:
@@ -219,7 +222,8 @@ class BatchRunner:
             and _within(point, (control.x, control.y, control.w, control.h))
             and (not control.shown or any(_within(point, part) for part in control.shown))
         ]
-        return min(around, key=lambda each: each.w * each.h, default=None) == clicked
+        on = min(around, key=lambda each: each.w * each.h, default=None)
+        return on == clicked or (same_point and on is None and clicked.role in _TYPED_IN)
 
     async def aim_again(
         self, steps: Sequence[Step], seen: Seen

@@ -254,19 +254,22 @@ async def test_every_later_click_gets_a_look_of_its_own():
 
 
 def laid_out() -> Rig:
-    """A field with its label and a button to clear it inside, and a button below."""
-    it = rig("제목", "저장", "지우개", "입력하세요")
-    field, save, clear, label = it.driver.found
+    """A field with its label and a button to clear it inside, a button below, and
+    another field below that."""
+    it = rig("제목", "저장", "지우개", "입력하세요", "본문")
+    field, save, clear, label, body = it.driver.found
     it.driver.found = [
         replace(field, role="field", x=100, y=100, w=400, h=50),
         replace(save, x=100, y=200, w=80, h=30),
         replace(clear, x=470, y=110, w=20, h=20),
         replace(label, role="text", x=110, y=110, w=90, h=20),
+        replace(body, role="field", x=100, y=300, w=400, h=50),
     ]
     return it
 
 
 ON_THE_FIELD = {"x": 90, "y": 125}  # of 1512 x 982 points: 136, 123, on the label too
+ON_THE_BODY = {"x": 90, "y": 331}
 
 
 def click_then_type(first: dict[str, Any], target: dict[str, Any]) -> list[dict[str, Any]]:
@@ -280,6 +283,8 @@ def click_then_type(first: dict[str, Any], target: dict[str, Any]) -> list[dict[
     ("first", "target"),
     [
         ({"mark": 1, "x": 5, "y": 5}, {"x": 5, "y": 5}),  # as in run 4: D2-18, D2-23
+        ({"name": "제목", "x": 5, "y": 5}, {"x": 5, "y": 5}),
+        ({"mark": 1, **ON_THE_FIELD}, ON_THE_FIELD),
         ({"mark": 1}, ON_THE_FIELD),
         ({"name": "제목"}, ON_THE_FIELD),
         ({"mark": 1}, {"name": "제목"}),
@@ -308,6 +313,7 @@ async def test_text_for_the_field_just_clicked_is_typed_at_once(first, target):
         ({"mark": 1}, {"mark": 2}),
         ({"mark": 9}, ON_THE_FIELD),
         ({"x": 90, "y": 220}, ON_THE_FIELD),
+        ({"mark": 2, "x": 5, "y": 5}, {"x": 5, "y": 5}),  # a button takes no text
     ],
 )
 async def test_text_for_something_else_waits_for_a_click_there(first, target):
@@ -315,6 +321,26 @@ async def test_text_for_something_else_waits_for_a_click_there(first, target):
     await it.tool.look_for_speech()
     batch = {"steps": click_then_type(first, target)}
     assert it.tool.preview(batch).count("click") == 2
+
+
+@pytest.mark.parametrize("first", [{"mark": 2}, {"name": "저장"}, {"mark": 1}, {"name": "제목"}])
+async def test_text_is_not_typed_after_a_click_whose_own_point_was_on_another_field(first):
+    """The number says one control and the point, given twice, another: the text went to
+    whatever had the keyboard after 저장, or into 제목 instead of 본문."""
+    it = laid_out()
+    await it.tool.look_for_speech()
+    out = await it.tool.run({"steps": click_then_type({**first, **ON_THE_BODY}, ON_THE_BODY)})
+    assert it.driver.count("type_text") == 0 and "is not finished" in out.content
+
+
+async def test_a_name_that_may_have_a_twin_among_the_unread_is_not_known_to_be_the_field():
+    it = laid_out()
+    it.driver.windows_unread = frozenset({(2, 9)})
+    await it.tool.look_for_speech()
+    named = {"steps": click_then_type({"name": "제목"}, ON_THE_FIELD)}
+    assert it.tool.preview(named).count("click") == 2
+    numbered = {"steps": click_then_type({"mark": 1}, ON_THE_FIELD)}
+    assert it.tool.preview(numbered).count("click") == 1
 
 
 async def test_a_point_where_another_window_shows_is_not_on_the_field_under_it():
