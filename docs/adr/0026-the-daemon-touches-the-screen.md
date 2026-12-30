@@ -87,8 +87,10 @@ these are the parts somebody could undo by accident.
   its whole display stayed as it was.
 - **It asks before paying or deleting, and only then.** Code asks when the step's `effect`
   says pay or delete, when the control's name does, or for a deleting key chord. The model can
-  add a question and cannot remove one. A click by bare coordinates, typed text and Return have no
-  name to check, so there only the model's own `effect` raises it.
+  add a question and cannot remove one. However the click reached it: bare coordinates on a listed
+  control that says delete are held like its number, and the question names it. (Until 2026-12-30
+  they were not.) Coordinates on something that was not listed, typed text and Return have no name
+  to check, so there only the model's own `effect` raises it.
 - **The model judges the owner's answer.** A yes is the model calling again with the same
   steps and `confirmed: true`. The daemon reads none of the words. It checks that the same
   steps were held less than a minute ago, that the same window is in front, and that the
@@ -136,8 +138,8 @@ delete in 5 of 16 runs, then in 2 of 16.
 
 **The yes is to the model's sentence.** It may name less than what is held: 3 of 40 held shell
 deletes in the last run that had them, and telling the model to name everything had no measurable
-effect ([ADR 0025](0025-the-owner-may-choose-a-shell.md)). A hold on a bare x, y cannot name the
-control at all: once the owner said yes to "삭제" and another application's control was clicked.
+effect ([ADR 0025](0025-the-owner-may-choose-a-shell.md)). A hold on an x, y where no control
+is listed cannot name it at all: once the owner said yes to "삭제" and another application's control was clicked.
 
 **A dialog can take a press meant for what is under it.** When the first press opened a dialog drawn
 inside the same window, with a button of the waiting one's name, that button was pressed in 7 of 8

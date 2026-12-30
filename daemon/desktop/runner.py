@@ -1044,13 +1044,16 @@ def _under(point: tuple[int, int], seen: Seen) -> list[Control]:
 
 
 def _judged_at(step: Step, seen: Seen) -> str | None:
-    """The name `asks_first` is to judge a click by that goes to its point as it is: of what is
-    there and carries the name it came with, one that asks if any does."""
+    """The name `asks_first` is to judge a click by that goes to its point as it is: of what it
+    would press there, and of what is there and carries the name it came with, one that asks if
+    any does."""
     point = _point_of(step, seen)
-    if point is None or step.name is None:
+    if point is None:
         return None
-    names = [each.name for each in _under(point, seen) if _fits(step.name, each.name)]
-    return next(filter(_asks, names), names[0] if names else None)
+    under = _under(point, seen)
+    pressed = [each.name for each in under if each.pressable][:1]
+    names = [each.name for each in under if step.name is not None and _fits(step.name, each.name)]
+    return next(filter(_asks, [*pressed, *names]), names[0] if names else None)
 
 
 def _asks(name: str) -> bool:

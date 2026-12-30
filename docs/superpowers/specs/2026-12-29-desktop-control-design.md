@@ -207,7 +207,8 @@ Three departures from Opensky, all the author's call:
   the name was pressed as well: 저장 pressed "저장 안 함", OK "Book", and 수락 the middle of a
   paragraph.) When more than one could be meant - two alike near the point, or a point on
   "저장 안 함" beside a "저장" with the name 저장 - nothing is sent and both are named. A control
-  found so, or one under a point that is clicked as it is and whose label has the name in it, is
+  found so, or one under a point that is clicked as it is - the smallest that can be pressed
+  there, name or no name, or one whose label has the name in it - is
   judged by its own name for the owner's yes, is named in the audit preview, and in a cut batch is pressed
   only if it is the very same control. Without a look, the name is looked up in front as
   before, with the point as the fallback.

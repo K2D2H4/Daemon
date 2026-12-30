@@ -230,6 +230,42 @@ async def test_a_delete_control_reached_by_a_point_is_asked_about_by_its_own_nam
     assert it.driver.acts() == (["click"] if name == "영구" else ["press"])
 
 
+@pytest.mark.parametrize("label", ["삭제", "결제하기"])
+@pytest.mark.parametrize("name", [None, "빨간 단추"])
+async def test_a_point_on_a_delete_control_is_asked_about_whatever_it_came_with(label, name):
+    it = await shown(on_page(label, 700, 470, role="button" if name is None else "row"))
+    call = at(720, 480, name)
+    assert f'"{label}"' in it.tool.preview(call)
+    out = await it.tool.run(call)
+    assert it.driver.acts() == [] and it.tool.confirmation_pending()
+    assert f'This would click "{label}" at (476, 489). Ask the owner' in out.content
+    it.tool.new_request()
+    await it.tool.run(confirmed(call))
+    assert it.driver.clicks == [(720, 480, 1, "left")]
+
+
+async def test_only_what_the_point_would_press_is_asked_about():
+    card = on_page("삭제한 글 되돌리기", 500, 200, role="link", w=500, h=120)
+    it = await shown(
+        card,
+        on_page("닫기", 900, 260),  # inside the card
+        on_page("삭제하면 되돌릴 수 없습니다", 500, 500, role="text", pressable=False),
+        on_page("삭제", 900, 700),
+    )
+    for x, y in ((930, 280), (510, 510), (850, 720)):
+        await it.tool.run(at(x, y))
+        assert not it.tool.confirmation_pending()
+    assert len(it.driver.clicks) == 3
+    await it.tool.run(at(510, 210))
+    assert it.tool.confirmation_pending() and len(it.driver.clicks) == 3
+
+
+async def test_a_bare_point_on_a_delete_control_further_on_in_a_batch_goes_back_to_the_model():
+    it = await shown(on_page("열기", 200, 200), on_page("삭제", 700, 470))
+    out = await it.tool.run({"steps": [*mark(1)["steps"], *at(720, 480)["steps"]]})
+    assert it.driver.acts() == ["press"] and "1 more step" in out.content
+
+
 async def test_a_control_behind_is_raised_as_for_its_number():
     it = await shown(on_page("건너뛰기", 700, 470, pid=2, window=9))
     await it.tool.run(at(720, 480, "건너뛰기"))

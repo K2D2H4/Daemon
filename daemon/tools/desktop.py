@@ -434,8 +434,8 @@ def _what(steps: Sequence[Step], names: Sequence[str | None]) -> str:
 
 
 def _with_names(steps: Sequence[Step], names: Sequence[str | None]) -> list[Step]:
-    """A point with a name, by the name of the control that it means."""
+    """A point by the name of the control that it means or, where that needs a yes, is on."""
     return [
-        replace(step, name=name) if step.name and step.x is not None and name else step
+        replace(step, name=name) if step.x is not None and name else step
         for step, name in zip(steps, names, strict=True)
     ]
