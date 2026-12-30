@@ -308,7 +308,11 @@ owner's decision: the model sees every connected display, at the least delay.*
   neutral note and 0 of 40 with the present one. When the
   batch was cut for a fresh look, all it sent went out and the daemon could not go on by itself
   (§2), the result says instead that the request is not finished and to send the remaining
-  steps now.
+  steps now. Not so when the control the next click was aimed at is no longer there as it was:
+  then it names the step, says that the screen changed and that another of the name may not be
+  the one meant, and has the model ask about anything the owner did not ask for. (Told to send
+  it now, the model pressed the dialog's button of that name 8 times in 11.) When the owner spoke
+  after steps had gone out, it says to tell them which. These last two have not been run live.
 - **Nothing is sent when nothing changed**: a look whose pixels equal the last one
   sent is dropped. (A 64×36 thumbnail misses a changed label; compare the pictures.)
   One exception, `controls_coming`: for up to 5 s after an Electron or Chromium

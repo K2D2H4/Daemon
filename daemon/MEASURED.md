@@ -1265,8 +1265,9 @@ painted screens, five commits (b371353, 22956ac, aa7b432, 76f4b89, 0230991), 1,1
 - It still says that things are done which are not, in 7 of the 96 sessions of the last run.
 
 **Not measured:** `gemini-3.8-live` on stills, numbers or several displays; the model on real
-screens, whose JPEGs are about five times larger; a real throat, room or echo; since 0230991, the
-narrower rule for text whose point was given twice (tests only).
+screens, whose JPEGs are about five times larger; a real throat, room or echo. Changed since
+0230991 and only tested: the narrower rule for text whose point was given twice, and the result
+after a hand-back, which no longer says to send a step whose control has changed.
 
 ## The wake round waited for the speaker before it dialled
 

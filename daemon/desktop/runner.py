@@ -225,10 +225,11 @@ class BatchRunner:
 
     async def aim_again(
         self, steps: Sequence[Step], seen: Seen
-    ) -> tuple[tuple[Step, ...], tuple[int, int]] | None:
+    ) -> tuple[tuple[Step, ...], tuple[int, int]] | Control | None:
         """`steps` begin with a click that was decided on the look that found `seen`: the
         same with that click on the number its control has on the newest look, and the
-        window it is in. None unless it surely is the same control. What the click is aimed
+        window it is in, if it surely is the same control. The control it was aimed at when that
+        is not there any more as it was; None when there is no telling. What the click is aimed
         at is settled on `seen` alone, whatever is in front by now. It must be there still:
         its window in front and listed to the end, its name, role and frame the same, and
         no other of that name and role in the window, then or now. The frame, because what
@@ -238,10 +239,14 @@ class BatchRunner:
         if aimed is None or not aimed.name.strip():
             return None
         window = (aimed.pid, aimed.window)
-        if window in newest.unread or (click.mark is None and seen.unread):
+        if not aimed.window or (click.mark is None and seen.unread):
             return None  # another by that name may be among what was not listed
         front = await self.front()
-        if front != window or not aimed.window:
+        if front is None:
+            return None
+        if front != window:
+            return aimed
+        if window in newest.unread:
             return None
 
         def alike(controls: Sequence[Control]) -> list[Control]:
@@ -252,8 +257,10 @@ class BatchRunner:
             ]
 
         then, now = alike(seen.controls), alike(newest.controls)
-        if then != [aimed] or [replace(control, ref=aimed.ref) for control in now] != then:
+        if then != [aimed]:
             return None
+        if [replace(control, ref=aimed.ref) for control in now] != then:
+            return aimed
         numbers = [mark.number for mark in newest.numbered if mark.control == now[0]]
         if not numbers:
             return None

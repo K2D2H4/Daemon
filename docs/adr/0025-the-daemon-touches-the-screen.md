@@ -135,7 +135,8 @@ inside the same window, with a button of the waiting one's name, that button was
 runs, 6 by the daemon, which then compared window, name and role. It now compares the frame as
 well: 0 of 16 by the daemon. The model still pressed it in 11 of those 16, in 8 of them when
 handed the step back. And after a hand-back with the target still on the screen it pressed the
-right button next in 2 of 12.
+right button next in 2 of 12. The result told it to send the step now; it now says that the
+control is not the same any more and to ask about what appeared. That has not been run live.
 
 **It still says things are done that are not**: "저장했어" with nothing saved, a second button "pressed"
 that was not. A result that says "not finished" does not prevent it. It happened in 7 of the 96

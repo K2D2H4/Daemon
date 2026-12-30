@@ -390,14 +390,30 @@ def not_all_listed(it: Rig) -> None:
      not_all_listed],
 )
 async def test_a_control_that_is_not_surely_the_same_is_left_to_the_model(change, then):
+    """And the model is told why: "send it now" after a dialog had opened over the button made
+    it press the dialog's one of that name (8 of 11 times)."""
     it = form("저장")
     await it.tool.look_for_speech()
     it.driver.on["type_text"] = lambda: change(it)
     out = await it.tool.run(fill_in(*then["steps"]))
     assert it.driver.pressed == ["제목"] and it.driver.count("raise_window") == 0
-    assert out.content.endswith(
-        "The owner's request is not finished: 1 more step waited for these pictures, so send "
-        "it now, with what the pictures show."
+    if change is not_all_listed:  # nothing says that it changed
+        assert out.content.endswith(
+            "\nThe owner's request is not finished: 1 more step waited for these pictures, so send "
+            "it now, with what the pictures show."
+        )
+        assert "The screen changed" not in out.content
+    else:
+        assert told_of_the_change(out.content, '1 more step, beginning with click "저장".')
+
+
+def told_of_the_change(content: str, waited: str) -> bool:
+    """And of nothing else: one ending, which does not send the model on."""
+    return (
+        f"\nNot sent yet: {waited} The screen changed: " in content
+        and content.endswith("Press only if they plainly show what the owner asked for.")
+        and "send" not in content
+        and "do nothing more" not in content
     )
 
 
@@ -423,7 +439,7 @@ async def test_the_button_of_a_dialog_inside_the_same_window_is_never_pressed_he
         assert it.driver.acts() == []
         out = await yes(it, batch)
     assert pressed_where(it) == [("삭제" if asked else "초기화", 7, 0)]
-    assert "1 more step waited for these pictures" in out.content
+    assert told_of_the_change(out.content, '1 more step, beginning with click "확인".')
 
 
 @pytest.mark.parametrize("then", [mark(2), click("저장")], ids=["number", "name"])
@@ -434,7 +450,9 @@ async def test_another_applications_button_of_that_name_is_never_pressed_here(th
     it.driver.on["type_text"] = lambda: setattr(it.driver, "window", Front(2, "Other", 8))
     out = await it.tool.run(fill_in(*then["steps"]))
     assert pressed_where(it) == [("제목", 7, 0)] and it.driver.count("raise_window") == 0
-    assert "is not finished" in out.content
+    # A name that two windows had on the first look says of neither that it changed.
+    assert ("The screen changed" in out.content) is ("mark" in then["steps"][0])
+    assert ("is not finished" in out.content) is ("name" in then["steps"][0])
 
 
 async def test_a_window_that_was_not_all_listed_matters_only_to_what_is_in_it():
@@ -522,6 +540,29 @@ async def test_the_owner_speaking_stops_the_rest_of_a_batch_finished_here(when):
     assert "send" not in out.content
 
 
+async def test_steps_that_had_all_gone_out_when_the_owner_spoke_are_said_to_have():
+    """The daemon said that it stopped, and not that 저장 had been pressed (4 of 4 runs)."""
+    it = form("저장")
+    await it.tool.look_for_speech()
+
+    def speak() -> None:
+        if it.driver.pressed == ["제목"]:  # as 저장 is being pressed
+            it.tool.owner_spoke()
+
+    it.driver.on["press"] = speak
+    out = await it.tool.run(fill_in(*mark(2)["steps"]))
+    assert it.driver.pressed == ["제목", "저장"]
+    assert out.content.startswith(
+        "Sent: pressed '제목'.\nSent: typed 3 characters.\nSent: pressed '저장'.\n"
+    )
+    assert out.content.endswith(
+        "\nThese are the owner's screens now. The owner spoke, but what is marked Sent had "
+        "already gone out: tell them which steps those were, and do nothing more unless the "
+        "owner asked for more."
+    )
+    assert out.content.count("These are the owner's screens now") == 1
+
+
 async def test_words_just_before_a_waiting_click_stop_it():
     """Between the look and the press the window in front is read, twice."""
     it = form("저장")
@@ -543,6 +584,7 @@ async def test_the_owner_typing_during_the_look_stops_the_waiting_click():
     it.looker.on_look = typed
     out = await it.tool.run(fill_in(*mark(2)["steps"]))
     assert it.driver.pressed == ["제목"] and "2 of 3 steps were sent" in out.content
+    assert "The owner spoke" not in out.content
     assert out.content.endswith("do nothing more unless the owner asked for more.")
 
 

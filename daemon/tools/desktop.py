@@ -13,6 +13,7 @@ from dataclasses import replace
 from typing import Any, Protocol
 
 from daemon.desktop.confirm import Confirmations, Held
+from daemon.desktop.driver import Control
 from daemon.desktop.look import Look, Looker
 from daemon.desktop.plan import (
     PlanError,
@@ -48,9 +49,25 @@ _AFTER_STOP = (
     "These are the owner's screens now. Say what happened, and do nothing more unless the "
     "owner asked for more."
 )
+# In 4 of 4 runs the daemon said that it had stopped, and not what it had done by then.
+_AFTER_SPEECH = (
+    "These are the owner's screens now. The owner spoke, but what is marked Sent had already "
+    "gone out: tell them which steps those were, and do nothing more unless the owner asked "
+    "for more."
+)
 _NOT_FINISHED = (
     "The owner's request is not finished: {steps} waited for these pictures, so send {them} "
     "now, with what the pictures show."
+)
+# Told to send the step now, the model pressed the button of that name in the dialog that had
+# opened over the owner's (8 of 11 times).
+_NOT_THE_SAME = (
+    "Not sent yet: {steps}, beginning with {what}. The screen changed: that control is gone, "
+    "covered, moved, in a window that is no longer in front, or not the only one of its name "
+    "any more. One of that name on these pictures is not necessarily the one the owner meant. If "
+    "they show something the owner did not ask about, such as a dialog or another window, tell "
+    "the owner what appeared and ask what to do. Press only if they plainly show what the owner "
+    "asked for."
 )
 _NO_PICTURE = "No picture of the screens could be taken, so you cannot see what they show now."
 _FRONT_CHANGED = "Not done: the window in front changed while waiting. Nothing was sent."
@@ -215,6 +232,7 @@ class DesktopTool:
         seen = self._runner.seen()  # what the model decided the batch on
         done: tuple[StepOutcome, ...] = ()
         rest = batch[len(steps) :]
+        changed: Control | None = None  # what the next click was aimed at, if not the same now
         while True:
             report = await self._runner.run(
                 steps, should_stop=lambda: self._owner_spoke, front=front, before=done
@@ -232,6 +250,9 @@ class DesktopTool:
                 break
             steps, _ = cut_for_fresh_look(rest)
             again = await self._runner.aim_again(steps, seen)
+            if isinstance(again, Control):
+                changed = again
+                break
             # The click has its control's name now. What needs a yes is not asked about
             # from here: the model sends it, and is told to ask.
             if again is None or any(asks_first(step, None) for step in (*steps, *again[0])):
@@ -255,11 +276,18 @@ class DesktopTool:
         shown = self._shown(text, look)
         if not shown.images:
             return shown
-        note = _AFTER_STOP if report.stopped or self._owner_spoke else _AFTER_BATCH
         if go_on:
             steps_left, them = ("1 more step", "it") if waiting == 1 else (
                 f"{waiting} more steps", "them")
-            note = _NOT_FINISHED.format(steps=steps_left, them=them)
+            if changed is not None:
+                what = describe(Step(rest[0].action, "none", name=changed.name))
+                note = _NOT_THE_SAME.format(steps=steps_left, what=what)
+            else:
+                note = _NOT_FINISHED.format(steps=steps_left, them=them)
+        elif self._owner_spoke and any(outcome.sent for outcome in report.outcomes):
+            note = _AFTER_SPEECH
+        else:
+            note = _AFTER_STOP if report.stopped or self._owner_spoke else _AFTER_BATCH
         return replace(shown, content=f"{shown.content}\n{note}", images_in_result=True)
 
     async def _old_number(self, report: Report) -> ToolOutput:
