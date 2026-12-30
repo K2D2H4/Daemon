@@ -163,7 +163,7 @@ have it.
 
 1. **A look.** When the session opens, and whenever the speech gate opens on a new
    utterance, `daemon/voice/conversation.py` asks for one: `daemon/desktop/look.py`
-   captures every display and draws a number on up to 40 controls of each
+   captures every display and, for the daemon alone, lists what can be pressed on them
    (`daemon/desktop/marks.py`). It goes out through `VoiceSession.send_images` without
    ending the turn. A look at unchanged screens is not sent again, unless an application
    is still building its list of controls, and none is taken while a batch runs or a
@@ -176,13 +176,12 @@ have it.
    begun a new utterance. Whether what they said was a yes is the model's judgement.
 4. **The steps.** `daemon/desktop/runner.py` sends each at most once through the
    `DesktopDriver` protocol, and stops before the next one if the owner speaks, uses the
-   keyboard or a mouse button, or the window changes. A point that comes with a name is settled
-   on the controls of the newest look first; a bare one is sent only while the screen around it
-   is what that look showed.
+   keyboard or a mouse button, or the window changes. A click is a point, 0-1000 on the picture of
+   a display, and is sent only while the screen around it is what the model's look showed.
 5. **The rest of a cut batch.** After a fresh look `daemon/tools/desktop.py` sends the click
    that waited, and what follows it up to the next cut, without asking the model again. It
-   does so only if `BatchRunner.aim_again` finds the very control the click was aimed at, in
-   the same place in the same window, and nothing in those steps needs a yes. Otherwise the
+   does so only if `BatchRunner.goes_on` finds the picture around that click as it was, with
+   the same window in front, and nothing in those steps needs a yes. Otherwise the
    rest goes back to the model. Each round costs a settle (`Looker.settle`: until two pictures
    in a row are alike, `daemon/desktop/stills.py`) and a look.
 6. **The result**, as text, with a new look inside it, or after it on a model not measured

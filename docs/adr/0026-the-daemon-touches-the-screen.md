@@ -69,7 +69,9 @@ was `gemini-live-2.5-flash-preview`), so a new Gemini voice install can turn it 
 is Opensky's: a batch of 1 to 8 steps, checked whole before anything
 is sent. The design is
 [2026-12-29-desktop-control-design.md](../superpowers/specs/2026-12-29-desktop-control-design.md);
-these are the parts somebody could undo by accident.
+these are the parts somebody could undo by accident. **The three bullets on numbered stills, on a
+point that carries words and on the name as the claim were replaced on 2026-12-30: see "Coordinates
+only" below.** They are kept as what was tried.
 
 - **An allowlist of models, not a denylist**: `gemini-live-1` and `gemini-3.8-live`
   (`DESKTOP_VOICE_MODELS`). A model joins by a run of the first spike, not by resemblance.
@@ -145,6 +147,51 @@ these are the parts somebody could undo by accident.
   without a grant (voice runs `ask` as `allowlist`). The screens would leave the machine for a
   tool that cannot act. This is decided at startup: a new grant needs a restart, and one
   taken back is refused at once while the pictures go on until the restart.
+
+## Coordinates only (2026-12-30)
+
+**What real use showed.** In the owner's first real use of v0.1.97, 7 of 15 `desktop` calls were
+refused, and each refusal cost 1.5-3 s of one more model round: three for a number sent with the
+model's own wording, one for a named point on a control with another label, one old number, one
+`scroll` sent with a point. The rules that refused came from runs on the painted rig. On real
+applications, whose labels are not the words that show, they were much of what the owner met.
+
+**The owner's decision.** Do not go complicated: go the Opensky way, which is proven, as it is. The
+model gets pictures with nothing drawn on them and sends `x`, `y`, 0-1000 on the picture of a
+display. There are no numbers, no names of controls, and no check of one against the other. `mark`
+and `name` left the schema; a call that still has them is not refused for it, and a number without a
+point is refused in one sentence. What the model is told (schema, description and contract) went
+from 3642 characters to 2379.
+
+**What is kept, and why.**
+
+- **Three displays.** Opensky shows one screen; the owner has three and decided on 2026-12-29 that
+  all are seen. So a step names its `display`, 1 by default, and the point is on that display's
+  picture. One function turns it into screen points, origin and all: a display to the left of the
+  main one has a negative one.
+- **The question before paying or deleting.** The daemon still reads the accessibility tree at
+  every look, silently. The label of what is under the point - and of the button a text or a
+  picture there is in - decides whether the owner is asked, and the question names it. It is also
+  what the result and the audit row call the click ("clicked at (x, y) on '저장' (button)"). Where
+  the tree was not read, or has nothing at the point, only the model's `effect` asks: that was so
+  before, for coordinates, and is now so for every click. A click before the model has any picture
+  is not sent, since there is nothing to judge it by.
+- **The check of the picture around the point** (Opensky's check C). Before every click the
+  240 x 108 points around it are compared with the look the model decided on; changed, nothing is
+  sent and new pictures go back. It was there for bare points only and is now the one protection of
+  every click, with the wait for the screen to settle and the plain line of what each step did.
+- **The daemon finishes a cut batch** where that same check passes for the click that waited, the
+  window in front is the same and nothing waits for a yes. That rule is new and has not been run
+  live: the 45 of 48 above are of the rule by name, role and frame.
+
+**What this gives up.** A press through accessibility that left the owner's pointer alone: every
+click now borrows the pointer. The 53/54 against 41/54 of numbers over coordinates on the painted
+rig, measured over three requests in one session; nothing has been measured live on coordinates
+alone since. And the proof by frame that a control is the same one: a dialog drawn over the button
+that waits changes the patch and is caught, a new page that looks the same at the point is not.
+
+The code that resolved a number and matched a name is still in `daemon/desktop/runner.py`, run by
+its own tests and reached by no call (`tests/test_reachable.py`, `_not_that`).
 
 ## What was not taken from Opensky
 

@@ -1183,6 +1183,10 @@ there would undo that fix.
 
 ## Which live model can work the desktop, and how it has to be shown the screen
 
+**Since 2026-12-30 the model clicks by coordinates alone (docs/adr/0026, "Coordinates only"): every
+line below about a number drawn on a control, or a name sent with one, is history - what was measured
+of a way no longer offered - and nothing has been measured live on the present one.**
+
 2026-12-29. `evals/voice_desktop_control_spike.py`: one painted window, a spoken request that
 never names the target's label, about 70 other tools declared, 8 sessions an arm, a bare
 session. Correct calls, and the median from the last voiced sample to the `ToolCall`:
@@ -1322,7 +1326,7 @@ d525500, 1195e0b), 1,859 sessions:
   the text after it was not sent (2/16, D2 14/16). **A label in another language**: 4/8, 8/8 before
   (p = 0.077): a right number is dropped for the name, and a point 1 to 13 points beside the button is
   clicked and hits nothing (3/8); once a retry without `display` pressed the same label on another
-  display. Changed after it and only tested (`tests/test_desktop_name_is_the_claim.py`): a click at a
+  display. Changed after it and only tested (by tests that went with the rule on 2026-12-30): a click at a
   point moves the batch to the window it is in, and with a name that no listed control has, a point
   inside the number's control is clicked where it is and one on nothing within 16 points of it presses
   that control.
