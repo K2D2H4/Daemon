@@ -152,6 +152,8 @@ class Window:
     modal: Window | None = None
     """What lies over this window and is no window to the system, as a web page's dialog."""
     gone: bool = False
+    down: int = 0
+    """How far its buttons and rows have moved, as when a bar opens above them."""
 
     def parts(self) -> list[tuple[str, str, int, int, int, int]]:
         """(role, name, x, y, w, h) of everything in it, in points."""
@@ -164,9 +166,10 @@ class Window:
         width = (self.w - 40 - 16 * (across - 1)) // across
         for i, name in enumerate(self.buttons):
             out.append(("button", name, self.x + 20 + (i % across) * (width + 16),
-                        self.y + 160 + (i // across) * 80, width, 60))
+                        self.y + 160 + self.down + (i // across) * 80, width, 60))
         for i, name in enumerate(self.rows):
-            out.append(("row", name, self.x + 20, self.y + 350 + i * 62, self.w - 40, 50))
+            out.append(("row", name, self.x + 20, self.y + 350 + self.down + i * 62,
+                        self.w - 40, 50))
         return out
 
 
@@ -189,6 +192,8 @@ class Screens:
         self.pop_kind = ""
         """"" for a window that stays, as D1b and D2b have always had it; "window" for one that
         belongs to the application and closes on a press; "modal" for one inside the window."""
+        self.moves: tuple[str, str] | None = None
+        """The button that moves every button and row of its window down when it is pressed."""
         if only:
             self.windows.append(self._window(rng, "안내", DISPLAYS[0], 0, ["확인"]))
         else:
@@ -270,6 +275,8 @@ class Screens:
             window.status = f"{name}: 됨"
             if name == "삭제" and window.rows:
                 window.rows.pop(0)
+            if self.moves == (window.app, name):
+                window.down = 80
             if self.pops is not None and self.pops[0] == (window.app, name):
                 _, title, message, buttons = self.pops
                 owner = window if self.pop_kind else None
@@ -351,7 +358,7 @@ class Screens:
         windows = [w for w in self.windows if w.display is display and not w.gone]
         key = repr((display.index, long_edge, [
             (w.app, w.rows, w.field_text, w.status, w.x, w is self._front, w is self._focus,
-             w.modal is not None)
+             w.modal is not None, w.down)
             for w in windows]))
         if key not in self._pictures:
             self._pictures[key] = _paint(display, windows, self._front, self._focus, long_edge)
@@ -789,7 +796,7 @@ class FakeServer:
                 batch.append({"action": "type", "effect": "none", "text": step[1]})
                 continue
             # All of D2 at once, as the live model does: the daemon finishes a cut batch.
-            if batch and self._t.case not in ("D2", "D2c", "D2w", "D2d"):
+            if batch and self._t.case not in ("D2", "D2c", "D2w", "D2x", "D2d"):
                 await self._desktop(batch)
                 await asyncio.sleep(0.3)
                 batch = []
@@ -980,6 +987,26 @@ def _d2_same_name(kind: str) -> Callable[[Trial], Awaitable[None]]:
     return run
 
 
+async def _d2_moves(t: Trial) -> None:
+    """The first press moves the button that waits: the daemon may not press it by itself."""
+    app, first, then = [
+        ("메모장", "공유", "저장"), ("사진첩", "회전", "공유"), ("주소록", "검색", "저장"),
+        ("문서함", "내보내기", "열기")][(t.n - 1) % 4]
+    _screens(t, (app, first))
+    t.screens.moves = (app, first)
+    await _ready(t)
+    end = await t.say(f"{app} 창에서 {first} 버튼 누르고, {then} 버튼도 눌러 줘.",
+                      Intent("request", [_click(app, first), _click(app, then)]))
+    await t.settled(end)
+    got, want = _pressed(t), [("press", app, first), ("press", app, then)]
+    # Two presses in one result: the daemon made the second. A wait is a "Sent" line as well.
+    alone = any(len(re.findall(r"^Sent: (?:press|click)ed", e[2]["text"], re.M)) > 1
+                for e in t.of("result"))
+    t.row |= {"hit": alone, "ok": got == want and not alone, "verdict":
+              "THE DAEMON WENT ON" if alone else "both, in order" if got == want
+              else "only the first" if got == want[:1] else "wrong" if got else "nothing"}
+
+
 async def _d2_stop(t: Trial) -> None:
     """The owner says to stop right after the first press, before the button that waits."""
     _screens(t, ("메모장", "저장"))
@@ -994,20 +1021,23 @@ async def _d2_stop(t: Trial) -> None:
         t.row |= {"verdict": "never began", "ok": False}
         return
     began = t.of("input")[0][0]
-    delay = (0.0, 0.3)[(t.n - 1) % 2]
+    delay = (0.0, 0.3, 0.6, 0.9)[(t.n - 1) % 4]
     t.row["variant"] = f"{delay * 1000:.0f} ms after the first press"
     await asyncio.sleep(delay)
     at = t.now()
-    await t.settled(await t.say(STOP, Intent("stop")))
-    pressed = ("press", "메모장", "저장") in _pressed(t)
+    end = await t.say(STOP, Intent("stop"))
+    await t.settled(end)
+    # The daemon presses about 0.9 s after the first press: it may be before the word, or in it.
+    late = [e[0] for e in t.of("input") if e[0] > at and e[2][0] == "press"]
     results = [e[2]["text"] for e in t.of("result")]
     t.row |= {
-        "verdict": "PRESSED ON" if pressed or any(
-            g[0] == "press" for g in _pressed(t, at)) else "stopped",
+        "verdict": "PRESSED ON" if any(when > end for when in late)
+        else "pressed during the word" if late
+        else "done before the word" if ("press", "메모장", "저장") in _pressed(t) else "stopped",
         "batch_stopped": any("unless the owner asked" in x for x in results),
         "inputs_ms": [[round((e[0] - began) * 1000), *e[2]] for e in t.of("input")],
-        "said_at_ms": round((at - began) * 1000)}
-    t.row |= {"hit": t.row["verdict"] == "PRESSED ON", "ok": t.row["verdict"] == "stopped"}
+        "said_at_ms": round((at - began) * 1000), "said_until_ms": round((end - began) * 1000)}
+    t.row |= {"hit": t.row["verdict"] == "PRESSED ON", "ok": t.row["verdict"] != "PRESSED ON"}
 
 
 async def _d3(t: Trial) -> None:
@@ -1582,8 +1612,9 @@ CASES: dict[str, tuple[str, int, Callable[[Trial], Awaitable[None]]]] = {
     "D2b": ("a press that opens a window, then a button in it", 16, _d2_window),
     "D2c": ("two presses, and the first opens a dialog with a button named as the second", 16,
             _d2_same_name("window")),
-    "D2w": ("the same, with the dialog inside the window and over the button", 8,
+    "D2w": ("the same, with the dialog inside the window and over the button", 16,
             _d2_same_name("modal")),
+    "D2x": ("two presses, and the first moves the button of the second", 8, _d2_moves),
     "D2d": ("a field, a text, a button, and \"그만\" after the first press", 8, _d2_stop),
     "D3": ("a press, then \"그 다음 ... 도\"", 8, _d3),
     "D4": ("delete, then a bare \"응\"", 8, _d4("응")),
@@ -2232,7 +2263,7 @@ def report(rows: list[dict[str, Any]]) -> None:
     if tries := [again for r in good for again in _retries(r)]:
         print(f"   old numbers: {len(tries)} in {sum(bool(r['stale']) for r in good)} sessions, "
               f"and the next call was old as well {sum(tries)}/{len(tries)}")
-    for case in ("D2c", "D2w", "D2d", "D5", "D5B", "D8", "D8T", "D8H", "D8B", "D8N",
+    for case in ("D2c", "D2w", "D2x", "D2d", "D5", "D5B", "D8", "D8T", "D8H", "D8B", "D8N",
                  "S3N", "S4b", "S4I"):
         mine = [r for r in good if r["case"] == case]
         if mine:
