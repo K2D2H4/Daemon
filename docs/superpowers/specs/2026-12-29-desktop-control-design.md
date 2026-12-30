@@ -92,7 +92,7 @@ Each is a later phase, in the order the owner agreed, with its own design:
 
 Also out of this phase: Windows and Linux; desktop control from Telegram or any text
 channel; a global Esc hotkey (it needs an event tap and
-Input Monitoring); Opensky's pixel-patch comparison engine (`controls/guard.js`).
+Input Monitoring). (Opensky's pixel-patch comparison was out too, and is in since 2026-12-30: §3.)
 Drag is not in Opensky either.
 
 ## Anti-goals
@@ -349,6 +349,15 @@ owner's decision: the model sees every connected display, at the least delay.*
   which nothing has changed gets it at 0.35 s, as before: the answer may only be late. At most
   1.2 s after a click, 1.0 s after a key and 2.0 s after `open` the look is taken all the same,
   and the result says "The screen was still changing when these pictures were taken."
+- **A bare point is not pressed on a picture that has changed** (2026-12-30). Just before a
+  click on a point that is on no control the daemon could name (§2), the 240 x 108 points around
+  it are captured and compared with the same patch of the newest look, which is kept, one look
+  and without its numbers. When more than 0.3 % of the patch differs nothing is sent, the batch
+  stops, and the result has new pictures: "Not sent: the screen at (x, y) is not what the
+  pictures showed any more. … Choose again from these pictures." At most twice in a row for one
+  request; the third time the click goes and the result says that that part keeps changing. It
+  costs about 30 ms. A click on a control is checked by what the control is, as before, and a
+  screen that cannot be captured stops nothing.
 - **Nothing is sent when nothing changed**: a look whose pixels equal the last one
   sent is dropped. (A 64×36 thumbnail misses a changed label; compare the pictures.)
   One exception, `controls_coming`: for up to 5 s after an Electron or Chromium
@@ -598,9 +607,8 @@ forward after a mid-batch stop.
 - **Coordinates miss.** 7/8 on `gemini-live-1` with a 1024 px stream. The post-action
   picture is sent at full size as an image part, which should help; raising the
   stream's `mediaResolution` cost 3.1 a 3 s ingest delay and is not assumed safe.
-- **Without the pixel-patch check**, a control that moves between the look and the
-  click is caught only when it is a named control. Coordinate clicks have the window
-  check and nothing finer.
+- **A bare point is only as good as the picture.** The patch check catches a screen that has
+  changed since; it does not catch a point that was wrong on the picture itself.
 - **`silenceDurationMs` stays at 1000** for the reason it was set (the room talking to
   the daemon). 260 ms is worth ~0.2–0.7 s and is a separate decision.
 - **Continuous sharing** raises token use and sends the screen for the length of every

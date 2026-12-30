@@ -69,6 +69,7 @@ _NOT_THE_SAME = (
     "the owner what appeared and ask what to do. Press only if they plainly show what the owner "
     "asked for."
 )
+_CHOOSE_AGAIN = "Choose again from these pictures."
 _STILL_CHANGING = "The screen was still changing when these pictures were taken."
 _NO_PICTURE = "No picture of the screens could be taken, so you cannot see what they show now."
 _FRONT_CHANGED = "Not done: the window in front changed while waiting. Nothing was sent."
@@ -83,6 +84,8 @@ _REPEATED = (
 # Seconds at most that a look waits for the screen to come to rest, by what was sent last.
 _REST_CEILING = {"click": 1.2, "double_click": 1.2, "right_click": 1.2, "open": 2.0}
 _KEYS_CEILING = 1.0
+# A click that these stopped is still to be made, and "do nothing more" would end the request.
+_CHOOSES_AGAIN = frozenset({"misaimed", "picture_changed"})
 
 
 class DesktopControl(Protocol):
@@ -253,7 +256,8 @@ class DesktopTool:
             if report.stopped == "stale_picture":
                 return await self._old_number(report)
             look, rested = None, True
-            if touched:
+            show = touched or report.stopped == "picture_changed"
+            if show:
                 look, rested = await self._look_after(report)
             if not rest or look is None or report.stopped or self._owner_spoke:
                 break
@@ -280,7 +284,7 @@ class DesktopTool:
                 f"\n{waiting} more step{'s wait' if waiting > 1 else ' waits'} for a fresh "
                 "look: decide again on the new pictures."
             )
-        if not touched:
+        if not show:
             return ToolOutput(text)
         if look is not None and not rested:
             text += f"\n{_STILL_CHANGING}"
@@ -297,6 +301,8 @@ class DesktopTool:
                 note = _NOT_FINISHED.format(steps=steps_left, them=them)
         elif self._owner_spoke and any(outcome.sent for outcome in report.outcomes):
             note = _AFTER_SPEECH
+        elif report.stopped in _CHOOSES_AGAIN and not self._owner_spoke:
+            note = _CHOOSE_AGAIN
         else:
             note = _AFTER_STOP if report.stopped or self._owner_spoke else _AFTER_BATCH
         return replace(shown, content=f"{shown.content}\n{note}", images_in_result=True)
@@ -323,7 +329,7 @@ class DesktopTool:
 
     async def _look_after(self, report: Report) -> tuple[Look | None, bool]:
         """A look once the screen is at rest, and whether it came to that."""
-        action, display = self._runner.acted_on(report.outcomes)
+        action, display = self._runner.acted_on(report)
         rested = await self._looker.settle(display, _REST_CEILING.get(action, _KEYS_CEILING))
         return await self._looker.look(force=True), rested
 
@@ -349,6 +355,7 @@ class DesktopTool:
         self._words_ran_on = False
         self._batches = self._old_numbers = 0
         self._last_sent = None
+        self._runner.new_request()
         self._owner_spoke = False  # for a call that never reached `run`
 
     def new_session(self) -> None:

@@ -3,13 +3,19 @@ driver and the looker are fakes; the runner and the tool are real."""
 
 from __future__ import annotations
 
+import io
+import zlib
+from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
 
 import pytest
+from PIL import Image, ImageDraw
 
-from daemon.desktop.driver import Control, Front
-from tests.test_desktop_tool import Rig, confirmed, rig
+from daemon.desktop.driver import Control, Display, Front
+from daemon.desktop.stills import PATCH_SHARE, difference
+from tests.test_desktop_runner import FakeDriver
+from tests.test_desktop_tool import NOTE, Rig, confirmed, rig
 
 PAGE = (0, 0, 1512, 982)  # the main display of the fake, and one window over all of it
 
@@ -196,3 +202,187 @@ async def test_without_a_look_a_name_is_looked_up_in_front_as_before():
     it.driver.window = Front(1, "Finder", 7)
     await it.tool.run(at(720, 480, "건너뛰기"))
     assert it.driver.pressed == ["건너뛰기"]
+
+
+# --- C. a bare point on a picture that has changed ------------------------------
+
+
+class Painted(FakeDriver):
+    """Its pictures show its controls, and whatever else is in `ink` (frame -> colour)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.ink: dict[tuple[int, int, int, int], tuple[int, int, int]] = {}
+
+    def capture(self, long_edge: int) -> tuple[bytes, ...]:
+        self._record("capture")
+        return tuple(self._shot(screen, long_edge) for screen in self.screens)
+
+    def _shot(self, screen: tuple[int, int, int, int], long_edge: int) -> bytes:
+        left, top, width, height = screen
+        scale = long_edge / width
+        image = Image.new("RGB", (long_edge, round(height * scale)), (240, 240, 240))
+        draw = ImageDraw.Draw(image)
+        blobs = [
+            ((c.x, c.y, c.w, c.h), (0, 0, zlib.crc32(c.name.encode()) % 200)) for c in self.found
+        ]
+        for (x, y, w, h), colour in [*blobs, *self.ink.items()]:
+            box = [(x - left) * scale, (y - top) * scale, (x - left + w) * scale]
+            draw.rectangle([*box, (y - top + h) * scale], fill=colour)
+        out = io.BytesIO()
+        image.save(out, format="BMP")
+        return out.getvalue()
+
+
+async def painted(*controls: Control) -> Rig:
+    it = rig(driver=Painted())
+    it.driver.found = list(controls)
+    await it.tool.look_for_speech()
+    return it
+
+
+def requests() -> list[Control]:
+    """Two alike in a list, each a card with a button, on a page that lists only the cards."""
+    return [on_page(f"요청 {i}", 500, 200 + i * 200, w=500, h=120) for i in range(2)]
+
+
+CHANGED = "is not what the pictures showed any more."
+CHOOSE = f"\n{NOTE}\nChoose again from these pictures."
+
+
+def removed(it: Rig) -> Callable[[], None]:
+    """The first is gone, and the one under it takes its place."""
+
+    def remove() -> None:
+        it.driver.found[:] = [replace(it.driver.found[1], y=200)]
+
+    return remove
+
+
+async def test_a_point_where_the_list_has_moved_away_is_not_clicked():
+    """As in real use: the first press lands, the look comes before the list has moved, and
+    the next point is on what is empty by then."""
+    it = await painted(*requests())
+    assert "Sent: clicked" in (await it.tool.run(at(750, 230))).content
+    removed(it)()
+    it.looker.looks.clear()
+    out = await it.tool.run(at(750, 430))
+    assert it.driver.clicks == [(750, 230, 1, "left")]
+    assert out.content == (
+        f"Not sent: the screen at (496, 438) {CHANGED}\n"
+        "Stopped: step 1 was not sent. 0 of 1 steps were sent; 0 were not tried."
+        f"{CHOOSE}"
+    )
+    assert it.looker.looks == [True] and len(out.images) == 2 and out.images_in_result
+    assert it.looker.settled[-1] == (1, 1.2)
+    # On those pictures it goes where the model says.
+    assert "Sent: clicked" in (await it.tool.run(at(750, 230))).content
+    assert len(it.driver.clicks) == 2
+
+
+async def test_a_change_elsewhere_on_the_display_does_not_matter():
+    it = await painted(*requests())
+    it.driver.ink[(1200, 800, 100, 100)] = (255, 0, 0)
+    await it.tool.run(at(750, 230))
+    assert len(it.driver.clicks) == 1
+
+
+async def test_a_blinking_caret_is_no_change():
+    it = await painted(*requests())
+    it.driver.ink[(760, 220, 2, 20)] = (0, 0, 0)
+    await it.tool.run(at(750, 230))
+    assert len(it.driver.clicks) == 1
+
+
+async def test_the_display_the_point_is_on_is_the_one_compared():
+    it = rig(driver=Painted())
+    it.driver.screens.append((1512, 0, 1000, 800))
+    it.driver.found = requests()
+    await it.tool.look_for_speech()
+    it.driver.ink[(1512 + 480, 380, 40, 40)] = (255, 0, 0)
+    there = {"action": "click", "effect": "none", "x": 500, "y": 500}
+    out = await it.tool.run({"steps": [{**there, "display": 2}]})
+    assert it.driver.clicks == [] and "(500, 500) on display 2 is not what" in out.content
+    assert it.looker.settled == [(2, 1.2)]
+
+
+async def test_an_area_that_never_stops_is_clicked_the_third_time():
+    it = await painted(*requests())
+    turn = iter(range(100))
+
+    def flicker() -> None:
+        it.driver.ink[(700, 200, 100, 60)] = (next(turn) * 40 % 256, 200, 0)
+
+    it.driver.on["capture"] = flicker
+    for _ in range(2):
+        assert CHANGED in (await it.tool.run(at(750, 230))).content
+    out = await it.tool.run(at(750, 230))
+    assert len(it.driver.clicks) == 1
+    assert out.content.startswith(
+        "Sent: clicked at (496, 234); that part of the screen keeps changing"
+    )
+    assert CHANGED in (await it.tool.run(at(750, 240))).content, "in a row"
+    it.tool.new_request()
+    for _ in range(2):
+        assert CHANGED in (await it.tool.run(at(750, 230))).content
+
+
+async def test_a_named_point_on_nothing_listed_is_compared_too_and_a_control_is_not():
+    it = await painted(*requests())
+    it.driver.ink[(700, 600, 100, 100)] = (255, 0, 0)
+    it.driver.ink[(550, 210, 100, 60)] = (255, 0, 0)
+    assert CHANGED in (await it.tool.run(at(750, 650, "파란 원"))).content
+    await it.tool.look_for_speech()
+    it.driver.ink.clear()
+    assert "Sent: pressed '요청 0'" in (await it.tool.run(at(600, 230, "요청 0"))).content
+
+
+async def test_steps_before_the_point_are_reported_and_those_after_it_wait():
+    it = await painted(*requests())
+    it.driver.on["scroll"] = removed(it)
+    move = {"action": "move", "effect": "none", "x": 1, "y": 1}
+    it.driver.on["move"] = removed(it)
+    out = await it.tool.run({"steps": [move, *at(750, 430)["steps"], *at(750, 230)["steps"]]})
+    assert it.driver.clicks == [] and "Sent: moved the pointer" in out.content
+    assert "1 more step waits for a fresh look" in out.content
+    assert out.content.endswith(CHOOSE)
+
+
+async def test_an_owner_who_speaks_meanwhile_is_not_talked_over():
+    it = await painted(*requests())
+    removed(it)()
+    it.looker.on_look = it.tool.owner_spoke
+    out = await it.tool.run(at(750, 430))
+    assert out.content.endswith("do nothing more unless the owner asked for more.")
+    assert "Choose again" not in out.content
+
+
+async def test_a_screen_that_cannot_be_captured_again_does_not_stop_a_click():
+    it = await painted(*requests())
+
+    def fail() -> None:
+        del it.driver.on["capture"]
+        raise OSError("gone")
+
+    it.driver.on["capture"] = fail
+    await it.tool.run(at(750, 230))
+    assert len(it.driver.clicks) == 1
+
+
+def test_a_picture_of_another_size_is_another_picture():
+    it = Painted()
+    it.found = requests()
+    (small,), (large,) = it.capture(200), it.capture(400)
+    assert difference(small, small) == 0 and difference(small, large) == 1
+
+
+def test_only_what_is_around_the_point_counts():
+    it = Painted()
+    (before,) = it.capture(1512)
+    it.ink[(100, 100, 24, 10)] = (0, 0, 0)
+    (after,) = it.capture(1512)
+    display = Display(1, 0, 0, 1512, 982)
+    assert difference(before, after, display, (110, 105)) > PATCH_SHARE
+    assert difference(before, after, display, (400, 105)) == 0
+    assert difference(before, after, display, (0, 0)) == 0
+    assert 0 < difference(before, after) < 0.001

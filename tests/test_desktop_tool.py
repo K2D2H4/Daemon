@@ -59,6 +59,7 @@ class FakeLooker:
             self._driver.found,
             tuple(Display(i, *each) for i, each in enumerate(self._driver.screens, start=1)),
             self._driver.windows_unread,
+            self._driver.capture(1536) if hasattr(self._driver, "capture") else (),
         )
         return Look((b"one", b"two"), NOTE)
 
@@ -79,9 +80,13 @@ class Rig:
 
 
 def rig(
-    *names: str, now: Callable[[], float] | None = None, settling: float = 0, **settings: Any
+    *names: str,
+    now: Callable[[], float] | None = None,
+    settling: float = 0,
+    driver: FakeDriver | None = None,
+    **settings: Any,
 ) -> Rig:
-    driver, marks = FakeDriver(), Marks()
+    driver, marks = driver or FakeDriver(), Marks()
     driver.found = [
         Control(i, "button", name, 0, 0, 10, 10, pid=1, window=7) for i, name in enumerate(names)
     ]

@@ -2,6 +2,7 @@
 
     python3 -m evals.desktop_look_timing
     python3 -m evals.desktop_look_timing --rest   # only: how soon is the screen at rest?
+    python3 -m evals.desktop_look_timing --patch  # only: would a click be refused for nothing?
 
 Needs a Mac with Accessibility and Screen Recording granted to whatever launches it. It
 only reads: no input, no focus change, no window raised. (Listing an Electron or Chromium
@@ -84,7 +85,7 @@ from daemon.desktop import look as looking
 from daemon.desktop.driver import Control, Display
 from daemon.desktop.macos import MacDesktopDriver, _is_content, shown_parts
 from daemon.desktop.marks import MAX_MARKS_PER_DISPLAY, Marks
-from daemon.desktop.stills import REST_SHARE, difference
+from daemon.desktop.stills import PATCH_SHARE, REST_SHARE, difference
 
 WARM_UPS = 2
 
@@ -302,10 +303,40 @@ async def rest(driver: Counted, edge: int, repeats: int) -> None:
               f"at rest {calm} of {repeats}")
 
 
+def patches(driver: Counted, edge: int, repeats: int) -> None:
+    """How often the patch around a point is not what it was a moment ago, though nobody
+    clicked: each of those would be a click not sent. 160 points on each display."""
+    limits = (0.001, PATCH_SHARE, 0.005, 0.01)
+    for wait in (0.5, 2.0, 5.0):
+        over = {display.index: Counter() for display in driver.displays()}
+        for _ in range(repeats):
+            before = driver.capture(edge)
+            time.sleep(wait)
+            after = driver.capture(edge)
+            for display, one, other in zip(driver.displays(), before, after, strict=True):
+                for i in range(160):
+                    point = (display.x + (i % 16 * 2 + 1) * display.w // 32,
+                             display.y + (i // 16 * 2 + 1) * display.h // 20)
+                    share = difference(one, other, display, point)
+                    over[display.index].update(limit for limit in limits if share > limit)
+        print(f"{wait} s apart, of {160 * repeats} points a display, more than " + "; ".join(
+            f"display {number}: " + ", ".join(f"{limit:.1%} {counts[limit]}" for limit in limits)
+            for number, counts in over.items()))
+    shown = driver.capture(edge)[0]
+    display = driver.displays()[0]
+    timed("compare one point, with its capture", lambda: difference(
+        shown, driver.capture_one(1, edge), display, display_centre(display)), repeats)
+
+
+def display_centre(display: Display) -> tuple[int, int]:
+    return display.x + display.w // 2, display.y + display.h // 2
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--repeats", type=int, default=10)
     parser.add_argument("--rest", action="store_true", help="only how soon it is at rest")
+    parser.add_argument("--patch", action="store_true", help="only refusals for nothing")
     args = parser.parse_args()
     edge = Settings.model_fields["screen_max_px"].default
     driver = Counted()
@@ -315,6 +346,9 @@ def main() -> None:
 
     if args.rest:
         asyncio.run(rest(driver, edge, args.repeats))
+        return
+    if args.patch:
+        patches(driver, edge, args.repeats)
         return
     short, few = listing(driver, 0.35, args.repeats)
     _, many = listing(driver, 1.0, args.repeats)

@@ -81,6 +81,7 @@ these are the parts somebody could undo by accident.
 - **A point carries the words of what it is meant to press**, and is checked against the
   controls the model was shown: pressed as that control, moved to it when it is at most 160
   points off, or not sent when something else is there. Only a point on nothing listed stays one.
+  That one is not sent either when the screen around it is no longer what the pictures showed.
 - **It asks before paying or deleting, and only then.** Code asks when the step's `effect`
   says pay or delete, when the control's name does, or for a deleting key chord. The model can
   add a question and cannot remove one. A click by bare coordinates, typed text and Return have no

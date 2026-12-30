@@ -23,6 +23,7 @@ from typing import Any
 from daemon.desktop.driver import Control, DesktopDriver, Display, Front, UnknownApp
 from daemon.desktop.marks import Marks, Seen, StaleMark, UnknownMark
 from daemon.desktop.plan import GRID, Step, parse_chord
+from daemon.desktop.stills import PATCH_SHARE, difference, long_edge, one_picture
 
 log = logging.getLogger(__name__)
 
@@ -45,6 +46,9 @@ _REASONS = {
 }
 _NAMES_LISTED, _NAME_CHARS = 12, 80
 _NEAR = 160  # points from a control to a point that carries its name
+_MOST_CHANGED = 2  # times in a row that a point is not sent because the screen there changed
+# What `stopped` says of the last outcome, and not of what came after it.
+_THIS_STEP = frozenset({"not_sent", "misaimed", "picture_changed"})
 _SEGMENT_CHARS = 200
 _OPEN_SECONDS = 10.0  # an application may take this long to launch
 _MAYBE = "; this may or may not have happened, so do not repeat it"
@@ -84,6 +88,8 @@ class Report:
       connected, nothing by that name to open).
     - "misaimed": the pictures show something else where a named point is, or more than
       one control that it could mean.
+    - "picture_changed": where a bare point is, the screen is not what the newest look
+      showed any more.
     - "not_answering": a driver call missed its deadline, or an earlier one that did
       has still not returned.
     - "failed": the driver or `should_stop` raised something it should not have.
@@ -108,7 +114,7 @@ class Report:
         if self.stopped:
             sent = sum(outcome.sent for outcome in self.outcomes)
             total = len(self.outcomes) + self.unsent
-            if self.stopped in ("not_sent", "misaimed"):  # it is the last outcome
+            if self.stopped in _THIS_STEP:
                 reason = f"step {len(self.outcomes)} was not sent"
             else:
                 reason = _REASONS[self.stopped]
@@ -135,6 +141,7 @@ class BatchRunner:
         self._settle = settle
         self._wait_seconds = wait_seconds
         self._abandoned: Future[Any] | None = None  # a call that overran
+        self._changed = 0  # points in a row not sent because the screen there had changed
         self._outcomes: list[StepOutcome] = []  # of the latest batch
         self._keys: int | None = None  # the owner's keyboard count when that batch began
         self._was_front: tuple[int, int] | None = None  # the window it was last aimed at
@@ -215,6 +222,10 @@ class BatchRunner:
             log.warning("desktop: could not read what is in front", exc_info=True)
             return None
         return front.pid, front.window
+
+    def new_request(self) -> None:
+        """The owner asked for something new: what became of earlier clicks is over."""
+        self._changed = 0
 
     def seen(self) -> Seen:
         """What the newest look found, for `aim_again` after a newer one."""
@@ -299,10 +310,15 @@ class BatchRunner:
             click = replace(click, mark=numbers[0], name=aimed.name)
         return (click, *steps[1:]), front
 
-    def acted_on(self, outcomes: Sequence[StepOutcome]) -> tuple[str, int | None]:
-        """(action, display) of the last of these that did something: the display it was on,
-        or None when that is not known."""
-        acted = [each.step for each in outcomes if (each.sent or each.how) and each.how != "wait"]
+    def acted_on(self, report: Report) -> tuple[str, int | None]:
+        """(action, display) of the last step that did something, or that the screen changed
+        under: the display it was on, or None when that is not known."""
+        acted = [
+            each.step
+            for each in report.outcomes
+            if ((each.sent or each.how) and each.how != "wait")
+            or (report.stopped == "picture_changed" and each is report.outcomes[-1])
+        ]
         if not acted:
             return "wait", None
         step, seen = acted[-1], self.seen()
@@ -539,8 +555,42 @@ class BatchRunner:
             return "", None, where
         count, button, done = _CLICKS[step.action]
         act_on = send(driver.click, *point, count=count, button=button)
+        moving = await self._keeps_changing(step, point)
         missed = ": no control there on the pictures" if _on_nothing(point, self.seen()) else ""
-        return "pointer", act_on, f"{done} at {where}{missed}"
+        still = "; that part of the screen keeps changing" if moving else ""
+        return "pointer", act_on, f"{done} at {where}{missed}{still}"
+
+    async def _keeps_changing(self, step: Step, point: tuple[int, int]) -> bool:
+        """Compares what is around a bare point now with the newest look. Another picture is
+        `_Refused`, but only so often in a row; then it is True, and the click goes. A screen
+        that cannot be compared is taken to be the same."""
+        seen, number = self.seen(), step.display or 1
+        if number > len(seen.pictures):
+            return False
+        shown, display = seen.pictures[number - 1], seen.displays[number - 1]
+
+        def compared() -> float:
+            now = one_picture(self._driver, number, long_edge(shown))
+            return difference(shown, now, display, point)
+
+        try:
+            changed = await self._call(compared) > PATCH_SHARE
+        except TimeoutError:
+            raise
+        except Exception:
+            log.warning("desktop: could not compare the screen at a point", exc_info=True)
+            return False
+        if not changed:
+            self._changed = 0
+            return False
+        if self._changed < _MOST_CHANGED:
+            self._changed += 1
+            raise _Refused(
+                "picture_changed",
+                f"the screen at {_where(step)} is not what the pictures showed any more",
+            )
+        self._changed = 0
+        return True
 
     async def _on_control(
         self, step: Step, control: Control

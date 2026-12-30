@@ -129,7 +129,7 @@ TARGETS = (
     ("사진첩", "회전"), ("일정표", "내보내기"), ("메모장", "저장"), ("지도", "길 찾기"),
     ("문서함", "열기"), ("주소록", "편집"), ("날씨", "새로 고침"), ("번역기", "복사"),
 )
-LONG_EDGE_S = {"capture": 0.11, "list": 0.35}
+LONG_EDGE_S = {"capture": 0.11, "capture one": 0.03, "list": 0.35}
 """What the real driver takes on the owner's Mac (evals/desktop_look_timing.py)."""
 
 
@@ -350,6 +350,12 @@ class Screens:
         pictures = tuple(self._picture(d, long_edge) for d in DISPLAYS)
         time.sleep(max(0.0, LONG_EDGE_S["capture"] - (time.perf_counter() - began)))
         return pictures
+
+    def capture_one(self, display: int, long_edge: int) -> bytes:
+        began = time.perf_counter()
+        picture = self._picture(DISPLAYS[display - 1], long_edge)
+        time.sleep(max(0.0, LONG_EDGE_S["capture one"] - (time.perf_counter() - began)))
+        return picture
 
     def _picture(self, display: Display, long_edge: int) -> bytes:
         windows = [w for w in self.windows if w.display is display and not w.gone]
