@@ -120,6 +120,9 @@ class FakeDriver:
 
 
 def step(action: str, **fields: Any) -> Step:
+    """A number has to come with a name; this one, unless given, is on no label and against none."""
+    if fields.get("mark") is not None:
+        fields = {"name": "·", **fields}
     return Step(action=action, effect="none", **fields)
 
 

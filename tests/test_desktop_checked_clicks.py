@@ -318,7 +318,7 @@ async def test_a_named_point_that_waits_goes_only_to_the_very_same_control(moved
         it.driver.on["type_text"] = lambda: it.driver.found.__setitem__(
             1, replace(it.driver.found[1], y=530)
         )
-    typed = {"action": "type", "effect": "none", "text": "회의록", "mark": 1}
+    typed = {"action": "type", "effect": "none", "text": "회의록", "mark": 1, "name": "제목"}
     out = await it.tool.run({"steps": [typed, *at(720, 550, "저장하기")["steps"]]})
     assert it.driver.pressed == (["제목"] if moved else ["제목", "저장하기"])
     assert ("The screen changed" in out.content) is moved
@@ -395,12 +395,13 @@ def numbered(number: int, *point: int, **fields: Any) -> dict:
 
 
 NOT_CALLED = (
-    " If you mean number 1, send it without the name. If not, send the name with its point and no "
-    "number. Choose again from the pictures."
+    " If you mean number 1, send it with the name '{label}'. If not, send the name with its point "
+    "and no number. Choose again from the pictures."
 )
 NOT_THAT = (
-    " If you mean number 1, send it alone. If the target has no number on the pictures, "
-    "send the point with its name and no number. Choose again from the pictures."
+    " If you mean number 1, send it with its name '{label}' and no point. If the target has no "
+    "number on the pictures, send the point with its name and no number. Choose again from the "
+    "pictures."
 )
 
 
@@ -410,7 +411,7 @@ NOT_THAT = (
         (numbered(1, 720, 680), "but the point (476, 692) is somewhere else."),
         (numbered(1, 720, 480, display=2), "but the point (476, 489) on display 2 is somewhere"),
         (numbered(1, 720, 480, display=5), "but the point (476, 489) on display 5 is somewhere"),
-        (numbered(1, 720, 480, name="신고"), "not '신고'."),
+        (numbered(1, 850, 480, name="신고"), "not '신고'."),
         (numbered(1, name="신고"), "not '신고'."),
         (numbered(1, 720, 670, name="신고", effect="delete"), "not '신고'."),
     ],
@@ -422,7 +423,8 @@ async def test_a_number_that_is_on_something_else_is_not_pressed(call, why, labe
     for _ in range(2):
         out = await it.tool.run(call)
         assert out.content.startswith(f"Not sent: number 1 is '{label}' (button), {why}")
-        assert out.content.split("\n")[0].endswith(NOT_THAT if "point" in why else NOT_CALLED)
+        ending = NOT_THAT if "point" in why else NOT_CALLED
+        assert out.content.split("\n")[0].endswith(ending.format(label=label))
         assert it.driver.acts() == [] and not it.tool.confirmation_pending()
         assert "send it now" not in out.content and "just sent" not in out.content
 
@@ -450,12 +452,117 @@ async def test_a_number_does_not_win_over_a_name_and_a_point_that_mean_its_neigh
         numbered(1, 720, 480, name="저장하기"),
         numbered(1, name="저장"),
         numbered(1, name=" 문서  저장하기 단추"),
-        {"steps": [{"action": "click", "effect": "none", "mark": 1, "x": 5000, "y": "?"}]},
+        numbered(1, name="저장", x=5000, y="?"),
     ],
 )
 async def test_a_number_that_agrees_with_what_came_with_it_is_pressed(call):
     it = await shown(on_page("저장하기", 700, 470))
     assert "Sent: pressed '저장하기'" in (await it.tool.run(call)).content
+
+
+NAMELESS = (
+    "Not sent: say what number 1 is — send its name with it. If the control you mean has no "
+    "number, send its name with x and y."
+)
+
+
+@pytest.mark.parametrize("effect", ["none", "delete"])
+async def test_a_number_alone_is_not_pressed_and_not_asked_about(effect):
+    """Live (run 8) all 23 wrong presses were a number alone, of some other control."""
+    it = await shown(on_page("요리", 700, 470))
+    for _ in range(2):
+        out = await it.tool.run(numbered(1, effect=effect))
+        assert out.content.startswith(NAMELESS) and out.images == ()
+        assert it.driver.acts() == [] and not it.tool.confirmation_pending()
+    # The pictures are still those it chose from.
+    assert "Sent: pressed '요리'" in (await it.tool.run(numbered(1, name="요리"))).content
+
+
+async def test_a_text_for_a_number_alone_is_not_typed():
+    it = await shown(on_page("제목", 200, 200, role="field", w=400))
+    typed = {"action": "type", "effect": "none", "text": "회의록", "mark": 1}
+    out = await it.tool.run({"steps": [typed]})
+    assert out.content.startswith(NAMELESS) and it.driver.acts() == []
+
+
+@pytest.mark.parametrize(
+    "said", [{"mark": 1, "name": "제목"}, {"name": "제목"}, {"x": 200, "y": 224}]
+)
+async def test_a_text_may_say_what_the_number_just_clicked_is(said):
+    it = await shown(on_page("제목", 200, 200, role="field", w=400))
+    typed = {"action": "type", "effect": "none", "text": "회의록", **said}
+    await it.tool.run({"steps": [*numbered(1)["steps"], typed]})
+    assert it.driver.acts() == ["press", "type_text"]
+
+
+async def test_a_number_alone_that_waited_is_not_pressed_either():
+    it = await shown(on_page("열기", 200, 200), on_page("날씨", 700, 470))
+    out = await it.tool.run({"steps": [*mark(1)["steps"], *numbered(2)["steps"]]})
+    assert it.driver.pressed == ["열기"] and out.images
+    assert "\nNot sent: number 2 came without the name of its control. Send" in out.content
+
+
+async def test_an_old_number_alone_is_an_old_number_first():
+    it = await shown(on_page("날씨", 700, 470))
+    await it.tool.look_for_speech()
+    assert "older picture" in (await it.tool.run(numbered(1))).content
+
+
+@pytest.mark.parametrize(
+    ("label", "name", "fits"),
+    [
+        ("김철수의 초대 건너뛰기", "건너뛰기", True),
+        ("새로 고침", "새로고침", True),
+        ("저장…", "저장...", True),
+        ("Wi‑Fi", "wifi", True),
+        ("닫기", "×", True),  # an icon and what it is called: no telling
+        ("×", "닫기", True),
+        ("+", "-", False),
+        ("Skip invitation", "초대 건너뛰기", False),
+        ("메뉴 버튼", "건너뛰기 버튼", False),
+    ],
+)
+async def test_how_much_of_a_label_the_name_beside_a_number_has_to_have(label, name, fits):
+    it = await shown(on_page(label, 700, 470))
+    await it.tool.run(numbered(1, name=name))
+    assert it.driver.pressed == ([label] if fits else [])
+
+
+async def test_a_label_in_another_language_is_pressed_by_its_number_when_the_point_is_on_it():
+    it = await shown(on_page("Skip invitation", 700, 470))
+    await it.tool.run(numbered(1, 720, 480, name="초대 건너뛰기"))
+    assert it.driver.pressed == ["Skip invitation"]
+
+
+async def test_or_by_the_label_that_the_refusal_told():
+    it = await shown(on_page("Skip invitation", 700, 470))
+    out = await it.tool.run(numbered(1, name="초대 건너뛰기"))
+    assert "send it with the name 'Skip invitation'." in out.content
+    await it.tool.run(numbered(1, name="Skip invitation"))
+    assert it.driver.pressed == ["Skip invitation"]
+
+
+@pytest.mark.parametrize("inner", ["건너뛰기", "초대 건너뛰기", "Skip"])
+async def test_a_point_on_a_control_inside_the_numbered_one_does_not_speak_for_the_number(inner):
+    card = on_page("김철수", 500, 200, role="link", w=500, h=120)
+    it = await shown(card, on_page(inner, 900, 260, w=80))
+    out = await it.tool.run(numbered(1, 920, 280, name="건너뛰기"))
+    assert it.driver.acts() == [] and "is '김철수' (link), not '건너뛰기'." in out.content
+
+
+async def test_a_point_that_speaks_for_a_number_does_not_spare_the_question():
+    it = await shown(on_page("Delete", 700, 470))
+    out = await it.tool.run(numbered(1, 720, 480, name="쓰레기통"))
+    assert 'This would click #1 "Delete"' in out.content and it.driver.acts() == []
+
+
+@pytest.mark.parametrize("said", [{}, {"name": "삭제 버튼"}, {"name": "삭제"}])
+async def test_a_yes_to_a_number_is_a_yes_however_it_is_called(said):
+    it = await shown(on_page("삭제", 700, 470))
+    await it.tool.run(numbered(1, name="삭제"))
+    it.tool.new_request()
+    await it.tool.run(confirmed(numbered(1, **said)))
+    assert it.driver.pressed == ["삭제"]
 
 
 async def on_the_second_display() -> Rig:

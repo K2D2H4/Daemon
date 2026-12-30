@@ -4992,7 +4992,9 @@ async def test_a_confirmed_call_runs_only_once_the_owner_has_spoken_again(
     it, mac = _mac_room(db, "삭제")
     async with _talking(it.conv):
         await _hear(it.audio, *_TALK, *_HANGOVER)  # "이 파일 지워 줘", and a look
-        step = {"name": "삭제"} if by == "name" else {"mark": mac.looker._marks._highest}
+        step = {"name": "삭제"}
+        if by == "number":
+            step["mark"] = mac.looker._marks._highest
         await it.session.say(_delete("d1", step))
         assert _result(it).startswith("Not sent. This would")
 

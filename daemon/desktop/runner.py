@@ -248,7 +248,7 @@ class BatchRunner:
         """Why a click by a number on that look is not to be sent, or "": for one that waited,
         before `aim_again` gives it the number and the name of the control."""
         control = _aimed_at(step, seen) if step.mark is not None else None
-        return "" if control is None else _not_that(step, control, seen)
+        return "" if control is None else _not_that(step, control, seen, waited=True)
 
     def has_old_number(self, steps: Sequence[Step]) -> bool:
         """Whether a step names a number that is not on the newest look."""
@@ -1083,34 +1083,78 @@ def _display_of(step: Step, seen: Seen) -> int | None:
     return next((mark.display for mark in seen.numbered if mark.number == step.mark), None)
 
 
-def _not_that(step: Step, control: Control, seen: Seen) -> str:
+def _letters(label: str) -> str:
+    return "".join(filter(str.isalnum, label))
+
+
+def _may_be(name: str, label: str) -> bool:
+    """Whether the words the model read on a control may be on the one with that label: one is
+    part of the other, white space and signs aside. Of "×" and "닫기" there is no telling."""
+    name, label = _label(name), _label(label)
+    if name in label or label in name:
+        return True
+    one, other = _letters(name), _letters(label)
+    if not one and not other:
+        return False
+    return one in other or other in one
+
+
+def _not_that(step: Step, control: Control, seen: Seen, waited: bool = False) -> str:
     """Why `control`, which has the step's number, is not what the model meant by it, or "". For
-    a target without a number it makes one up, and the name or the point beside that is right.
-    Its name may be part of the label or hold it: nothing is chosen by it here."""
-    label, name = _label(control.name), _label(step.name or "")
-    its = f"number {step.mark} is '{_shown(control.name)}' ({control.role})"
-    wrong, instead = "", (
-        f"If you mean number {step.mark}, send it alone. If the target has no number on the "
-        "pictures, send the point with its name and no number"
-    )
-    if label and name and label not in name and name not in label:
-        wrong = f"not '{_shown(step.name or '')}'"
-        instead = (
-            f"If you mean number {step.mark}, send it without the name. If not, send the name "
-            "with its point and no number"
+    a target without a number it makes one up, and the name or the point beside that is right;
+    of a number alone nobody can tell. Its name may be part of the label or hold it: nothing is
+    chosen by it here. `waited`: by the time it is told, there are new pictures and numbers."""
+    number, its_name = step.mark, _shown(control.name)
+    if step.name is None and step.beside is None:
+        if waited:
+            return f"number {number} came without the name of its control. Send that as well"
+        return (
+            f"say what number {number} is — send its name with it. If the control you mean has "
+            "no number, send its name with x and y"
         )
-    elif step.beside is not None:
+    label, name = _label(control.name), _label(step.name or "")
+    where, point, on_name = "", None, False
+    if step.beside is not None:
         x, y, display = step.beside
         there = Step(step.action, "none", x=x, y=y, display=display)
+        where = _where(there)
         # Without a display it is on the picture with the number, and not on the first.
         point = _point_of(replace(there, display=display or _display_of(step, seen)), seen)
+        under = [] if point is None else _under(point, seen)
+        on_name = name != label and any(_label(each.name) == name for each in under)
+    wrong, instead = "", (
+        f"If you mean number {number}, send it with its name '{its_name}' and no point. If the "
+        "target has no number on the pictures, send the point with its name and no number"
+    )
+    if not _may_be(name, label):
+        # The label may be in another language, or a description: the point can say so.
+        if point is None or on_name or not _is_what_is_at(control, point, seen):
+            wrong = f"not '{_shown(step.name or '')}'"
+            instead = (
+                f"If you mean number {number}, send it with the name '{its_name}'. If not, send "
+                "the name with its point and no number"
+            )
+    elif step.beside is not None:
         if point is None or _away(control, point) > _NEAR:
-            wrong = f"but the point {_where(there)} is somewhere else"
-        elif name != label and any(_label(each.name) == name for each in _under(point, seen)):
-            wrong = f"but the point {_where(there)} is on '{_shown(step.name or '')}'"
+            wrong = f"but the point {where} is somewhere else"
+        elif on_name:
+            wrong = f"but the point {where} is on '{_shown(step.name or '')}'"
     if not wrong:
         return ""
+    its = f"number {number} is '{its_name}' ({control.role})"
     return f"{its}, {wrong}. {instead}. Choose again from the pictures"
+
+
+def _is_what_is_at(control: Control, point: tuple[int, int], seen: Seen) -> bool:
+    """Whether a click at the point would be on it, and on no other control inside it."""
+    inside = [
+        each
+        for each in _under(point, seen)
+        if each.role not in _HOLDERS and _area(each) < _area(control)
+    ]
+    return _shows_at(control, point) and all(
+        _label(each.name) == _label(control.name) for each in inside
+    )
 
 
 def _under(point: tuple[int, int], seen: Seen) -> list[Control]:

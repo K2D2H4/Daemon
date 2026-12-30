@@ -50,7 +50,7 @@ _FIELDS: dict[str, frozenset[str]] = {
 _EXAMPLES = {
     "open": '{"action": "open", "effect": "none", "text": "Safari"}',
     "move": '{"action": "move", "effect": "none", "x": 500, "y": 20}',
-    "click": '{"action": "click", "effect": "none", "mark": 12}',
+    "click": '{"action": "click", "effect": "none", "mark": 12, "name": "Save"}',
     "double_click": '{"action": "double_click", "effect": "none", "x": 200, "y": 300}',
     "right_click": '{"action": "right_click", "effect": "none", "name": "report.pdf"}',
     "scroll": '{"action": "scroll", "effect": "none", "dy": 400}',
@@ -177,33 +177,31 @@ def desktop_parameters() -> dict[str, Any]:
                 "type": "integer",
                 "minimum": 1,
                 "description": "Clicks, and type, which then clicks it first: the number on "
-                "the control's own yellow tag in the newest pictures, the best target when it has "
-                "one. Many controls have no number: never guess one or use another control's, "
-                "leave mark out and send name, with x and y.",
+                "the control's own yellow tag in the newest pictures. Always with name. Many "
+                "controls have no number: never guess one or use another control's, leave mark "
+                "out and send name, x and y.",
             },
             "name": {
                 "type": "string",
-                "description": "As mark, when the control has no number: the words on it or "
-                "right beside it. Alone, or with x and y, which should always carry it when the "
-                "target has any text: the click is then checked against the control there.",
+                "description": "The words you read on the control; without mark also those right "
+                "beside it. Required with mark, and with x and y when the target has any text: "
+                "the click is checked against it.",
             },
             "x": {
                 "type": "integer",
-                "description": "Only when the target has no number. 0-1000 across the newest "
-                "picture of that display, from the left. Always with y, and with name unless "
-                "the target has no text at all.",
+                "description": "Only when the target has no number: 0-1000 across the newest "
+                "picture of that display, from the left. Always with y.",
             },
             "y": {
                 "type": "integer",
-                "description": "As x: 0-1000 down the newest picture of that display, from the "
-                "top. Always with x.",
+                "description": "As x: 0-1000 down, from the top.",
             },
             "display": {
                 "type": "integer",
                 "minimum": 1,
                 "maximum": MAX_DISPLAYS,
-                "description": "Which display x and y are on, as labelled "
-                "in the pictures. 1, the main one, when left out.",
+                "description": "The one x and y are on, as labelled in the pictures; 1, the "
+                "main one, when left out.",
             },
             "dy": {
                 "type": "integer",
@@ -279,8 +277,15 @@ def parse_batch(
                     )
                 if not again:
                     parsed.append(first)
-                elif parsed[-1].beside is None:
-                    parsed[-1] = replace(parsed[-1], beside=first.beside)
+                elif parsed[-1].mark is not None:
+                    # Whatever says what the number is may have come with the text.
+                    before = parsed[-1]
+                    point = None if first.x is None else (first.x, first.y, first.display)
+                    parsed[-1] = replace(
+                        before,
+                        name=before.name or first.name,
+                        beside=before.beside or first.beside or point,
+                    )
         parsed.append(_parse_step(raw, number))
     return tuple(parsed)
 
@@ -350,7 +355,7 @@ def _parse_step(raw: Any, number: int) -> Step:
     if action == "move" and "x" not in raw:
         raise refuse("move needs x and y")
     if action in _CLICKS and "name" not in raw and "x" not in raw:
-        raise refuse(f"{action} needs a mark, or a name, or x and y")
+        raise refuse(f"{action} needs a mark with its name, or a name, or x and y")
     if action == "scroll" and not _is_int_within(raw.get("dy"), -SCROLL_LIMIT, SCROLL_LIMIT):
         raise refuse(f"dy must be an integer from -{SCROLL_LIMIT} to {SCROLL_LIMIT}")
     if action in ("type", "press"):

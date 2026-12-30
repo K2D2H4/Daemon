@@ -106,8 +106,9 @@ def click(name: str, effect: str = "none") -> dict[str, Any]:
     return {"steps": [{"action": "click", "effect": effect, "name": name}]}
 
 
-def mark(number: int, effect: str = "none") -> dict[str, Any]:
-    return {"steps": [{"action": "click", "effect": effect, "mark": number}]}
+def mark(number: int, effect: str = "none", name: str = "·") -> dict[str, Any]:
+    """By default with a name that is on no label and against none: such a test is of the number."""
+    return {"steps": [{"action": "click", "effect": effect, "mark": number, "name": name}]}
 
 
 def keys(text: str) -> dict[str, Any]:
@@ -174,8 +175,12 @@ async def test_the_look_waits_for_the_screen_to_settle():
     [
         ([{"action": "click", "x": 5, "y": 5}], 1, 1.2),
         ([{"action": "double_click", "x": 5, "y": 5, "display": 2}], 2, 1.2),
-        ([{"action": "click", "mark": 2}], 2, 1.2),
-        ([{"action": "click", "mark": 1}, {"action": "press", "text": "enter"}], 1, 1.0),
+        ([{"action": "click", "mark": 2, "name": "공유"}], 2, 1.2),
+        (
+            [{"action": "click", "mark": 1, "name": "저장"}, {"action": "press", "text": "enter"}],
+            1,
+            1.0,
+        ),
         ([{"action": "press", "text": "enter"}, {"action": "wait"}], 1, 1.0),
         ([{"action": "open", "text": "Mail"}], None, 2.0),
     ],
@@ -292,7 +297,7 @@ def form(*names: str) -> Rig:
 
 
 def fill_in(*then: dict[str, Any]) -> dict[str, Any]:
-    typed = {"action": "type", "effect": "none", "text": "회의록", "mark": 1}
+    typed = {"action": "type", "effect": "none", "text": "회의록", "mark": 1, "name": "제목"}
     return {"steps": [typed, *then]}
 
 
@@ -533,7 +538,7 @@ async def test_another_applications_button_of_that_name_is_never_pressed_here(th
     assert pressed_where(it) == [("제목", 7, 0)] and it.driver.count("raise_window") == 0
     # A name that two windows had on the first look says of neither that it changed.
     assert ("The screen changed" in out.content) is ("mark" in then["steps"][0])
-    assert ("is not finished" in out.content) is ("name" in then["steps"][0])
+    assert ("is not finished" in out.content) is ("mark" not in then["steps"][0])
 
 
 @pytest.mark.parametrize("then", [mark(2), click("인쇄")], ids=["number", "name"])
@@ -1095,7 +1100,8 @@ async def test_the_number_in_the_pictures_the_model_already_has_works_after_an_o
     out = await it.tool.run(mark(1))
     assert out.content == (
         "Not sent: that number is from an older picture. Find it in the newest pictures you "
-        "have and use the number drawn there."
+        "have and use the number drawn there with its name; if it has none, send its name with x "
+        "and y."
     )
     assert out.images == () and it.looker.looks == []
     assert "Sent: pressed '저장'" in (await it.tool.run(mark(2))).content
@@ -1124,7 +1130,8 @@ async def test_an_old_number_gets_one_fresh_look_and_then_the_owner_is_asked():
     out = await it.tool.run(mark(1))
     assert out.content == (
         "Not sent: that number is from an older picture. These are the screens now. Use a "
-        f"number drawn on them.\n{NOTE}"
+        f"number drawn on them with its name; if what you want has none, send its name with x and "
+        f"y.\n{NOTE}"
     )
     assert len(out.images) == 2 and it.looker.looks == [True]
     assert not out.images_in_result, "only the look after a batch was measured there"
@@ -1353,7 +1360,7 @@ async def test_a_batch_finished_here_leaves_one_row_with_every_step(tmp_path: Pa
         call = ToolCall(id="1", name=DESKTOP_TOOL_NAME, arguments=fill_in(*mark(2)["steps"]))
         await companion.run_tools([call], **OWNER)
         (row,) = store.recent_tool_calls()
-    assert row["preview"].endswith("click #2")
+    assert row["preview"].endswith('click #2 "·"')
     for sent in ("pressed '제목'", "typed 3 characters", "pressed '저장'"):
         assert f"Sent: {sent}." in row["output_excerpt"]
 

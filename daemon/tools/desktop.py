@@ -38,8 +38,14 @@ _ASK_FIRST = (
     "nothing was done."
 )
 _OLD_NUMBER = "Not sent: that number is from an older picture."
-_HAVE_PICTURES = "Find it in the newest pictures you have and use the number drawn there."
-_NEW_PICTURES = "These are the screens now. Use a number drawn on them."
+_HAVE_PICTURES = (
+    "Find it in the newest pictures you have and use the number drawn there with its name; if it "
+    "has none, send its name with x and y."
+)
+_NEW_PICTURES = (
+    "These are the screens now. Use a number drawn on them with its name; if what you want has "
+    "none, send its name with x and y."
+)
 _NOT_FOUND = "Not sent. Tell the owner you could not find it, and ask what to press."
 _AFTER_BATCH = (
     "These are the owner's screens now. If what the owner asked for is not done yet, send the "
@@ -212,13 +218,13 @@ class DesktopTool:
 
         yes = held is not None and held.spoken_since and _acts(held.steps) == _acts(steps)
         held_front = held.front if held is not None and yes else None
-        if held_front is not None:
+        if held is not None and held_front is not None:
             # Not `has_old_number`: nothing has looked since these were held, and if
             # something did the runner stops at that step.
             front = await self._runner.front()
             if front != held_front:
                 return ToolOutput(_FRONT_UNREAD if front is None else _FRONT_CHANGED)
-            decided_on = self._held_on
+            steps, decided_on = held.steps, self._held_on  # as asked, with every name
         else:
             if batch == self._last_sent:
                 self._last_sent = None
@@ -452,8 +458,12 @@ def _plan(arguments: Mapping[str, Any]) -> Mapping[str, Any]:
 
 def _acts(steps: Sequence[Step]) -> tuple[Step, ...]:
     """What would be done, without `effect`: that is what the model calls it, and it calls
-    a press `none` before the question and `delete` after the yes."""
-    return tuple(replace(step, effect="none") for step in steps)
+    a press `none` before the question and `delete` after the yes. Nor the name beside a number,
+    which is on one control only."""
+    return tuple(
+        replace(step, effect="none", name=None if step.mark is not None else step.name)
+        for step in steps
+    )
 
 
 def _what(steps: Sequence[Step], names: Sequence[str | None]) -> str:

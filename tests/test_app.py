@@ -156,7 +156,8 @@ async def test_desktop_is_registered_on_live_1_with_the_grant(
             [Control(0, "button", "저장", 5, 5, 9, 9, pid=1, window=7)],
             [Display(1, 0, 0, 1512, 982)],
         )
-        await runtime.desktop.run({"steps": [{"action": "click", "effect": "none", "mark": 1}]})
+        step = {"action": "click", "effect": "none", "mark": 1, "name": "저장"}
+        await runtime.desktop.run({"steps": [step]})
         assert drivers[0].pressed == ["저장"]
     assert drivers[0].closed == 1  # with the tool layer, at shutdown
     assert [r.message for r in caplog.records].count("desktop: accessibility trusted=True") == 1

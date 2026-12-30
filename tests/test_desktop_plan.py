@@ -112,6 +112,7 @@ def test_the_model_is_told_not_to_make_up_a_number():
     step = desktop_parameters()["properties"]["steps"]["items"]["properties"]
     for text in (step["mark"]["description"], DESKTOP_CONTRACT):
         assert "Many controls have no number" in text and "never guess" in text
+        assert "lways with" in text and "name" in text
 
 
 def test_what_comes_with_a_mark_neither_rejects_nor_moves_the_click():
