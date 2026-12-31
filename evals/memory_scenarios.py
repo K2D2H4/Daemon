@@ -1742,9 +1742,11 @@ async def scenario_ten(world: World) -> Outcome:
         reconnected = await call.reconnect()
         if not reconnected:
             raise RunError("the call did not reconnect after the goAway")
+        # In force while the call is on: the pass at its close may retire a save
+        # (it did, a "김대현 님" the owner never said) and store its own.
+        saved = _instructions(world)
         asked = await call.say(AFTER_RECONNECT)
         opened_with, reopened_with = call.wire.instructions[0], call.wire.instructions[-1]
-    saved = _instructions(world)  # the run's only ones: whatever the call heard
     return Outcome(
         judge_ten(asked.said, answered=asked.answered),
         {
