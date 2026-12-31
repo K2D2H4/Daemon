@@ -25,16 +25,36 @@ EMPTY_REPLY_MESSAGE = "작업은 처리했는데 돌려줄 결과 메시지가 �
 
 
 async def deliver_result(
-    text: str, *, presence: Any, speaker: Any, channel: Any, recipient_id: str | None
+    text: str,
+    *,
+    presence: Any,
+    speaker: Any,
+    channel: Any,
+    recipient_id: str | None,
+    task_id: int | None = None,
+    session: Any = None,
 ) -> str:
     """Route a finished result to the owner by presence. Never raises.
 
     At the keyboard: speak it and send it. Away: send it. A speak or send that
     fails degrades the route rather than losing the result - the reply already
     happened, and raising here would strand it.
+
+    With `session` (`daemon/voice_reports.py`) and the `task_id`: when the voice session
+    that queued the task is still live, the speaker is not tried - it refuses while that
+    session holds the microphone, which left the owner in the conversation hearing nothing -
+    and the result is handed to the session to be said there, after it has been sent in
+    writing as before. A session that has ended changes nothing here.
     """
+    live = False
+    if session is not None and task_id is not None:
+        try:
+            live = bool(session.waits_for(task_id))
+        except Exception:
+            logger.exception("delegation: could not ask for the voice session")
+
     at_keyboard = False
-    if presence is not None:
+    if presence is not None and not live:
         try:
             reading = await presence.read()
             at_keyboard = bool(reading.at_keyboard)
@@ -56,6 +76,14 @@ async def deliver_result(
         except Exception:
             logger.exception("delegation: could not send the result to the channel")
 
+    if live:
+        # After the send: the session tells its model whether the text is in writing too.
+        try:
+            if session.finished(task_id, text, written=sent):
+                logger.info("delegation: the result goes to the voice session that asked")
+                return "voice_session+telegram" if sent else "voice_session"
+        except Exception:
+            logger.exception("delegation: could not hand the result to the voice session")
     if spoke and sent:
         return "both"
     if sent:
