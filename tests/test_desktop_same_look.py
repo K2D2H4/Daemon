@@ -1,5 +1,5 @@
-"""A look at screens that are as the model was last given them is told and not sent. The
-stills are painted and compared for real; the driver is a fake."""
+"""A look at screens that are as the model was last given them is told and not sent, where
+that is switched on. The stills are painted and compared for real; the driver is a fake."""
 
 from __future__ import annotations
 
@@ -35,6 +35,9 @@ class TrueLooker(FakeLooker):
 async def two_displays(*names: str, **settings: Any) -> Rig:
     """Two displays side by side, the buttons on the first, and a model that has been given
     this session's first look. A click shows on the first display, far from the buttons."""
+    settings.setdefault("skip_same_look", True)
+    if settings["skip_same_look"] is None:  # the tool as it is made with nothing said
+        del settings["skip_same_look"]
     driver = Painted()
     driver.screens.append((1512, 0, 1512, 982))
     it = rig(*names, driver=driver)
@@ -195,8 +198,9 @@ async def test_a_screen_that_was_still_changing_is_pictured_though_this_instant_
     assert len(out.images) == 2 and "still changing when these pictures were taken" in out.content
 
 
-async def test_switched_off_the_pictures_go_with_every_look():
-    it = await two_displays("저장", skip_same_look=False)
+@pytest.mark.parametrize("asked", [None, False], ids=["unset", "off"])
+async def test_unless_it_is_switched_on_the_pictures_go_with_every_look(asked: bool | None):
+    it = await two_displays("저장", skip_same_look=asked)
     del it.driver.on["click"]
     out = await it.tool.run(click("저장"))
     assert len(out.images) == 2 and it.tool.spared() == 0

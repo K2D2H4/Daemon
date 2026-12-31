@@ -207,13 +207,16 @@ async def test_the_live_sessions_window_slides_where_the_settings_say(
 @pytest.mark.parametrize(
     ("settings", "skips"),
     [
-        ({}, True),
-        ({"DAEMON_DESKTOP_SKIP_SAME_LOOK": False}, False),
+        ({}, False),
+        ({"DAEMON_DESKTOP_SKIP_SAME_LOOK": True}, True),
         # "As in the last pictures" may point at pictures a sliding window has dropped.
-        ({"DAEMON_GEMINI_LIVE_COMPRESS_AT": 32000}, False),
+        (
+            {"DAEMON_DESKTOP_SKIP_SAME_LOOK": True, "DAEMON_GEMINI_LIVE_COMPRESS_AT": 32000},
+            False,
+        ),
     ],
 )
-async def test_a_look_that_shows_nothing_new_is_not_sent_unless_that_is_switched_off(
+async def test_a_look_that_shows_nothing_new_is_left_out_only_where_that_is_switched_on(
     tmp_path: Path, drivers: list[_Driver], settings: dict[str, Any], skips: bool
 ) -> None:
     async with _runtime(_voice_settings(tmp_path, **settings)) as runtime:

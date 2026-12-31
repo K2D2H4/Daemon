@@ -1462,7 +1462,8 @@ reference. Since then `daemon/voice/usage.py` keeps the totals and the resident 
 - **What that makes a session cost** is about 10,000 prompt tokens for each answer of the model,
   whatever came before: about 20,000 for a request done in one batch, 51,698 for one that took four
   tool rounds. The number of rounds is the cost. A look that is not sent
-  (`DAEMON_DESKTOP_SKIP_SAME_LOOK`) saves the upload and 192 tokens an answer, not 13,000.
+  (`DAEMON_DESKTOP_SKIP_SAME_LOOK`, off by default for that reason) saves the upload and 192
+  tokens an answer, not 13,000.
 - **"The same" for leaving a look out is not `REST_SHARE`.** Painted at 1536 by 864 and compared
   with `stills.difference`: `REST_SHARE` is 1,327 pixels; a typed "장보기 목록" is 429, one
   letter 66, a tick in a checkbox 45, a caret 19. So not one pixel may differ by more than the

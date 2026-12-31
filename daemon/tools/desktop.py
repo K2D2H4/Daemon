@@ -156,7 +156,7 @@ class DesktopTool:
         looker: Looker,
         confirmations: Confirmations,
         max_batches: int = 20,
-        skip_same_look: bool = True,
+        skip_same_look: bool = False,
     ) -> None:
         self._runner = runner
         self._looker = looker
@@ -362,7 +362,7 @@ class DesktopTool:
             text += f"\n{_STILL_CHANGING}"
         # A screen that was still moving is shown whole: one instant of it proves nothing.
         shown = await self._shown(text, look, whole=not rested)
-        if look is None:
+        if not shown.images and not _says_nothing_new(shown):
             return shown
         if unstopped:
             steps_left, them = ("1 more step", "it") if waiting == 1 else (
@@ -429,7 +429,7 @@ class DesktopTool:
 
     async def _new_to_them(self, look: Look, *, whole: bool = False) -> Look:
         """`look` without its pictures when every display is as the model was last given it
-        (`look.shows_nothing_new`). As it is when that is switched off, in a session whose
+        (`look.shows_nothing_new`). As it is unless that is switched on, in a session whose
         model has been given none, and when the displays are others than then. Off the event
         loop: two stills of each display are decoded."""
         theirs = self._theirs
@@ -515,11 +515,15 @@ class DesktopTool:
 def _ended(shown: ToolOutput, note: str) -> ToolOutput:
     """A result that brought a look, with what to do next: by its pictures, or by the last
     ones the model has where the screens are as those and it brings none."""
-    if not shown.images:
+    if _says_nothing_new(shown):
         note = note.removeprefix(_NOW)
         for said, instead in _WITHOUT_PICTURES:
             note = note.replace(said, instead)
     return replace(shown, content=f"{shown.content}\n{note}", images_in_result=True)
+
+
+def _says_nothing_new(shown: ToolOutput) -> bool:
+    return not shown.images and shown.content.endswith(NOTHING_NEW)
 
 
 def _plan(arguments: Mapping[str, Any]) -> Mapping[str, Any]:
