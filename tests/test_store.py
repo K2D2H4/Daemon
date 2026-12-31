@@ -1265,27 +1265,6 @@ def test_no_mention_is_a_flag_on_a_living_fact(db: sqlite3.Connection) -> None:
     assert _entry(store, entry_id)["no_mention"] == 1
 
 
-def test_action_evidence_is_appended_once_and_kept_apart_from_messages(
-    db: sqlite3.Connection,
-) -> None:
-    store = Store(db)
-    entry_id = _fact(store, "기타 연습 페이지는 start.command로 연다", evidence=[3])
-
-    store.add_entry_action_evidence(entry_id, 4)
-    store.add_entry_action_evidence(entry_id, 4)
-    store.add_entry_action_evidence(entry_id, 9)
-    store.add_entry_action_evidence(999, 4)  # an unknown fact is not an error
-
-    row = _entry(store, entry_id)
-    assert row["evidence_actions"] == "[4, 9]"
-    assert row["evidence"] == "[3]", "action ids and message ids are different id spaces"
-
-    store.add_entry_action_evidence(entry_id, 11, commit=False)
-    assert store.conn.in_transaction
-    store.conn.rollback()
-    assert _entry(store, entry_id)["evidence_actions"] == "[4, 9]"
-
-
 def test_search_entries_fts_reads_the_statuses_it_is_asked_for(db: sqlite3.Connection) -> None:
     store = Store(db)
     active = _fact(store, "기타 연습 페이지는 start.command로 연다")

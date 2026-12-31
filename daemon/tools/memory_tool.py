@@ -7,8 +7,9 @@ conclusion. The daemon agreed, and three turns later said the retired thing agai
 because the curated tier is injected unconditionally and nothing in a conversation
 could reach it (docs/design/2026-12-29-memory-foundation-design.md section 6).
 
-**This is the only model-reachable path that changes a curated fact's status
-outside reflection** (docs/adr/0022), so what bounds it is the whole design:
+**This one only ends a fact** (docs/adr/0022). `remember`
+(`remember_tool.py`, docs/adr/0027) is the other model-reachable writer of the
+curated tier. What bounds this one is the whole design:
 
   * **It ends facts and does nothing else.** `expire` ("no longer true") or
     `retire` ("that was never true"). It cannot create, reword, restore or delete:

@@ -2209,26 +2209,6 @@ class Store:
         if commit:
             self.conn.commit()
 
-    def add_entry_action_evidence(
-        self, entry_id: int, action_id: int, *, commit: bool = True
-    ) -> None:
-        """Append one `actions.id` to a fact's `evidence_actions` and touch
-        nothing else. `add_entry_evidence` for the other id space, with the same
-        rules: no duplicate, an unknown fact is a no-op, `commit=False` rides the
-        caller's transaction."""
-        row = self.entry_by_id(entry_id)
-        if row is None:
-            return
-        actions = [int(item) for item in json.loads(row["evidence_actions"])]
-        if int(action_id) not in actions:
-            actions.append(int(action_id))
-            self.conn.execute(
-                "UPDATE memory_entries SET evidence_actions = ? WHERE id = ?",
-                (json.dumps(actions), int(entry_id)),
-            )
-        if commit:
-            self.conn.commit()
-
     def set_entry_quote(self, entry_id: int, quote: str, *, commit: bool = True) -> bool:
         """Give a memory the owner's words verbatim, when it has none. False, and
         nothing changed, when there is no such row or it already has a quote.

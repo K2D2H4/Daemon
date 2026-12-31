@@ -45,7 +45,10 @@ from daemon.loop import ConversationLoop
 from daemon.memory.recall import MemoryRecall
 from daemon.memory.store import Store
 from daemon.memory.writer import FileMemoryWriter
+from daemon.reflection import SYSTEM as REFLECT_SYSTEM
+from daemon.reflection import TOOL_SYSTEM, VERIFY_SYSTEM
 from daemon.tasks import Task
+from tests import test_e2e as e2e
 
 OWNER = 5502877373
 TOKEN = "123456:AAHfake-token-value"
@@ -3035,3 +3038,113 @@ async def test_a_microphone_without_permission_is_not_restarted_into(
         await loop
 
     assert exits == []
+
+
+# --- living memory: the journey (docs/adr/0027) ------------------------------
+
+
+class MemoryModel(e2e.ScriptedModel):
+    """`test_e2e.ScriptedModel`, plus the two replies a session's pass asks for:
+    nothing new to extract, and every candidate the verifier is shown supported."""
+
+    async def complete(
+        self, messages: list[Message], *, model: str, tools: Any = None, **kw: Any
+    ) -> Completion:
+        system = messages[0].content
+        if system == VERIFY_SYSTEM:
+            asked = json.loads(messages[-1].content)["facts"]
+            ruling = {"verdicts": [{"i": c["i"], "verdict": "supported"} for c in asked]}
+            return Completion(text=json.dumps(ruling), model=model)
+        if system in (REFLECT_SYSTEM, TOOL_SYSTEM):
+            return Completion(text='{"facts": []}', model=model)
+        return await super().complete(messages, model=model, tools=tools, **kw)
+
+
+async def test_remember_survives_to_the_next_turn_and_a_new_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api = e2e.FakeTelegram()
+    model = MemoryModel({"기억해": [e2e.REMEMBER_IT]})
+    app = e2e.boot(monkeypatch, e2e.settings_for(tmp_path), model, api)
+
+    async with app.router.lifespan_context(app):
+        api.send(1, e2e.ASK)
+        await api.wait_for_reply(1)
+
+        core = (tmp_path / "memory" / "core.md").read_text(encoding="utf-8")
+        section = core.split("## 상시 지시")[1].split("\n## ")[0]
+        assert e2e.INSTRUCTION in section
+        (entry,) = e2e.mirror(tmp_path, "SELECT * FROM memory_entries")
+        (owner_row,) = e2e.mirror(tmp_path, "SELECT * FROM messages WHERE role = 'user'")
+        assert (entry["route"], entry["kind"], entry["status"]) == (
+            "remember",
+            "instruction",
+            "active",
+        )
+        assert owner_row["id"] in json.loads(entry["evidence"])
+
+        api.send(2, "오늘 뭐 하지")
+        await api.wait_for_reply(2)
+        assert e2e.instruction_in_the_system_prompt(model.prompts[-1])
+
+        # The conversation goes quiet: run the pass the lifespan booked for it.
+        session = owner_row["session_id"]
+        job = app.state.scheduler.get_job(f"session-{session}")
+        assert job is not None, "nothing booked a pass for the conversation"
+        later = datetime.now(UTC) + timedelta(hours=1)
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr("daemon.reflection.clock_now", lambda: later)
+            await job.func()
+        marker = tmp_path / "memory" / "reflections" / "sessions" / f"{session}.md"
+        assert marker.exists(), "the pass left no marker"
+
+        # And a conversation an hour on, which is a session of its own.
+        api.pending.append(
+            [
+                {
+                    "update_id": 3,
+                    "message": {
+                        "from": {"id": e2e.OWNER},
+                        "date": int(later.timestamp()),
+                        "text": "다시 왔어",
+                    },
+                }
+            ]
+        )
+        await api.wait_for_reply(3)
+        sessions = {
+            row["session_id"]
+            for row in e2e.mirror(tmp_path, "SELECT * FROM messages WHERE role='user'")
+        }
+        assert len(sessions) == 2
+        assert e2e.instruction_in_the_system_prompt(model.prompts[-1])
+
+
+async def test_what_she_did_is_in_the_next_turns_context(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir(exist_ok=True)
+    notes = workspace / "notes.md"
+    notes.write_text("발표는 목요일", encoding="utf-8")
+    api = e2e.FakeTelegram()
+    model = MemoryModel(
+        {"메모": [ToolCall(id="r1", name="read_file", arguments={"path": str(notes)})]}
+    )
+    app = e2e.boot(monkeypatch, e2e.settings_for(tmp_path), model, api)
+
+    async with app.router.lifespan_context(app):
+        api.send(1, "메모에 뭐라고 썼지?")
+        await api.wait_for_reply(1)
+
+        day = "".join(
+            p.read_text(encoding="utf-8")
+            for p in sorted((tmp_path / "memory" / "log").glob("*.md"))
+        )
+        assert re.search(r"^## \S+ action\nread_file \{", day, re.MULTILINE)
+
+        api.send(2, "아까 그 파일 어디 있었지?")
+        await api.wait_for_reply(2)
+
+    (line,) = e2e.action_lines(model.prompts[-1])
+    assert "read_file" in line and str(notes) in line

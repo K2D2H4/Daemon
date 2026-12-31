@@ -33,9 +33,11 @@ daemon/
     web_search.py     web_search on an owner turn, and what the wake's shares:
                       the bounds on a query and the Searcher protocol. The
                       search itself is llm/providers/gemini_search.py.
-    memory_tool.py    correct_memory: the one model-reachable change to a curated
-                      fact's status outside reflection (adr/0022). Ends a fact,
-                      never creates or edits one.
+    memory_tool.py    correct_memory: ends a curated fact on the owner's word
+                      (adr/0022). Never creates or edits one.
+    remember_tool.py  remember: the owner-turn tool that creates a memory, in the
+                      conversation it is said in (adr/0027).
+    recall_tool.py    recall: the owner's search of her own records, no model call.
     proactive_tool.py quiet_until, proactive_preference: the owner turns her down, up
                       or off in words. Owner turns, wake mode only; the second writes an
                       origin=owner rule under `## 먼저 말 걸 때` in learned.md.
@@ -54,7 +56,13 @@ daemon/
     schema.sql        storage contract. FROZEN.
     store.py          sqlite access
     log.py            markdown log writer (the source of truth)
+    actions.py        ActionLog: what she did, as `action` records in the same log
+    sessions.py       which conversation a row belongs to (SessionTracker)
+    standing.py       standing instructions and facts, read without a search
+    timeparse.py      day words ("어제", "지난주") to dates, and relative days written out
     recall.py         Lane 1 — must make ZERO model calls
+  session_pass.py     when a conversation is over and its pass runs; reflection.py
+                      does the pass
   persona/
     loader.py         assembles seed.md + learned.md
   proactivity/        (M3)
@@ -109,12 +117,16 @@ session costs coordinates their aim, and a second feed only adds more of them.
 
 1. **Markdown is the source of truth. SQLite is a rebuildable index.**
    Deleting the sqlite file must never lose user data. Every write path writes
-   the markdown first, then mirrors into sqlite.
+   the markdown first, then mirrors into sqlite. That includes what she did: a
+   tool call on the owner's turn is an `action` record in the log before it is a
+   row in `actions` (docs/adr/0027).
 
    **What a rebuild does cost, stated 2026-12-30.** The messages come back and are searchable, but
    whose words they were does not, so reflection does not read a rebuilt row (`reindexed = 1`),
    neither nightly (`Store.messages_for_day`) nor weekly (`Store.owner_rows_since`). A day that had
    not been reflected on before the file was deleted teaches nothing afterwards.
+   A rebuild also loses a memory's `route`, `quote` and `no_mention`, and an action
+   record's `outside`, which the markdown does not carry (docs/adr/0027 section 4).
 
 2. **Recall Lane 1 makes zero LLM calls.** It is on the voice latency path. If
    you find yourself wanting a model call there, stop and flag it.
@@ -135,6 +147,14 @@ session costs coordinates their aim, and a second feed only adds more of them.
    spoken to first that the owner says on their own turn ("아침엔 말 걸지 마") is
    written there at once as an `origin='owner'` rule, outside the weekly cap
    (`daemon/tools/proactive_tool.py`, docs/adr/0024 section 5).
+
+   **A standing instruction is not a learned rule, 2026-12-31**
+   ([ADR 0027](adr/0027-memory-is-written-in-the-conversation.md)). A request
+   about being spoken to first goes to `proactive_preference` and `learned.md`, as
+   above (the tool exists in wake mode). Every other "from now on" - how to speak,
+   what to do when asked for something - is a standing instruction: it lives in
+   `data/memory/core.md` under `## 상시 지시`, is written by `remember` or a
+   reflection pass on the owner's own words only, and never touches `seed.md`.
 
    **Restated 2026-08-26** (docs/adr/0019-the-seed-is-authored-not-unreachable.md):
    this used to read "code must never write to it", and that was never quite the
