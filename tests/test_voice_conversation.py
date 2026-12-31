@@ -7240,3 +7240,120 @@ async def test_a_task_of_an_earlier_session_does_not_hold_this_one_open(
     task = asyncio.create_task(it.conv.run())
     await it.session.say(b"\0" * 48, it.session.END)
     assert await _ends_within(task, 2.0) < 1.0
+
+
+# --- and that session has then read words that are not the owner's (docs/adr/0028) ---
+
+
+async def test_a_memory_saved_after_a_delegated_result_was_read_waits_to_be_checked(
+    db: Any, tmp_path: pathlib.Path, reports: Any
+) -> None:
+    """The result is a text agent's reply and may repeat a page or a mail. A session it
+    was put into is one that has read outside content, on the record: an action record
+    of `delegate_task` marked `outside`, under the voice session's id - so a `remember`
+    the owner then asks for is stored `pending`, as it is after a mail was read."""
+    from daemon.memory import curated
+    from daemon.memory.actions import ActionLog
+    from daemon.memory.writer import FileMemoryWriter
+    from daemon.tools.remember_tool import Remember
+
+    session, audio, store = _LiveSession(), _FedAudio(), Store(db)
+    sessions = SessionTracker("voice")
+    writer = FileMemoryWriter(tmp_path, store)
+
+    def enqueue(request: str) -> int:
+        voice_reports.queued(7)
+        return 7
+
+    registry = Registry()
+    registry.register(DelegateTask(enqueue=enqueue))
+    registry.register(
+        Remember(curated.CuratedMemory(tmp_path, store), store, sessions, surface="voice")
+    )
+    companion = Companion(
+        writer,
+        data_dir=tmp_path,
+        tools=ToolRunner(registry, ToolPolicy(store, mode="full"), store),
+        resolve_id=lambda _text: getattr(writer, "last_inserted_id", None),
+        sessions=sessions,
+        actions=ActionLog(tmp_path, store),
+    )
+    conv = VoiceConversation(session, audio, companion, vad=_GateVad())
+
+    def outside_actions() -> list[tuple[str, str | None]]:
+        rows = store.conn.execute(
+            "SELECT tool, session_id, result FROM actions WHERE outside = 1 ORDER BY id"
+        ).fetchall()
+        assert not any("notion.so" in row["result"] for row in rows), "the result was kept"
+        return [(row["tool"], row["session_id"]) for row in rows]
+
+    async with _talking(conv):
+        await _hear(audio, *_TALK, *_HANGOVER)
+        await session.say(
+            _said("여행 계획 페이지 만들어 줘"),
+            _delegate(),
+            b"\0" * 48,
+            _said("만들어 둘게요.", "assistant"),
+        )
+        await session.say(session.END)
+        current = sessions.current
+        assert current is not None and not store.session_has_outside(current)
+
+        assert reports.finished(7, _RESULT, written=True)
+        await _until(lambda: session.texts)
+        await _until(outside_actions)
+        assert outside_actions() == [("delegate_task", current)]
+        assert store.session_has_outside(current)
+        await session.say(b"\0" * 48, _said("페이지 만들어 뒀어요.", "assistant"))
+        await session.say(session.END)
+
+        # The owner speaks, so the turn is theirs again, and asks for a memory.
+        await _hear(audio, *_TALK, *_HANGOVER)
+        await session.say(
+            _said("앞으로 해요체로 말해 줘"),
+            ToolCall(
+                id="r1",
+                name="remember",
+                arguments={"what": "해요체로 말한다", "kind": "instruction"},
+            ),
+            b"\0" * 48,
+            _said("네, 그럴게요.", "assistant"),
+        )
+        await session.say(session.END)
+
+    (row,) = store.conn.execute(
+        "SELECT status, session_id FROM memory_entries WHERE body = '해요체로 말한다'"
+    ).fetchall()
+    assert (row["status"], row["session_id"]) == ("pending", current)
+    assert store.active_instructions() == []
+    assert "will not be used until it has been checked" in session.tool_responses[-1][0].content
+
+
+async def test_a_result_that_could_not_be_put_to_the_session_leaves_no_record(
+    db: Any, tmp_path: pathlib.Path, reports: Any
+) -> None:
+    """Nothing was read, so nothing says something was. And a log that cannot be written
+    costs the record, never the conversation."""
+    from daemon.memory.actions import ActionLog
+
+    it = _delegating(db)
+    sessions = SessionTracker("voice")
+    it.conv._companion = Companion(
+        it.memory,
+        data_dir=tmp_path,
+        tools=it.conv._companion._tools,
+        sessions=sessions,
+        actions=ActionLog(tmp_path, it.store),
+    )
+
+    async def refuses(text: str) -> None:
+        raise RuntimeError("the socket is gone")
+
+    it.session.send_text = refuses  # type: ignore[method-assign]
+    async with _talking(it.conv):
+        await _delegated(it)
+        reports.finished(7, _RESULT, written=True)
+        await _until(lambda: not reports._live.results)
+        await asyncio.sleep(0.05)
+    outside = it.store.conn.execute("SELECT COUNT(*) FROM actions WHERE outside = 1")
+    assert outside.fetchone()[0] == 0

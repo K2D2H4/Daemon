@@ -2307,10 +2307,15 @@ class VoiceConversation:
         Three things before it goes out, because what it causes comes back at once. A tool
         call from here on is `origin='agent'` until the owner speaks. The command gate is
         told that something not the owner's has been read: the result is a text agent's
-        reply and may repeat what a connector or a page said. And nothing is recorded: the
-        text is no message of the owner's, and what the model says of it is recorded as
-        its own words when its transcript comes. Never fails the conversation: the result
-        is in writing already, or will be reported as it was before."""
+        reply and may repeat what a connector or a page said. And no message is recorded:
+        the text is none of the owner's, and what the model says of it is recorded as its
+        own words when its transcript comes. Never fails the conversation: the result is
+        in writing already, or will be reported as it was before.
+
+        Once it is out, the session is on the record as one that has read outside content
+        (`Companion.note_delegated_result`): the command gate forgets after the owner's
+        next utterance, and a `remember` any time later in this session must still be
+        stored `pending` (docs/adr/0028)."""
         self._reporting = self._report_unanswered = True
         self._companion.commands.read_outside()
         try:
@@ -2322,6 +2327,7 @@ class VoiceConversation:
             self._answer_hold_until = loop.time() + ANSWER_HOLD_SECONDS
             self._awaiting_since = loop.time()
             logger.info("voice: the result of a delegated task was put to the session")
+            await self._companion.note_delegated_result(text, channel=self._channel)
         # Said or not, the session no longer waits for it.
         self._idle_close_in(self._quiet_seconds())
 

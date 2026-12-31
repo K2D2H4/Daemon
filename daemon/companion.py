@@ -1113,6 +1113,40 @@ class Companion:
         for action in waiting:
             await self._write_action(action)
 
+    async def note_delegated_result(self, text: str, *, channel: str) -> None:
+        """The result of a task this voice session delegated has been put to its model.
+
+        Written down as an action record of `delegate_task` that brought outside
+        content in: the result is a text agent's reply, and may repeat a page or a
+        mail that agent read. The record is what makes the session one that has read
+        words not the owner's (`Store.session_has_outside`), so a `remember` later in
+        it is stored `pending` (docs/adr/0028). Without it the session read as clean:
+        the call that queued the task brought nothing in, and what the worker did is
+        written into no conversation.
+
+        Not one character of the result is kept, as for any outside result
+        (`summarize_result`). **Never raises**, like `_record_action`.
+        """
+        if self._actions is None:
+            return
+        try:
+            action = ActionRecord(
+                ts=clock.now(),
+                tool=DELEGATE_TOOL_NAME,
+                arguments=arguments_json({}),
+                result=summarize_result(text, outside=True),
+                ok=True,
+                outside=True,
+                session_id=self.session_id,
+                session_kind="voice",
+                modality="voice",
+                channel=channel,
+            )
+        except Exception:
+            logger.exception("could not make the action record for a delegated result")
+            return
+        await self._write_action(action)
+
     async def _write_action(self, action: ActionRecord) -> None:
         assert self._actions is not None  # a record is only ever made with a log wired
         try:

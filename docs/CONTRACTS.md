@@ -317,7 +317,10 @@ session costs coordinates their aim, and a second feed only adds more of them.
     gate a user transcript being recorded - a tool call in that session goes to `decide`
     as `origin='agent'` and is refused. The command gate is told that outside content was
     read, and keeps that through the owner's first utterance after it, the first turn in
-    which a command can follow the result.
+    which a command can follow the result. The session itself stays one that has read
+    outside content until it ends: an `outside` action record of `delegate_task` is
+    written under its id, so a `remember` later in it is stored `pending`
+    ([ADR 0028](adr/0028-memory-is-written-in-the-conversation.md)).
 
     **Extended 2026-09-01** ([ADR 0021](adr/0021-the-calendar-read-happens-before-the-gate.md)):
     a second kind, `calendar`, reads the owner's Google Calendar the same way -
