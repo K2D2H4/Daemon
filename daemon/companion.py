@@ -219,9 +219,9 @@ class StandingMemory(Protocol):
     every dependency here is one: this module renders the block and must not know
     the lists are two reads of a sqlite table."""
 
-    def instructions(self, limit: int = 30) -> list[RecalledItem]: ...
+    def instructions(self, limit: int = 500) -> list[RecalledItem]: ...
 
-    def facts(self, limit: int = 50) -> list[RecalledItem]: ...
+    def facts(self, limit: int = 500) -> list[RecalledItem]: ...
 
 
 TOOL_CONTRACT = """You are running on the owner's own computer and you have tools \
@@ -366,6 +366,9 @@ class Companion:
         self._memory = memory
         self._sessions = sessions
         self._standing = standing
+        self._opened_with: frozenset[int] = frozenset()
+        """The facts the last `standing_block(facts=True)` showed, by entry id: what
+        a voice session was opened knowing. See `recall_block`."""
         self._owner = render_owner(owner_name, owner_address_form)
         self._labels = labels
         self._data_dir = Path(data_dir)
@@ -532,13 +535,19 @@ class Companion:
         today does not read as yesterday's because this call happened to land a
         minute later.
 
-        `curated=False` leaves the facts out, for a caller that has already put them
-        in front of the model: a voice session is opened with them
-        (`standing_block(facts=True)`), so what it sends afterwards is only what a
-        search added. Empty when the search added nothing.
+        `curated=False` leaves out the facts `standing_block(facts=True)` last
+        showed, for a caller that has already put them in front of the model: a
+        voice session is opened with them, so what it sends afterwards is only what
+        a search added. Those facts and no others - one the opening list's ceiling
+        cut, or one stored since the session opened, is not in front of the model
+        and still goes. Empty when the search added nothing.
         """
         return render_recall(
-            items, secrets.token_hex(4), already=already, now=now, curated=curated
+            items,
+            secrets.token_hex(4),
+            already=already,
+            now=now,
+            shown=frozenset() if curated else self._opened_with,
         )
 
     def standing_block(self, *, facts: bool = False, now: datetime | None = None) -> str:
@@ -556,7 +565,7 @@ class Companion:
         if self._standing is None:
             return ""
         try:
-            return render_standing(
+            text, shown = _standing_parts(
                 self._standing.instructions(),
                 self._standing.facts() if facts else [],
                 secrets.token_hex(4),
@@ -565,6 +574,9 @@ class Companion:
         except Exception:
             logger.exception("standing memory could not be read; the turn goes on without it")
             return ""
+        if facts:
+            self._opened_with = shown
+        return text
 
     def note_recalled(self, items: Sequence[RecalledItem], *, lasting: bool = False) -> None:
         """Tell the command gate about recalled messages that were not the owner's.
@@ -590,7 +602,12 @@ class Companion:
         fact a query names reorders the facts, and to a caller that does not send
         them that is not a different payload.
         """
-        return render_recall(items, _IDENTITY_NONCE, now=_IDENTITY_NOW, curated=curated)
+        return render_recall(
+            items,
+            _IDENTITY_NONCE,
+            now=_IDENTITY_NOW,
+            shown=frozenset() if curated else self._opened_with,
+        )
 
     async def search(self, query: str) -> list[RecalledItem]:
         """Lane 1: what is worth putting back in front of the model.
@@ -913,9 +930,12 @@ def render_recall(
     *,
     already: frozenset[str] | set[str] = frozenset(),
     now: datetime | None = None,
-    curated: bool = True,
+    shown: frozenset[int] = frozenset(),
 ) -> str:
     """Recalled memory as prompt text: up to two blocks, or an empty string.
+
+    `shown` is the entry ids of facts the model already has in front of it, which
+    are left out (`Companion.recall_block`).
 
     One implementation, reached by both endpoints, because the framing is the only
     thing standing between recalled text and an instruction - and a second copy is a
@@ -938,11 +958,11 @@ def render_recall(
         for item in items
         if item.role != CURATED_ROLE and item.content not in already
     ]
-    known = (
-        [fact_line(item, moment) for item in items if item.role == CURATED_ROLE]
-        if curated
-        else []
-    )
+    known = [
+        fact_line(item, moment)
+        for item in items
+        if item.role == CURATED_ROLE and item.entry_id not in shown
+    ]
 
     blocks = []
     if known:
@@ -967,39 +987,68 @@ def render_standing(
     order they are to be cut in - instructions newest first, facts most important
     first - and each keeps as many whole lines from the top as fit its ceiling.
     """
+    return _standing_parts(instructions, facts, nonce, now=now)[0]
+
+
+def _standing_parts(
+    instructions: Sequence[RecalledItem],
+    facts: Sequence[RecalledItem],
+    nonce: str,
+    *,
+    now: datetime | None = None,
+) -> tuple[str, frozenset[int]]:
+    """`render_standing`, and the entry ids of the facts that made it into the text."""
     moment = clock.now() if now is None else now
     blocks = []
-    said = _within(
-        [f"- [#{item.entry_id}] {_one_line(item.content)}" for item in instructions],
+    said = within(
+        [instruction_line(item.entry_id, item.content) for item in instructions],
         STANDING_INSTRUCTION_CHARS,
     )
     if said:
         blocks.append("\n".join([STANDING_HEADER, *said]))
-    known = _within([fact_line(item, moment) for item in facts], STANDING_FACT_CHARS)
-    if known:
+    lines = [fact_line(item, moment) for item in facts]
+    kept = _fit(lines, STANDING_FACT_CHARS)
+    if lines:
+        known = within(lines, STANDING_FACT_CHARS)
         blocks.append("\n".join([curated_header(nonce), "", *known, "", curated_footer(nonce)]))
-    return "\n\n".join(blocks)
+    shown = frozenset(item.entry_id for item in facts[:kept] if item.entry_id is not None)
+    return "\n\n".join(blocks), shown
 
 
-def _within(lines: Sequence[str], cap: int) -> list[str]:
-    """As many of `lines` from the top as fit `cap` characters, and one more line
-    saying how many were left out. What is left out is not lost: it is still
-    remembered, and a search finds it."""
+def instruction_line(entry_id: int | None, body: str) -> str:
+    """One standing instruction as its line, on every surface: the chat prompt, the
+    voice session's opening and the wake context (`daemon/proactivity/wake_context.py`)
+    all show this, cut at the same `RECALL_ITEM_LIMIT`."""
+    return f"- [#{entry_id}] {_one_line(body)}"
+
+
+def _fit(lines: Sequence[str], cap: int) -> int:
+    """How many of `lines`, from the top, `within` keeps."""
     if sum(len(line) + 1 for line in lines) <= cap:
-        return list(lines)
-
-    def note(cut: int) -> str:
-        return f"({cut}개 더 있다 - recall 로 찾는다)"
-
+        return len(lines)
     # Room for the note at its longest, so keeping one line fewer never overruns.
-    room = cap - len(note(len(lines))) - 1
-    kept: list[str] = []
+    room = cap - len(_left_out(len(lines))) - 1
+    kept = 0
     for line in lines:
         if len(line) + 1 > room:
             break
         room -= len(line) + 1
-        kept.append(line)
-    return [*kept, note(len(lines) - len(kept))]
+        kept += 1
+    return kept
+
+
+def _left_out(count: int) -> str:
+    return f"({count}개 더 있다 - recall 로 찾는다)"
+
+
+def within(lines: Sequence[str], cap: int) -> list[str]:
+    """As many of `lines` from the top as fit `cap` characters, and one more line
+    saying how many were left out. What is left out is not lost: it is still
+    remembered, and a search finds it."""
+    kept = _fit(lines, cap)
+    if kept == len(lines):
+        return list(lines)
+    return [*lines[:kept], _left_out(len(lines) - kept)]
 
 
 def fact_line(item: RecalledItem, now: datetime) -> str:

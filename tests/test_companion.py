@@ -1352,18 +1352,60 @@ async def test_the_text_context_does_not_list_the_facts_twice(data_dir: Path) ->
     assert "서울에 산다" in companion.standing_block(facts=True)
 
 
-def test_recall_block_can_leave_the_facts_out() -> None:
-    companion = Companion(FakeMemory(), data_dir=Path("/nonexistent"))
+def test_recall_block_can_leave_out_the_facts_the_session_opened_with() -> None:
+    companion = Companion(
+        FakeMemory(),
+        data_dir=Path("/nonexistent"),
+        standing=FakeStanding(facts=((7, "서울에 산다"),)),
+    )
     fact = replace(recalled("서울에 산다", role="memory"), entry_id=7, kind="trait")
+    later = replace(recalled("기타 연습 페이지를 쓴다", role="memory"), entry_id=9, kind="trait")
     hit = recalled("치과 예약은 8월 5일")
 
+    # Nothing has been opened yet, so nothing is in front of the model to leave out.
+    assert "서울에 산다" in companion.recall_block([fact, hit], curated=False)
+
+    assert "서울에 산다" in companion.standing_block(facts=True)
     both = companion.recall_block([fact, hit])
-    searched = companion.recall_block([fact, hit], curated=False)
+    searched = companion.recall_block([fact, later, hit], curated=False)
 
     assert "서울에 산다" in both and "치과 예약" in both
     assert "서울에 산다" not in searched and "치과 예약" in searched
+    # Stored since the session opened, so not in front of the model: it still goes.
+    assert "- [#9] 기타 연습 페이지를 쓴다" in searched
     assert companion.recall_block([fact], curated=False) == ""
     assert companion.recall_key([fact], curated=False) == ""
     assert companion.recall_key([fact, hit], curated=False) == companion.recall_key(
         [hit], curated=False
     )
+
+
+def test_a_fact_the_opening_ceiling_cut_is_not_counted_as_shown() -> None:
+    many = tuple((number, f"{number}번 사실 " + "나" * 380) for number in range(1, 31))
+    companion = Companion(
+        FakeMemory(), data_dir=Path("/nonexistent"), standing=FakeStanding(facts=many)
+    )
+    opening = companion.standing_block(facts=True)
+    assert "[#1]" in opening and "[#30]" not in opening
+
+    def as_hit(entry_id: int) -> RecalledItem:
+        body = f"{entry_id}번 사실"
+        return replace(recalled(body, role="memory"), entry_id=entry_id, kind="trait")
+
+    assert companion.recall_block([as_hit(1)], curated=False) == ""
+    assert "[#30]" in companion.recall_block([as_hit(30)], curated=False)
+
+
+def test_the_text_surface_does_not_change_what_voice_opened_with() -> None:
+    """`standing_block()` without the facts shows none, and must not be read as
+    "the model has seen none"."""
+    companion = Companion(
+        FakeMemory(),
+        data_dir=Path("/nonexistent"),
+        standing=FakeStanding(facts=((7, "서울에 산다"),)),
+    )
+    fact = replace(recalled("서울에 산다", role="memory"), entry_id=7, kind="trait")
+    companion.standing_block(facts=True)
+    companion.standing_block()
+
+    assert companion.recall_block([fact], curated=False) == ""

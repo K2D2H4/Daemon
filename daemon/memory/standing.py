@@ -18,10 +18,19 @@ else's text, and it is not in force until a later pass has checked it
 
 from __future__ import annotations
 
+import logging
+
 from daemon.memory.base import RecalledItem
-from daemon.memory.curated import MAX_INJECTED
 from daemon.memory.recall import _curated_item
 from daemon.memory.store import Store
+
+logger = logging.getLogger(__name__)
+
+STANDING_ROWS = 500
+"""How many rows either list reads. Not the limit that decides what is shown: the
+block has a ceiling in characters for each list (`daemon/companion.py`), and says
+how many it left out. This is far above what either ceiling admits, so that count
+is true and a row limit never cuts first, unseen."""
 
 
 class StandingReader:
@@ -30,15 +39,29 @@ class StandingReader:
     def __init__(self, store: Store) -> None:
         self._store = store
 
-    def instructions(self, limit: int = 30) -> list[RecalledItem]:
+    def instructions(self, limit: int = STANDING_ROWS) -> list[RecalledItem]:
         """Standing instructions in force, newest first: when a budget cuts the
-        list, what survives is the latest thing the owner asked for."""
-        return [
-            _curated_item(row, triggered=False)
-            for row in self._store.active_instructions(limit)
-        ]
+        list, what survives is the latest thing the owner asked for.
 
-    def facts(self, limit: int = MAX_INJECTED) -> list[RecalledItem]:
+        One whose origin is `untrusted` is left out and logged. Nothing writes such
+        a row - an instruction is stored only on the owner's own words
+        (docs/adr/0027) - and this is the backstop for the day something does: text
+        from elsewhere must not be read as "the owner told you to". Not "only the
+        owner's": a `daemon reindex` brings an instruction back as `system`, and it
+        is still in force.
+        """
+        items = []
+        for row in self._store.active_instructions(limit):
+            if row["origin"] == "untrusted":
+                logger.warning(
+                    "standing: instruction %s has an untrusted origin and is not injected",
+                    row["id"],
+                )
+                continue
+            items.append(_curated_item(row, triggered=False))
+        return items
+
+    def facts(self, limit: int = STANDING_ROWS) -> list[RecalledItem]:
         """The facts, most important first, with no query to rank them by. The same
         rows the search's curated tier injects, less the trigger ordering."""
         return [

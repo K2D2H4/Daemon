@@ -2045,12 +2045,35 @@ def _fact(content: str = "서울에 산다", entry_id: int = 7) -> RecalledItem:
     )
 
 
+class _Opening:
+    """The facts a voice session was opened with: `StandingMemory`, facts only."""
+
+    def __init__(self, *facts: RecalledItem) -> None:
+        self._facts = list(facts)
+
+    def instructions(self, limit: int = 500) -> list[RecalledItem]:
+        return []
+
+    def facts(self, limit: int = 500) -> list[RecalledItem]:
+        return self._facts[:limit]
+
+
+def opened(session: FakeSession, recall: Any, *facts: RecalledItem) -> VoiceConversation:
+    """A conversation whose session was opened the way `run_voice` opens one: with
+    `standing_block(facts=True)` in its system instruction."""
+    companion = Companion(
+        FakeMemory(), data_dir=NO_DATA_DIR, recall=recall, standing=_Opening(*facts)
+    )
+    assert all(fact.content in companion.standing_block(facts=True) for fact in facts)
+    return VoiceConversation(session, FakeAudio(), companion)
+
+
 async def test_voice_prefetch_does_not_resend_the_facts() -> None:
     """The session was opened with the facts in its system instruction
     (`daemon/app.py`, `run_voice`), so the prefetch carries only what the search
     added."""
     session = FakeSession(Says("user", "치과 예약 언제였지"), b"\x01", Turn())
-    conv = conversation(session, recall=FakeRecall(_fact(), _item()))
+    conv = opened(session, FakeRecall(_fact(), _item()), _fact())
     await run(conv)
 
     (sent,) = [text for text in session.contexts if "치과 예약은" in text]
@@ -2061,8 +2084,8 @@ async def test_voice_prefetch_does_not_resend_the_facts() -> None:
 async def test_a_search_that_found_only_facts_sends_nothing() -> None:
     session = FakeSession(Says("user", "나 어디 살지"), b"\x01", Turn())
     quiet = FakeSession(Says("user", "나 어디 살지"), b"\x01", Turn())
-    await run(conversation(session, recall=FakeRecall(_fact())))
-    await run(conversation(quiet, recall=FakeRecall()))
+    await run(opened(session, FakeRecall(_fact()), _fact()))
+    await run(opened(quiet, FakeRecall(), _fact()))
 
     assert not any("서울에 산다" in text for text in session.contexts)
     assert len(session.contexts) == len(quiet.contexts), "an empty block went on the wire"
@@ -2071,14 +2094,40 @@ async def test_a_search_that_found_only_facts_sends_nothing() -> None:
 async def test_the_same_search_under_reordered_facts_is_not_sent_again() -> None:
     """Which fact a query names changes the order of the facts and not what was
     found, so it is not a new thing to put in front of the model."""
+    coffee = _fact("커피를 좋아한다", 8)
     session = FakeSession(Says("user", "치과 예약 언제였지"), b"\x01", Turn())
-    conv = conversation(session, recall=FakeRecall(_fact(), _item()))
+    conv = opened(session, FakeRecall(_fact(), coffee, _item()), _fact(), coffee)
     await run(conv)
     before = len(session.contexts)
 
-    await conv._offer(session, [_item(), _fact("커피를 좋아한다", 8), _fact()])
+    await conv._offer(session, [_item(), coffee, _fact()])
 
     assert len(session.contexts) == before
+    assert not any("커피를 좋아한다" in text for text in session.contexts)
+
+
+async def test_a_fact_the_session_was_not_opened_with_is_sent_once() -> None:
+    """Stored after the session opened, or cut from the opening list by its
+    ceiling: the model has not seen it, so the search that surfaces it delivers it."""
+    guitar = _fact("기타 연습 페이지는 start.command 로 연다", 9)
+    session = FakeSession(Says("user", "기타 연습 페이지 열어 줘"), b"\x01", Turn())
+    conv = opened(session, FakeRecall(guitar, _fact()), _fact())
+    await run(conv)
+
+    sent = [text for text in session.contexts if "기타 연습 페이지는" in text]
+    assert len(sent) == 1 and "- [#9] 기타 연습 페이지는" in sent[0]
+    assert "서울에 산다" not in sent[0]
+
+    await conv._offer(session, [_fact(), guitar])
+
+    assert len([text for text in session.contexts if "기타 연습 페이지는" in text]) == 1
+
+
+async def test_a_session_opened_with_no_facts_still_gets_them_from_the_search() -> None:
+    session = FakeSession(Says("user", "나 어디 살지"), b"\x01", Turn())
+    await run(conversation(session, recall=FakeRecall(_fact())))
+
+    assert len([text for text in session.contexts if "서울에 산다" in text]) == 1
 
 
 # --- the utterance that opened the session, and the cue that invites the next ---

@@ -13,6 +13,7 @@ written with such strings in front of her - goes inside `wake_tools.fence`.
 from __future__ import annotations
 
 import json
+import logging
 import re
 import unicodedata
 from collections.abc import Callable, Sequence
@@ -21,7 +22,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from daemon import timesense
-from daemon.companion import fact_line
+from daemon.companion import STANDING_INSTRUCTION_CHARS, fact_line, instruction_line, within
 from daemon.memory.base import RecalledItem
 from daemon.memory.consolidation import PROFILE_FILE
 from daemon.memory.entities import proactive_eligible
@@ -34,11 +35,13 @@ from daemon.proactivity.outcomes import IGNORED_AFTER
 from daemon.proactivity.wake_tools import fence
 from daemon.tools.web_search import MAX_QUERY_CHARS, MAX_SNIPPET_CHARS, MAX_TITLE_CHARS
 
+logger = logging.getLogger(__name__)
+
 CONTEXT_CHAR_BUDGET = 26_000
 """The whole context. Every block but the conversation has a cap of its own
 (`BLOCK_CHARS`), and the conversation gets whatever the others did not use.
 
-24,000 until the standing instructions got a block: its 2,000 were added here
+24,000 until the standing instructions got a block: its room was added here
 rather than taken from the conversation's floor or another block's cap."""
 
 CONVERSATION_FLOOR = 5_000
@@ -51,7 +54,9 @@ BLOCK_CHARS = {
     "지금": 900,
     "오늘의 너": 2_000,
     "먼저 말 걸 때 (배운 것)": 1_400,
-    "상시 지시": 2_000,
+    # The chat prompt's ceiling for the same lines, and the heading on top of it:
+    # the list a wake reads is the list a turn reads, cut at the same place.
+    "상시 지시": STANDING_INSTRUCTION_CHARS + len("## 상시 지시\n"),
     "유저에 대해 아는 것": 3_000,
     "USER.md": 2_800,
     "아직 결과를 못 들은 일": 900,
@@ -331,19 +336,20 @@ def _rules_block(rules: Sequence[str]) -> tuple[str, Sequence[str]]:
 
 def _instructions_block(now: datetime, store: Store) -> str:
     """What the owner asked for "from now on", newest first: the lines the chat
-    prompt shows (`daemon/companion.py`, `render_standing`), so she speaks first
-    the way she answers.
+    prompt shows, cut where it cuts them (`daemon/companion.py`, `instruction_line`
+    and `within`), so she speaks first the way she answers.
 
     Not fenced, like the learned rules above it and unlike the facts below: these
     are the owner's own instructions (docs/adr/0027) and are to be followed. The id
-    stays `[#N]` - it is not a ground a message can cite, as `[f:N]` is.
+    stays `[#N]` - it is not a ground a message can cite, as `[f:N]` is. A row
+    whose origin is `untrusted` is left out and logged, as the chat prompt's read
+    does (`daemon/memory/standing.py`); a rebuilt one, `system`, stays.
 
     Read through `active_entries` with this wake's date, not through the store's
     dedicated read, which filters by the clock's: the replay harness steps `now`
     through this code. That read is ordered for facts, so the order is made here.
     """
     latest = utc_iso(now)
-    title = "상시 지시"
     rows = sorted(
         (
             row
@@ -355,13 +361,16 @@ def _instructions_block(now: datetime, store: Store) -> str:
         key=lambda row: (row["updated_at"], row["id"]),
         reverse=True,
     )
-    lines = [f"- [#{row['id']}] {_one_line(row['body'], LINE_CHARS)}" for row in rows]
-
-    def render(kept: Sequence[str], cut: int) -> str:
-        body = [*kept, *_cut(cut, "더 오래된")]
-        return "\n".join([f"## {title}", *(body or ["(없다)"])])
-
-    return _capped(lines, BLOCK_CHARS[title], render, keep_last=False)
+    lines = []
+    for row in rows:
+        if row["origin"] == "untrusted":
+            logger.warning(
+                "wake: instruction %s has an untrusted origin and is not shown", row["id"]
+            )
+            continue
+        lines.append(instruction_line(row["id"], row["body"]))
+    body = within(lines, STANDING_INSTRUCTION_CHARS)
+    return "\n".join(["## 상시 지시", *(body or ["(없다)"])])
 
 
 # --- the owner ----------------------------------------------------------------

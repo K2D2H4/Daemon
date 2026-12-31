@@ -1832,9 +1832,10 @@ class VoiceConversation:
         # would make two blocks carrying identical memories always look different -
         # and the model would be handed the same facts on every partial transcript.
         #
-        # Without the curated facts, in the key and in the block: the session was
-        # opened with them in its system instruction (`daemon/app.py`, `run_voice`),
-        # so this carries only what the search added - and a search that added
+        # Without the facts the session was opened with, in the key and in the
+        # block: they are in its system instruction (`daemon/app.py`, `run_voice`),
+        # so this carries only what the search added - a hit, or a fact the opening
+        # did not hold (stored since, or cut by its ceiling). A search that added
         # nothing has an empty key and sends nothing.
         identity = self._companion.recall_key(items, curated=False)
         if not identity or identity == self._offered:
