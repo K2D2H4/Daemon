@@ -1,6 +1,6 @@
 """What the daemon knows and what it worked out - the Memory and Persona tabs.
 
-Two read-only payloads over five tables (`memory_entries`, `entities`,
+Two read-only payloads over six tables (`memory_entries`, `actions`, `entities`,
 `entity_links`, `observations`, `persona_rules`, `reflection_runs`) and the
 markdown those tables mirror. Same rules as `daemon/admin/activity.py`: no
 writes, no model calls, no side effects.
@@ -41,6 +41,8 @@ from daemon.config import Settings
 from daemon.memory.store import Store
 
 MAX_FACTS = 200
+MAX_INSTRUCTIONS = 100
+MAX_PENDING = 100
 MAX_LABELLED = 200
 MAX_ENTITIES = 500
 MAX_OBSERVATIONS = 300
@@ -135,7 +137,9 @@ def _rel(data_dir: Path, path: Path) -> str:
 def memory_payload(store: Store, data_dir: Path) -> dict[str, Any]:
     """Curated facts, entity notes and the reflection history."""
     from daemon import reflection as reflection_mod
+    from daemon.clock import now as clock_now
     from daemon.memory import consolidation as consolidation_mod
+    from daemon.memory.log import local_date
 
     budget = BodyBudget(MAX_BODY_BYTES)
 
@@ -144,55 +148,38 @@ def memory_payload(store: Store, data_dir: Path) -> dict[str, Any]:
     # Read-only here as everywhere - there is no route that writes it.
     profile = _file_view(data_dir, consolidation_mod.PROFILE_FILE.as_posix(), budget)
 
-    fact_rows = store.recent_entries(MAX_FACTS)
-    # What each fact rests on, as words. The ids alone were all this page had,
-    # and an id cannot be read: the weekly pass is allowed to act unapproved
-    # because it is announced (docs/adr/0022), and "rests on #412" announces
-    # nothing to someone who cannot see that #412 is about lunch. Quoted
-    # whatever the row's label is now - a row since set aside is still what the
-    # fact was learned from, and that is the thing to be able to see.
-    cited = {
-        int(row["id"]): [
-            item
-            for item in json.loads(row["evidence"] or "[]")
-            if isinstance(item, int) and not isinstance(item, bool)
-        ]
-        for row in fact_rows
-    }
-    said = store.messages_by_ids(sorted({item for ids in cited.values() for item in ids}))
-    facts = [
-        {
-            "id": int(row["id"]),
-            "body": row["body"],
-            "importance": int(row["importance"]),
-            "triggers": _triggers(row["trigger_phrases"]),
-            "key": row["supersession_key"],
-            "status": row["status"],
-            # Why and by what a fact left 'active' (docs/adr/0022), and what
-            # replaced it if anything did - the history section's whole content.
-            "status_reason": row["status_reason"],
-            "status_by": row["status_by"],
-            "superseded_by": row["superseded_by"],
-            "updated_at": row["updated_at"],
-            # Age and provenance: `kind` is None for a fact nobody has
-            # classified, and both dates are None for one no message ever dated.
-            "kind": row["kind"],
-            "observed_at": row["observed_at"],
-            "last_confirmed_at": row["last_confirmed_at"],
-            "evidence": [
-                {
-                    "id": item,
-                    "quote": consolidation_mod.quote(said[item]) if item in said else None,
-                }
-                for item in cited[int(row["id"])]
-            ],
-        }
-        for row in fact_rows
+    # Three lists and no row in two of them: what is waiting and the instructions
+    # in force have their own sections; an instruction that ended is history.
+    recent = store.recent_entries(MAX_FACTS)
+    fact_rows = [
+        row
+        for row in recent
+        if row["status"] != "pending"
+        and not (row["status"] == "active" and row["kind"] == "instruction")
     ]
+    # The store's read leaves out one past its end date that nothing has retired
+    # yet. It is still 'active', so it is listed here, marked ended.
+    instruction_rows = store.active_instructions(MAX_INSTRUCTIONS)
+    in_force = {row["id"] for row in instruction_rows}
+    instruction_rows += [
+        row
+        for row in recent
+        if row["status"] == "active"
+        and row["kind"] == "instruction"
+        and row["id"] not in in_force
+    ]
+    pending_rows = store.pending_entries(MAX_PENDING)
+    listed = _memories(store, [*fact_rows, *instruction_rows, *pending_rows])
+    facts = listed[: len(fact_rows)]
+    instructions = listed[len(fact_rows) : len(fact_rows) + len(instruction_rows)]
+    pending = listed[len(fact_rows) + len(instruction_rows) :]
+    today = local_date(clock_now())
+    for item, row in zip(instructions, instruction_rows, strict=True):
+        item["ended"] = row["valid_until"] is not None and row["valid_until"] < today
     # COUNT(*)-backed, not derived from `fact_rows` - MAX_FACTS is a display
     # cap, and a total read off the truncated window would quietly shrink once
     # the real corpus grows past it.
-    facts_active = store.count_entries()
+    facts_active = store.count_entries() - store.count_active_instructions()
     facts_retired = store.count_retired_entries()
     facts_expired = store.count_expired_entries()
     facts_list_truncated = len(fact_rows) < facts_active + facts_retired + facts_expired
@@ -279,6 +266,8 @@ def memory_payload(store: Store, data_dir: Path) -> dict[str, Any]:
         "labelled_ambient": quality_counts["ambient"],
         "labelled_noise": quality_counts["noise"],
         "labelled_list_truncated": labelled_cut,
+        "instructions": instructions,
+        "pending": pending,
         "facts": facts,
         "facts_active": facts_active,
         "facts_retired": facts_retired,
@@ -296,6 +285,68 @@ def memory_payload(store: Store, data_dir: Path) -> dict[str, Any]:
         "reflections_bodies_truncated": reflect_cut,
         "pending_days": reflection_mod.pending_days(data_dir),
     }
+
+
+def _memories(store: Store, rows: list[Any]) -> list[dict[str, Any]]:
+    """Curated rows as the page reads them: the memory, where it came from and
+    what it rests on."""
+    from daemon.memory import consolidation as consolidation_mod
+
+    # What each one rests on, as words. The ids alone were all this page had,
+    # and an id cannot be read: the weekly pass is allowed to act unapproved
+    # because it is announced (docs/adr/0022), and "rests on #412" announces
+    # nothing to someone who cannot see that #412 is about lunch. Quoted
+    # whatever the row's label is now - a row since set aside is still what the
+    # fact was learned from, and that is the thing to be able to see.
+    cited = {int(row["id"]): _evidence(row["evidence"]) for row in rows}
+    said = store.messages_by_ids(sorted({item for ids in cited.values() for item in ids}))
+    # And the action records (docs/adr/0027): the tool and its arguments, which
+    # were masked when they were written. Never the result - it is not evidence.
+    ran = {int(row["id"]): _evidence(row["evidence_actions"]) for row in rows}
+    done = store.actions_by_ids(sorted({item for ids in ran.values() for item in ids}))
+    return [
+        {
+            "id": int(row["id"]),
+            "body": row["body"],
+            "importance": int(row["importance"]),
+            "triggers": _triggers(row["trigger_phrases"]),
+            "key": row["supersession_key"],
+            "status": row["status"],
+            # Why and by what a fact left 'active' (docs/adr/0022), and what
+            # replaced it if anything did - the history section's whole content.
+            "status_reason": row["status_reason"],
+            "status_by": row["status_by"],
+            "superseded_by": row["superseded_by"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+            # Age and provenance: `kind` is None for a fact nobody has
+            # classified, and both dates are None for one no message ever dated.
+            "kind": row["kind"],
+            "observed_at": row["observed_at"],
+            "last_confirmed_at": row["last_confirmed_at"],
+            "route": row["route"],
+            "session_id": row["session_id"],
+            "quote": row["quote"],
+            "no_mention": bool(row["no_mention"]),
+            "evidence": [
+                {
+                    "id": item,
+                    "quote": consolidation_mod.quote(said[item]) if item in said else None,
+                }
+                for item in cited[int(row["id"])]
+            ],
+            "actions": [
+                {
+                    "id": item,
+                    "tool": done[item]["tool"],
+                    "arguments": json.loads(done[item]["arguments"]),
+                }
+                for item in ran[int(row["id"])]
+                if item in done
+            ],
+        }
+        for row in rows
+    ]
 
 
 def _last_consolidation(

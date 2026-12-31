@@ -382,7 +382,9 @@ def _facts_block(now: datetime, store: Store, nonce: str) -> tuple[str, set[int]
     title = "유저에 대해 아는 것"
     lines, relayed, ids = [], set(), set()
     for row in store.active_entries(MAX_FACTS, today=local_date(now)):
-        if row["created_at"] > latest:
+        # Not to be brought up (docs/adr/0027). Out of `ids` too, which drops its
+        # line from `USER.md`.
+        if row["created_at"] > latest or row["no_mention"]:
             continue
         ids.add(row["id"])
         item = RecalledItem(

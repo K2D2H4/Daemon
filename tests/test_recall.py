@@ -34,6 +34,7 @@ from daemon.memory.recall import (
     MemoryRecall,
     fts_query,
 )
+from daemon.memory.standing import StandingReader
 from daemon.memory.store import Store
 
 NOW = datetime(2026, 8, 3, 12, 0, 0, tzinfo=UTC)
@@ -1494,3 +1495,122 @@ async def test_a_timeout_on_one_row_neither_shortens_it_nor_loses_what_landed(
     assert await recall.backfill() == 1
     assert embedder.calls[-2:] == [[slow], ["poison"]]
     assert len(store.load_embeddings("fake-gram")[0]) == 2
+
+
+# --- "don't bring up" (docs/adr/0027) -----------------------------------------
+
+
+async def test_no_mention_fact_is_not_injected_unless_the_query_names_it(store: Store) -> None:
+    hushed = entry(store, "전 여자친구 이름은 지수다", triggers=("지수",))
+    body_only = entry(store, "병원에 다니고 있다")
+    latin = entry(store, "MuseTalk in the pipeline")
+    plain = entry(store, "김치찌개를 좋아한다")
+    for fact in (hushed, body_only, latin):
+        store.set_entry_no_mention(fact, True)
+    recall = MemoryRecall(store, None, now=NOW)
+
+    async def ids(query: str) -> set[int]:
+        return {item.entry_id for item in await recall.search(query) if item.entry_id}
+
+    assert await ids("오늘 뭐 먹지") == {plain}
+    assert await ids("지수는 잘 지낼까") == {plain, hushed}
+    assert await ids("병원 예약해야 해") == {plain, body_only}
+    assert await ids("MuseTalk을 켜 줘") == {plain, latin}
+    # A short English word is not a way in, nor is one inside another word.
+    assert await ids("what is in a fridge, insurance") == {plain}
+    named = [item for item in await recall.search("지수 얘기") if item.entry_id == hushed]
+    assert named[0].no_mention is True
+
+
+async def test_a_named_no_mention_fact_is_not_cut_by_the_budget(store: Store) -> None:
+    for number in range(MAX_INJECTED):
+        entry(store, f"사실 {number}", importance=9)
+    hushed = entry(store, "병원에 다닌다", importance=1)
+    store.set_entry_no_mention(hushed, True)
+
+    items = await MemoryRecall(store, None, now=NOW).search("병원 얘기")
+
+    assert hushed in {item.entry_id for item in items}
+
+
+def test_standing_facts_leave_out_a_no_mention_fact(store: Store) -> None:
+    hushed = entry(store, "병원에 다닌다")
+    plain = entry(store, "김치찌개를 좋아한다")
+    store.set_entry_no_mention(hushed, True)
+
+    assert [item.entry_id for item in StandingReader(store).facts()] == [plain]
+
+
+async def test_owner_recall_still_finds_a_no_mention_fact(store: Store) -> None:
+    hushed = entry(store, "병원에 다니고 있다", origin="owner")
+    store.set_entry_no_mention(hushed, True)
+
+    hits = await MemoryRecall(store, None, now=NOW).lookup("병원에", trusted_only=True)
+
+    assert "병원에 다니고 있다" in [hit.text for hit in hits]
+
+
+@pytest.mark.parametrize(
+    ("body", "query"),
+    [
+        ("요즘 우울증 약을 먹고 있다", "요즘 어때"),
+        ("요즘 우울증 약을 먹고 있다", "먹고 싶은 거 있어?"),
+        ("요즘 우울증 약을 먹고 있다", "집에 있다고 했잖아"),
+        ("전 여자친구 이름은 지수다", "내 이름은 뭐야"),
+        ("정신과 상담을 받는다", "받는 사람 누구야"),
+        ("the plan is with that clinic", "what is the deal with that"),
+        ("2026년에 수술을 받았다", "2026년 계획 알려 줘"),
+    ],
+)
+async def test_an_everyday_word_does_not_bring_a_no_mention_fact_back(
+    store: Store, body: str, query: str
+) -> None:
+    hushed = entry(store, body)
+    store.set_entry_no_mention(hushed, True)
+
+    items = await MemoryRecall(store, None, now=NOW).search(query)
+
+    assert hushed not in {item.entry_id for item in items}
+
+
+@pytest.mark.parametrize(
+    ("body", "query"),
+    [
+        ("병원에 다니고 있다", "병원은 어디야"),
+        ("병원에 다니고 있다", "병원에서는 뭐래"),
+        ("정신과 상담을 받는다", "상담은 언제야"),
+        ("고양이가 아프다", "고양이를 봐 줘"),
+        ("the plan is with that clinic", "which clinic was it"),
+    ],
+)
+async def test_a_noun_of_the_body_brings_it_back_whatever_its_particle(
+    store: Store, body: str, query: str
+) -> None:
+    hushed = entry(store, body)
+    store.set_entry_no_mention(hushed, True)
+
+    items = await MemoryRecall(store, None, now=NOW).search(query)
+
+    assert hushed in {item.entry_id for item in items}
+
+
+@pytest.mark.parametrize(
+    ("body", "query", "brought"),
+    [
+        ("아버지가 작년에 돌아가셨다", "작년에 뭐 했지?", False),
+        ("아버지가 작년에 돌아가셨다", "아버지 얘기 좀 해도 돼?", True),
+        ("전 회사 ABC에서 해고됐다", "회사 가기 싫다", False),
+        ("I was fired from Acme last year", "how was last year", False),
+        ("병원에 다니고 있다", "병원까지 얼마나 걸려", True),
+        ("병원보다 상담이 낫다고 한다", "병원 어디였지", True),
+    ],
+)
+async def test_a_no_mention_fact_answers_to_its_nouns_and_not_to_time_words(
+    store: Store, body: str, query: str, brought: bool
+) -> None:
+    hushed = entry(store, body)
+    store.set_entry_no_mention(hushed, True)
+
+    items = await MemoryRecall(store, None, now=NOW).search(query)
+
+    assert (hushed in {item.entry_id for item in items}) is brought

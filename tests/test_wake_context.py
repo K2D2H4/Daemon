@@ -12,13 +12,14 @@ import pytest
 
 from daemon.companion import Companion
 from daemon.memory.base import LoggedMessage
+from daemon.memory.recall import MemoryRecall
 from daemon.memory.standing import StandingReader
 from daemon.memory.store import Store
 from daemon.proactivity import agenda, wake_context
 from daemon.proactivity.base import Reading
 from daemon.proactivity.journal import Held, Journal, Quiet, SearchHit, WakeEntry
 from daemon.proactivity.wake import WAKE_SYSTEM
-from daemon.proactivity.wake_tools import CalendarRead, WakeSession
+from daemon.proactivity.wake_tools import CalendarRead, RecallTool, WakeSession
 from daemon.tools.base import ToolError
 
 NOW = datetime(2026, 8, 3, 9, 0, tzinfo=ZoneInfo("Asia/Seoul"))
@@ -843,3 +844,35 @@ def test_wake_prompt_says_it_cannot_remember() -> None:
 
     assert f"- {items[-2]}" == line, "second to last, so the closing instruction stays last"
     assert items[-1].startswith("끝내기 전에")
+
+
+# --- "don't bring up" (docs/adr/0027) -----------------------------------------
+
+
+async def test_no_mention_fact_is_not_in_a_wake_context_or_a_wake_recall(
+    data_dir: Path, store: Store
+) -> None:
+    hushed = remember(store, "병원에 다니고 있다", at=NOW - timedelta(days=1))
+    plain = remember(store, "립싱크를 만들고 있다", at=NOW - timedelta(days=1))
+    store.set_entry_no_mention(hushed, True)
+    (data_dir / "memory").mkdir(parents=True, exist_ok=True)
+    (data_dir / "memory" / "USER.md").write_text(
+        f"- [#{hushed}] 병원에 다니고 있다\n- [#{plain}] 립싱크를 만들고 있다\n", encoding="utf-8"
+    )
+
+    out = (await assemble(data_dir, store)).text
+
+    assert "병원" not in out
+    assert "립싱크" in block_of(out, "유저에 대해 아는 것")
+    assert "립싱크" in block_of(out, "USER.md")
+
+    # Asked about it by name, her own `recall` still does not volunteer it.
+    session = WakeSession(
+        now=NOW, reading=Reading(at=NOW), journal=Journal(data_dir), nonce="abc"
+    )
+    found = await RecallTool(MemoryRecall(store, None, now=NOW), session).run(
+        {"query": "병원 립싱크"}
+    )
+
+    assert "병원" not in found
+    assert f"[f:{plain}]" in found

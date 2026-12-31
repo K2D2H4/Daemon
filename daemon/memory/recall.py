@@ -223,6 +223,27 @@ _TOKEN_RE = re.compile(r"[^\W_]+", re.UNICODE)
 Everything it drops - quotes, `*`, `:`, `^`, `-`, parens - is FTS5 *syntax*, and
 that is exactly the point: see `fts_query`."""
 
+_PARTICLES = (
+    "에서", "으로", "한테", "께서", "부터", "까지", "이랑", "하고", "에게", "보다",
+    "랑", "은", "는", "이", "가", "을", "를", "에", "로", "와", "과", "도", "만", "의", "께",
+)
+"""Longest first. What `_stem` takes off the end of a word."""
+
+_PREDICATE_ENDINGS = ("다", "고", "요", "서", "며")
+
+_EVERYDAY = frozenset(
+    """있다 없다 하다 되다 있는 없는 하는 되는 받는 먹는 싶은 같은 좋은
+    요즘 오늘 어제 내일 지금 이번 다음 이름 사람 우리 정말 진짜 그냥 다시 자주
+    그거 이거 저거 때문 생각 얘기 이야기 시간 사용자 사장님
+    작년 올해 내년 지난주 이번주 다음주 지난달 이번달 다음달 주말 아침 저녁 밤 낮
+    회사 집 일 거 것
+    that this with what when where which from have been will your about they them
+    then than there here just like some more also into over were does
+    year years last next week weeks month today tonight yesterday tomorrow time
+    thing things""".split()
+)
+"""Words said about anything at all, so naming no fact in particular (`_body_hit`)."""
+
 
 def fts_query(text: str) -> str:
     """Turn arbitrary user text into a safe FTS5 MATCH expression.
@@ -765,6 +786,10 @@ class MemoryRecall:
 
         `Store.active_entries` orders by importance DESC precisely so truncation
         drops the least important fact rather than the oldest one.
+
+        A `no_mention` fact (docs/adr/0027) is not injected unconditionally: only a
+        query that names it, by a trigger phrase or a word of its body, brings it
+        in, and then as a triggered one.
         """
         rows = self._store.active_entries(TRIGGER_SCAN)
         if not rows:
@@ -774,7 +799,11 @@ class MemoryRecall:
         rest: list[RecalledItem] = []
         for row in rows:
             hit = _trigger_hit(row, lowered)
-            (triggered if hit else rest).append(_curated_item(row, triggered=hit))
+            if row["no_mention"]:
+                hit = hit or _body_hit(row, lowered)
+                if not hit:
+                    continue
+            (triggered if hit else rest).append(curated_item(row, triggered=hit))
         # Triggered first, so the budget cannot truncate away a fact the query
         # literally named. Both partitions keep the importance order they arrived
         # in, because appending in row order is stable.
@@ -1332,7 +1361,50 @@ def _trigger_hit(row: sqlite3.Row, query_casefolded: str) -> bool:
     )
 
 
-def _curated_item(row: sqlite3.Row, *, triggered: bool) -> RecalledItem:
+def _body_hit(row: sqlite3.Row, query_casefolded: str) -> bool:
+    """Does the query name something this entry's body names?
+
+    For a `no_mention` fact, so a miss is the cheaper mistake: a hit brings up
+    what the owner asked not to have brought up, and a miss leaves it to a trigger
+    phrase or to `recall`. So equality, never a prefix, and no everyday word.
+
+    A Korean word is compared as its stem (`_stem`), two characters or more, and
+    a body word that ends like a predicate or an adverb names nothing. An English
+    word is four letters or more and not a common one.
+    """
+    said = {_stem(token) for token in _TOKEN_RE.findall(query_casefolded)}
+    for word in _TOKEN_RE.findall(row["body"].casefold()):
+        stem = _stem(word)
+        if stem.isascii():
+            if len(stem) >= 4 and stem.isalpha() and stem not in _EVERYDAY and stem in said:
+                return True
+        elif (
+            len(stem) >= 2
+            # A date or a count ("2026년", "3시") names no fact.
+            and not stem[0].isdigit()
+            and not stem.endswith(_PREDICATE_ENDINGS)
+            and word not in _EVERYDAY
+            and stem not in _EVERYDAY
+            and stem in said
+        ):
+            return True
+    return False
+
+
+def _stem(word: str) -> str:
+    """`word` without the particles on its end ("병원에서는" -> "병원"), as long as
+    two characters are left. Both sides of a comparison go through this, so a noun
+    that only looks like it ends in one ("고양이") is cut the same way twice."""
+    while True:
+        for particle in _PARTICLES:
+            if word.endswith(particle) and len(word) - len(particle) >= 2:
+                word = word[: -len(particle)]
+                break
+        else:
+            return word
+
+
+def curated_item(row: sqlite3.Row, *, triggered: bool) -> RecalledItem:
     """One always-injected fact as a `RecalledItem`."""
     return RecalledItem(
         content=row["body"],
@@ -1358,6 +1430,7 @@ def _curated_item(row: sqlite3.Row, *, triggered: bool) -> RecalledItem:
         last_confirmed_at=(
             from_iso(row["last_confirmed_at"]) if row["last_confirmed_at"] else None
         ),
+        no_mention=bool(row["no_mention"]),
     )
 
 
