@@ -271,7 +271,10 @@ session costs coordinates their aim, and a second feed only adds more of them.
     and every action of the same session written after the first such action or
     forwarded row; and her own line when its session read any, when she spoke
     unasked (`session_kind='proactive'`) or when it answers a delegated task
-    (`channel='delegate'`). It does not leave out her line with no session id
+    (`channel='delegate'`); and a memory a pass withdrew as unverified
+    (`status='retired'`, `status_by` `session` or `nightly`, and a
+    `status_reason` that says nothing of the owner's stood behind it -
+    `daemon/memory/recall.py:WITHDRAWN`). It does not leave out her line with no session id
     on the owner's own surfaces (a row older than schema v12), nor the
     owner-origin request row of a delegated task: no column says anything
     against them. Nor an action with no session id, which nothing writes: action
