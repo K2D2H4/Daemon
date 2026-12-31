@@ -158,7 +158,8 @@ class DesktopTool:
 
     def preview(self, arguments: Mapping[str, Any]) -> str:
         try:
-            return self._what(parse_batch(_plan(arguments), self._runner.same_control))
+            batch = parse_batch(_plan(arguments), self._runner.same_control)
+            return self._what(self._runner.for_typing(batch))
         except PlanError as error:
             return f"desktop, not a valid batch: {error}"
 
@@ -197,6 +198,9 @@ class DesktopTool:
             batch = parse_batch(arguments, self._runner.same_control)
         except PlanError as error:
             raise ToolError(str(error)) from error
+        # Before anything judges the batch: the hold, the checks and the cut are of what is
+        # clicked. Nothing is awaited between its reading of the look and theirs.
+        batch = await self._runner.aimed_for_typing(batch)
         steps, _ = cut_for_fresh_look(batch)
         decided_on = self._runner.changes  # a look that began earlier may still come
 

@@ -161,6 +161,9 @@ class Step:
     mark: int | None = None
     display: int | None = None  # the one x and y are on, from 1; None means 1
     within: int | None = field(default=None, compare=False)  # as `mark`
+    # Never the model's either: what the daemon says of a click that it sent to a field near the
+    # model's point (`BatchRunner.for_typing`).
+    moved: str | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True, slots=True)
