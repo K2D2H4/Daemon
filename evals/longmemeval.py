@@ -63,16 +63,38 @@ model) and scored exactly as the official script does: `'yes' in reply.lower()`.
 
 **The cost gate.** `--pilot` questions run first; their measured tokens, at
 `--price-in` / `--price-out`, are projected to `--answer`. Over `--max-usd`, the
-run stops and says so instead of spending it. The repo keeps no price table, so the
+run stops and says so instead of spending it. The gate counts the thinking tokens
+the Gemini provider leaves out of `output_tokens` (`meter_thoughts`); the baseline
+was priced before that was known, so `cost_usd_reported_tokens_only` is the figure
+that compares with it. The repo keeps no price table, so the
 defaults are an assumption you should check against the model you route to.
 
-## After the redesign
+## After the redesign: `--with-session-pass`
 
-`--with-session-pass` is the hook for the living-memory write path (§B2: the
-session pass runs over each haystack session as it closes, so answer mode measures
-what it writes). This build has no session pass, so the flag refuses to run rather
-than quietly measuring the baseline twice. When it exists, `ingest`'s
-`after_session` is where it goes, and the same command re-runs with the flag.
+Answer mode only (retrieval mode stays at zero model calls). Every haystack
+session is one conversation of its own - each row carries a `session_id`, with or
+without the flag, as every row the product writes now does. With the flag, once
+the haystack is written and indexed, the product's session pass
+(`Reflection.run_session`, assembled as `daemon/app.py:build_reflection` does, on
+the question's own data dir) goes over each session, oldest first, the clock set
+to that session's last row plus the quiet gap (`DAEMON_SESSION_QUIET_MINUTES`) -
+when its booking would have fired. So the facts, standing instructions and entity
+notes are the ones the product would have by the time the question is asked, and
+the answer prompt carries them the way a turn does: `Companion.context` with the
+`StandingReader` `daemon/app.py` wires (instructions) and the curated tier
+`MemoryRecall.search` appends (facts, at most `MAX_INJECTED`). The answer is
+assembled with the clock at the question's date.
+
+Not the product, and said so: two haystack sessions that start within the quiet
+gap of each other would be one conversation to the real tracker (here they stay
+two, and one that starts in the same second as another gets the next free
+second in its id); the nightly pass and its tidy never run; a pass that comes
+back `unavailable` or `unparseable` is tried once more, where the product would
+leave it to the night. Pass tokens are metered apart from the answer's and the
+judge's, and the cost gate counts all three.
+
+`--concurrency N` runs N questions at once (answer mode). Each has its own data
+dir, store and clock; the embedder and the provider are shared.
 
 ## Honest reporting
 
@@ -95,13 +117,15 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections import defaultdict
-from collections.abc import Awaitable, Callable, Sequence
-from contextlib import suppress
+from collections import Counter, defaultdict
+from collections.abc import Awaitable, Callable, Iterator, Sequence
+from contextlib import contextmanager, suppress
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 import numpy as np
 
@@ -110,8 +134,11 @@ from daemon.companion import Companion, replayed
 from daemon.llm.base import Embedder, Message
 from daemon.memory.base import LoggedMessage, RecalledItem
 from daemon.memory.recall import HALF_LIFE_DAYS, MemoryRecall
+from daemon.memory.sessions import SESSION_QUIET, session_id
+from daemon.memory.standing import StandingReader
 from daemon.memory.store import Store
 from daemon.memory.writer import FileMemoryWriter
+from daemon.reflection import Reflection
 from daemon.tasks import Task
 
 DATASET_URL = (
@@ -354,11 +381,49 @@ class Haystack:
     messages: int
     vectors: int
     skipped_empty: int
+    conversations: list[tuple[str, datetime]] = field(default_factory=list)
+    """(the daemon's session id, its last row's time) per haystack session that
+    has a row, oldest first - the order their passes would have run in."""
+    session_pass: dict[str, Any] | None = None
+    """What `settle_sessions` did, or None when it was not asked to."""
 
 
-AfterSession = Callable[[Store, str, datetime], Awaitable[None]]
-"""The living-memory session pass goes here (§B2): called once per haystack session,
-after its last turn is written. None in this build."""
+# --- the clock ---------------------------------------------------------------------
+
+_CLOCK_OFFSET: ContextVar[timedelta] = ContextVar("lme_clock_offset", default=timedelta(0))
+"""How far `daemon.clock` is moved, per asyncio task: questions run side by side
+and each lives on its own dates."""
+
+
+class _Shifted(datetime):
+    @classmethod
+    def now(cls, tz: Any = None) -> datetime:  # type: ignore[override]
+        return datetime.now(tz) + _CLOCK_OFFSET.get()
+
+
+@contextmanager
+def movable_clock() -> Iterator[None]:
+    """`daemon.clock` made movable by `set_clock`, as `evals/memory_scenarios.py`'s
+    `Clock` does it: only that module, the one place the daemon reads the wall
+    clock (docs/CONTRACTS.md 8). Unmoved, it reads the real time."""
+    with mock.patch.object(clock, "datetime", _Shifted):
+        yield
+
+
+def set_clock(moment: datetime) -> None:
+    """Make it `moment` for this task; it runs on from there in real time. Does
+    nothing outside `movable_clock`."""
+    _CLOCK_OFFSET.set(moment - datetime.now(UTC))
+
+
+def _conversation_id(start: datetime, taken: set[str]) -> str:
+    """A text session id for a haystack session that starts at `start`: the next
+    free second when another session of this question starts in the same one."""
+    moment = start
+    while session_id("text", moment) in taken:
+        moment += timedelta(seconds=1)
+    taken.add(session_id("text", moment))
+    return session_id("text", moment)
 
 
 async def ingest(
@@ -367,7 +432,6 @@ async def ingest(
     embedder: Embedder | None,
     *,
     half_life_days: float = HALF_LIFE_DAYS,
-    after_session: AfterSession | None = None,
 ) -> Haystack:
     """The question's haystack, written down and indexed the way the daemon would."""
     store = Store.open(data_dir / DB_FILENAME)
@@ -375,31 +439,37 @@ async def ingest(
     session_of: dict[int, str] = {}
     evidence: set[int] = set()
     skipped = 0
-    for sid, start, turns in zip(
-        question.session_ids, question.session_dates, question.sessions, strict=True
+    taken: set[str] = set()
+    conversations: list[tuple[datetime, int, str, datetime]] = []
+    for number, (sid, start, turns) in enumerate(
+        zip(question.session_ids, question.session_dates, question.sessions, strict=True)
     ):
+        conversation = _conversation_id(start, taken)
+        last = None
         for index, turn in enumerate(turns):
             content = str(turn.get("content", ""))
             if not content.strip():
                 skipped += 1
                 continue
             user = turn.get("role") == "user"
+            last = start + index * TURN_STEP
             await writer.record(
                 LoggedMessage(
-                    ts=start + index * TURN_STEP,
+                    ts=last,
                     role="user" if user else "assistant",
                     content=content,
                     origin="owner" if user else "agent",
                     session_kind="interactive",
                     modality="text",
                     channel=CHANNEL,
+                    session_id=conversation,
                 )
             )
             session_of[writer.last_inserted_id] = sid
             if turn.get("has_answer"):
                 evidence.add(writer.last_inserted_id)
-        if after_session is not None:
-            await after_session(store, sid, start)
+        if last is not None:
+            conversations.append((start, number, conversation, last))
     recall = MemoryRecall(store, embedder, now=question.asked_at, half_life_days=half_life_days)
     vectors = 0
     if embedder is not None:
@@ -421,7 +491,76 @@ async def ingest(
         messages=len(session_of),
         vectors=vectors,
         skipped_empty=skipped,
+        conversations=[(conversation, last) for _, _, conversation, last in sorted(conversations)],
     )
+
+
+# --- the session pass ----------------------------------------------------------------
+
+RETRIED = frozenset({"unavailable", "unparseable"})
+"""The outcomes that leave a session unmarked, for the night to read again. There
+is no night here, so each is tried once more."""
+
+
+class Metered:
+    """The gateway, with every completion's tokens added to a `Spend`."""
+
+    def __init__(self, inner: Any, spend: Spend) -> None:
+        self._inner = inner
+        self._spend = spend
+
+    async def complete(self, task: Task, messages: list[Message], **options: Any) -> Any:
+        completion = await self._inner.complete(task, messages, **options)
+        self._spend.add(completion)
+        return completion
+
+
+async def settle_sessions(
+    hay: Haystack, gateway: Any, *, quiet: timedelta = SESSION_QUIET
+) -> dict[str, Any]:
+    """The product's session pass over every conversation of the haystack, oldest
+    first, each at the moment its booking would have fired.
+
+    `daemon/app.py:build_reflection`'s assembly, on this question's data dir and
+    the store the haystack was written through (one process, one writer, so no
+    write lock and no second connection). Run inside `movable_clock`.
+    """
+    reflection = Reflection(hay.data_dir, hay.store, gateway, quiet=quiet)
+    statuses: Counter[str] = Counter()
+    totals: Counter[str] = Counter()
+    moved = False
+    for conversation, last in hay.conversations:
+        due = last + quiet + timedelta(seconds=1)
+        # Never backwards: two sessions a second apart must not have the later
+        # one's pass stamped before the earlier one's writes.
+        set_clock(max(due, clock.now() + timedelta(seconds=1)) if moved else due)
+        moved = True
+        for attempt in (1, 2):
+            try:
+                result = await reflection.run_session(conversation)
+            except Exception as exc:  # noqa: BLE001 - one session must not cost the question
+                statuses[f"failed: {type(exc).__name__}"] += 1
+                break
+            if result.status in RETRIED and attempt == 1:
+                totals["retried"] += 1
+                continue
+            statuses[result.status] += 1
+            totals["facts"] += result.facts
+            totals["instructions"] += result.instructions
+            totals["entities"] += result.entities
+            totals["observations"] += result.observations
+            totals["problems"] += len(result.problems)
+            break
+    hay.session_pass = {
+        "sessions": len(hay.conversations),
+        "statuses": dict(sorted(statuses.items())),
+        **{key: totals[key] for key in (
+            "facts", "instructions", "entities", "observations", "problems", "retried"
+        )},
+        "active_facts": len(hay.store.active_entries(100_000)),
+        "active_instructions": len(hay.store.active_instructions(100_000)),
+    }
+    return hay.session_pass
 
 
 # --- retrieval mode --------------------------------------------------------------
@@ -505,9 +644,18 @@ async def answer(
     """One turn as `ConversationLoop._assemble` would build it, then the judge."""
     watched = _Watched(hay.recall)
     companion = Companion(
-        hay.writer, data_dir=hay.data_dir, recall=watched, recall_limit=recall_limit
+        hay.writer,
+        data_dir=hay.data_dir,
+        recall=watched,
+        recall_limit=recall_limit,
+        # As `daemon/app.py` wires it: the standing instructions are read through
+        # this, the facts arrive with the search.
+        standing=StandingReader(hay.store),
     )
     moment = question.asked_at
+    # The reads that take no `now` - which facts are still in force today, which
+    # instructions - have to happen on the question's date too.
+    set_clock(moment)
     history = await companion.recent(limit=CONTEXT_TURNS)
     blocks = await companion.context(
         question.question,
@@ -532,8 +680,12 @@ async def answer(
         "abstention": question.abstention,
         "evidence_in_context": bool(question.answer_session_ids & seen),
         "recalled": len(recalled),
+        "facts_in_context": sum(1 for item in watched.last if item.message_id is None),
+        "instructions_in_context": len(StandingReader(hay.store).instructions()),
         "vector_lane": hay.recall.vector_lane_status(),
     }
+    if hay.session_pass is not None:
+        row["session_pass"] = hay.session_pass
     try:
         completion = await gateway.complete(Task.CHAT_TEXT, messages)
     except Exception as exc:  # one outage must not cost the other 49
@@ -579,6 +731,21 @@ def summarise_answers(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
     return summary
 
 
+def summarise_passes(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """The session passes of every question, added up."""
+    passes = [row["session_pass"] for row in rows if row.get("session_pass")]
+    statuses: Counter[str] = Counter()
+    for item in passes:
+        statuses.update(item["statuses"])
+    keys = ("sessions", "facts", "instructions", "entities", "observations", "problems",
+            "retried", "active_facts", "active_instructions")
+    return {
+        "questions": len(passes),
+        "statuses": dict(sorted(statuses.items())),
+        **{key: sum(item[key] for item in passes) for key in keys},
+    }
+
+
 # --- running ---------------------------------------------------------------------
 
 
@@ -601,6 +768,9 @@ class _Run:
     healthy: Callable[[], Awaitable[bool]] | None = None
     retries: int = 0
     """Questions redone because the embedder was down - recorded, never hidden."""
+    settle: Callable[[Haystack], Awaitable[Any]] | None = None
+    """`--with-session-pass`: run over a haystack once its index is whole, so a
+    re-ingest after an embedder outage never pays for the passes twice."""
 
     async def wait_for_embedder(self) -> None:
         if self.healthy is None:
@@ -619,6 +789,12 @@ class _Run:
                 question, data_dir, self.embedder, half_life_days=self.half_life_days
             )
             if self.embedder is None or hay.vectors >= hay.messages or attempt == ATTEMPTS:
+                if self.settle is not None:
+                    try:
+                        await self.settle(hay)
+                    except BaseException:
+                        self.drop(hay, data_dir)
+                        raise
                 return hay, data_dir
             print(f"  {question.qid}: index {hay.vectors}/{hay.messages}, waiting for the "
                   "embedder and ingesting again", flush=True)
@@ -671,35 +847,99 @@ async def run_answers(
     max_usd: float,
     price_in: float,
     price_out: float,
+    pass_spend: Spend | None = None,
+    hidden: Spend | None = None,
+    concurrency: int = 1,
 ) -> tuple[list[dict[str, Any]], Spend, dict[str, Any]]:
+    """The pilot, the gate, then the rest - `concurrency` questions at a time, each
+    in a task of its own (and so on a clock of its own). `pass_spend` is what the
+    session passes cost and `hidden` the thinking tokens no completion reported
+    (`meter_thoughts`), both metered by the caller; the gate counts them."""
     spend = Spend()
-    rows: list[dict[str, Any]] = []
-    gate: dict[str, Any] = {"pilot": min(pilot, len(questions)), "max_usd": max_usd}
-    for number, question in enumerate(questions, 1):
-        hay, data_dir = await run.haystack(question)
-        try:
-            row = await answer(question, hay, gateway, recall_limit=recall_limit, spend=spend)
-        finally:
-            run.drop(hay, data_dir)
-        rows.append(row)
+    done = 0
+    slots = asyncio.Semaphore(max(1, concurrency))
+    started = time.monotonic()
+
+    def tokens() -> tuple[int, int]:
+        extra, unseen = pass_spend or Spend(), hidden or Spend()
+        return (spend.input_tokens + extra.input_tokens,
+                spend.output_tokens + extra.output_tokens + unseen.output_tokens)
+
+    async def one(question: Question) -> dict[str, Any]:
+        nonlocal done
+        async with slots:
+            try:
+                hay, data_dir = await run.haystack(question)
+                try:
+                    row = await answer(
+                        question, hay, gateway, recall_limit=recall_limit, spend=spend
+                    )
+                finally:
+                    run.drop(hay, data_dir)
+            except Exception as exc:  # noqa: BLE001 - one question must not cost the run
+                row = {
+                    "qid": question.qid,
+                    "type": question.qtype,
+                    "abstention": question.abstention,
+                    "evidence_in_context": False,
+                    "facts_in_context": 0,
+                    "error": f"harness: {type(exc).__name__}: {str(exc)[:200]}",
+                    "correct": None,
+                }
+        done += 1
+        used = tokens()
         print(
-            f"[answer {number}/{len(questions)}] {question.qid} {question.qtype} "
+            f"[answer {done}/{len(questions)}] {question.qid} {question.qtype} "
             f"correct={row.get('correct')} evidence_in_context={row['evidence_in_context']} "
-            f"tokens={spend.input_tokens}+{spend.output_tokens}",
+            f"facts_in_context={row['facts_in_context']} tokens={used[0]}+{used[1]} "
+            f"elapsed={(time.monotonic() - started) / 60:.0f}m",
             flush=True,
         )
-        if number == gate["pilot"] and number < len(questions):
-            spent = cost_usd(spend.input_tokens, spend.output_tokens, price_in, price_out)
-            projected = project(spent, number, len(questions))
-            gate.update(pilot_usd=round(spent, 4), projected_usd=round(projected, 4))
-            print(f"cost gate: {number} questions cost ${spent:.4f}; "
-                  f"{len(questions)} projected ${projected:.2f} (cap ${max_usd:.2f})", flush=True)
-            if projected > max_usd:
-                gate["stopped"] = True
-                print("cost gate: projection over the cap - stopping before the full run")
-                break
+        return row
+
+    async def batch(chosen: Sequence[Question]) -> list[dict[str, Any]]:
+        return list(await asyncio.gather(*(asyncio.create_task(one(q)) for q in chosen)))
+
+    gate: dict[str, Any] = {"pilot": min(pilot, len(questions)), "max_usd": max_usd}
+    rows = await batch(questions[: gate["pilot"]])
+    if len(rows) < len(questions):
+        spent = cost_usd(*tokens(), price_in, price_out)
+        projected = project(spent, len(rows), len(questions))
+        gate.update(pilot_usd=round(spent, 4), projected_usd=round(projected, 4))
+        print(f"cost gate: {len(rows)} questions cost ${spent:.4f}; "
+              f"{len(questions)} projected ${projected:.2f} (cap ${max_usd:.2f})", flush=True)
+        if projected > max_usd:
+            gate["stopped"] = True
+            print("cost gate: projection over the cap - stopping before the full run")
+        else:
+            rows += await batch(questions[len(rows):])
     gate.setdefault("stopped", False)
     return rows, spend, gate
+
+
+def meter_thoughts(providers: dict[str, Any], hidden: Spend) -> None:
+    """Add the thinking tokens the Gemini provider does not report to `hidden`.
+
+    Measured 2026-12-31 on gemini-3.8-flash (generativelanguage): `totalTokenCount`
+    = prompt + candidates + thoughts, and `daemon/llm/providers/gemini.py` reports
+    `candidatesTokenCount` alone as `output_tokens` - so a `Completion` leaves out
+    what the model spent thinking, which is billed as output. Read here off the raw
+    response (`_post`, a private seam - a provider without one is left alone) so
+    the cost gate does not project from a number that is too small. The baseline
+    was priced without them.
+    """
+    for provider in providers.values():
+        post = getattr(provider, "_post", None)
+        if post is None:
+            continue
+
+        async def metered(url: str, payload: Any, _post: Any = post) -> Any:
+            data = await _post(url, payload)
+            with suppress(Exception):
+                hidden.output_tokens += int(data["usageMetadata"].get("thoughtsTokenCount", 0))
+            return data
+
+        provider._post = metered
 
 
 def _commit() -> str:
@@ -750,9 +990,10 @@ async def _main(args: argparse.Namespace) -> dict[str, Any]:
         "seed": args.seed,
         "embedder": settings.embed_model,
         "recall_half_life_days": settings.recall_half_life_days,
-        "session_pass": False,
+        "session_pass": bool(args.with_session_pass and args.answer),
     }
     providers: dict[str, Any] = {}
+    pass_spend, hidden = Spend(), Spend()
     try:
         if args.retrieval_sample >= 0:
             answerable = [q for q in questions if not q.abstention]
@@ -775,22 +1016,41 @@ async def _main(args: argparse.Namespace) -> dict[str, Any]:
             }
         if args.answer:
             providers = _build_providers(settings)
+            meter_thoughts(providers, hidden)
             gateway = LLMGateway(
                 providers, settings.routing_table(), fallback=settings.fallback_route()
             )
             chosen = stratified_sample(questions, args.answer, args.seed)
-            rows, spend, gate = await run_answers(
-                run,
-                chosen,
-                gateway,
-                recall_limit=settings.recall_limit,
-                pilot=args.pilot,
-                max_usd=args.max_usd,
-                price_in=args.price_in,
-                price_out=args.price_out,
-            )
+            quiet = timedelta(minutes=settings.session_quiet_minutes)
+            if args.with_session_pass:
+                metered = Metered(gateway, pass_spend)
+
+                async def settle(hay: Haystack) -> None:
+                    await settle_sessions(hay, metered, quiet=quiet)
+
+                run.settle = settle
+            with movable_clock():
+                rows, spend, gate = await run_answers(
+                    run,
+                    chosen,
+                    gateway,
+                    recall_limit=settings.recall_limit,
+                    pilot=args.pilot,
+                    max_usd=args.max_usd,
+                    price_in=args.price_in,
+                    price_out=args.price_out,
+                    pass_spend=pass_spend,
+                    hidden=hidden,
+                    concurrency=args.concurrency,
+                )
             route = settings.routing_table()[Task.CHAT_TEXT]
-            spent = cost_usd(spend.input_tokens, spend.output_tokens, args.price_in, args.price_out)
+            reported = cost_usd(
+                spend.input_tokens + pass_spend.input_tokens,
+                spend.output_tokens + pass_spend.output_tokens,
+                args.price_in,
+                args.price_out,
+            )
+            spent = reported + cost_usd(0, hidden.output_tokens, args.price_in, args.price_out)
             record["answer"] = {
                 "sample": "stratified round-robin over question_type",
                 "requested": args.answer,
@@ -800,16 +1060,38 @@ async def _main(args: argparse.Namespace) -> dict[str, Any]:
                 "judge": "same Task.CHAT_TEXT model, official LongMemEval prompts, temperature 0",
                 "recall_limit": settings.recall_limit,
                 "context_turns": CONTEXT_TURNS,
-                "context": "recall only (no in-session writes in this build), no curated facts, "
-                "no persona file, no tools",
+                "context": (
+                    "recall + what the session passes wrote (curated facts with the search, "
+                    "standing instructions), no persona file, no tools"
+                    if args.with_session_pass
+                    else "recall only (no session pass run, so no curated facts or standing "
+                    "instructions), no persona file, no tools"
+                ),
+                "concurrency": args.concurrency,
                 "input_tokens": spend.input_tokens,
                 "output_tokens": spend.output_tokens,
                 "price_per_million": {"in": args.price_in, "out": args.price_out},
                 "cost_usd": round(spent, 4),
+                "cost_usd_reported_tokens_only": round(reported, 4),
+                "thinking_tokens_unreported": hidden.output_tokens,
                 "gate": gate,
                 "summary": summarise_answers(rows),
                 "rows": rows,
             }
+            if args.with_session_pass:
+                reflection_route = settings.routing_table()[Task.REFLECTION]
+                record["answer"]["session_pass"] = {
+                    "route": f"{reflection_route.provider}/{reflection_route.model}",
+                    "models_seen": sorted(pass_spend.models),
+                    "quiet_minutes": settings.session_quiet_minutes,
+                    "input_tokens": pass_spend.input_tokens,
+                    "output_tokens": pass_spend.output_tokens,
+                    "cost_usd": round(
+                        cost_usd(pass_spend.input_tokens, pass_spend.output_tokens,
+                                 args.price_in, args.price_out), 4
+                    ),
+                    **summarise_passes(rows),
+                }
     finally:
         record["retries_after_embedder_outage"] = run.retries
         if cache is not None:
@@ -847,7 +1129,19 @@ def format_summary(record: dict[str, Any]) -> str:
                          f"(evidence in context {s['evidence_in_context']}/{s['n']})")
         lines.append(f"  errors: {answers['summary']['errors']}; tokens "
                      f"{answers['input_tokens']}+{answers['output_tokens']}; "
-                     f"${answers['cost_usd']:.4f} at assumed prices; gate {answers['gate']}")
+                     f"${answers['cost_usd']:.4f} at assumed prices with "
+                     f"{answers['thinking_tokens_unreported']} thinking tokens no completion "
+                     f"reported (${answers['cost_usd_reported_tokens_only']:.4f} without, as "
+                     f"the baseline was priced); gate {answers['gate']}")
+        passes = answers.get("session_pass")
+        if passes:
+            lines.append(
+                f"  session pass ({passes['route']}): {passes['sessions']} sessions "
+                f"{passes['statuses']}, {passes['active_facts']} facts and "
+                f"{passes['active_instructions']} instructions in force at the end; tokens "
+                f"{passes['input_tokens']}+{passes['output_tokens']} = ${passes['cost_usd']:.4f} "
+                "of the reported-tokens figure"
+            )
     return "\n".join(lines)
 
 
@@ -869,11 +1163,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
     parser.add_argument("--out", type=Path, default=None, help="write the run record here")
     parser.add_argument("--with-session-pass", action="store_true",
-                        help="run the living-memory session pass over each haystack session")
+                        help="answer mode: run the product's session pass over each haystack "
+                        "session before the question is asked (model calls, metered)")
+    parser.add_argument("--concurrency", type=int, default=1,
+                        help="answer mode: questions at once")
     args = parser.parse_args(argv)
-    if args.with_session_pass:
-        parser.error("--with-session-pass: this build has no session pass (living-memory §B2); "
-                     "the baseline is recall-only")
+    if args.with_session_pass and not args.answer:
+        parser.error("--with-session-pass is for answer mode (--answer N): retrieval mode "
+                     "makes no model call")
     record = asyncio.run(_main(args))
     print("\n" + format_summary(record))
     if args.out is not None:
