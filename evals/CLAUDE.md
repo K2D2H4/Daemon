@@ -721,6 +721,14 @@ in. The whole table is in `daemon/MEASURED.md`, "The memory edge cases, live, be
 - **The one wrong memory came from the transcript.** The utterance was written down as
   "배현", and the pass corrected a right save to match that.
 
+**2027-01-01, round 4, at 44795ce:** 8 10/10, 9 10/10, 10 8/10, 11 10/10. `daemon/MEASURED.md`,
+"Round 4".
+- **10's memory after the pass is right in 9 of 10.** Both "김대현 님" saves were corrected,
+  and no sound-alike correction was made.
+- **"대현" still reaches the model as "배현" sometimes,** even with `SAID_AS`: once in ten
+  runs, in the model's own hearing. A wrong name heard that way is a harness miss. It is not
+  the pass's doing.
+
 **Gotchas, 2027-01-01:**
 - **A pass-only path hides behind `remember`.** The model calls `remember` in nearly every S8
   and S9 run, so ten runs barely exercise the pass that stands in for a missing call. To
