@@ -146,6 +146,11 @@ it.** It does not fail; it mis-reads. That build also refuses a v12 database, so
 means the v11 backup *and* accepting that the days written since read wrongly there. The
 markdown itself loses nothing.
 
+The same holds in the other direction for what was written before v12. A body line reading
+exactly `## <timestamp> action` was not escaped then and is a record boundary now, and a
+body line reading `\## <timestamp> action` was stored as typed and now loses one backslash
+on read. The live logs were scanned for both and contain neither.
+
 ### 4. Two headings in `data/memory/core.md` are read back — an exception to 0022 §3
 
 0022 §3: the stamp on a bullet is rendered from columns and never read. That stays true of

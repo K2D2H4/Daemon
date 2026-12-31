@@ -1041,3 +1041,13 @@ async def test_set_no_mention_takes_the_same_three_steps(
     assert not tier._store.conn.in_transaction
     assert await tier.set_no_mention(entry_id, False, now=DEC_31)
     assert flag_elsewhere() == 0
+
+    # A no-op inside a transaction the caller opened leaves that transaction -
+    # and the work in it - alone. Rolling back here would silently discard it.
+    store = tier._store
+    store.set_entry_kind(entry_id, "trait", commit=False)
+    assert store.conn.in_transaction
+    assert not await tier.set_no_mention(entry_id, False, now=DEC_31)
+    assert store.conn.in_transaction, "the caller's transaction was closed under it"
+    store.conn.commit()
+    assert store.entry_by_id(entry_id)["kind"] == "trait"

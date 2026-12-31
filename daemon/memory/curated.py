@@ -95,10 +95,11 @@ CORE_FILE = Path("memory") / "core.md"
 
 HEADER = """# core
 
-What I know about you that is worth always remembering. Written by the nightly
-reflection pass and rewritten whole, so notes added here by hand do not survive -
-the file this reads from is `memory/log/`, and the one you own is
-`persona/seed.md`.
+What I know about you that is worth always remembering. Written by the daemon -
+when you ask it to remember something, after a conversation ends, and by the
+nightly reflection pass - and rewritten whole each time, so notes added here by
+hand do not survive. The file this reads from is `memory/log/`, and the one you
+own is `persona/seed.md`.
 """
 
 _BULLET_RE = re.compile(r"^- (?P<body>.+)$")
@@ -454,9 +455,13 @@ class CuratedMemory:
         mirror says at the moment of the commit, and a hush that cannot write the
         file is not half-applied.
         """
+        opened = not self._store.conn.in_transaction
         if not self._store.set_entry_no_mention(entry_id, flag, commit=False):
-            # A no-op UPDATE still opened the implicit transaction.
-            self._store.conn.rollback()
+            # A no-op UPDATE still opened the implicit transaction. Only that
+            # one is closed here: a transaction the caller already had open is
+            # the caller's, and rolling it back would discard their work.
+            if opened:
+                self._store.conn.rollback()
             return False
         await self._write_then_commit(now)
         return True
@@ -720,7 +725,8 @@ def rebuild(data_dir: Path, store: Store) -> int:
             "restored %d curated entry(ies) from core.md; their importance, "
             "supersession keys and trigger phrases are defaults, not what "
             "reflection chose - a trigger that used to pull a fact forward is gone, "
-            "and kind, dates and evidence are empty until a pass re-confirms them",
+            "and dates, evidence and - except for a standing instruction, which "
+            "its heading restores - kind are empty until a pass re-confirms them",
             restored,
         )
     return restored

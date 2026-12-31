@@ -138,6 +138,7 @@ async def test_concurrent_appends_lose_nothing(data_dir: Path) -> None:
 
 def test_naive_timestamps_are_read_as_utc() -> None:
     assert log.utc_iso(datetime(2026, 8, 3, 7, 14, 0)) == "2026-08-03T07:14:00Z"
+    assert log.from_iso("2026-08-03T07:14:00Z") == datetime(2026, 8, 3, 7, 14, 0, tzinfo=UTC)
 
 
 # --- action records (docs/adr/0027) -----------------------------------------
@@ -193,4 +194,3 @@ async def test_append_record_refuses_a_role_the_log_cannot_read_back(data_dir: P
     with pytest.raises(ValueError):
         await log.append_record(data_dir, ACTION_TS, "tool", "본문")
     assert not log.log_path(data_dir, ACTION_TS).exists()
-    assert log.from_iso("2026-08-03T07:14:00Z") == datetime(2026, 8, 3, 7, 14, 0, tzinfo=UTC)
