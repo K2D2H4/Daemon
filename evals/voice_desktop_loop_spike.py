@@ -2302,6 +2302,7 @@ def _watched(t: Trial) -> Iterator[None]:
             await run(self)
         finally:
             t.note("ended", self.ended)
+            t.note("cost", self.describe_usage())  # the line the resident logs: numbers only
 
     def session(*args: Any, **kwargs: Any) -> Tapped:
         if t.dry:

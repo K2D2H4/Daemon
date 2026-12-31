@@ -1981,8 +1981,9 @@ async def test_what_each_attempt_cost_is_reported_beside_it(
 
     lines = [record.getMessage() for record in caplog.records if "voice usage" in record.msg]
     assert lines == [
-        "voice usage: 0 turn(s), 0 look(s) and 0 picture(s) sent, no usage is kept",
-        "voice usage (attempt 2): 1 turn(s), 0 look(s) and 0 picture(s) sent, "
+        "voice usage: 0 turn(s), 0 tool round(s), 0 look(s) and 0 picture(s) sent, no usage is "
+        "kept",
+        "voice usage (attempt 2): 1 turn(s), 0 tool round(s), 0 look(s) and 0 picture(s) sent, "
         "prompt 19936 tokens (image 13256, text 6680), response 120, "
         "largest prompt in one of 1 report(s) 19936",
     ]
@@ -4706,14 +4707,20 @@ async def test_the_looks_and_the_pictures_that_went_out_are_counted(db: Any) -> 
     it.session.images_in_tool_result = True
     it.desktop.looks = [Look((b"one", b"two", b"three"), "D")]
     async with _talking(it.conv):
-        assert it.conv.describe_usage().startswith("0 turn(s), 0 look(s) and 0 picture(s) sent")
+        assert it.conv.describe_usage().startswith("0 turn(s), 0 tool round(s), 0 look(s)")
         await _hear(it.audio, _ROOM, *_TALK, *[_SPEECH_FRAME] * 20)
-        assert it.conv.describe_usage().startswith("0 turn(s), 1 look(s) and 3 picture(s) sent")
+        assert it.conv.describe_usage().startswith(
+            "0 turn(s), 0 tool round(s), 1 look(s) and 3 picture(s) sent"
+        )
         await it.session.say(_batch(), it.session.END)
-        assert it.conv.describe_usage().startswith("1 turn(s), 2 look(s) and 4 picture(s) sent")
+        assert it.conv.describe_usage().startswith(
+            "1 turn(s), 1 tool round(s), 2 look(s) and 4 picture(s) sent"
+        )
         it.desktop.output = ToolOutput("Not sent: another batch is still running.")
         await it.session.say(_batch("d2"), it.session.END)
-        assert it.conv.describe_usage().startswith("2 turn(s), 2 look(s) and 4 picture(s) sent")
+        assert it.conv.describe_usage().startswith(
+            "2 turn(s), 2 tool round(s), 2 look(s) and 4 picture(s) sent"
+        )
     assert it.conv.describe_usage().endswith("no usage is kept"), "this fake keeps none"
 
 
@@ -4727,7 +4734,7 @@ async def test_a_look_that_could_not_be_sent_is_not_counted(db: Any) -> None:
     it.session.send_images = fails
     async with _talking(it.conv):
         await _hear(it.audio, _ROOM, *_TALK, *[_SPEECH_FRAME] * 20)
-    assert it.conv.describe_usage().startswith("0 turn(s), 0 look(s) and 0 picture(s) sent")
+    assert " 0 look(s) and 0 picture(s) sent" in it.conv.describe_usage()
 
 
 async def test_a_look_that_left_every_picture_out_is_given_and_nothing_is_sent(db: Any) -> None:
@@ -4741,7 +4748,8 @@ async def test_a_look_that_left_every_picture_out_is_given_and_nothing_is_sent(d
         await _hear(it.audio, _ROOM, *_TALK, *[_SPEECH_FRAME] * 20)
         assert it.desktop.given == [same] and it.session.images == []
         assert it.conv.describe_usage().startswith(
-            "0 turn(s), 0 look(s) and 0 picture(s) sent, 1 look(s) not sent as nothing new, "
+            "0 turn(s), 0 tool round(s), 0 look(s) and 0 picture(s) sent, 1 look(s) not sent as "
+            "nothing new, "
         )
 
 
@@ -4758,7 +4766,9 @@ async def test_a_result_made_from_a_look_without_pictures_is_newer_than_a_look_n
         it.conv._unsent_look = Look((b"older",), "D")
         await it.session.say(_batch(), it.session.END)
         assert it.conv._unsent_look is None and it.session.images == []
-        assert it.conv.describe_usage().startswith("1 turn(s), 0 look(s) and 0 picture(s) sent")
+        assert it.conv.describe_usage().startswith(
+            "1 turn(s), 1 tool round(s), 0 look(s) and 0 picture(s) sent"
+        )
 
 
 async def test_a_look_with_nothing_new_sends_nothing(db: Any) -> None:

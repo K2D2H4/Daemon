@@ -1,9 +1,8 @@
 """What the server of a live voice session says it counted, as running totals.
 
-A session's cost is in these and nothing here logged them: a look at three displays is
-about 13,000 image tokens, and nobody could say how many of those a session was billed
-for. One line a turn would be chatter, so the totals and the largest single report are
-kept and said once, when the session ends (`daemon/app.py`, beside the turn count).
+A session's cost is in these and nothing here logged them. One line a turn would be
+chatter, so the totals and the largest single report are kept and said once, when the
+session ends (`daemon/app.py`, beside the turn count).
 
 Numbers only. No content, no key and no id is read out of a report.
 
@@ -17,12 +16,11 @@ The shapes are the documented ones, read from the references on 2026-12-31:
     `output_tokens`, `total_tokens`, `input_token_details` with `text_tokens`,
     `audio_tokens`, `image_tokens` and `cached_tokens`).
 
-What a report *covers* is not something this module knows. Google's pricing notes say a
-turn is charged for everything in the context window; the reports seen so far on
-`gemini-live-1` came one a turn and held the image tokens of one look where three had
-been sent (daemon/MEASURED.md). `largest` is here to settle that: if the context is
-counted again each turn it grows through a session, and if not it stays the size of a
-turn.
+What a report *covers* is not something this module knows. On `gemini-live-1` one came at
+the end of each turn, and it was the sum, over every answer the model gave in that turn
+(one for each tool call and one spoken), of the whole context at that answer: 48 of 48
+sessions, daemon/MEASURED.md. So `largest` grows with the tool rounds of a turn as well as
+with the context, and the line this ends up in says how many rounds there were.
 """
 
 from __future__ import annotations

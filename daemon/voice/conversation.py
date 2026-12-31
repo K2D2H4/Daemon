@@ -688,8 +688,11 @@ class VoiceConversation:
         """The session's count of what the server reported, once it is open."""
         self._looks_sent = 0
         self._pictures_sent = 0
-        """Looks at the screens handed to the model, and pictures of any kind: each is
-        image tokens, and the largest part of what a session with the desktop costs."""
+        """Looks at the screens handed to the model, and pictures of any kind."""
+        self._tool_rounds = 0
+        """Tool results handed to the model. Each makes it answer once more, and every
+        answer is billed for the whole context: a turn's usage report was the sum over
+        its answers in 48 of 48 sessions (daemon/MEASURED.md)."""
         self._budget: Any = None
         """The live idle-budget handle while `_receive` is running, so the owner
         talking can extend it (`_note_owner_speaking`). None outside that."""
@@ -852,16 +855,16 @@ class VoiceConversation:
         )
 
     def describe_usage(self) -> str:
-        """One line for the end of a session, beside `stats`: what was sent that costs
-        the most, and what the server said it counted. Numbers only. Safe to read at
-        any time, as `stats` is."""
+        """One line for the end of a session, beside `stats`: how often the model was
+        made to answer, what pictures it was sent, and what the server said it counted.
+        Numbers only. Safe to read at any time, as `stats` is."""
         usage = self._usage.describe() if self._usage is not None else "no usage is kept"
         same = ""
         if self._desktop is not None:
             same = f"{self._desktop.spared()} look(s) not sent as nothing new, "
         return (
-            f"{self.turns} turn(s), {self._looks_sent} look(s) and "
-            f"{self._pictures_sent} picture(s) sent, {same}{usage}"
+            f"{self.turns} turn(s), {self._tool_rounds} tool round(s), {self._looks_sent} "
+            f"look(s) and {self._pictures_sent} picture(s) sent, {same}{usage}"
         )
 
     async def run(self) -> None:
@@ -2097,6 +2100,7 @@ class VoiceConversation:
         await session.send_tool_response(
             [ToolResult(call_id=call.id, name=call.name, content='{"ok": true}')]
         )
+        self._tool_rounds += 1
         self._hold_for_answer()
 
     async def _run_tool_call(self, session: VoiceSession, call: ToolCall) -> None:
@@ -2178,6 +2182,7 @@ class VoiceConversation:
             await session.send_tool_response(
                 results if inside else _caption_only(results)
             )
+            self._tool_rounds += 1
             if self._speech_gate is not None:
                 self._result_out_at = self._speech_gate.heard
         finally:

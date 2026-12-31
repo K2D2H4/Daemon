@@ -1436,3 +1436,44 @@ with the owner's seed and 14 tools; a stand-in audio device whose first `play` t
   next 48, and the numbers do not separate the arms. Unexplained, not ruled out.
 - Not measured: the resident's own 57-odd tools and continuity block, a real engine beside
   it, and what a day of waiting costs.
+
+## What a voice session is billed for
+
+2026-12-31. Nothing here was run for it: the numbers are the usage reports of two earlier live
+runs of `evals/desktop_field_aim_spike.py` (d969070 and ff01569, `gemini-live-1`, API-key
+transport, 48 sessions of one request each, three displays), read again, and Google's
+reference. Since then `daemon/voice/usage.py` keeps the totals and the resident logs them as
+`voice usage:` when a session ends.
+
+- **One usage report a turn, and it is a sum.** 48 reports in 48 sessions, each beside the
+  turn's end. Its image tokens are, for every answer the model gave in the turn (one for each
+  tool call, and the spoken one), `6148 + 192 x the looks sent by then`, added up: exact in 48 of
+  48. The 13,256 that the field-aim table gives as the count "for a look" is two answers, 6,532
+  after two looks and 6,724 after three. One round more with no new picture is 6,724 more
+  (19,980, and 26,896 and 33,620 for the next ones).
+- **So every answer is billed for the whole context again**, as Google's notes on pricing say
+  ("past tokens are re-processed and accounted for in each new turn"): what is not image came to
+  3,343 tokens an answer in the sessions with two (3,325-3,800), 3,690 with five. That is the
+  instructions (4,276 characters) and 10 tools, each time.
+- **A look that is already in the context adds 192 tokens to each later answer**, 64 a picture.
+  The 6,148 that every answer carries is not explained by these runs: no session had fewer than
+  two looks, so whether it is the newest look at full size, the first, or something else is
+  open. It was the same at 1536, 2048 and 2560 pixels.
+- **What that makes a session cost** is about 10,000 prompt tokens for each answer of the model,
+  whatever came before: about 20,000 for a request done in one batch, 51,698 for one that took four
+  tool rounds. The number of rounds is the cost. A look that is not sent
+  (`DAEMON_DESKTOP_SKIP_SAME_LOOK`) saves the upload and 192 tokens an answer, not 13,000.
+- **"The same" for leaving a look out is not `REST_SHARE`.** Painted at 1536 by 864 and compared
+  with `stills.difference`: `REST_SHARE` is 1,327 pixels; a typed "장보기 목록" is 429, one
+  letter 66, a tick in a checkbox 45, a caret 19. So not one pixel may differ by more than the
+  level (`stills.shows_the_same`), which a calm display meets: it gives the very same bytes
+  (above). The compare takes 8 ms a display at 1536 and 21 ms at 2560.
+- **The sliding window** (`contextWindowCompression`, `DAEMON_GEMINI_LIVE_COMPRESS_AT`): the
+  reference gives `triggerTokens` (default 80 % of the model's window) and
+  `slidingWindow.targetTokens` (default half the trigger), both int64 as strings, says the cut
+  begins at a user turn and that the system instruction stays. It does not say that the tool
+  declarations stay. `evals/voice_multi_display_spike.py` ran with 8,000 and 4,000, under its
+  4,380 of instructions and tools, and its tool was called rightly 101 times in 108.
+- Not measured: any of this through the voice loop with the three changes in; a session of
+  several requests; what the model does with a result that says the screens are as in the last
+  pictures; whether the count falls when the window slides; the Realtime API's reports; prices.
