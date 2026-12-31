@@ -21,7 +21,7 @@ from conftest import FakeProvider
 from daemon import clock, timesense
 from daemon.app import create_app
 from daemon.channels.base import Channel, InboundMessage, OutboundMessage
-from daemon.companion import Companion
+from daemon.companion import MEMORY_HONESTY, Companion
 from daemon.config import Route, Settings
 from daemon.face import MOOD_INSTRUCTION, Mood, split_mood
 from daemon.llm.base import Completion, ImageBlock, Message, ProviderError, ToolCall
@@ -623,8 +623,9 @@ async def test_missing_seed_means_no_persona_system_turn(
     data_dir: Path, fake_provider: FakeProvider
 ) -> None:
     """An absent seed must add no system message of its own. The current-time block
-    is unconditional and is not the persona, so it is excluded by name - the original
-    assertion ("no system turns at all") stopped being able to say this."""
+    and the honesty rule are unconditional and are not the persona, so they are
+    excluded by name - the original assertion ("no system turns at all") stopped
+    being able to say this."""
     await ConversationLoop(
         FakeChannel([inbound("hello")]),
         gateway_for(fake_provider),
@@ -634,7 +635,9 @@ async def test_missing_seed_means_no_persona_system_turn(
     system = [
         m
         for m in fake_provider.calls[0]
-        if m.role == "system" and not m.content.startswith("[현재 시각]")
+        if m.role == "system"
+        and not m.content.startswith("[현재 시각]")
+        and m.content != MEMORY_HONESTY
     ]
     assert system == []
 
@@ -714,7 +717,8 @@ async def test_the_recall_block_sits_before_the_live_conversation(
     ).run()
 
     roles = [m.role for m in fake_provider.calls[1]]
-    assert roles == ["system", "system", "system", "user", "assistant", "user"]
+    # The time, the persona, the honesty rule and the recall block.
+    assert roles == ["system", "system", "system", "system", "user", "assistant", "user"]
 
 
 async def test_one_recalled_item_stays_one_line(

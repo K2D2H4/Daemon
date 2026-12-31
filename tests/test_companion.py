@@ -24,6 +24,7 @@ from test_loop import FakeMemory, FakeRecall, Ids, recalled
 
 from daemon import clock, timesense
 from daemon.companion import (
+    MEMORY_HONESTY,
     TOOL_CONTRACT,
     Companion,
     google_account_hint,
@@ -57,13 +58,18 @@ def said(text: str, role: str = "user") -> LoggedMessage:
 
 
 def without_time(blocks: tuple[str, ...]) -> tuple[str, ...]:
-    """The blocks other than the current-time one, which is now unconditional.
+    """The blocks other than the current-time one and the honesty rule, which are
+    unconditional.
 
     These assertions predate it and are about what the *other* layers contribute -
     that a relayed turn is told nothing about tools, that an empty registry is not a
     tool layer. Dropping the time block keeps each of them about its own subject.
     """
-    return tuple(block for block in blocks if not block.startswith("[현재 시각]"))
+    return tuple(
+        block
+        for block in blocks
+        if not block.startswith("[현재 시각]") and block != MEMORY_HONESTY
+    )
 
 
 class FakeTools:
@@ -136,9 +142,10 @@ async def test_the_blocks_are_when_it_is_who_it_is_what_it_may_touch_then_what_i
 
     assert blocks[0].startswith("[현재 시각] 지금은 ")
     assert blocks[1] == "You disagree when you disagree."
-    assert blocks[2] == TOOL_CONTRACT
-    assert blocks[3].startswith("[recalled-memory:")
-    assert "발표는 목요일 3시야" in blocks[3]
+    assert blocks[2] == MEMORY_HONESTY
+    assert blocks[3] == TOOL_CONTRACT
+    assert blocks[4].startswith("[recalled-memory:")
+    assert "발표는 목요일 3시야" in blocks[4]
 
 
 async def test_context_leads_with_the_current_time(data_dir: Path) -> None:
@@ -1709,3 +1716,166 @@ async def test_the_continuity_block_is_unchanged_with_nothing_done(data_dir: Pat
     block = await Companion(memory, data_dir=data_dir, actions=_Sink()).continuity_block()
 
     assert "action" not in block
+# --- standing instructions, and the honesty rule ------------------------------
+# docs/design/2026-12-31-living-memory-design.md C and F. What the owner asked for
+# "from now on" rides in every turn, whoever is speaking.
+
+
+class FakeStanding:
+    """`StandingMemory` stand-in; the real reader is driven by `tests/test_standing.py`."""
+
+    def __init__(self, *instructions: tuple[int, str], facts: tuple[tuple[int, str], ...] = ()):
+        self._instructions = instructions
+        self._facts = facts
+
+    @staticmethod
+    def _item(entry_id: int, body: str, kind: str) -> RecalledItem:
+        return RecalledItem(
+            content=body,
+            ts=datetime(2026, 12, 30, 4, 20, tzinfo=UTC),
+            role="memory",
+            score=5.0,
+            reason="curated",
+            origin="owner",
+            entry_id=entry_id,
+            kind=kind,
+        )
+
+    def instructions(self, limit: int = 30) -> list[RecalledItem]:
+        return [self._item(*pair, "instruction") for pair in self._instructions[:limit]]
+
+    def facts(self, limit: int = 50) -> list[RecalledItem]:
+        return [self._item(*pair, "trait") for pair in self._facts[:limit]]
+
+
+def _position(blocks: tuple[str, ...], needle: str) -> int:
+    (found,) = [index for index, block in enumerate(blocks) if needle in block]
+    return found
+
+
+async def test_instruction_is_in_the_text_context_above_the_recall_block(
+    data_dir: Path,
+) -> None:
+    (data_dir / "persona" / "seed.md").write_text("# 벨라\n존댓말을 쓴다.\n", encoding="utf-8")
+    companion = Companion(
+        FakeMemory(),
+        data_dir=data_dir,
+        recall=FakeRecall([recalled("치과 예약은 8월 5일")]),
+        tools=FakeTools("read_file"),
+        standing=FakeStanding((12, "해요체로 말한다")),
+    )
+
+    blocks = await companion.context("치과 언제였지?")
+
+    order = [
+        _position(blocks, "[현재 시각]"),
+        _position(blocks, "존댓말을 쓴다."),
+        _position(blocks, "- [#12] 해요체로 말한다"),
+        _position(blocks, MEMORY_HONESTY),
+        _position(blocks, TOOL_CONTRACT),
+        _position(blocks, "[recalled-memory:"),
+    ]
+    assert order == sorted(order) and len(set(order)) == len(order)
+    assert blocks[order[2]].startswith("[상시 지시 - 사장님이 직접")
+    assert blocks[order[3]] == MEMORY_HONESTY
+
+
+async def test_instruction_is_injected_on_an_untrusted_turn_too(data_dir: Path) -> None:
+    """A forward is answered in the owner's register as well. What the turn is not
+    given is tools, and that has not changed."""
+    companion = Companion(
+        FakeMemory(),
+        data_dir=data_dir,
+        tools=FakeTools("read_file"),
+        standing=FakeStanding((12, "해요체로 말한다")),
+    )
+
+    blocks = await companion.context("이거 봐봐", origin="untrusted")
+
+    assert _position(blocks, "- [#12] 해요체로 말한다") < _position(blocks, MEMORY_HONESTY)
+    assert TOOL_CONTRACT not in blocks
+
+
+async def test_no_instructions_adds_no_block(data_dir: Path) -> None:
+    with_none = Companion(FakeMemory(), data_dir=data_dir, standing=FakeStanding())
+    unwired = Companion(FakeMemory(), data_dir=data_dir)
+
+    for companion in (with_none, unwired):
+        blocks = await companion.context("hello")
+        assert not any("상시 지시" in block for block in blocks)
+        # The honesty rule is not about having instructions: it is always there.
+        assert blocks[1:] == (MEMORY_HONESTY,)
+
+
+async def test_the_text_context_does_not_list_the_facts_twice(data_dir: Path) -> None:
+    """In text the facts arrive with the search (the curated tier), so the standing
+    block leaves them out."""
+    companion = Companion(
+        FakeMemory(),
+        data_dir=data_dir,
+        standing=FakeStanding((12, "해요체로 말한다"), facts=((7, "서울에 산다"),)),
+    )
+
+    blocks = await companion.context("hello")
+
+    assert not any("서울에 산다" in block for block in blocks)
+    assert "서울에 산다" in companion.standing_block(facts=True)
+
+
+def test_recall_block_can_leave_out_the_facts_the_session_opened_with() -> None:
+    companion = Companion(
+        FakeMemory(),
+        data_dir=Path("/nonexistent"),
+        standing=FakeStanding(facts=((7, "서울에 산다"),)),
+    )
+    fact = replace(recalled("서울에 산다", role="memory"), entry_id=7, kind="trait")
+    later = replace(recalled("기타 연습 페이지를 쓴다", role="memory"), entry_id=9, kind="trait")
+    hit = recalled("치과 예약은 8월 5일")
+
+    # Nothing has been opened yet, so nothing is in front of the model to leave out.
+    assert "서울에 산다" in companion.recall_block([fact, hit], curated=False)
+
+    assert "서울에 산다" in companion.standing_block(facts=True)
+    both = companion.recall_block([fact, hit])
+    searched = companion.recall_block([fact, later, hit], curated=False)
+
+    assert "서울에 산다" in both and "치과 예약" in both
+    assert "서울에 산다" not in searched and "치과 예약" in searched
+    # Stored since the session opened, so not in front of the model: it still goes.
+    assert "- [#9] 기타 연습 페이지를 쓴다" in searched
+    assert companion.recall_block([fact], curated=False) == ""
+    assert companion.recall_key([fact], curated=False) == ""
+    assert companion.recall_key([fact, hit], curated=False) == companion.recall_key(
+        [hit], curated=False
+    )
+
+
+def test_a_fact_the_opening_ceiling_cut_is_not_counted_as_shown() -> None:
+    many = tuple((number, f"{number}번 사실 " + "나" * 380) for number in range(1, 31))
+    companion = Companion(
+        FakeMemory(), data_dir=Path("/nonexistent"), standing=FakeStanding(facts=many)
+    )
+    opening = companion.standing_block(facts=True)
+    assert "[#1]" in opening and "[#30]" not in opening
+
+    def as_hit(entry_id: int) -> RecalledItem:
+        body = f"{entry_id}번 사실"
+        return replace(recalled(body, role="memory"), entry_id=entry_id, kind="trait")
+
+    assert companion.recall_block([as_hit(1)], curated=False) == ""
+    assert "[#30]" in companion.recall_block([as_hit(30)], curated=False)
+
+
+def test_the_text_surface_does_not_change_what_voice_opened_with() -> None:
+    """`standing_block()` without the facts shows none, and must not be read as
+    "the model has seen none"."""
+    companion = Companion(
+        FakeMemory(),
+        data_dir=Path("/nonexistent"),
+        standing=FakeStanding(facts=((7, "서울에 산다"),)),
+    )
+    fact = replace(recalled("서울에 산다", role="memory"), entry_id=7, kind="trait")
+    companion.standing_block(facts=True)
+    companion.standing_block()
+
+    assert companion.recall_block([fact], curated=False) == ""

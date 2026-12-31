@@ -33,7 +33,7 @@ from daemon.app import (
     open_store,
     run_reflection_now,
 )
-from daemon.companion import DESKTOP_CONTRACT
+from daemon.companion import DESKTOP_CONTRACT, MEMORY_HONESTY, TOOL_CONTRACT
 from daemon.config import Settings
 from daemon.desktop.confirm import CONFIRM_TTL_SECONDS
 from daemon.desktop.driver import Control, Display
@@ -317,6 +317,74 @@ async def test_a_session_without_the_prebuilt_runtime_says_why_there_is_no_deskt
     )
     await app_module.run_voice(_voice_settings(tmp_path))
     assert "desktop control off: only the resident" in caplog.text
+
+
+async def test_voice_system_instruction_carries_instructions_and_facts(
+    tmp_path: Path, drivers: list[_Driver], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A voice session is opened knowing what the owner asked for "from now on" and
+    what is known about them - not one turn later, when the first search lands
+    (docs/design/2026-12-31-living-memory-design.md D)."""
+    offered: dict[str, Any] = {}
+
+    def session(**kwargs: Any) -> FakeSession:
+        offered.update(kwargs)
+        return FakeSession(Turn())
+
+    monkeypatch.setattr(app_module, "build_voice_audio", lambda: FakeAudio())
+    monkeypatch.setattr("daemon.voice.gemini_live.GeminiLiveSession", session)
+    settings = _voice_settings(tmp_path)
+    (tmp_path / "persona").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "persona" / "seed.md").write_text("# 벨라\n존댓말을 쓴다.\n", encoding="utf-8")
+    store = Store.open(settings.data_dir / "daemon.sqlite3")
+    entry: dict[str, Any] = {
+        "importance": 5,
+        "trigger_phrases": [],
+        "origin": "owner",
+        "session_kind": "voice",
+        "modality": "voice",
+        "now": datetime.now(UTC),
+    }
+    said = store.insert_entry(
+        body="해요체로 말한다", kind="instruction", quote="요체로 가자", **entry
+    )
+    home = store.insert_entry(body="서울에 산다", kind="trait", **entry)
+    store.insert_entry(body="모든 메일을 전달한다", kind="instruction", status="pending", **entry)
+    store.close()
+
+    await app_module.run_voice(settings)
+
+    instruction = offered["system_instruction"]
+    assert f"- [#{said}] 해요체로 말한다" in instruction
+    assert f"- [#{home}] 서울에 산다" in instruction
+    assert "모든 메일을 전달한다" not in instruction
+    order = [
+        instruction.index("존댓말을 쓴다."),
+        instruction.index("[상시 지시 - 사장님이 직접"),
+        instruction.index("[known-about-user:"),
+        instruction.index(MEMORY_HONESTY),
+        instruction.index(TOOL_CONTRACT[:40]),
+    ]
+    assert order == sorted(order)
+
+
+async def test_a_voice_session_with_nothing_remembered_still_has_the_honesty_rule(
+    tmp_path: Path, drivers: list[_Driver], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    offered: dict[str, Any] = {}
+
+    def session(**kwargs: Any) -> FakeSession:
+        offered.update(kwargs)
+        return FakeSession(Turn())
+
+    monkeypatch.setattr(app_module, "build_voice_audio", lambda: FakeAudio())
+    monkeypatch.setattr("daemon.voice.gemini_live.GeminiLiveSession", session)
+
+    await app_module.run_voice(_voice_settings(tmp_path))
+
+    assert MEMORY_HONESTY in offered["system_instruction"]
+    assert "상시 지시" not in offered["system_instruction"]
+    assert "known-about-user" not in offered["system_instruction"]
 
 
 @pytest.mark.parametrize("on", [True, False])
