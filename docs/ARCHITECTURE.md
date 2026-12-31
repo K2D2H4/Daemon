@@ -232,11 +232,9 @@ written to.
 **What it reads** is what no session pass settled (above): one local day of `messages`, selected by `log_file` rather
 than a range over `ts` — the log is split on the *local* day while timestamps are
 UTC, so a `BETWEEN` on `ts` would silently reflect on a nine-hour-shifted window.
-Two hygiene rules filter it (PLAN.md 4.2): rows from `proactive` and `reflection`
+One hygiene rule filters it (PLAN.md 4.2): rows from `proactive` and `reflection`
 sessions are excluded, because letting the daemon's own speech become evidence is
-a self-amplifying loop; and rows recall already put in front of the model are
-excluded, because context injected once must not be counted again as new
-evidence.
+a self-amplifying loop.
 
 It also reads **what it already knows**: the active curated tier goes into the
 prompt numbered by row id, so a fact can name the one it replaces
