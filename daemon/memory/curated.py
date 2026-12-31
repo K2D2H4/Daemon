@@ -1067,7 +1067,14 @@ def rebuild(data_dir: Path, store: Store, *, owner_edits: bool = False) -> int:
         else:
             active.add(_one_line(row["body"]))
     waiting = {_one_line(row["body"]) for row in store.pending_entries(ALL_ACTIVE)}
-    ended = {_one_line(row["body"]) for row in store.history_entries(limit=ALL_ACTIVE)}
+    history = store.history_entries(limit=ALL_ACTIVE)
+    ended = {_one_line(row["body"]) for row in history}
+    # An instruction the mirror has ended - superseded, withdrawn, expired. A line
+    # in the file that says it is an older copy of the file, not the owner asking
+    # again (review round 2): it is never put back, and never read as the owner's
+    # rewording of what replaced it. The owner saying it again goes through
+    # `remember`, which brings an ended instruction back on their words.
+    ended_rules = {_one_line(row["body"]) for row in history if row["kind"] == "instruction"}
     populated = bool(active or in_force or waiting or ended)
     edited = (
         owner_edits
@@ -1119,7 +1126,7 @@ def rebuild(data_dir: Path, store: Store, *, owner_edits: bool = False) -> int:
     added = [
         body
         for body in parsed.instructions
-        if body not in in_force and not garbled(body)
+        if body not in in_force and body not in ended_rules and not garbled(body)
     ]
     reworded = _reworded(added, gone) if edited else {}
     # The file lists instructions with the one said last on top, and that order
@@ -1133,7 +1140,7 @@ def rebuild(data_dir: Path, store: Store, *, owner_edits: bool = False) -> int:
     missing: list[tuple[str, datetime]] = []
     seen: set[str] = set()
     for body in parsed.instructions:
-        if body in seen or garbled(body):
+        if body in seen or garbled(body) or (body in ended_rules and body not in in_force):
             continue
         seen.add(body)
         if body in in_force:

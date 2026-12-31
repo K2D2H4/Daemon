@@ -506,10 +506,20 @@ withdrawn. On a mirror that has memories, a line that did not decode is never re
 new row either. Hand edits are read only at the resident's boot (`_build_io`), not by
 `daemon reindex` and not by a standalone `daemon voice`. Only the last hash is kept, not a
 history: deleting the line said last gives back, byte for byte, the render from before it was
-said, and a list of past hashes would read the owner's delete as a restored copy. *If
-wrong:* an older copy restored with a fresh time (a plain `cp`, not `cp -p`) reads as the
-owner's edit and withdraws what it lacks, visibly, into `## 이력`; and until the daemon has
-written the file once after this change there is no record, so no hand edit is read.
+said, and a list of past hashes would read the owner's delete as a restored copy. In
+neither reading does a line come back that the mirror has as an *ended* instruction
+(review round 2): an older copy lists what was corrected since, and that line is neither
+restored nor taken as a rewording of its correction. *If wrong:* what a restored older copy
+does, exactly. With its old time (`cp -p`, a backup restore): nothing is withdrawn, nothing
+ended comes back, a line the mirror never had is added, and the file is rendered again from
+the mirror. With a fresh time (a plain `cp`): it is read as the owner's edit - every
+instruction said since the copy, which it does not list, is withdrawn by the owner into
+`## 이력` (`removed from core.md by hand`), every line it lists that the mirror has ended
+stays ended, and a line the mirror never had is added. So a plain `cp` of yesterday's file
+loses today's instructions (each recoverable from `## 이력` with the admin's restore) and
+never revives what they had replaced. And until the daemon has written the file once after
+this change there is no record, so no hand edit is read. A line the owner types back by
+hand that matches an ended instruction is not read either: saying it again does that.
 
 **R4, corrected: the order is when the owner last asked.** Instructions sort by the later of
 `observed_at` and `last_confirmed_at` (`store.instruction_said`) in the prompt, in

@@ -415,6 +415,49 @@ async def test_an_older_copy_restored_is_healed_not_read_as_withdrawing(
     assert "사용자를 '대현 님'으로 부른다." in curated.read_core(data_dir).instructions
 
 
+async def _corrected(data_dir: Path, tier: curated.CuratedMemory) -> tuple[int, int, bytes]:
+    """"반말로" said, then corrected to "존댓말로"; the file from before the correction."""
+    casual = await tier.add("반말로 말한다.", kind="instruction", origin="owner", now=T0)
+    older = curated.core_path(data_dir).read_bytes()
+    polite = await tier.add("존댓말로 말한다.", kind="instruction", origin="owner",
+                            supersedes=casual, now=T0 + timedelta(minutes=1))
+    return casual, polite, older
+
+
+async def test_a_healed_copy_does_not_bring_back_an_instruction_that_ended(
+    data_dir: Path, store: Store, tier: curated.CuratedMemory
+) -> None:
+    """The reviewer's probe, inverted (review round 2): yesterday's file put back with
+    its old time. The line it lists that the mirror has ended is not restored -
+    only a line the mirror never had would be."""
+    casual, polite, older = await _corrected(data_dir, tier)
+    path = curated.core_path(data_dir)
+    path.write_bytes(older)
+    _back_date(path)
+
+    curated.rebuild(data_dir, store, owner_edits=True)
+
+    assert _in_force(store) == ["존댓말로 말한다."]
+    assert store.entry_by_id(casual)["status"] == "retired"
+    assert curated.read_core(data_dir).instructions == ["존댓말로 말한다."]
+
+
+async def test_a_copy_put_back_with_a_new_time_never_revives_what_was_corrected(
+    data_dir: Path, store: Store, tier: curated.CuratedMemory
+) -> None:
+    """A plain `cp` reads as the owner's edit. At most it withdraws what the copy
+    lacks; the ended line it lists is not read as a rewording of its correction."""
+    casual, polite, older = await _corrected(data_dir, tier)
+    _owner_writes(data_dir, older.decode())
+
+    curated.rebuild(data_dir, store, owner_edits=True)
+
+    assert "반말로 말한다." not in _in_force(store)
+    assert store.entry_by_id(casual)["status"] == "retired"
+    row = store.entry_by_id(polite)
+    assert (row["status"], row["status_reason"]) == ("retired", curated.HAND_REMOVED)
+
+
 async def test_a_file_restored_with_its_record_is_healed(
     data_dir: Path, store: Store, tier: curated.CuratedMemory
 ) -> None:
