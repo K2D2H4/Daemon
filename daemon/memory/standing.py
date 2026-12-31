@@ -64,9 +64,14 @@ _FROM_NOW_ON = re.compile(
 
 
 _SAVE_REQUEST = re.compile(r"저장\s?해(?!\s?(?:도|야))(?!\s*\?)")
-_A_FILE = re.compile(r"파일|문서|\.[A-Za-z0-9]{2,4}(?![A-Za-z0-9])")
+_A_FILE = re.compile(
+    r"파일|문서|\.(?:pdf|docx?|xlsx?|pptx?|hwp|txt|md|csv|json|png|jpe?g|gif|zip|key|pages"
+    r"|numbers|mp3|mp4|mov)(?![A-Za-z0-9])",
+    re.I,
+)
 """"이 파일 저장해 줘", "report.pdf 저장해": saving a file, not keeping a memory. Only
-for 저장해, the word a file is saved with."""
+for 저장해, the word a file is saved with. A short list of extensions, not a pattern: an
+address, a number or a domain has a dot too ("192.168.0.12", "1.75", "naver.com")."""
 
 
 def asks_to_remember(text: str) -> bool:

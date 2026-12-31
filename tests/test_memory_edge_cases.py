@@ -517,6 +517,11 @@ async def test_a_save_whose_command_ran_in_the_next_wake_is_read_with_it(
         "메모해 둬",
         "이 번호 저장해 줄래?",
         "메모해 줄래?",
+        # A number or a domain is not a file's extension.
+        "서버 주소 192.168.0.12 저장해 줘",
+        "이 번호 010.1234.5678 저장해 줘",
+        "내 키 1.75 저장해",
+        "naver.com 주소 저장해 줘",
     ],
 )
 def test_a_request_to_keep_something_is_asked(words: str) -> None:
