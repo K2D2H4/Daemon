@@ -434,6 +434,7 @@ def test_the_odd_forms_leave_nothing_behind(text: str, kept: str) -> None:
     assert actions.redact_text(text) == kept
 
 
+_SPRING = "SPRING_SECURITY_OAUTH2_CLIENT_REGISTRATION_GOOGLE_CLIENT_SECRET"
 _BASE64ISH = "QUJD+abc/0123456789xyzXYZ="
 
 
@@ -447,8 +448,27 @@ _BASE64ISH = "QUJD+abc/0123456789xyzXYZ="
         "a://b:" * 16_000,
         "--" + "a-" * 50_000,
         "x-" * 50_000 + "key",
+        # What a generous bound on a name or a password could have made slow.
+        ("token" * 80 + " ") * 250,
+        ('"' + "token" * 80 + " ") * 250,
+        ("--" + "token-" * 60 + " ") * 270,
+        ("a://b:" + "c" * 4000 + "/") * 25,
+        'TOKEN="' + "a b " * 25_000,
     ],
-    ids=["base64", "one letter", "token", "quoted token", "urls", "flag", "header"],
+    ids=[
+        "base64",
+        "one letter",
+        "token",
+        "quoted token",
+        "urls",
+        "flag",
+        "header",
+        "long names",
+        "long quoted names",
+        "long flags",
+        "long passwords",
+        "open quote",
+    ],
 )
 def test_a_long_unbroken_string_costs_no_more_than_a_short_one(unbroken: str) -> None:
     """A minified file handed to `write_file`, a base64 blob a command printed.
@@ -480,19 +500,104 @@ def test_many_long_values_cost_no_more_than_one() -> None:
 
 
 def test_a_secret_cut_off_by_the_input_cap_does_not_keep_its_head() -> None:
-    """Only the start of a long text is read. A key that begins just before that
-    point is too short to recognise there, so the last partial word goes with it."""
-    padding = "가나다 " * 2000
-    for lead in range(0, 12):
-        text = padding[: actions.TEXT_READ_CHARS - lead] + SK + " 그리고 계속"
-        kept = actions.redact_arguments({"content": text})["content"]
-        assert "sk-" not in kept and "a1B2" not in kept, lead
+    """Only the start of a long text is read. A key that begins just before the
+    point where what is kept ends, or where what is read ends, is too short to
+    recognise there - so more is read than is kept, and the cut comes after the
+    masking."""
+    padding = "가나다 " * 3000
+    kept_to = actions.TEXT_READ_CHARS
+    read_to = actions.TEXT_READ_CHARS + actions.TEXT_READ_MARGIN
+    for edge in (kept_to, read_to):
+        for lead in range(0, 30):
+            text = padding[: edge - lead] + SK + " 그리고 계속 " + padding
+            kept = actions.read_text(text)
+            assert "sk-" not in kept and "a1B2" not in kept, (edge, lead)
+            assert len(kept) <= kept_to
 
-    spaced = (" " * 40 + "가") * 200
-    for lead in range(0, 12):
-        text = spaced[: actions.TEXT_READ_CHARS - lead] + SK + " 끝"
-        summary = actions.summarize_result(text, outside=False)
-        assert "sk" not in summary and "a1B2" not in summary, lead
+    spaced = (" " * 40 + "가") * 300
+    for edge in (kept_to, read_to):
+        for lead in range(0, 30):
+            text = spaced[: edge - lead] + SK + " 끝 " + spaced
+            summary = actions.summarize_result(text, outside=False)
+            assert "sk" not in summary and "a1B2" not in summary, (edge, lead)
+
+
+def test_masking_that_shortens_the_text_does_not_pull_a_cut_secret_back_in() -> None:
+    """Sixty long tokens become sixty short marks, so the end of what was read
+    lands well inside what may be kept - with half a key on it."""
+    read_to = actions.TEXT_READ_CHARS + actions.TEXT_READ_MARGIN
+    tokens = ("TOKEN=" + "x" * 90 + " ") * 80
+    for lead in range(1, 30):
+        text = tokens[: read_to - lead - 1] + " " + SK + " 끝 " + tokens
+
+        kept = actions.read_text(text)
+
+        assert "sk-" not in kept and "a1B2" not in kept and "xxx" not in kept, lead
+
+
+@pytest.mark.parametrize("where", ["kept", "read"])
+def test_a_quoted_secret_with_spaces_across_a_cut_leaves_no_words_behind(where: str) -> None:
+    edge = actions.TEXT_READ_CHARS + (actions.TEXT_READ_MARGIN if where == "read" else 0)
+    padding = "가나다 " * 3000
+    secret = 'export DB_PASSWORD="correct horse battery staple" && ./배포.sh '
+    spaced = (" " * 40 + "가") * 300  # so that one line of it is short enough to reach the cut
+    for lead in range(20, 45):
+        kept = actions.read_text(padding[: edge - lead] + secret + padding)
+        summary = actions.summarize_result(
+            spaced[: edge - lead] + secret + spaced, outside=False
+        )
+
+        for word in ("correct", "horse", "battery", "staple"):
+            assert word not in kept and word not in summary, (lead, word)
+
+
+def test_a_value_that_gets_only_the_last_of_the_room_is_left_out_whole() -> None:
+    """Two long values use nearly all of it. Twenty characters of a third would be
+    the start of whatever it holds - a URL up to its password, most of a key."""
+    long = "가나다 " * 997 + "가 "  # 3990 characters: twenty are left
+    for third in (
+        "postgres://me:hunter2@db.local:5432/앱 " + "x" * 400,
+        SK + " " + "x" * 400,
+    ):
+        kept = json.dumps(actions.redact_arguments({"files": [long, long, third]}))
+
+        assert "hunter2" not in kept and "sk-" not in kept and "a1B2" not in kept
+
+    # Something short enough to be read whole still is.
+    assert actions.redact_arguments({"files": [long, long, "~/집"]})["files"][2] == "~/집"
+
+
+@pytest.mark.parametrize(
+    ("text", "kept"),
+    [
+        # A name longer than most: Spring's environment form of a property.
+        (
+            "SPRING_SECURITY_OAUTH2_CLIENT_REGISTRATION_GOOGLE_CLIENT_SECRET=hunter2 ./gradlew",
+            "SPRING_SECURITY_OAUTH2_CLIENT_REGISTRATION_GOOGLE_CLIENT_SECRET=[redacted] ./gradlew",
+        ),
+        (
+            f"""curl -d '{{"{_SPRING}": "h2"}}'""",
+            f"""curl -d '{{"{_SPRING}": [redacted]}}'""",
+        ),
+        (
+            "app --spring-security-oauth2-client-registration-google-client-secret hunter2 run",
+            "app --spring-security-oauth2-client-registration-google-client-secret [redacted] run",
+        ),
+        # A token for a password: CodeArtifact, a JWT in a git remote.
+        (f"pip install -i https://aws:{'eyJ' + 'Ab9_' * 100}@d.codeartifact.test/pypi/x/ pkg",
+         "pip install -i https://aws:[redacted]@d.codeartifact.test/pypi/x/ pkg"),
+        (f"git clone https://x:{'t0K-' * 750}@host.test/r.git",
+         "git clone https://x:[redacted]@host.test/r.git"),
+        # curl's user flag: a password that happens to start `//` is still one.
+        ("curl -u me://s3cretpw https://x.test", "curl -u me:[redacted] https://x.test"),
+        ("redis-cli -u redis://캐시:6379/0 ping", "redis-cli -u redis://캐시:6379/0 ping"),
+        ("psql -U 앱 -u postgres://db.local/집", "psql -U 앱 -u postgres://db.local/집"),
+        # The quote glued to the flag.
+        ("""curl -H"X-API-Key: it's-a-secret" x""", 'curl -H"X-API-Key: [redacted]" x'),
+    ],
+)
+def test_the_bounds_do_not_let_a_long_one_through(text: str, kept: str) -> None:
+    assert actions.redact_text(text) == kept
 
 
 def test_a_long_secret_that_begins_inside_what_is_read_is_masked_whole() -> None:

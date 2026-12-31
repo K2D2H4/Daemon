@@ -160,8 +160,18 @@ _SECRET_VALUE_RES = (
 _NAMED = r"(?:passw(?:or)?d|token|secret|api[_-]?key|credentials?|authorization|cookie)"
 """The words that make a name the name of a secret, wherever it is written."""
 
-_VALUE = r"""(?:"[^"]*"|'[^']*'|\S+)"""
-"""One value on a command line: quoted whole, or up to the next space."""
+_VALUE = r"""(?:"[^"]*(?:"|\Z)|'[^']*(?:'|\Z)|\S+)"""
+"""One value on a command line: quoted whole, or up to the next space. A quote
+that never closes takes the rest of the text with it: read as one word it would
+leave every word after the first behind."""
+
+_NAME_CHARS = 200
+"""The longest name read in front of a secret. Longer than any real one -
+`SPRING_SECURITY_OAUTH2_CLIENT_REGISTRATION_GOOGLE_CLIENT_SECRET` is 63 - and
+bounded at all only so one attempt at a long unbroken string stays short."""
+
+_URL_SCHEMES = "rediss?|https?|postgres(?:ql)?|mysql|mongodb|amqp|ssh|ftp"
+"""What `-u` is followed by when it is handed a URL and not `user:password`."""
 
 _NAMED_SECRETS: tuple[tuple[re.Pattern[str], str], ...] = (
     # `scheme://user:password@host`. The user and the host say where; the password
@@ -169,25 +179,26 @@ _NAMED_SECRETS: tuple[tuple[re.Pattern[str], str], ...] = (
     # password may hold an `@`, so it runs to the last one before the host.
     (
         re.compile(
-            r"(?i)(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,30}://[^/\s:@]{0,200}):[^\s/]{1,300}@"
+            r"(?i)(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,30}://[^/\s:@]{0,200}):[^\s/]{1,4000}@"
         ),
         rf"\1:{REDACTED}@",
     ),
     # `{"password": "…"}` inside a string - a request body handed to curl.
     (
         re.compile(
-            rf"""(?i)(["'])([\w-]{{0,40}}{_NAMED}[\w-]{{0,40}})\1(\s*:\s*)"""
-            r"""(?:"[^"]*"|'[^']*'|[^\s,}]+)"""
+            rf"""(?i)(["'])([\w-]{{0,{_NAME_CHARS}}}{_NAMED}[\w-]{{0,{_NAME_CHARS}}})\1(\s*:\s*)"""
+            r"""(?:"[^"]*(?:"|\Z)|'[^']*(?:'|\Z)|[^\s,}]+)"""
         ),
         rf"\1\2\1\3{REDACTED}",
     ),
     # A header: `Authorization: Basic …`, `X-API-Key: …`. The value may hold a
     # space, so it runs to the end of the line - or, when a quote opens the header,
-    # to that same quote, whatever other quote the value holds.
+    # to that same quote, whatever other quote the value holds. The boundary is in
+    # front of the name and not of the quote: `-H"X-API-Key: …"` has no space.
     # A bare `key` is a header name only behind a hyphen - `Key: Am` is a chord.
     (
         re.compile(
-            rf"""(?i)(?<![\w-])(["'])?((?:[a-z0-9]+-)*{_NAMED}|(?:[a-z0-9]+-)+key)(\s*:\s*)"""
+            rf"""(?i)(["'])?(?<![\w-])((?:[a-z0-9]+-)*{_NAMED}|(?:[a-z0-9]+-)+key)(\s*:\s*)"""
             r"""(?(1)(?:(?!\1)[^\r\n])+|[^"'\r\n]+)"""
         ),
         rf"\1\2\3{REDACTED}",
@@ -195,22 +206,32 @@ _NAMED_SECRETS: tuple[tuple[re.Pattern[str], str], ...] = (
     # `--password hunter2`, `--api-key=…`. Not `--password-stdin` or `--token-file`,
     # whose value is not the secret.
     (
-        re.compile(rf"(?i)(?<![\w-])(--[a-z0-9-]{{0,40}}{_NAMED})(\s+|=){_VALUE}"),
+        re.compile(
+            rf"(?i)(?<![\w-])(--[a-z0-9-]{{0,{_NAME_CHARS}}}{_NAMED})(\s+|=){_VALUE}"
+        ),
         rf"\1\2{REDACTED}",
     ),
     # `-u user:password` (curl). Only with the colon: `git push -u origin main`
-    # and `sort -u` name no one. Not before `//` either: `redis-cli -u redis://…`
-    # is a URL, and the rule above has already read it.
+    # and `sort -u` name no one. Not a URL either - `redis-cli -u redis://host` -
+    # which the first rule has already read; told by its scheme and not by the
+    # `//`, which a password may begin with.
     (
-        re.compile(r"""(?<!\S)(-u|--user)(\s+|=)(["'])([^\s:"']+):(?!//)[^"']*"""),
+        re.compile(
+            rf"""(?<!\S)(-u|--user)(\s+|=)(["'])(?!(?i:{_URL_SCHEMES})://)([^\s:"']+):[^"']*"""
+        ),
         rf"\1\2\3\4:{REDACTED}",
     ),
     (
-        re.compile(r"""(?<!\S)(-u|--user)(\s+|=)([^\s:"']+):(?!//)\S+"""),
+        re.compile(rf"""(?<!\S)(-u|--user)(\s+|=)(?!(?i:{_URL_SCHEMES})://)([^\s:"']+):\S+"""),
         rf"\1\2\3:{REDACTED}",
     ),
     # `API_KEY=… cmd`, `AWS_SECRET_ACCESS_KEY=…`, `?token=…`, `export X_TOKEN="a b"`.
-    (re.compile(rf"(?i)(?<!\w)(\w{{0,40}}{_NAMED}\w{{0,40}})={_VALUE}"), rf"\1={REDACTED}"),
+    (
+        re.compile(
+            rf"(?i)(?<!\w)(\w{{0,{_NAME_CHARS}}}{_NAMED}\w{{0,{_NAME_CHARS}}})={_VALUE}"
+        ),
+        rf"\1={REDACTED}",
+    ),
 )
 """Secrets recognisable only by what stands in front of them: the name stays and
 the value goes. In this order - a URL's password before anything reads its `:`.
@@ -219,18 +240,22 @@ the value goes. In this order - a URL's password before anything reads its `:`.
 begin anywhere and opens with an unbounded run - `\\w*token`, `[a-z0-9+.-]*://` -
 rescans the rest of a long unbroken string from each of its characters: measured
 at 7.1 s for 20,000 characters of base64, on the event loop. The lookbehind is
-what keeps a run to one attempt, and the `{0,40}` what keeps that attempt short."""
+what keeps a run to one attempt, and the bound what keeps that attempt short.
+The bounds are generous on purpose: at 40 a Spring property's name went unread
+and at 300 a token used as a URL's password went through whole."""
 
 TEXT_READ_CHARS = 4000
-"""How much of one text is read for secrets, and so the most of it that can be
-kept. Twice `ACTION_ARG_CHARS` and thirteen times `ACTION_RESULT_CHARS`: more
-than either can hold, so what is past it would have been cut anyway - and
-masking costs what is kept, not what came in."""
+"""The most of one text that is kept. Twice `ACTION_ARG_CHARS` and thirteen times
+`ACTION_RESULT_CHARS`: more than either can hold, so what is past it would have
+been cut anyway - and masking costs what is kept, not what came in."""
 
-_STRADDLE = 200
-"""How far back from that point a word is taken to have been cut in two. Every
-secret this module knows by its shape shows itself within forty characters, so a
-word with more than this much of it inside was read as what it is."""
+TEXT_READ_MARGIN = 1000
+"""How much further than that a long text is read. A secret that crosses the
+point where the kept part ends has to be seen whole to be masked whole, so the
+cut is made after the masking and never before it."""
+
+_SMALLEST_READ = 200
+"""With less room than this left, a longer value is left out and not started."""
 
 _CUT = "…"
 _SHORTEST_CUT = 16
@@ -249,31 +274,29 @@ def redact_text(text: str) -> str:
     return text.encode("utf-8", "backslashreplace").decode()
 
 
-def _head(text: str, limit: int = TEXT_READ_CHARS) -> tuple[str, bool]:
-    """The start of `text` that is read, and whether anything was left off.
+def read_text(text: str, limit: int = TEXT_READ_CHARS) -> str:
+    """The start of `text` with its secrets masked: at most `limit` characters,
+    at the cost of `limit + TEXT_READ_MARGIN` however long `text` is.
 
-    Cut at `limit`, and then back to the last whitespace when that is near: the
-    word the cut landed in is only partly there, and the start of a key is too
-    short to be recognised as one - `sk-a1B2` would be kept as ordinary text.
+    **Masked, then cut - in that order.** Cut first, a secret lying across the
+    cut is only partly there, and part of a secret is not recognised as one:
+    `sk-a1B2` reads as a word, a URL shows its password and not the `@` after
+    it, a quoted passphrase loses its closing quote. So `TEXT_READ_MARGIN` more
+    than is kept is read, and the cut falls in text that has been masked.
+
+    That moves the same problem to where the reading stops, so the margin is
+    taken off the end again - off the masked text, since masking changes its
+    length - but never back past the last thing that was masked: a secret cut
+    off by the end of the reading is the last thing in it, so whatever stands
+    before a mask is whole. A text short enough to be read whole has no such
+    end and loses nothing.
     """
-    if len(text) <= limit:
-        return text, False
-    head = text[: max(limit, 0)]
-    if text[len(head)].isspace():
-        return head, True  # the cut fell between two words
-    tail = head[-_STRADDLE:]
-    space = _last_space(tail)
-    if space is None:
-        return head, True  # one long word, read as what it is
-    return head[: len(head) - len(tail) + space], True
-
-
-def _last_space(tail: str) -> int | None:
-    """Where the last whitespace in `tail` is, or None when it has none."""
-    for index in range(len(tail) - 1, -1, -1):
-        if tail[index].isspace():
-            return index
-    return None
+    if len(text) <= limit + TEXT_READ_MARGIN:
+        return redact_text(text)[:limit]
+    masked = redact_text(text[: limit + TEXT_READ_MARGIN])
+    last_mask = masked.rfind(REDACTED)
+    whole = max(len(masked) - TEXT_READ_MARGIN, last_mask + len(REDACTED) if last_mask >= 0 else 0)
+    return masked[: min(limit, whole)]
 
 
 class _Room:
@@ -284,9 +307,16 @@ class _Room:
         self.left = chars
 
     def read(self, text: str) -> str:
-        head, cut = _head(text, min(TEXT_READ_CHARS, self.left))
-        self.left -= len(head)
-        return redact_text(head) + (_CUT if cut else "")
+        limit = min(TEXT_READ_CHARS, self.left)
+        if len(text) <= limit:
+            self.left -= len(text)
+            return redact_text(text)
+        if limit < _SMALLEST_READ:
+            # The last of the room would hold the start of this and no more.
+            self.left = 0
+            return _CUT
+        self.left -= limit
+        return read_text(text, limit) + _CUT
 
 
 def redact_arguments(arguments: Mapping[str, Any]) -> dict[str, Any]:
@@ -395,9 +425,8 @@ def summarize_result(content: str, *, outside: bool) -> str:
     """
     if outside:
         return f"read {len(content.splitlines())} line(s), {len(content)} chars"
-    head, _ = _head(content)
     # Masked before it is cut, or a token straddling the cut would keep its head.
-    return _one_line(redact_text(head))[:ACTION_RESULT_CHARS]
+    return _one_line(read_text(content))[:ACTION_RESULT_CHARS]
 
 
 class ActionLog:
