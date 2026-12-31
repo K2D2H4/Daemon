@@ -490,7 +490,10 @@ def test_only_the_residents_boot_reads_a_hand_delete(tmp_path: Path) -> None:
     from daemon.config import Settings
 
     settings = Settings(_env_file=None, data_dir=tmp_path, provider="ollama",
-                        telegram_bot_token="x", telegram_allowed_users=[1])
+                        # Not a short word: `_build_io` installs a log filter that
+                        # redacts the token for the rest of the process.
+                        telegram_bot_token="123456:AAHfake-token-value",
+                        telegram_allowed_users=[1])
 
     def seed() -> int:
         own = Store.open(tmp_path / DB_FILENAME)
