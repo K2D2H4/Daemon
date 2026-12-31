@@ -47,6 +47,10 @@ _KEEP_REQUEST = re.compile(
     r"|메모\s?해"
     r"|적어\s?(?:둬|놔|줘)"
     r"|알아\s?(?:둬|놔)"
+    r"|챙겨\s?(?:둬|놔|줘)"
+    # Not when a question follows: "꼭 기억하지?", "잊지 말고 챙겼어?".
+    r"|꼭\s?기억(?!\s?나)(?![^?]*\?)"
+    r"|잊지\s?말고(?![^?]*\?)"
 )
 _FROM_NOW_ON = re.compile(
     r"(?:앞으로|다음부터|이제부터).*?"
@@ -63,7 +67,8 @@ def asks_to_remember(text: str) -> bool:
     corrections of 2027-01-01, R1 and review round 1).
 
     Request forms only: "기억해 줘/둬/놔", "잊지 마", "저장해", "메모해", "적어 둬", "알아
-    둬", and "앞으로 / 다음부터 / 이제부터" with a request. Not a quiz or a recollection -
+    둬", "챙겨 둬/놔/줘", "꼭 기억" and "잊지 말고" with no question after them, and
+    "앞으로 / 다음부터 / 이제부터" with a request. Not a quiz or a recollection -
     "기억나?", "강아지 이름 기억해?", "기억하지?", "기억함" - and not a word that merely
     holds the letters: 적어도, 메모리, 메모장, 저장소.
 

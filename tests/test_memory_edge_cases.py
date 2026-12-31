@@ -504,6 +504,13 @@ async def test_a_save_whose_command_ran_in_the_next_wake_is_read_with_it(
         "적어 둬",
         "이제부터 반말해",
         "기억해.",
+        # Review round 1 of Task B: three more request forms.
+        "이거 챙겨 둬",
+        "내 생일 챙겨줘",
+        "이 주소 챙겨 놔",
+        "이건 꼭 기억해",
+        "꼭 기억하고 있어",
+        "잊지 말고 아침마다 알려 줘",
     ],
 )
 def test_a_request_to_keep_something_is_asked(words: str) -> None:
@@ -525,6 +532,11 @@ def test_a_request_to_keep_something_is_asked(words: str) -> None:
         "저장소 주소 알려줘",
         "앞으로 가 봐",
         "메모장 열어 줘",
+        "그거 꼭 기억해?",
+        "꼭 기억나?",
+        "꼭 기억하지?",
+        "잊지 말고 챙겼어?",
+        "우산 챙겼어?",
         "아, 이직 준비는 일단은 스탑했고 지금은 아마 1월 중순쯤부터 "
         "사이드 프로젝트 하나 시작할 예정이야.",
         "테크레디에서 일은 계속하고 있는데 현재 직장 겸업으로 아마 "
