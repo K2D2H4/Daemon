@@ -316,6 +316,15 @@ def test_what_is_not_a_secret_is_left_alone() -> None:
         "ssh -p 2222 집서버",
         "docker login --password-stdin registry.local",
         "tool --token-file ~/집/token.txt run",
+        # An ordinary query string is not a credential.
+        "curl https://search.test/?q=기타+코드&page=2",
+        "open https://example.com/list?keyword=기타&monkey=1&sort=key",
+        "docker login -u me registry.local",
+        "docker run -p 8080:80 nginx",
+        "sshpass -f ~/집/pw.txt ssh me@집서버",
+        "git clone https://deploy-user@git.example.com/r.git",
+        "eyJ 로 시작하는 문자열은 JSON 을 base64 로 쓴 것",
+        "if count == 3: token_count == limit",
     ],
 )
 def test_ordinary_commands_paths_and_korean_are_not_mangled(plain: str) -> None:
@@ -454,6 +463,12 @@ _BASE64ISH = "QUJD+abc/0123456789xyzXYZ="
         ("--" + "token-" * 60 + " ") * 270,
         ("a://b:" + "c" * 4000 + "/") * 25,
         'TOKEN="' + "a b " * 25_000,
+        "eyJ" + "a" * 100_000,
+        ("eyJ" + "a" * 30 + ".") * 3000,
+        "https://" + "c" * 100_000,
+        ("?key=" + "a" * 500 + "&sig=") * 190,
+        ("docker login " + "x" * 300 + " ") * 300,
+        ("token" * 30 + " = ") * 600,
     ],
     ids=[
         "base64",
@@ -468,6 +483,12 @@ _BASE64ISH = "QUJD+abc/0123456789xyzXYZ="
         "long flags",
         "long passwords",
         "open quote",
+        "jwt head",
+        "jwt parts",
+        "url userinfo",
+        "query keys",
+        "docker login",
+        "spaced assignment",
     ],
 )
 def test_a_long_unbroken_string_costs_no_more_than_a_short_one(unbroken: str) -> None:
@@ -620,6 +641,55 @@ def test_a_value_that_gets_only_the_last_of_the_room_is_left_out_whole() -> None
 )
 def test_the_bounds_do_not_let_a_long_one_through(text: str, kept: str) -> None:
     assert actions.redact_text(text) == kept
+
+
+_JWT = (
+    "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dBjftJeZ4CVPmB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+)
+
+
+@pytest.mark.parametrize(
+    ("text", "kept"),
+    [
+        # An ini file's spelling: spaces round the `=`.
+        ("aws_secret_access_key = abc/def+ghi", "aws_secret_access_key = [redacted]"),
+        ("db_password\t=\t'hun ter2'", "db_password\t=\t[redacted]"),
+        ("gpg --passphrase hunter2 -c 일기.txt", "gpg --passphrase [redacted] -c 일기.txt"),
+        ("gpg --passphrase=hunter2 -c x", "gpg --passphrase=[redacted] -c x"),
+        ("sshpass -p hunter2 ssh me@집서버", "sshpass -p [redacted] ssh me@집서버"),
+        ("sshpass -p'hun ter2' ssh me@집서버", "sshpass -p[redacted] ssh me@집서버"),
+        (
+            "docker login -u me -p hunter2 registry.local",
+            "docker login -u me -p [redacted] registry.local",
+        ),
+        ("docker login -p=hunter2 registry.local", "docker login -p=[redacted] registry.local"),
+        # A token as the whole userinfo: no colon to say which half is the secret.
+        (
+            f"git clone https://{'t0K9' * 10}@github.com/me/r.git",
+            "git clone https://[redacted]@github.com/me/r.git",
+        ),
+        (f"토큰은 {_JWT} 이야", "토큰은 [redacted] 이야"),
+        (f'curl -H "X-Session: {_JWT}" x.test', 'curl -H "X-Session: [redacted]" x.test'),
+        (
+            "curl https://maps.test/api?key=AbC123xyz&q=서울",
+            "curl https://maps.test/api?key=[redacted]&q=서울",
+        ),
+        (
+            "open https://s3.test/f.zip?X-Expires=60&sig=AbC%2F123&v=2",
+            "open https://s3.test/f.zip?X-Expires=60&sig=[redacted]&v=2",
+        ),
+        ("https://x.test/cb?a=1&token=abc123", "https://x.test/cb?a=1&token=[redacted]"),
+    ],
+)
+def test_the_forms_the_review_found_going_through_are_masked(text: str, kept: str) -> None:
+    assert actions.redact_text(text) == kept
+    assert actions.redact_arguments({"command": text}) == {"command": kept}
+
+
+def test_a_passphrase_argument_is_redacted_whole() -> None:
+    kept = actions.redact_arguments({"passphrase": "correct horse", "path": "~/집/키"})
+
+    assert kept == {"passphrase": "[redacted]", "path": "~/집/키"}
 
 
 def test_a_long_secret_that_begins_inside_what_is_read_is_masked_whole() -> None:
