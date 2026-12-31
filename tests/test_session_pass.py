@@ -1108,3 +1108,28 @@ async def test_an_instruction_a_pass_concludes_is_dated_by_the_last_word_it_rest
         "SELECT body, observed_at FROM memory_entries")}
     assert dated["요체로 말한다"] == utc_iso(NOW + timedelta(minutes=10))
     assert dated["말투에 예민하다"] == utc_iso(NOW)
+
+
+async def test_one_asking_line_with_two_memories_keeps_the_one_remember_missed(
+    data_dir: Path, store: Store
+) -> None:
+    """Task B review round 3: `remember` kept only the meeting; the pass's dog
+    name cites the same line and is another memory, so it is stored. Only a
+    proposal that reads as the save itself is dropped as already saved."""
+    line = "기억해, 금요일 회의 3시, 그리고 강아지 이름은 초코"
+    words = say(store, line)
+    saved = await remembered(
+        data_dir, store, "금요일 회의는 3시다", [words], quote=line, observed_at=NOW
+    )
+    night, _model = session_pass(
+        data_dir, store,
+        reply(facts=[fact("강아지 이름은 초코다", [words], kind="trait"),
+                     fact("금요일 회의는 오후 3시다", [words], kind="state")]),
+    )
+
+    result = await night.run_session(SID, force=True)
+
+    assert entry(store, saved)["status"] == "active"
+    assert sorted(curated.read(data_dir)) == ["강아지 이름은 초코다", "금요일 회의는 3시다"]
+    assert any("already saved by the owner" in problem and "오후 3시" in problem
+               for problem in result.problems), result.problems

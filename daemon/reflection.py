@@ -48,6 +48,7 @@ prose that does not exist.
 from __future__ import annotations
 
 import asyncio
+import difflib
 import json
 import logging
 import re
@@ -68,7 +69,7 @@ from daemon.llm.base import Message, ProviderError
 from daemon.llm.gateway import LLMGateway
 from daemon.memory import entities as entity_notes
 from daemon.memory import log
-from daemon.memory.curated import ALL_ACTIVE, MAX_INJECTED, CuratedMemory
+from daemon.memory.curated import ALL_ACTIVE, EDIT_SIMILARITY, MAX_INJECTED, CuratedMemory
 from daemon.memory.curated import expire_due as expire_due_facts
 from daemon.memory.entities import EntityNotes, UnsafeName
 from daemon.memory.sessions import SESSION_QUIET
@@ -409,6 +410,18 @@ def concrete_tokens(body: str) -> tuple[str, ...]:
             if len(last) >= 2:
                 found.append(last.lower())
     return tuple(dict.fromkeys(found))
+
+
+def _same_memory(proposed: str, saved: str) -> bool:
+    """Whether a pass's sentence reads as a save it cites the request of: as alike
+    as a reworded line (`EDIT_SIMILARITY`), or holding one of the save's values
+    (`concrete_tokens`). "기억해, 금요일 회의 3시, 그리고 강아지 이름은 초코" asks for
+    two; `remember` keeping the meeting does not make the dog's name a copy."""
+    ratio = difflib.SequenceMatcher(None, " ".join(proposed.split()), " ".join(saved.split()))
+    lowered = proposed.lower()
+    return ratio.ratio() >= EDIT_SIMILARITY or any(
+        token in lowered for token in concrete_tokens(saved)
+    )
 
 
 def is_filler(text: str, names: Sequence[str] = ()) -> bool:
@@ -3202,7 +3215,8 @@ class Reflection:
             # session's pass replaced a `remember` row with its own wording and
             # dropped the "open_path" the owner's save carried. A proposal that
             # would end one is about the same thing, and is dropped.
-            # So is one resting on the words the save was asked in.
+            # So is one resting on the words the save was asked in that reads as
+            # the save itself - one line can ask for two memories (`_same_memory`).
             owners_save = next(
                 (
                     target
@@ -3216,6 +3230,7 @@ class Reflection:
                     for save in saves
                     if _is_rule(save) == is_rule
                     and set(fact.evidence) & set(json.loads(save["evidence"]))
+                    and _same_memory(fact.body, str(save["body"]))
                 ),
                 None,
             )

@@ -562,7 +562,9 @@ save carried (`daemon/MEASURED.md`).
 **Ruled.** No pass - session, nightly, weekly - supersedes, updates or rewords a `remember` row
 that `standing.asked_for` reads as asked for. It may confirm it or add evidence. A proposal
 that names one in `updates`, takes its key, or (same class) cites the words it was asked in
-is dropped as "already saved by the owner". The weekly pass refuses a merge or retirement of
+and reads as the save - as alike as a reworded line (`EDIT_SIMILARITY`) or holding one of its
+values - is dropped as "already saved by the owner". One line can ask for two memories: the
+one `remember` missed is still stored. The weekly pass refuses a merge or retirement of
 one, and of two rows that read the same the night keeps the owner's. The verifier is shown,
 for the save itself, the assistant sentence across the wake that its request points at - the
 same one a pass's own proposal is shown (`Reflection._answered`).
