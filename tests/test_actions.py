@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -415,3 +416,88 @@ def test_a_secret_straddling_the_cut_does_not_keep_its_head() -> None:
     summary = actions.summarize_result("가" * 290 + " " + SK, outside=False)
 
     assert "sk-" not in summary and summary.endswith("[redacted")
+
+
+@pytest.mark.parametrize(
+    ("text", "kept"),
+    [
+        # No user before the password.
+        ("redis-cli -u redis://:hunter2@캐시:6379/0", "redis-cli -u redis://:[redacted]@캐시:6379/0"),
+        # An `@` inside the password: nothing of it is left behind.
+        ("git clone https://me:p@ss@host.test/r.git", "git clone https://me:[redacted]@host.test/r.git"),
+        # The header's value ends at the quote that opened it, not at the first of either.
+        ("""curl -H "X-API-Key: it's-a-secret" x""", 'curl -H "X-API-Key: [redacted]" x'),
+        ("""curl -H 'Cookie: sid="abc def"' x""", "curl -H 'Cookie: [redacted]' x"),
+    ],
+)
+def test_the_odd_forms_leave_nothing_behind(text: str, kept: str) -> None:
+    assert actions.redact_text(text) == kept
+
+
+_BASE64ISH = "QUJD+abc/0123456789xyzXYZ="
+
+
+@pytest.mark.parametrize(
+    "unbroken",
+    [
+        _BASE64ISH * (100_000 // len(_BASE64ISH)),
+        "a" * 100_000,
+        "token" * 20_000,
+        '"' + "token" * 20_000,
+        "a://b:" * 16_000,
+        "--" + "a-" * 50_000,
+        "x-" * 50_000 + "key",
+    ],
+    ids=["base64", "one letter", "token", "quoted token", "urls", "flag", "header"],
+)
+def test_a_long_unbroken_string_costs_no_more_than_a_short_one(unbroken: str) -> None:
+    """A minified file handed to `write_file`, a base64 blob a command printed.
+    This runs on the event loop - on voice, with the owner waiting - so what it
+    costs has to follow what is kept and not what came in. The first version went
+    quadratic: seven seconds for twenty thousand characters."""
+    started = time.perf_counter()
+    kept = actions.redact_arguments({"content": unbroken, "path": "~/노트/계획.md"})
+    summary = actions.summarize_result(unbroken, outside=False)
+    elapsed = time.perf_counter() - started
+
+    assert elapsed < 0.2, f"{elapsed:.2f}s"
+    assert kept["path"] == "~/노트/계획.md"
+    assert len(actions.arguments_json({"content": unbroken})) <= actions.ACTION_ARG_CHARS
+    assert len(summary) <= actions.ACTION_RESULT_CHARS
+
+
+def test_many_long_values_cost_no_more_than_one() -> None:
+    blob = "token=" + "a" * 50_000
+    started = time.perf_counter()
+    kept = actions.redact_arguments(
+        {"files": [blob] * 200, "path": "~/노트/계획.md", "nested": {"more": [blob] * 200}}
+    )
+    elapsed = time.perf_counter() - started
+
+    assert elapsed < 0.2, f"{elapsed:.2f}s"
+    assert kept["path"] == "~/노트/계획.md", "the short value beside them is read first"
+    assert "aaaa" not in json.dumps(kept)
+
+
+def test_a_secret_cut_off_by_the_input_cap_does_not_keep_its_head() -> None:
+    """Only the start of a long text is read. A key that begins just before that
+    point is too short to recognise there, so the last partial word goes with it."""
+    padding = "가나다 " * 2000
+    for lead in range(0, 12):
+        text = padding[: actions.TEXT_READ_CHARS - lead] + SK + " 그리고 계속"
+        kept = actions.redact_arguments({"content": text})["content"]
+        assert "sk-" not in kept and "a1B2" not in kept, lead
+
+    spaced = (" " * 40 + "가") * 200
+    for lead in range(0, 12):
+        text = spaced[: actions.TEXT_READ_CHARS - lead] + SK + " 끝"
+        summary = actions.summarize_result(text, outside=False)
+        assert "sk" not in summary and "a1B2" not in summary, lead
+
+
+def test_a_long_secret_that_begins_inside_what_is_read_is_masked_whole() -> None:
+    text = "가나다 " * 200 + "TOKEN=" + "x" * 5000 + " 끝"
+
+    kept = actions.redact_arguments({"content": text})["content"]
+
+    assert "xxx" not in kept and "TOKEN=[redacted]" in kept
