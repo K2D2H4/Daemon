@@ -126,7 +126,10 @@ def test_what_was_left_out_is_counted_in_full(store: Store, tmp_path: Path) -> N
     block = companion(store, tmp_path).standing_block()
 
     kept = block.count("- [#")
-    assert block.split("\n")[-1] == f"({60 - kept}개 더 있다 - recall 로 찾는다)"
+    # Named, not only counted (docs/adr/0028, corrections of 2027-01-01, R8).
+    note = block.split("\n")[-1]
+    assert note.startswith("(자리가 모자라 줄을 싣지 못한 지시: ")
+    assert note.count("#") == 60 - kept
 
 
 def test_an_untrusted_instruction_is_not_injected_and_a_rebuilt_one_is(
@@ -219,7 +222,10 @@ def test_over_budget_drops_oldest_instruction_and_says_how_many(
     assert [f"[#{entry}]" in block for entry in reversed(ids)] == (
         [True] * len(kept) + [False] * (12 - len(kept))
     )
-    assert lines[-1] == f"({12 - len(kept)}개 더 있다 - recall 로 찾는다)"
+    cut = ", ".join(f"#{entry}" for entry in reversed(ids[: 12 - len(kept)]))
+    assert lines[-1] == (
+        f"(자리가 모자라 줄을 싣지 못한 지시: {cut} - 여전히 유효하다, recall 로 찾는다)"
+    )
 
 
 def test_with_facts_the_block_lists_them_under_the_instructions(

@@ -1235,9 +1235,10 @@ def render_standing(
     the facts, or an empty string.
 
     An instruction's line is its `[#id]` and its words. No age, unlike a state: it
-    does not go stale, it holds until the owner changes it. Both lists arrive in the
-    order they are to be cut in - instructions newest first, facts most important
-    first - and each keeps as many whole lines from the top as fit its ceiling.
+    does not go stale, it holds until the owner changes it. Both lists arrive in
+    the order they are to be cut in - instructions said last first, facts most
+    important first - and each keeps, from the top, every whole line that still fits
+    its ceiling (`_fit`).
     """
     return _standing_parts(instructions, facts, nonce, now=now)[0]
 
@@ -1255,6 +1256,7 @@ def _standing_parts(
     said = within(
         [instruction_line(item.entry_id, item.content) for item in instructions],
         STANDING_INSTRUCTION_CHARS,
+        ids=[item.entry_id for item in instructions],
     )
     if said:
         blocks.append("\n".join([STANDING_HEADER, *said]))
@@ -1263,44 +1265,68 @@ def _standing_parts(
     if lines:
         known = within(lines, STANDING_FACT_CHARS)
         blocks.append("\n".join([curated_header(nonce), "", *known, "", curated_footer(nonce)]))
-    shown = frozenset(item.entry_id for item in facts[:kept] if item.entry_id is not None)
+    shown = frozenset(
+        facts[index].entry_id for index in kept if facts[index].entry_id is not None
+    )
     return "\n\n".join(blocks), shown
 
 
 def instruction_line(entry_id: int | None, body: str) -> str:
     """One standing instruction as its line, on every surface: the chat prompt, the
     voice session's opening and the wake context (`daemon/proactivity/wake_context.py`)
-    all show this, cut at the same `RECALL_ITEM_LIMIT`."""
-    return f"- [#{entry_id}] {_one_line(body)}"
+    all show this.
+
+    Never cut, unlike every other recalled line (docs/adr/0028, corrections of
+    2027-01-01, R8): the end of a procedure is often its point ("마지막으로 반드시
+    확인을 받는다"), and a line too long for the list is left out whole and named
+    (`within`)."""
+    return f"- [#{entry_id}] {_flat(body)}"
 
 
-def _fit(lines: Sequence[str], cap: int) -> int:
-    """How many of `lines`, from the top, `within` keeps."""
+def _fit(lines: Sequence[str], cap: int, ids: Sequence[int | None] | None = None) -> list[int]:
+    """Which of `lines`, by index, `within` keeps: from the top, every line that
+    still fits, and room for the note saying what was left out.
+
+    A line that does not fit is skipped and the packing goes on (docs/adr/0028,
+    corrections of 2027-01-01, R8): it used to stop there, and one long instruction
+    took every older one out of the prompt with it."""
     if sum(len(line) + 1 for line in lines) <= cap:
-        return len(lines)
-    # Room for the note at its longest, so keeping one line fewer never overruns.
-    room = cap - len(_left_out(len(lines))) - 1
-    kept = 0
-    for line in lines:
-        if len(line) + 1 > room:
-            break
-        room -= len(line) + 1
-        kept += 1
-    return kept
+        return list(range(len(lines)))
+    reserve = 0
+    while reserve <= cap:
+        room = cap - reserve
+        kept = []
+        for index, line in enumerate(lines):
+            if len(line) + 1 <= room:
+                room -= len(line) + 1
+                kept.append(index)
+        note = _left_out(lines, kept, ids)
+        used = sum(len(lines[index]) + 1 for index in kept)
+        if used + len(note) + 1 <= cap:
+            return kept
+        reserve = max(reserve + 1, len(note) + 1)
+    return []
 
 
-def _left_out(count: int) -> str:
-    return f"({count}개 더 있다 - recall 로 찾는다)"
+def _left_out(lines: Sequence[str], kept: Sequence[int], ids: Sequence[int | None] | None) -> str:
+    """The note for what `_fit` left out: how many, or - for instructions - which."""
+    shown = set(kept)
+    cut = [index for index in range(len(lines)) if index not in shown]
+    named = [ids[index] for index in cut if ids is not None and ids[index] is not None]
+    if ids is not None and len(named) == len(cut):
+        listed = ", ".join(f"#{entry_id}" for entry_id in named)
+        return f"(자리가 모자라 줄을 싣지 못한 지시: {listed} - 여전히 유효하다, recall 로 찾는다)"
+    return f"({len(cut)}개 더 있다 - recall 로 찾는다)"
 
 
-def within(lines: Sequence[str], cap: int) -> list[str]:
-    """As many of `lines` from the top as fit `cap` characters, and one more line
-    saying how many were left out. What is left out is not lost: it is still
-    remembered, and a search finds it."""
-    kept = _fit(lines, cap)
-    if kept == len(lines):
+def within(lines: Sequence[str], cap: int, *, ids: Sequence[int | None] | None = None) -> list[str]:
+    """Every line of `lines` from the top that fits `cap` characters, and one more
+    line saying what was left out - by `ids` when they are given. What is left out
+    is not lost: it is still remembered, and a search finds it."""
+    kept = _fit(lines, cap, ids)
+    if len(kept) == len(lines):
         return list(lines)
-    return [*lines[:kept], _left_out(len(lines) - kept)]
+    return [*(lines[index] for index in kept), _left_out(lines, kept, ids)]
 
 
 def fact_line(item: RecalledItem, now: datetime) -> str:
@@ -1533,10 +1559,15 @@ def _label(item: RecalledItem | LoggedMessage) -> str:
     return f"{item.role}, {item.origin} source - not the user's own words"
 
 
+def _flat(content: str) -> str:
+    """`_one_line` without the cut: a standing instruction is shown whole."""
+    return " ".join(_MARKER_RE.sub("(marker removed)", content).split())
+
+
 def _one_line(content: str) -> str:
     """Collapse to a single line so one recalled item cannot look like several,
     and strip anything shaped like a boundary marker."""
-    flat = " ".join(_MARKER_RE.sub("(marker removed)", content).split())
+    flat = _flat(content)
     if len(flat) <= RECALL_ITEM_LIMIT:
         return flat
     return flat[: RECALL_ITEM_LIMIT - 1].rstrip() + "…"

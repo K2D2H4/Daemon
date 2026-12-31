@@ -480,6 +480,63 @@ async def test_an_instruction_keeps_its_day_words(
     )
 
     assert _entry(store, _saved_id(reply))["body"] == "'오늘 일정'이라고 하면 캘린더를 연다"
+    assert _entry(store, _saved_id(reply))["valid_until"] is None
+
+
+async def test_an_instructions_own_span_is_written_as_a_date(
+    tool: Remember, store: Store, sessions: SessionTracker
+) -> None:
+    """"내일부터 요체로", left as it was said, means "from tomorrow" on every later day
+    (docs/adr/0028, corrections of 2027-01-01, R8). Only the span is anchored: the
+    trigger words in the same sentence stay as the owner will say them."""
+    _say(store, sessions, "내일부터 요체로 말해 줘. 그리고 '오늘 일정' 하면 캘린더 열어 줘")
+    today = clock.local(clock.now()).date()
+    tomorrow = today + timedelta(days=1)
+    year = "" if tomorrow.year == today.year else f"{tomorrow.year}년 "
+
+    reply = await tool.run(
+        {"what": "내일부터 요체로 말하고, '오늘 일정' 하면 캘린더를 연다", "kind": "instruction"}
+    )
+
+    row = _entry(store, _saved_id(reply))
+    assert row["body"] == (
+        f"{year}{tomorrow.month}월 {tomorrow.day}일부터 요체로 말하고, "
+        "'오늘 일정' 하면 캘린더를 연다"
+    )
+    assert row["valid_until"] is None
+
+
+@pytest.mark.parametrize(
+    ("what", "days_on"),
+    [
+        ("오늘만 반말로 말한다", 0),
+        ("오늘 하루만 반말로 말한다", 0),
+        ("이번 주만 반말로 말한다", None),
+    ],
+)
+async def test_only_today_or_this_week_ends_then_without_until(
+    tool: Remember, store: Store, sessions: SessionTracker, what: str, days_on: int | None
+) -> None:
+    _say(store, sessions, f"{what.removesuffix('말한다')}해 줘")
+    today = clock.local(clock.now()).date()
+    sunday = today + timedelta(days=6 - today.weekday())
+
+    reply = await tool.run({"what": what, "kind": "instruction"})
+
+    row = _entry(store, _saved_id(reply))
+    end = today if days_on == 0 else sunday
+    assert row["valid_until"] == end.isoformat()
+
+
+async def test_an_until_the_model_gave_is_kept_over_only_today(
+    tool: Remember, store: Store, sessions: SessionTracker
+) -> None:
+    _say(store, sessions, "오늘만 반말로 해 줘")
+    later = (clock.local(clock.now()).date() + timedelta(days=2)).isoformat()
+
+    reply = await tool.run({"what": "오늘만 반말로 말한다", "kind": "instruction", "until": later})
+
+    assert _entry(store, _saved_id(reply))["valid_until"] == later
 
 
 async def test_until_is_stored_as_the_end_date(

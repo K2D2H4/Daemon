@@ -260,14 +260,43 @@ def absolutize(text: str, said: date) -> str:
     December is next year's 1월 1일, and read back in March it would be taken for
     the one already past. Within the year it is left out, as it is said.
     """
+    return _absolutize(text, said, scoped=False)
+
+
+SCOPE_PARTICLES = ("부터", "까지", "만")
+"""What makes a day word in a standing instruction the instruction's own span -
+"내일부터 요체로", "금요일까지 반말로", "오늘만" - rather than words the owner will
+say ("'오늘 일정' 하면")."""
+
+
+def absolutize_scoped(text: str, said: date) -> str:
+    """`absolutize` for a standing instruction: only a day word that is the
+    instruction's span (`SCOPE_PARTICLES` straight after it) is written as a date.
+
+    An instruction is read on every later day, so "내일부터 요체로" left as it was
+    said means "from tomorrow" forever. Its trigger words are left alone: "'오늘
+    일정' 하면 캘린더를 연다" is about what the owner will say, on whatever day
+    (docs/adr/0028, corrections of 2027-01-01, R8)."""
+    return _absolutize(text, said, scoped=True)
+
+
+def _absolutize(text: str, said: date, *, scoped: bool) -> str:
+    def keep(end: int) -> bool:
+        if not scoped:
+            return True
+        rest = text[end:]
+        return rest.startswith(SCOPE_PARTICLES) and not rest.startswith("만큼")
+
     monday = said - timedelta(days=said.weekday())
     found: list[tuple[int, int, date]] = []
     for match in WEEKDAY_RE.finditer(text):
-        if match[1] is not None:
+        if match[1] is not None and keep(match.end()):
             week = _WEEK_OFFSETS["".join(match[1].split())]
             day = monday + timedelta(days=week + WEEKDAYS.index(match[2]))
             found.append((match.start(), match.end(), day))
     for match in AFTER_RE.finditer(text):
+        if not keep(match.end()):
+            continue
         days = int(match[1]) * (7 if match[2] == "주" else 1)
         found.append((match.start(), match.end(), said + timedelta(days=days)))
     words = list(_DAY_WORD_RE.finditer(text))
@@ -279,7 +308,7 @@ def absolutize(text: str, said: date) -> str:
             index + 1 < len(words) and words[index + 1].start() == match.end()
         ):
             continue
-        if not _names_a_day(text, match.start(), match.end()):
+        if not _names_a_day(text, match.start(), match.end()) or not keep(match.end()):
             continue
         offset = _DAY_WORD_OFFSETS[match[0]]
         found.append((match.start(), match.end(), said + timedelta(days=offset)))

@@ -335,7 +335,7 @@ def _rules_block(rules: Sequence[str]) -> tuple[str, Sequence[str]]:
 
 
 def _instructions_block(now: datetime, store: Store) -> str:
-    """What the owner asked for "from now on", newest first: the lines the chat
+    """What the owner asked for "from now on", said last first: the lines the chat
     prompt shows, cut where it cuts them (`daemon/companion.py`, `instruction_line`
     and `within`), so she speaks first the way she answers.
 
@@ -358,10 +358,13 @@ def _instructions_block(now: datetime, store: Store) -> str:
             )
             if row["created_at"] <= latest
         ),
-        key=lambda row: (row["updated_at"], row["id"]),
+        # When the owner said it, never `updated_at`, which a restore or a promote
+        # moves (docs/adr/0028, corrections of 2027-01-01, R4).
+        key=lambda row: (row["observed_at"] or row["created_at"], row["id"]),
         reverse=True,
     )
     lines = []
+    ids = []
     for row in rows:
         if row["origin"] == "untrusted":
             logger.warning(
@@ -369,7 +372,8 @@ def _instructions_block(now: datetime, store: Store) -> str:
             )
             continue
         lines.append(instruction_line(row["id"], row["body"]))
-    body = within(lines, STANDING_INSTRUCTION_CHARS)
+        ids.append(int(row["id"]))
+    body = within(lines, STANDING_INSTRUCTION_CHARS, ids=ids)
     return "\n".join(["## 상시 지시", *(body or ["(없다)"])])
 
 
