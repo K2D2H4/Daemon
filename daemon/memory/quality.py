@@ -554,6 +554,10 @@ ACTING_TOOLS = frozenset(
         "notify",
         "desktop",
         "delegate_task",
+        "send_message",
+        "quiet_until",
+        "proactive_preference",
+        "start_screen_share",
     }
 )
 """The calls that change something or write a memory: one in a session means the

@@ -322,7 +322,9 @@ more, or letters and a digit. A lone digit ("1", "5.") and scraps such as "2 3 4
 noise. A voice session with a live action record of a call that changes something or
 writes a memory is never relabelled `ambient` / `wake_mismatch` (`classify_session(acted=)`,
 `session_acted`, `quality.ACTING_TOOLS`: remember, correct_memory, run_command, open_path,
-write_file, notify, desktop, delegate_task, and every connected server's tool): a polite
+write_file, notify, desktop, delegate_task, send_message, quiet_until, proactive_preference,
+start_screen_share - the last four added in Task B's review round 2 - and every connected
+server's tool): a polite
 "그리고 이것도 벨라 기억해 줄래요?" had set the whole session aside and its save was
 withdrawn without a verifier. A call that only looks (recall, see_screen, list_dir,
 read_file, system_state, web_search, fetch_page) does not count: the model makes those on

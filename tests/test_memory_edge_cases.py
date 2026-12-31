@@ -1703,7 +1703,9 @@ def test_a_session_where_only_something_was_looked_at_did_not_act(
 
 @pytest.mark.parametrize(
     "tool", ["remember", "correct_memory", "run_command", "open_path", "write_file", "notify",
-             "desktop", "delegate_task", "notion__create_page"],
+             "desktop", "delegate_task", "notion__create_page",
+             # Review round 2: these change something too.
+             "send_message", "quiet_until", "proactive_preference", "start_screen_share"],
 )
 def test_a_session_where_something_was_done_acted(store: Store, tool: str) -> None:
     voice = SessionTracker("voice")
