@@ -77,10 +77,10 @@ class SessionTracker:
         self._last: datetime | None = None
         self._on_row: list[RowListener] = []
         self._on_close: list[CloseListener] = []
-        # Only a typed session outlives the process, and only one this class named:
-        # an `r…` id is a guess `Store.assign_sessions` made about rebuilt rows, and
-        # a row written now joins a session that was observed.
-        if seed is not None and surface == "text" and seed[0].startswith(_PREFIX["text"]):
+        # Only a typed session outlives the process. One guessed from a rebuild (an
+        # `r…` id, `Store.assign_sessions`) is carried on like one that was observed:
+        # after `daemon reindex` it is still the conversation the owner is in.
+        if seed is not None and surface == "text":
             self._current, self._last = seed[0], _utc(seed[1])
 
     @property

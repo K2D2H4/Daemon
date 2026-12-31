@@ -6385,6 +6385,7 @@ async def test_the_resident_voice_runtime_owns_one_tracker_for_every_wake_round(
     monkeypatch.setattr(app_module, "_build_tools", spy_build_tools)
     monkeypatch.setattr("daemon.voice.gemini_live.GeminiLiveSession", scripted)
     closed: list[str] = []
+    runtime: Any = None
     try:
         from daemon.memory.writer import FileMemoryWriter
 
@@ -6407,7 +6408,7 @@ async def test_the_resident_voice_runtime_owns_one_tracker_for_every_wake_round(
         ]
         assert len(seen) == 1, "a wake round rebuilt the tool layer"
     finally:
-        if runtime.tools is not None:
+        if runtime is not None and runtime.tools is not None:
             await runtime.tools.aclose()
         store.close()
     assert len(rows) == 2 and all(row is not None and row.startswith("v") for row in rows)

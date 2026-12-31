@@ -1412,22 +1412,26 @@ class Store:
         ).fetchall()
 
     def last_session(self, surface: Literal["text", "voice"]) -> tuple[str, datetime] | None:
-        """The session the newest row of a surface belongs to, and when that row
-        was written - what a restart needs to carry a typed conversation on
-        instead of splitting it in two.
+        """The newest session of a surface, and when its newest row was written -
+        what a restart needs to carry a typed conversation on instead of splitting
+        it in two.
 
-        `text` is `session_kind = 'interactive'`. None when the surface has no
-        rows, and when its newest row has no session: a row written before v12,
-        or by something that belongs to no session, is not a conversation that
-        can be continued by id.
+        `text` is `session_kind = 'interactive'`. Rows with no session are looked
+        past, not taken as the end of the one before them: a delegated task runs
+        through the text loop and writes `interactive` rows that belong to no
+        conversation (`daemon/delegation.py`), and one of those being the newest
+        row at a restart would otherwise cut the owner's conversation in two. None
+        when the surface has no row with a session - no rows at all, or only ones
+        written before v12.
         """
         kind = "interactive" if surface == "text" else "voice"
         row = self.conn.execute(
-            "SELECT session_id, ts FROM messages WHERE session_kind = ? "
+            "SELECT session_id, ts FROM messages "
+            "WHERE session_kind = ? AND session_id IS NOT NULL "
             "ORDER BY ts DESC, id DESC LIMIT 1",
             (kind,),
         ).fetchone()
-        if row is None or row["session_id"] is None:
+        if row is None:
             return None
         return str(row["session_id"]), from_iso(row["ts"])
 

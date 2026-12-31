@@ -123,14 +123,53 @@ def test_a_seed_older_than_the_gap_is_not_continued() -> None:
     assert tracker.stamp(_at(21)) == "t20260803T115300Z"
 
 
-def test_a_session_guessed_from_a_rebuild_is_not_continued() -> None:
-    """`r…` says the session was inferred from gaps in the markdown
-    (`Store.assign_sessions`). A row the daemon watches being written belongs to a
-    session it observed, so it does not join one it guessed."""
+def test_a_session_guessed_from_a_rebuild_is_continued_too() -> None:
+    """Review Focus 1 after `daemon reindex`: the mirror was rebuilt, so the row
+    from five minutes ago carries an `r…` id guessed from the gaps
+    (`Store.assign_sessions`). It is still the conversation the owner is in the
+    middle of, and the next row joins it rather than starting a second one."""
     tracker = SessionTracker("text", seed=("r20260803T113200Z", _at(0)))
 
-    assert tracker.current is None
-    assert tracker.stamp(_at(5)) == "t20260803T113700Z"
+    assert tracker.current == "r20260803T113200Z"
+    assert tracker.stamp(_at(5)) == "r20260803T113200Z"
+    assert tracker.stamp(_at(26)) == "t20260803T115800Z", "the next session is observed"
+
+
+def test_a_delegated_tasks_row_does_not_cost_the_restart_its_session(
+    tmp_path: Path,
+) -> None:
+    """Review Focus 1, with a delegation in between. A delegated task runs through
+    the text loop with no tracker, so its rows are `interactive` with no session
+    (`daemon/delegation.py`). One of those being the newest row at a restart must
+    not make the typed conversation before it look finished."""
+    store = Store.open(tmp_path / "daemon.sqlite3")
+    try:
+        session = SessionTracker("text").stamp(_at(0))
+        store.insert_message(_typed("메일 정리 좀 해 줘", _at(0), session), log_file=LOG)
+        store.insert_message(
+            LoggedMessage(
+                ts=_at(2),
+                role="assistant",
+                content="메일 세 통을 정리했어요",
+                origin="agent",
+                session_kind="interactive",
+                modality="text",
+                channel="delegate",
+            ),
+            log_file=LOG,
+        )
+
+        after = SessionTracker("text", seed=store.last_session("text"))
+
+        assert after.current == session
+        assert after.stamp(_at(5)) == session
+        assert after.stamp(_at(24)) == session, "the gap counts from the last row stamped"
+        fresh = SessionTracker("text", seed=store.last_session("text"))
+        assert fresh.stamp(_at(21)) != session, (
+            "the gap is measured from the typed row, not from the delegated one"
+        )
+    finally:
+        store.close()
 
 
 def test_nothing_is_current_before_the_first_row() -> None:

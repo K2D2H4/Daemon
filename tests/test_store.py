@@ -869,11 +869,13 @@ def test_session_rows_are_in_reading_order_and_unfiltered(db: sqlite3.Connection
     assert store.session_rows("t19990101T000000Z") == []
 
 
-def test_last_session_is_per_surface_and_none_when_the_newest_row_has_none(
+def test_last_session_is_per_surface_and_looks_past_rows_with_no_session(
     db: sqlite3.Connection,
 ) -> None:
     store = Store(db)
     assert store.last_session("text") is None
+    _said(store, "세션 없는 옛 글", _at(10), session=None)
+    assert store.last_session("text") is None, "only rows written before v12"
     _said(store, "글 대화", _at(32))
     _said(store, "글 대화 계속", _at(40))
     _said(
@@ -884,10 +886,11 @@ def test_last_session_is_per_surface_and_none_when_the_newest_row_has_none(
     assert store.last_session("text") == (SESSION, _at(40))
     assert store.last_session("voice") == ("v20261230T115000Z", _at(50))
 
-    # A newer row with no session (written by a build before v12, or a delegated
-    # task's) means the last conversation cannot be continued by id.
-    _said(store, "세션 없는 글", _at(55), session=None)
-    assert store.last_session("text") is None
+    # A newer row with no session - a delegated task's, which runs through the text
+    # loop and belongs to no conversation - is not the end of the one before it: the
+    # answer is still the newest row that has a session, and when *that* was written.
+    _said(store, "위임한 일의 결과", _at(55), session=None, channel="delegate")
+    assert store.last_session("text") == (SESSION, _at(40))
     assert store.last_session("voice") == ("v20261230T115000Z", _at(50))
 
 

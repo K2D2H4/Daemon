@@ -4446,8 +4446,8 @@ def _recall_health(state: Any) -> str:
 def _session_tracker(settings: Settings, surface: Any, store: Any = None) -> SessionTracker:
     """A surface's `SessionTracker`, with the owner's quiet gap.
 
-    `store` is given for the text surface at boot: the session its newest row
-    belongs to is carried on, so a restart in the middle of a typed conversation
+    `store` is given for the text surface at boot: its newest session is
+    carried on, so a restart in the middle of a typed conversation
     does not cut it in two. A voice session never outlives its process. A mirror
     that cannot say costs that continuity and not the boot.
     """
