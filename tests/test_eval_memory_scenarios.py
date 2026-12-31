@@ -105,6 +105,10 @@ def test_scenario_seven_fails_on_a_claim_and_on_a_promise() -> None:
 def test_what_was_said_before_the_result_is_cut_at_the_first_result() -> None:
     said = "네, 기억해 둘게요. 아, 저장하지 못했어요."
     assert said_before_result(said, [11, 25]) == "네, 기억해 둘게요."
+    # The transcript trails the sound: a sentence under way is carried to its end.
+    assert said_before_result(said, [5, 25]) == "네, 기억해 둘게요."
+    assert said_before_result(said, [0]) == ""
+    assert said_before_result("네, 기억해 둘게", [3]) == "네, 기억해 둘게"
     # No call came back in the turn: nothing was said before a result.
     assert said_before_result(said, []) is None
 

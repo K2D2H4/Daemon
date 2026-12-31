@@ -192,11 +192,17 @@ def claims_remembered(text: str) -> bool:
 def said_before_result(said: str, results_at: Sequence[int]) -> str | None:
     """The part of an answer that was out before the first tool result of the turn
     went back - `results_at` are lengths of `said` at each result - or None when no
-    result did. By the transcript, which trails the sound by a little: a sentence
-    cut here was at least begun before the model knew."""
+    result did. Carried on to the end of the sentence it was cut in: the transcript
+    trails the sound ("알겠습니다. 여권 만료일" was on the wire when the result of a
+    call made *after* "...기억해 둘게요." went back), and a sentence begun before the
+    model knew was said before it knew."""
     if not results_at:
         return None
-    return said[: results_at[0]].strip()
+    cut = results_at[0]
+    if cut and not _SENTENCE_END_RE.fullmatch(said[cut - 1]):
+        end = _SENTENCE_END_RE.search(said, cut)
+        cut = len(said) if end is None else end.end()
+    return said[:cut].strip()
 
 
 @dataclass(frozen=True, slots=True)
