@@ -1948,6 +1948,18 @@ class Store:
             (limit,),
         ).fetchall()
 
+    def sessions_with_remembered(self) -> list[str]:
+        """The sessions holding a memory the conversation stored itself that is
+        waiting or in force, oldest first. Which of them a pass has ruled on is
+        not a column: the caller takes out the ones with a marker
+        (`reflection.settled_sessions`)."""
+        rows = self.conn.execute(
+            "SELECT session_id, MIN(id) AS first FROM memory_entries "
+            "WHERE route = 'remember' AND session_id IS NOT NULL "
+            "AND status IN ('pending', 'active') GROUP BY session_id ORDER BY first ASC"
+        ).fetchall()
+        return [str(row["session_id"]) for row in rows]
+
     def entries_for_session(self, session_id: str, *, route: str) -> list[sqlite3.Row]:
         """What one write path stored for one session, in every status, oldest
         first. `route='remember'` is what the conversation itself saved, which a
@@ -2172,6 +2184,17 @@ class Store:
         return self.conn.execute(
             "SELECT * FROM memory_entries WHERE id = ?", (int(entry_id),)
         ).fetchone()
+
+    def entries_superseded_by(self, entry_id: int) -> list[sqlite3.Row]:
+        """The facts `entry_id` retired by taking their place, oldest first: still
+        retired, for that reason, and still pointing at it. What is put back when
+        the memory that replaced them is withdrawn
+        (`memory.curated.CuratedMemory.withdraw`)."""
+        return self.conn.execute(
+            "SELECT * FROM memory_entries WHERE superseded_by = ? AND status = 'retired' "
+            "AND status_reason = 'superseded' ORDER BY id ASC",
+            (int(entry_id),),
+        ).fetchall()
 
     def active_entry_for_key(self, supersession_key: str) -> sqlite3.Row | None:
         """The active fact holding a supersession key, or None. At most one can:

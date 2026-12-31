@@ -263,6 +263,10 @@ MAX_EVIDENCE = 8
 list is an unbounded prompt, and a fact that needs more than a handful of
 messages to support it is a summary rather than something the owner said."""
 
+_REMEMBER_TOOL = "remember"
+"""`daemon/tools/remember_tool.py:REMEMBER_TOOL_NAME`, which imports this module
+and so cannot be imported here. `tests/test_session_pass.py` holds the two equal."""
+
 TOOL_SYSTEM = """너는 오늘 도구가 읽어 온 자료에서, 앞으로 계속 기억할 가치가 있는
 사실만 뽑는 역할이다. 아래 규칙을 지켜 JSON만 출력한다.
 
@@ -907,12 +911,22 @@ def _stated_dates(text: str, said: date) -> set[str]:
 def _usable(row: sqlite3.Row) -> bool:
     """May this row be evidence: the owner's own words, to the daemon.
 
-    All three are columns (docs/CONTRACTS.md non-negotiable 3). `messages_for_day`
+    All four are columns (docs/CONTRACTS.md non-negotiable 3). `messages_for_day`
     already filters on `quality`, so that clause is redundant today - on purpose:
     this function is the rule, and it must not start depending on what a query
     upstream of it happens to leave out.
+
+    **Not the request of a handed-over task** (`channel = 'delegate'`,
+    `daemon/delegation.py`). That row is `user` and `owner` because the owner
+    asked by voice, and its words are the voice model's paraphrase, written
+    after whatever that model had read. What the owner said is the voice row.
     """
-    return row["role"] == "user" and row["origin"] == "owner" and row["quality"] == "ok"
+    return (
+        row["role"] == "user"
+        and row["origin"] == "owner"
+        and row["quality"] == "ok"
+        and row["channel"] != "delegate"
+    )
 
 
 def eligible(row: sqlite3.Row) -> bool:
@@ -1488,6 +1502,13 @@ class Reflection:
             return False
         return clock_now() - log.from_iso(every[-1]["ts"]) < self._quiet
 
+    def _going(self, session_id: str, every: Sequence[sqlite3.Row]) -> bool:
+        """`_still_going`, for a session that may have no row at all: a voice
+        session that stored a memory before anything in it was written down."""
+        if every:
+            return self._still_going(session_id, every)
+        return self._open_voice is not None and session_id in self._open_voice()
+
     async def _reflect(self, date: str, *, force: bool = False) -> Result:
         path = artifact_path(self._data_dir, date)
         if path.exists() and not force:
@@ -1521,6 +1542,17 @@ class Reflection:
                 picked[session_id] = not self._still_going(session_id, every)
                 if picked[session_id]:
                     rows.update({int(r["id"]): r for r in every if eligible(r)})
+        # And a conversation of any day that stored a memory nobody has ruled on:
+        # its own pass never ran or could not finish, or an earlier night could
+        # not read the verifier and left it unmarked for exactly this. Read whole
+        # like the others, so the marker it gets means what a marker means.
+        for session_id in self._store.sessions_with_remembered():
+            if session_id in settled or session_id in picked:
+                continue
+            every = self._store.session_rows(session_id)
+            picked[session_id] = not self._going(session_id, every)
+            if picked[session_id]:
+                rows.update({int(r["id"]): r for r in every if eligible(r)})
         sessions = tuple(session_id for session_id, read in picked.items() if read)
         read = sorted(rows.values(), key=lambda row: (row["ts"], int(row["id"])))
 
@@ -1631,7 +1663,10 @@ class Reflection:
             (`run_command` is not a tool that brings any in), which is the other
             reason only arguments are ever shown and never a result;
           * not a row a rebuild restored: the markdown does not say which calls
-            read outside text, so every one of them comes back `outside = 0`.
+            read outside text, so every one of them comes back `outside = 0`;
+          * not a `remember` call: its argument is the model's own sentence, and
+            shown as something done it would vouch for the memory that repeats
+            it. The cut the tool makes for its own evidence.
 
         The same cut `daemon/memory/recall.py` makes for the owner's `recall`.
         """
@@ -1648,6 +1683,7 @@ class Reflection:
             for row in actions
             if not row["outside"]
             and not row["reindexed"]
+            and row["tool"] != _REMEMBER_TOOL
             and row["session_kind"] in ("interactive", "voice")
             and (cut is None or (row["ts"], int(row["id"])) < cut)
         ]
@@ -1718,6 +1754,7 @@ class Reflection:
         # is about to be refused must not have a say in any of those.
         checked = _check_evidence(conclusion.facts, rows, problems, scope.actions)
         held = self._weigh(remembered)
+        unruled: set[str | None] = set()
         try:
             verified, held = await self._verify(
                 checked,
@@ -1756,7 +1793,11 @@ class Reflection:
             # be remembered is not a proposal, though, and a reply in the wrong
             # shape is not a ruling on it: it is left exactly as it is - waiting
             # if it was waiting, in force if it was - and the next night that
-            # finds it asks again.
+            # finds it asks again. Finding it is the marker's doing: a memory in
+            # force has no column that says nobody checked it, and a marked
+            # session is never read again - so its session is left unmarked
+            # below, and the next night reads it whole (`_reflect`).
+            unruled = {item.row["session_id"] for item in held if item.ruling == "ask"}
             verified = ()
             problems.extend(
                 f"memory #{item.row['id']} could not be checked and was left as it is: "
@@ -1807,6 +1848,8 @@ class Reflection:
                 # leaves a session its own pass may read again, which a duplicate
                 # is the whole cost of. The other order would lose it.
                 for session_id in scope.sessions:
+                    if session_id in unruled:
+                        continue
                     _write_artifact(
                         session_artifact_path(self._data_dir, session_id),
                         _night_marker(session_id, label, scope.artifact.name),
@@ -1858,7 +1901,9 @@ class Reflection:
                     )
                 )
                 continue
-            cited = [int(item) for item in json.loads(row["evidence"])][:MAX_EVIDENCE]
+            # The newest, not the first: the utterance that asked is attached last
+            # (`Remember.bind_late`), and a repeat adds the row that confirmed it.
+            cited = [int(item) for item in json.loads(row["evidence"])][-MAX_EVIDENCE:]
             messages = self._store.messages_by_ids(cited)
             words = [
                 messages[item]["content"]
@@ -1868,7 +1913,7 @@ class Reflection:
             if not words:
                 out.append(_Held(row, ruling="retire", reason="no owner words behind it"))
                 continue
-            done = [int(item) for item in json.loads(row["evidence_actions"])][:MAX_EVIDENCE]
+            done = [int(item) for item in json.loads(row["evidence_actions"])][-MAX_EVIDENCE:]
             if done and session_id is not None:
                 if session_id not in grounds:
                     grounds[session_id] = {int(a["id"]) for a in self._grounds(session_id)}
@@ -1918,14 +1963,22 @@ class Reflection:
                     await self._curated.promote(entry_id, now=now)
                     lines.append(f"- 확정 #{entry_id}: {row['body']}")
                 elif item.ruling == "retire":
-                    await self._curated.set_status(
+                    # With what it replaced put back, in the same rewrite: a save
+                    # nobody asked for must not leave ended what the owner did say.
+                    restored = await self._curated.withdraw(
                         entry_id,
-                        "retired",
                         reason=item.reason,
                         by=route,  # type: ignore[arg-type]
                         now=now,
                     )
                     lines.append(f"- 내림 #{entry_id} ({item.reason}): {row['body']}")
+                    for old_id in restored or ():
+                        old = self._store.entry_by_id(old_id)
+                        lines.append(
+                            f"- 되살림 #{old_id} (#{entry_id}이 대신하던 것): "
+                            f"{old['body'] if old is not None else ''}"
+                        )
+                        mine.add(old_id)
                 else:
                     lines.append(f"- 그대로 #{entry_id}: {row['body']}")
                     continue

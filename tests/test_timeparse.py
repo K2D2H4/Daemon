@@ -173,3 +173,46 @@ def test_absolutize_leaves_two_day_words_run_together() -> None:
     assert absolutize("오늘내일 하는 일", SAID) == "오늘내일 하는 일"
     # Apart, each is still a day.
     assert absolutize("어제 오늘 이틀 쉬었다", SAID) == "8월 2일 8월 3일 이틀 쉬었다"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "오늘의집 앱에서 소파를 봤다",
+        "내일배움카드를 신청했다",
+        "매일 오늘 할 일을 정리한다",
+        "매주 내일 일정을 미리 본다",
+        "날마다 어제 쓴 일기를 읽는다",
+        "어제자 신문을 읽는다",
+        "오늘따라 피곤하다",
+        "내일신문을 구독한다",
+        "오늘의 운세를 본다",
+    ],
+)
+def test_absolutize_leaves_a_day_word_that_is_part_of_a_name_or_a_habit(text: str) -> None:
+    """ "오늘의집" is an app and "내일배움카드" a card; "매일 오늘 할 일을" is every
+    day's today. None of them is one day, and a date written into them reads as a
+    fact nobody stated."""
+    assert absolutize(text, SAID) == text
+
+
+def test_absolutize_still_reads_a_day_word_that_stands_alone() -> None:
+    assert absolutize("내일, 치과", SAID) == "8월 4일, 치과"
+    assert absolutize("회의는 내일.", SAID) == "회의는 8월 4일."
+    assert absolutize("내일부터 휴가", SAID) == "8월 4일부터 휴가"
+    assert absolutize("오늘까지 제출", SAID) == "8월 3일까지 제출"
+    assert absolutize("내일도 출근", SAID) == "8월 4일도 출근"
+    assert absolutize("모레에 이사", SAID) == "8월 5일에 이사"
+    assert absolutize("오늘 밤에 통화", SAID) == "8월 3일 밤에 통화"
+    assert absolutize("발표가 내일이다", SAID) == "발표가 8월 4일이다"
+    # A habit word further off in the sentence is about something else.
+    assert absolutize("매일 운동한다. 내일 치과", SAID) == "매일 운동한다. 8월 4일 치과"
+
+
+def test_absolutize_writes_the_year_when_the_day_is_in_another_one() -> None:
+    new_years_eve = date(2026, 12, 31)
+    assert absolutize("내일 치과", new_years_eve) == "2027년 1월 1일 치과"
+    assert absolutize("오늘 발표", new_years_eve) == "12월 31일 발표"
+    assert absolutize("3일 뒤 시험", new_years_eve) == "2027년 1월 3일 시험"
+    assert absolutize("다음 주 금요일에 회의", new_years_eve) == "2027년 1월 8일에 회의"
+    assert absolutize("어제 병원", date(2027, 1, 1)) == "2026년 12월 31일 병원"

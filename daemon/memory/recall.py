@@ -620,6 +620,11 @@ class MemoryRecall:
         * a message or action rebuilt from the markdown (`reindexed`), whose
           origin is a guess;
         * a fact whose `origin` is `untrusted`;
+        * a memory a pass withdrew because nothing of the owner's stood behind
+          it (`WITHDRAWN`): a save made in a room that was overheard, or one
+          the verifier found the evidence does not say. It is in `## 이력` and
+          the admin for the owner to see; handed back here it would read as
+          something they once said;
         * an action whose tool brings outside text in (`outside`), and every
           action of a session written after outside text first came into it -
           its first `outside` action or forwarded message - because arguments
@@ -672,7 +677,7 @@ class MemoryRecall:
         entries: list[Hit] = []
         if match:
             for row, _ in self._store.search_entries_fts(match, pool, statuses=HISTORY_STATUSES):
-                if trusted_only and row["origin"] == "untrusted":
+                if trusted_only and (row["origin"] == "untrusted" or _withdrawn(row)):
                     continue
                 entries.append(_entry_hit(row))
                 if len(entries) == side:
@@ -1224,6 +1229,24 @@ def _message_hit(row: sqlite3.Row) -> Hit:
 def _action_hit(row: sqlite3.Row) -> Hit:
     return Hit(
         "action", from_iso(row["ts"]), row["arguments"], row["tool"], row["session_id"], row["id"]
+    )
+
+
+WITHDRAWN = ("unverified", "no owner words", "rebuilt while waiting")
+"""How the reason starts when a pass takes back a memory that was never shown to
+be the owner's (`daemon/reflection.py`: `Reflection._verify` writes the first,
+`_weigh` the other two). `tests/test_session_pass.py` runs the pass and reads
+the result back through `lookup`, so the two cannot drift apart unnoticed."""
+
+
+def _withdrawn(row: sqlite3.Row) -> bool:
+    """Did a pass retire this memory as unverified. By the three columns that
+    say so: an owner's correction, a replacement and a merged duplicate are also
+    endings, and those were true."""
+    return (
+        row["status"] == "retired"
+        and row["status_by"] in ("session", "nightly")
+        and str(row["status_reason"] or "").startswith(WITHDRAWN)
     )
 
 

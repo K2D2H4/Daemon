@@ -504,10 +504,22 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
             settings, session_id, pass_lock, catchup_lock, app.state.open_voice
         )
 
+    def _session_saved(session_id: str) -> bool:
+        # Asked when a voice session closes with nothing of the owner's recorded
+        # in it. A mirror that cannot say costs the booking, not the close: the
+        # night reads a session that holds a memory nobody ruled on.
+        try:
+            with open_store(settings) as mirror:
+                return bool(mirror.entries_for_session(session_id, route="remember"))
+        except Exception:
+            logger.exception("could not tell whether session %s saved a memory", session_id)
+            return False
+
     session_schedule = SessionSchedule(
         quiet=timedelta(minutes=settings.session_quiet_minutes),
         schedule=_book_session_pass,
         run=_run_session_pass,
+        saved=_session_saved,
     )
     app.state.session_schedule = session_schedule
     scheduler.start()
@@ -1645,11 +1657,18 @@ async def build_reflection(
 
     `write_lock` is `app.state.catchup_lock` inside the resident, and None from
     the CLI - another process, which the lock does not reach.
+
+    **`harden_existing` runs only without one.** It stats every file under
+    `data/`, which was a nightly cost while this was built once a night; a pass
+    now follows every conversation. Inside the resident, boot has already done
+    it (`_build_io`) and everything written since was created private.
+    `daemon reflect` is its own process and its own boot, so it still does.
     """
     from daemon.fs import harden_existing
     from daemon.memory.store import Store
 
-    harden_existing(settings.data_dir)
+    if write_lock is None:
+        harden_existing(settings.data_dir)
     store = Store.open(settings.data_dir / DB_FILENAME)
     providers = _build_providers(settings)
     gateway = LLMGateway(providers, settings.routing_table(), fallback=settings.fallback_route())

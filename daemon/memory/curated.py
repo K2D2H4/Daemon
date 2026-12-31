@@ -573,6 +573,57 @@ class CuratedMemory:
         await self._write_then_commit(now)
         return True
 
+    async def withdraw(
+        self,
+        entry_id: int,
+        *,
+        reason: str,
+        by: Literal["session", "nightly"],
+        now: datetime,
+    ) -> list[int] | None:
+        """Retire a memory that should not have been stored, and put back what it
+        replaced: markdown first, then the mirror, in one rewrite. The ids put
+        back, or None - and nothing written - when there is no such memory or it
+        is already retired.
+
+        A memory stored in force retires what its `replaces` named on the way in
+        (`Store.insert_entry`). When a pass then finds nothing of the owner's
+        behind it - a room that was overheard, a sentence the evidence does not
+        say - retiring it alone would leave neither in force: the instruction the
+        owner did give would stay ended by one they never gave.
+
+        Put back is only a row this memory retired (`Store.entries_superseded_by`)
+        that can still be true: not one whose date has passed since - a restore
+        would clear that date (`Store.set_entry_status`), which is the owner's
+        call and not a pass's - and not one whose key another fact has taken,
+        which the unique index would refuse and the whole write with it.
+        """
+        changed = self._store.set_entry_status(
+            entry_id, "retired", when=now, reason=reason, by=by, commit=False
+        )
+        if not changed:
+            self._store.conn.rollback()
+            return None
+        today = local_date(now)
+        restored: list[int] = []
+        for row in self._store.entries_superseded_by(entry_id):
+            if row["valid_until"] is not None and row["valid_until"] < today:
+                continue
+            key = row["supersession_key"]
+            if key is not None and self._store.active_entry_for_key(key) is not None:
+                continue
+            if self._store.set_entry_status(
+                int(row["id"]),
+                "active",
+                when=now,
+                reason=f"restored: #{entry_id}, which replaced it, was withdrawn",
+                by=by,
+                commit=False,
+            ):
+                restored.append(int(row["id"]))
+        await self._write_then_commit(now)
+        return restored
+
     async def confirm(
         self, entry_id: int, message_ids: Sequence[int], when: datetime, *, now: datetime
     ) -> None:

@@ -194,6 +194,42 @@ def _year_month(year: int, month: int, part: str | None) -> tuple[date, date] | 
 _DAY_WORD_RE = re.compile(r"내일모레|엊그제|그저께|모레|내일|오늘(?!날)|어제|그제(?!야|서야)")
 """Longest first, so the "내일" inside "내일모레" is not read as tomorrow."""
 
+_HANGUL_RUN_RE = re.compile(r"[가-힣]*")
+
+_PARTICLES = (
+    "부터|까지|에는|에도|에서|에|엔|은|는|이나|이랑|이|가|을|를|도|만|과|와|랑|쯤|께|로|보다"
+)
+_DAY_TAIL_RE = re.compile(
+    rf"(?:밤|아침|저녁|오전|오후|새벽|낮|점심)?(?:{_PARTICLES})*"
+    r"(?:이야|이다|이에요|이예요|입니다|이고|인데|이라서|이라|이었다|이었어|이네|이네요"
+    r"|이지|이지만|이니까|이면|이죠)?"
+)
+"""What may be written straight onto a day word that still names a day: a time
+of day ("오늘밤"), particles ("내일부터", "어제는"), the copula ("내일이야"). Anything
+else glued on makes another word of it - "내일배움카드", "오늘따라", "어제자".
+
+`의` is left out on purpose. "오늘의집" is an app and "오늘의 운세" a column, and
+"내일의 회의" left as it was said costs less than either rewritten."""
+
+_HABIT_RE = re.compile(
+    r"(?:^|[^가-힣])(?:매일|매주|매달|매월|매년|매번|맨날|항상|언제나|늘|[가-힣]*마다)"
+    r"(?:\s+(?:아침|저녁|밤|오전|오후|새벽|점심)(?:에|마다)?)?\s+$"
+)
+"""The word before a day word that makes it every day's: "매일 오늘 할 일을",
+"날마다 어제 쓴 일기를". Read against the text up to the day word."""
+
+
+def _names_a_day(text: str, start: int, end: int) -> bool:
+    """Does the day word at `text[start:end]` stand as a word of its own, and of
+    one day. Not when it is the middle or the end of a longer word, not when
+    what follows it is more than a particle, and not after a habit word."""
+    if start and "가" <= text[start - 1] <= "힣":
+        return False
+    tail = _HANGUL_RUN_RE.match(text, end)
+    if tail is not None and _DAY_TAIL_RE.fullmatch(tail[0]) is None:
+        return False
+    return _HABIT_RE.search(text[:start]) is None
+
 _DAY_WORD_OFFSETS = {
     "내일모레": 2,
     "모레": 2,
@@ -217,8 +253,12 @@ def absolutize(text: str, said: date) -> str:
     with no week, "다음 달" and a duration ("3일 동안") are left as they were said: a
     guess written out as a date reads as a fact.
 
-    No year is written. The sentence is kept beside the day it was said, and a
-    date further off than a year is said with its year in the first place.
+    A day word is only one when it stands alone (`_names_a_day`): "오늘의집 앱",
+    "내일배움카드" and "매일 오늘 할 일을" are left as they were said.
+
+    The year is written when it is not the year of `said`: "내일" on the 31st of
+    December is next year's 1월 1일, and read back in March it would be taken for
+    the one already past. Within the year it is left out, as it is said.
     """
     monday = said - timedelta(days=said.weekday())
     found: list[tuple[int, int, date]] = []
@@ -239,6 +279,8 @@ def absolutize(text: str, said: date) -> str:
             index + 1 < len(words) and words[index + 1].start() == match.end()
         ):
             continue
+        if not _names_a_day(text, match.start(), match.end()):
+            continue
         offset = _DAY_WORD_OFFSETS[match[0]]
         found.append((match.start(), match.end(), said + timedelta(days=offset)))
 
@@ -251,7 +293,8 @@ def absolutize(text: str, said: date) -> str:
         if start < at:
             continue
         out.append(text[at:start])
-        out.append(f"{day.month}월 {day.day}일")
+        year = "" if day.year == said.year else f"{day.year}년 "
+        out.append(f"{year}{day.month}월 {day.day}일")
         at = end
         # "어제는" must not become "8월 2일는": the word replaced ended in a vowel
         # and "일" does not, and the particle written straight after it follows that.

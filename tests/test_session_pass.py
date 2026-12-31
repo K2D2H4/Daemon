@@ -375,6 +375,34 @@ async def test_a_rebuilt_action_is_not_evidence(data_dir: Path, store: Store) ->
     assert json.loads(entries(store)[0]["evidence_actions"]) == []
 
 
+async def test_an_earlier_save_is_not_grounds_for_the_next_memory(
+    data_dir: Path, store: Store
+) -> None:
+    """`remember`'s argument is the model's own sentence. Shown as something
+    that was done, it would vouch for the fact that repeats it - the cut the tool
+    makes for its own evidence (`daemon/tools/remember_tool.py`)."""
+    from daemon.reflection import _REMEMBER_TOOL
+    from daemon.tools.remember_tool import REMEMBER_TOOL_NAME
+
+    assert _REMEMBER_TOOL == REMEMBER_TOOL_NAME
+    words = say(store, "이거 기억해 줘")
+    opened = act(store, "open_path", {"path": "~/Guitar"}, minutes=0.2)
+    saved = act(
+        store, REMEMBER_TOOL_NAME, {"what": "매일 기타를 세 시간 친다", "kind": "fact"}, minutes=0.4
+    )
+    night, model = session_pass(
+        data_dir,
+        store,
+        reply(facts=[fact("기타 폴더는 ~/Guitar 다", [words], actions=[opened, saved])]),
+    )
+
+    await night.run_session(SID)
+
+    assert "~/Guitar" in everything_sent(model)
+    assert "세 시간" not in everything_sent(model)
+    assert json.loads(entries(store)[0]["evidence_actions"]) == [opened]
+
+
 # --- standing instructions ---------------------------------------------------
 
 
@@ -588,6 +616,30 @@ async def test_a_supported_active_memory_stays_as_it_was(data_dir: Path, store: 
     assert row["status"] == "active" and row["updated_at"] == before
 
 
+async def test_the_verifier_reads_the_newest_evidence_of_a_stored_memory(
+    data_dir: Path, store: Store
+) -> None:
+    """The utterance that asked is attached last (`Remember.bind_late`). A row
+    with more evidence than the verifier is shown loses its oldest, never that."""
+    earlier = [say(store, f"딴 얘기 {n}", minutes=n) for n in range(9)]
+    asking = say(store, "나 채식해, 기억해 줘", minutes=10)
+    saved = await remembered(data_dir, store, "채식주의자다", [*earlier, asking])
+    night, model = session_pass(
+        data_dir,
+        store,
+        reply(facts=[]),
+        verdict=lambda item: (
+            "supported" if "나 채식해, 기억해 줘" in item["said"] else "unsupported"
+        ),
+    )
+
+    await night.run_session(SID, force=True)
+
+    assert model.asked[0]["said"][-1] == "나 채식해, 기억해 줘"
+    assert len(model.asked[0]["said"]) == 8
+    assert entry(store, saved)["status"] == "active"
+
+
 async def test_remembered_memory_whose_only_row_became_ambient_is_retired(
     data_dir: Path, store: Store
 ) -> None:
@@ -609,6 +661,112 @@ async def test_remembered_memory_whose_only_row_became_ambient_is_retired(
             "retired", "no owner words behind it", "session",
         )
     assert settled_sessions(data_dir) == {VOICE}
+
+
+async def test_what_the_pass_withdrew_is_not_handed_back_by_the_owners_recall(
+    data_dir: Path, store: Store
+) -> None:
+    """The reasons this pass writes are the ones `recall` reads
+    (`daemon/memory/recall.py:WITHDRAWN`): both ways a save is taken back."""
+    from daemon.memory.recall import MemoryRecall
+
+    heard = say(
+        store, "기억해 줘, 현관 비밀번호는 1234야", sid=VOICE, kind="voice", modality="voice"
+    )
+    store.set_message_quality(heard, "ambient", "not addressed to the daemon", by="classifier")
+    await remembered(data_dir, store, "현관 비밀번호는 1234다", [heard], sid=VOICE)
+    words = say(store, "오늘 점심 뭐 먹지")
+    await remembered(data_dir, store, "현관 비밀번호는 9999다", [words])
+    night, _model = session_pass(
+        data_dir, store, reply(facts=[]), verdict=lambda item: "unsupported"
+    )
+    await night.run_session(VOICE)
+    await night.run_session(SID)
+    assert [row["status"] for row in entries(store)] == ["retired", "retired"]
+
+    hits = await MemoryRecall(store, None, now=NOW).lookup("현관 비밀번호는", trusted_only=True)
+
+    assert [hit.text for hit in hits if hit.kind in ("fact", "history")] == []
+
+
+async def test_withdrawing_a_save_puts_back_what_it_replaced(
+    data_dir: Path, store: Store
+) -> None:
+    """A spoken `remember` replaced a standing instruction, and the session was
+    then judged overheard. The save goes - and the instruction it retired on
+    the way in is in force again, in the same rewrite of `core.md`."""
+    memory = curated.CuratedMemory(data_dir, store)
+    old = await memory.add("해요체로 말한다", kind="instruction", origin="owner", now=NOW)
+    words = say(store, "이제 반말로 해, 기억해 줘", sid=VOICE, kind="voice", modality="voice")
+    new = await memory.add(
+        "반말로 말한다",
+        kind="instruction",
+        origin="owner",
+        session_kind="voice",
+        modality="voice",
+        route="remember",
+        session_id=VOICE,
+        evidence=[words],
+        supersedes=old,
+        now=NOW,
+    )
+    assert (entry(store, old)["status"], entry(store, old)["superseded_by"]) == ("retired", new)
+    store.set_message_quality(words, "ambient", "not addressed to the daemon", by="classifier")
+    night, model = session_pass(data_dir, store, reply(facts=[]))
+
+    await night.run_session(VOICE)
+
+    assert model.calls == []
+    assert entry(store, new)["status"] == "retired"
+    back = entry(store, old)
+    assert (back["status"], back["superseded_by"], back["status_by"]) == ("active", None, "session")
+    assert [int(row["id"]) for row in store.active_instructions()] == [old]
+    parsed = curated.read_core(data_dir)
+    assert parsed.instructions == ["해요체로 말한다"]
+    assert parsed.history == ["반말로 말한다"]
+    assert f"되살림 #{old}" in marker(data_dir, VOICE)
+
+
+async def test_an_unverified_save_puts_back_the_fact_it_replaced(
+    data_dir: Path, store: Store
+) -> None:
+    words = say(store, "오늘 점심 뭐 먹지")
+    old = await remembered(data_dir, store, "서울에 산다", [], sid=None)
+    saved = await remembered(data_dir, store, "부산에 산다", [words], supersedes=old)
+    night, _model = session_pass(
+        data_dir, store, reply(facts=[]), verdict=lambda item: "unsupported"
+    )
+
+    await night.run_session(SID)
+
+    assert entry(store, saved)["status_reason"] == "unverified: unsupported"
+    assert entry(store, old)["status"] == "active"
+    assert curated.read(data_dir) == ["서울에 산다"]
+
+
+async def test_what_was_replaced_stays_down_when_something_else_holds_its_place(
+    data_dir: Path, store: Store
+) -> None:
+    """Restoring is for the row the withdrawn save retired and nothing else: one
+    whose key another fact has since taken, or whose date has passed, stays in
+    `## 이력`, and the withdrawal still happens."""
+    words = say(store, "오늘 점심 뭐 먹지")
+    keyed = await remembered(
+        data_dir, store, "서울에 산다", [], sid=None, supersession_key="home"
+    )
+    saved = await remembered(data_dir, store, "부산에 산다", [words], supersedes=keyed)
+    later = await remembered(
+        data_dir, store, "대전에 산다", [], sid=None, supersession_key="home"
+    )
+    night, _model = session_pass(
+        data_dir, store, reply(facts=[]), verdict=lambda item: "unsupported"
+    )
+
+    await night.run_session(SID)
+
+    assert entry(store, saved)["status"] == "retired"
+    assert entry(store, keyed)["status"] == "retired"
+    assert entry(store, later)["status"] == "active"
 
 
 async def test_a_memory_corrected_during_the_pass_is_left_to_the_owner(
@@ -770,6 +928,39 @@ def test_voice_close_with_no_rows_schedules_nothing() -> None:
     schedule.touched(1, row("v20260803T080000Z", modality="voice"))
     schedule.closed(VOICE)
     assert booked.jobs == {}
+
+
+async def test_voice_close_with_a_save_and_no_recorded_word_still_books_the_pass() -> None:
+    """ "기억해 줘" was heard, the tool saved, and the session closed before the
+    utterance was written down. Nothing was said as far as the rows go - and
+    there is a memory in force that nothing has checked."""
+    booked = Booked()
+    schedule = SessionSchedule(
+        quiet=QUIET, schedule=booked.schedule, run=booked.run, saved=lambda sid: sid == VOICE
+    )
+
+    schedule.closed("v20260803T080000Z")
+    assert booked.jobs == {}
+    schedule.closed(VOICE)
+
+    _at, fn = booked.jobs[f"session-{VOICE}"]
+    await fn()
+    assert booked.ran == [VOICE]
+
+
+async def test_a_save_in_a_voice_session_with_no_rows_is_settled_by_its_pass(
+    data_dir: Path, store: Store
+) -> None:
+    """What that booking runs: no row at all, so no words behind the save."""
+    saved = await remembered(data_dir, store, "비밀번호는 1234다", [], sid=VOICE)
+    night, model = session_pass(data_dir, store)
+
+    result = await night.run_session(VOICE)
+
+    assert model.calls == []
+    assert result.status == "written"
+    assert entry(store, saved)["status_reason"] == "no owner words behind it"
+    assert settled_sessions(data_dir) == {VOICE}
 
 
 # --- what a restart left behind ----------------------------------------------

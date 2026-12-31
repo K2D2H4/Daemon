@@ -53,10 +53,14 @@ class SessionSchedule:
         quiet: timedelta,
         schedule: Schedule,
         run: Callable[[str], Awaitable[None]],
+        saved: Callable[[str], bool] | None = None,
     ) -> None:
         self._quiet = quiet
         self._schedule = schedule
         self._run = run
+        # Did this session store a memory itself (`remember`). Asked only of a
+        # voice session that closed with nothing of the owner's recorded in it.
+        self._saved = saved
         # The voice sessions the owner said something in. One that opened on a
         # false wake and closed with no row, or with only the daemon's own
         # line in it, has nothing to settle, and is told from a real one here
@@ -84,8 +88,15 @@ class SessionSchedule:
     def closed(self, session_id: str) -> None:
         """A voice session ended: its pass runs now. Unless the owner said
         nothing in it. A reconnect is a new session with a new id, and gets a
-        pass of its own if anything was said in *it*."""
-        if session_id not in self._spoken:
+        pass of its own if anything was said in *it*.
+
+        Or unless it saved a memory all the same (`saved`): a spoken `remember`
+        runs before its utterance is written down, and a session that closed in
+        between holds a memory in force with no row behind it. The pass is what
+        withdraws it, and nothing else would ever come for it."""
+        if session_id not in self._spoken and not (
+            self._saved is not None and self._saved(session_id)
+        ):
             return
         self._spoken.discard(session_id)
         self._book(session_id, clock_now())

@@ -324,11 +324,15 @@ class Remember:
                 f"{_NOT_SAVED}"
             )
 
+        # Spoken, one place is left for the utterance that asked, which is not
+        # written yet (`bind_late`): the pass that checks this reads
+        # `MAX_EVIDENCE` rows, and that one is the row it most needs.
+        keep = MAX_EVIDENCE - 1 if self._surface == "voice" else MAX_EVIDENCE
         said = [
             row
             for row in self._store.session_rows(session)
             if _usable(row) and not row["reindexed"]
-        ][-MAX_EVIDENCE:]
+        ][-keep:]
         if self._surface == "text" and not said:
             raise ToolError(
                 f"nothing the owner said in this conversation is on record; {_NOT_SAVED}"
@@ -376,6 +380,18 @@ class Remember:
                     f"#{replaces} is not something you currently remember, so it "
                     f"cannot be replaced; {_NOT_SAVED}. Use the number in [#N] before "
                     "the memory, or leave `replaces` out"
+                )
+            # A fact and a standing instruction never displace each other, the
+            # rule a pass keeps too (`Reflection._resolve_updates`): the number
+            # is the model's choice, and a fact naming an instruction would end
+            # something the owner asked for.
+            if (old["kind"] == "instruction") != (kind == "instruction"):
+                raise ToolError(
+                    f"#{replaces} is a standing instruction, which a fact cannot "
+                    f"replace; {_NOT_SAVED}. Leave `replaces` out to save this beside it"
+                    if old["kind"] == "instruction"
+                    else f"#{replaces} is a fact, which a standing instruction cannot "
+                    f"replace; {_NOT_SAVED}. Leave `replaces` out to save this beside it"
                 )
 
         pending = self._store.session_has_outside(session)

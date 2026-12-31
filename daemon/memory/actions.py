@@ -139,7 +139,7 @@ ACTION_RESULT_CHARS = 300
 went, and it is never grounds for a fact - the arguments are."""
 
 _SECRET_KEY_RE = re.compile(
-    r"(?i)(token|secret|passw(or)?d|api[_-]?key|authorization|cookie|credential)"
+    r"(?i)(token|secret|passw(or)?d|passphrase|api[_-]?key|authorization|cookie|credential)"
 )
 """An argument whose name says it holds a secret. Its value goes whole."""
 
@@ -152,12 +152,20 @@ _SECRET_VALUE_RES = (
     re.compile(r"xox[baprs]-[A-Za-z0-9-]{10,}"),
     re.compile(r"AKIA[0-9A-Z]{16}"),
     re.compile(r"Bearer\s+[A-Za-z0-9._~+/-]{20,}"),
+    # A JWT with nothing in front of it to say so: three base64url parts, the
+    # first a JSON object (`{"` is `eyJ`). Only at the start of a word, so one
+    # long unbroken run is tried once.
+    re.compile(
+        r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"
+    ),
     # To the end of the text: where a key stops is not worth getting wrong.
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*", re.DOTALL),
 )
 """Secrets recognisable by their own shape, wherever in a string they sit."""
 
-_NAMED = r"(?:passw(?:or)?d|token|secret|api[_-]?key|credentials?|authorization|cookie)"
+_NAMED = (
+    r"(?:passw(?:or)?d|passphrase|token|secret|api[_-]?key|credentials?|authorization|cookie)"
+)
 """The words that make a name the name of a secret, wherever it is written."""
 
 _VALUE = r"""(?:"[^"]*(?:"|\Z)|'[^']*(?:'|\Z)|\S+)"""
@@ -168,6 +176,10 @@ leave every word after the first behind."""
 _URL_PASSWORD_CHARS = 4000
 """The longest password read in a URL: a token stands in for one often enough
 (CodeArtifact, a JWT in a git remote). `TEXT_READ_MARGIN` has to stay above it."""
+
+_URL_TOKEN_CHARS = 20
+"""The shortest userinfo with no colon that is read as a token and not a user
+name. A GitLab token is 26 characters and a GitHub one 40; `deploy-user` is 11."""
 
 _NAME_CHARS = 200
 """The longest name read in front of a secret. Longer than any real one -
@@ -187,6 +199,16 @@ _NAMED_SECRETS: tuple[tuple[re.Pattern[str], str], ...] = (
             rf":[^\s/]{{1,{_URL_PASSWORD_CHARS}}}@"
         ),
         rf"\1:{REDACTED}@",
+    ),
+    # `https://TOKEN@host`: a token as the whole userinfo, with no colon to say
+    # which half is the secret. Told from a user name by its length -
+    # `git@github.com` and `someone@example.com` are left as they are.
+    (
+        re.compile(
+            r"(?i)(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,30}://)"
+            rf"[^/\s:@]{{{_URL_TOKEN_CHARS},{_URL_PASSWORD_CHARS}}}@"
+        ),
+        rf"\1{REDACTED}@",
     ),
     # `{"password": "…"}` inside a string - a request body handed to curl.
     (
@@ -230,12 +252,32 @@ _NAMED_SECRETS: tuple[tuple[re.Pattern[str], str], ...] = (
         re.compile(rf"""(?<!\S)(-u|--user)(\s+|=)(?!(?i:{_URL_SCHEMES})://)([^\s:"']+):\S+"""),
         rf"\1\2\3:{REDACTED}",
     ),
-    # `API_KEY=… cmd`, `AWS_SECRET_ACCESS_KEY=…`, `?token=…`, `export X_TOKEN="a b"`.
+    # `sshpass -p hunter2`, `sshpass -p'hun ter2'`: a one-letter flag that is a
+    # password only behind this command. `ssh -p 2222` is a port.
+    (
+        re.compile(rf"(?<!\S)(sshpass\s+-p)(\s*){_VALUE}"),
+        rf"\1\2{REDACTED}",
+    ),
+    # `docker login -u me -p hunter2`. Only within the one command, and not
+    # `--password-stdin`, which the `--` rule above also leaves alone.
+    (
+        re.compile(rf"(?<!\S)(docker\s+login\b[^\n|;&]{{0,{_NAME_CHARS}}}?\s-p)(\s+|=){_VALUE}"),
+        rf"\1\2{REDACTED}",
+    ),
+    # `API_KEY=… cmd`, `AWS_SECRET_ACCESS_KEY=…`, `?token=…`, `export X_TOKEN="a b"`,
+    # and an ini file's `aws_secret_access_key = …`. Not `==`, which compares.
     (
         re.compile(
-            rf"(?i)(?<!\w)(\w{{0,{_NAME_CHARS}}}{_NAMED}\w{{0,{_NAME_CHARS}}})={_VALUE}"
+            rf"(?i)(?<!\w)(\w{{0,{_NAME_CHARS}}}{_NAMED}\w{{0,{_NAME_CHARS}}})"
+            rf"([ \t]*=(?!=)[ \t]*){_VALUE}"
         ),
-        rf"\1={REDACTED}",
+        rf"\1\2{REDACTED}",
+    ),
+    # `?key=…`, `&sig=…`: names too short to be a secret's anywhere else, and one
+    # in a query string. Its value ends where the next parameter begins.
+    (
+        re.compile(r"""(?i)([?&](?:key|sig|signature)=)[^&\s#"']+"""),
+        rf"\1{REDACTED}",
     ),
 )
 """Secrets recognisable only by what stands in front of them: the name stays and

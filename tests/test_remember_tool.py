@@ -358,6 +358,34 @@ async def test_replacing_what_is_not_an_active_memory_is_refused(
     assert _entries(store) == before
 
 
+@pytest.mark.parametrize(
+    ("old_kind", "new_kind", "what"),
+    [
+        ("instruction", "fact", "말투에 관심이 많다"),
+        ("instruction", "state", "요즘 말투를 연습한다"),
+        ("trait", "instruction", "편하게 반말한다"),
+    ],
+)
+async def test_a_fact_and_a_standing_instruction_never_replace_each_other(
+    tool: Remember, tier: curated.CuratedMemory, store: Store, sessions: SessionTracker,
+    data_dir: Path, old_kind: Any, new_kind: str, what: str,
+) -> None:
+    """`replaces` is a number the model chose. A fact that named an instruction
+    would end something the owner asked for; the pass has the same rule
+    (`Reflection._resolve_updates`). Refused whole, so nothing is half done."""
+    old = await tier.add("해요체로 말한다", kind=old_kind, origin="owner", now=SAID)
+    _say(store, sessions, "나 요즘 말투에 관심 많아, 기억해 줘")
+    before = _entries(store)
+    core = _core(data_dir)
+
+    with pytest.raises(ToolError, match="nothing was saved"):
+        await tool.run({"what": what, "kind": new_kind, "replaces": old})
+
+    assert _entries(store) == before
+    assert _core(data_dir) == core
+    assert _entry(store, old)["status"] == "active"
+
+
 async def test_session_that_read_a_mail_saves_as_pending_and_does_not_inject(
     tool: Remember, store: Store, sessions: SessionTracker, data_dir: Path
 ) -> None:
@@ -429,12 +457,15 @@ async def test_relative_days_are_written_as_dates(
     tool: Remember, store: Store, sessions: SessionTracker
 ) -> None:
     _say(store, sessions, "나 내일 치과 가")
-    tomorrow = clock.local(clock.now()).date() + timedelta(days=1)
+    today = clock.local(clock.now()).date()
+    tomorrow = today + timedelta(days=1)
 
     reply = await tool.run({"what": "내일 치과에 간다", "kind": "state"})
 
     body = _entry(store, _saved_id(reply))["body"]
-    assert body == f"{tomorrow.month}월 {tomorrow.day}일 치과에 간다"
+    # The live clock: on the last day of a year, tomorrow carries its year.
+    year = "" if tomorrow.year == today.year else f"{tomorrow.year}년 "
+    assert body == f"{year}{tomorrow.month}월 {tomorrow.day}일 치과에 간다"
 
 
 async def test_an_instruction_keeps_its_day_words(
@@ -790,6 +821,47 @@ async def test_voice_keeps_what_was_already_said_and_adds_the_utterance(
     row = _entry(store, entry)
     assert json.loads(row["evidence"]) == [earlier, said]
     assert row["quote"] == "그거 기억해 둬"
+
+
+async def test_a_long_voice_session_still_shows_the_verifier_the_request(
+    voice_tool: Remember, store: Store, voice_sessions: SessionTracker, data_dir: Path
+) -> None:
+    """Nine things said before "기억해 줘". The save keeps room for the utterance
+    that asks, and the session pass reads the newest evidence: with the oldest
+    eight read instead, the request was never shown and the save was retired as
+    unverified in every voice session longer than eight turns."""
+    from conftest import DoubtingModel
+
+    from daemon.config import Route
+    from daemon.reflection import Reflection
+    from daemon.tasks import Task
+
+    earlier = [_say(store, voice_sessions, f"딴 얘기 {n}") for n in range(MAX_EVIDENCE + 1)]
+
+    entry = _saved_id(await voice_tool.run({"what": "해요체로 말한다", "kind": "instruction"}))
+
+    assert json.loads(_entry(store, entry)["evidence"]) == earlier[-(MAX_EVIDENCE - 1) :]
+    asking = _say(store, voice_sessions, "앞으로 해요체로 말해 줘, 기억해 줘")
+    evidence = json.loads(_entry(store, entry)["evidence"])
+    assert evidence == [*earlier[-(MAX_EVIDENCE - 1) :], asking]
+    assert len(evidence) == MAX_EVIDENCE
+
+    model = DoubtingModel(
+        "{}",
+        replies=[json.dumps({"facts": []})],
+        verdict=lambda item: (
+            "supported" if "앞으로 해요체로 말해 줘, 기억해 줘" in item["said"] else "unsupported"
+        ),
+    )
+    gateway = LLMGateway({model.name: model}, {Task.REFLECTION: Route(model.name, "m")})
+    session = voice_sessions.current
+    assert session is not None
+
+    await Reflection(data_dir, store, gateway).run_session(session)
+
+    assert "앞으로 해요체로 말해 줘, 기억해 줘" in model.asked[0]["said"]
+    assert _entry(store, entry)["status"] == "active"
+    assert curated.read_core(data_dir).instructions == ["해요체로 말한다"]
 
 
 async def test_a_spoken_repeat_is_confirmed_by_the_utterance_that_repeated_it(

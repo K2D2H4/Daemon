@@ -1551,6 +1551,38 @@ async def test_owner_recall_still_finds_a_no_mention_fact(store: Store) -> None:
 
 
 @pytest.mark.parametrize(
+    ("reason", "by", "found"),
+    [
+        ("unverified: unsupported", "session", False),
+        ("unverified: plan_or_joke", "nightly", False),
+        ("no owner words behind it", "session", False),
+        ("rebuilt while waiting, nothing left to verify it against", "nightly", False),
+        # Ended for another reason: it was true, and the history says so.
+        ("duplicate", "nightly", True),
+        ("owner_correction", "correction", True),
+        ("unverified: unsupported", "owner", True),
+    ],
+)
+async def test_owner_recall_leaves_out_what_a_pass_withdrew_as_unverified(
+    store: Store, reason: str, by: str, found: bool
+) -> None:
+    """A save the session pass took back - the television said "기억해 줘", or the
+    evidence did not say it - was never the owner's. Handed back by their own
+    `recall` it would read as something they once told the daemon."""
+    withdrawn = entry(store, "비밀번호는 1234라고 한다", origin="owner")
+    store.set_entry_status(
+        withdrawn, "retired", when=NOW, reason=reason, by=by  # type: ignore[arg-type]
+    )
+
+    hits = await MemoryRecall(store, None, now=NOW).lookup("비밀번호는", trusted_only=True)
+
+    assert ("비밀번호는 1234라고 한다" in [hit.text for hit in hits]) is found
+    # The wake's `recall` and the admin read everything, as before.
+    every = await MemoryRecall(store, None, now=NOW).lookup("비밀번호는")
+    assert "비밀번호는 1234라고 한다" in [hit.text for hit in every]
+
+
+@pytest.mark.parametrize(
     ("body", "query"),
     [
         ("요즘 우울증 약을 먹고 있다", "요즘 어때"),

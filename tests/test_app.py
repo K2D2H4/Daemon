@@ -1007,6 +1007,31 @@ async def test_the_passes_are_built_with_the_write_lock_they_are_handed(tmp_path
             await close()
 
 
+async def test_a_pass_inside_the_resident_does_not_walk_the_data_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`harden_existing` stats every file under `data/`. Boot has done it
+    (`_build_io`), and a pass now runs after every conversation: handed the
+    resident's write lock, building one does not do it again. `daemon reflect`
+    is a process of its own, hands none, and still does."""
+    import asyncio
+
+    import daemon.fs
+    from daemon.app import build_reflection
+
+    walked: list[Path] = []
+    monkeypatch.setattr(daemon.fs, "harden_existing", walked.append)
+    settings = _settings(tmp_path)
+
+    _built, close = await build_reflection(settings, write_lock=asyncio.Lock())
+    await close()
+    assert walked == []
+
+    _built, close = await build_reflection(settings)
+    await close()
+    assert walked == [settings.data_dir]
+
+
 async def test_how_her_messages_landed_is_written_under_the_write_lock(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1121,6 +1146,48 @@ def test_a_closed_session_runs_its_pass_through_the_real_scheduler(
         schedule.closed("v20261231T043500Z")
         assert done.wait(timeout=5)
         assert ran == [("v20261231T043500Z", app.state.pass_lock, app.state.catchup_lock)]
+
+
+def test_a_voice_session_that_only_saved_a_memory_still_gets_its_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The assembled schedule asks the mirror: a session with a `remember` save
+    and no recorded word of the owner's is booked, one with neither is not."""
+    import threading
+
+    from daemon.app import open_store
+
+    ran: list[str] = []
+    done = threading.Event()
+
+    async def fake_pass(_settings: Settings, session_id: str, *_rest: object) -> None:
+        ran.append(session_id)
+        done.set()
+
+    monkeypatch.setattr(app_module, "_session_pass", fake_pass)
+    settings = _settings(tmp_path, tools_enabled=False)
+    app = create_app(settings)
+
+    with TestClient(app, base_url="http://127.0.0.1"):
+        with open_store(settings) as store:
+            store.insert_entry(
+                body="해요체로 말한다",
+                importance=5,
+                trigger_phrases=(),
+                origin="owner",
+                session_kind="voice",
+                modality="voice",
+                now=datetime.now(UTC),
+                kind="instruction",
+                route="remember",
+                session_id="v20261231T043500Z",
+            )
+        schedule = app.state.session_schedule
+        schedule.closed("v20261231T050000Z")
+        assert app.state.scheduler.get_job("session-v20261231T050000Z") is None
+        schedule.closed("v20261231T043500Z")
+        assert done.wait(timeout=5)
+        assert ran == ["v20261231T043500Z"]
 
 
 async def test_a_session_pass_that_fails_is_logged_and_swallowed(
