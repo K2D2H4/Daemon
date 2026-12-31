@@ -73,6 +73,7 @@ survive.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import sqlite3
@@ -86,7 +87,7 @@ from daemon.clock import local as clock_local
 from daemon.clock import now as clock_now
 from daemon.clock import parse_iso
 from daemon.fs import write_private_replace
-from daemon.memory.log import local_date
+from daemon.memory.log import from_iso, local_date
 from daemon.memory.store import Store
 
 logger = logging.getLogger(__name__)
@@ -466,13 +467,81 @@ class CuratedMemory:
         await self._write_then_commit(now)
         return True
 
+    async def absorb(
+        self,
+        keep_id: int,
+        other_id: int,
+        *,
+        reason: str,
+        by: Literal["consolidation", "nightly"],
+        now: datetime,
+    ) -> bool:
+        """Retire `other` because `keep` says the same thing, and carry over to
+        `keep` what was attached to it (`Store.absorb_entry`): markdown first,
+        then the mirror, as one change. False - and nothing written - when
+        `other` is not active.
+
+        One transaction so that there is no moment at which the row is gone and
+        its "don't bring this up" has not arrived on the one that stays.
+        """
+        changed = self._store.set_entry_status(
+            other_id, "retired", when=now, reason=reason, by=by, commit=False
+        )
+        if not changed:
+            self._store.conn.rollback()
+            return False
+        self._store.absorb_entry(keep_id, other_id, commit=False)
+        await self._write_then_commit(now)
+        return True
+
+    async def reword(self, entry_id: int, body: str, *, now: datetime) -> int:
+        """Replace one memory's sentence and nothing else about it: the new row
+        supersedes the old and takes every column it had - what it rests on, its
+        route and session, its key, and the columns `add` has no argument for
+        (`no_mention`, `last_confirmed_at`). Returns the new row's id.
+
+        Markdown first, then the mirror, in one transaction like `add`.
+        """
+        row = self._store.entry_by_id(entry_id)
+        if row is None:
+            raise ValueError(f"no memory #{entry_id}")
+        body = _one_line(body)
+        if not body:
+            raise ValueError("a curated entry cannot be empty")
+        new_id = self._store.insert_entry(
+            body=body,
+            importance=int(row["importance"]),
+            trigger_phrases=tuple(json.loads(row["trigger_phrases"])),
+            origin=row["origin"],
+            session_kind=row["session_kind"],
+            modality=row["modality"],
+            now=now,
+            supersession_key=row["supersession_key"],
+            supersedes=int(entry_id),
+            kind=row["kind"],
+            observed_at=from_iso(row["observed_at"]) if row["observed_at"] else None,
+            evidence=json.loads(row["evidence"]),
+            source=row["source"],
+            valid_until=row["valid_until"],
+            route=row["route"],
+            session_id=row["session_id"],
+            evidence_actions=json.loads(row["evidence_actions"]),
+            quote=row["quote"],
+            commit=False,
+        )
+        self._store.absorb_entry(new_id, entry_id, commit=False)
+        await self._write_then_commit(now)
+        return new_id
+
     async def set_status(
         self,
         entry_id: int,
         status: Literal["active", "retired", "expired"],
         *,
         reason: str,
-        by: Literal["owner", "consolidation", "correction", "expiry", "review"],
+        by: Literal[
+            "owner", "consolidation", "correction", "expiry", "review", "session", "nightly"
+        ],
         now: datetime,
     ) -> bool:
         """Move one fact between `## 지금` and `## 이력`: markdown first, then the

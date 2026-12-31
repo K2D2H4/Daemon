@@ -14,6 +14,7 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -1025,3 +1026,288 @@ async def test_how_her_messages_landed_is_written_under_the_write_lock(
 
     assert seen == {"pass": (True, False), "observations": (True, True)}
     assert not pass_lock.locked() and not write_lock.locked()
+
+
+# --- a conversation is settled when it ends (docs/adr/0027, design §B2) ------
+
+
+def _typed(sid: str | None, ts: datetime, content: str = "안녕") -> LoggedMessage:
+    return LoggedMessage(
+        ts=ts,
+        role="user",
+        content=content,
+        origin="owner",
+        session_kind="interactive",
+        modality="text",
+        channel="telegram",
+        sender_id="42",
+        session_id=sid,
+    )
+
+
+def test_session_pass_is_scheduled_in_pipeline_mode(tmp_path: Path) -> None:
+    """The wake loop has a `conversation_ended` of its own, in `wake` mode only and
+    behind a daily fuse. The session pass may lean on neither: a typed row books
+    it through the text surface's tracker whatever the proactive mode is."""
+    app = create_app(_proactive(tmp_path, proactive_mode="pipeline"))
+
+    with TestClient(app, base_url="http://127.0.0.1"):
+        assert app.state.scheduler.get_job("proactivity").func is _proactive_tick
+        tracker = app.state.text_sessions
+        ts = datetime.now(UTC).replace(microsecond=0)
+        sid = tracker.stamp(ts)
+        tracker.recorded(1, _typed(sid, ts))
+
+        job = app.state.scheduler.get_job(f"session-{sid}")
+        assert job.trigger.run_date == ts + timedelta(minutes=20, seconds=5)
+
+        # The reply, three minutes on, pushes the same job back; it is not a second one.
+        tracker.recorded(2, _typed(sid, ts + timedelta(minutes=3)))
+        job = app.state.scheduler.get_job(f"session-{sid}")
+        assert job.trigger.run_date == ts + timedelta(minutes=23, seconds=5)
+        assert [j.id for j in app.state.scheduler.get_jobs() if j.id.startswith("session-")] == [
+            f"session-{sid}"
+        ]
+
+
+def test_the_session_pass_is_scheduled_with_proactivity_off(tmp_path: Path) -> None:
+    app = create_app(_settings(tmp_path, tools_enabled=False))
+
+    with TestClient(app, base_url="http://127.0.0.1"):
+        assert app.state.scheduler.get_job("proactivity") is None
+        tracker = app.state.text_sessions
+        ts = datetime.now(UTC)
+        sid = tracker.stamp(ts)
+        tracker.recorded(1, _typed(sid, ts))
+        assert app.state.scheduler.get_job(f"session-{sid}") is not None
+
+
+def test_a_closed_session_runs_its_pass_through_the_real_scheduler(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """End to end through APScheduler: a one-shot whose time is already past, and
+    whose function is a bound coroutine, does run - once, with both locks."""
+    import threading
+
+    ran: list[tuple[str, object, object]] = []
+    done = threading.Event()
+
+    async def fake_pass(
+        _settings: Settings, session_id: str, lock: object, write: object, open_voice: object
+    ) -> None:
+        assert open_voice is app.state.open_voice
+        ran.append((session_id, lock, write))
+        done.set()
+
+    monkeypatch.setattr(app_module, "_session_pass", fake_pass)
+    app = create_app(_settings(tmp_path, tools_enabled=False))
+
+    with TestClient(app, base_url="http://127.0.0.1"):
+        schedule = app.state.session_schedule
+        spoken = _typed("v20261231T043500Z", datetime.now(UTC))
+        schedule.touched(1, replace(spoken, session_kind="voice", modality="voice"))
+        schedule.closed("v20261231T043500Z")
+        assert done.wait(timeout=5)
+        assert ran == [("v20261231T043500Z", app.state.pass_lock, app.state.catchup_lock)]
+
+
+async def test_a_session_pass_that_fails_is_logged_and_swallowed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A job that raises inside APScheduler is one nobody hears about."""
+
+    async def broken(_settings: Settings, *, write_lock: object = None) -> object:
+        raise RuntimeError("no such provider")
+
+    monkeypatch.setattr(app_module, "build_reflection", broken)
+    lock = asyncio.Lock()
+
+    with caplog.at_level(logging.INFO, logger="daemon.app"):
+        await app_module._session_pass(_settings(tmp_path), "t20261231T043500Z", lock, lock)
+
+    assert "t20261231T043500Z" in caplog.text and "no such provider" in caplog.text
+    assert not lock.locked()
+
+
+async def test_the_session_pass_runs_under_the_pass_lock_and_says_what_it_did(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from daemon.reflection import Result
+
+    pass_lock, write_lock = asyncio.Lock(), asyncio.Lock()
+    seen: dict[str, object] = {}
+
+    class Night:
+        async def run_session(self, session_id: str, *, force: bool = False) -> Result:
+            seen["locks"] = (pass_lock.locked(), write_lock.locked())
+            return Result(date=session_id, status="written", messages_read=4, facts=1)
+
+    async def close() -> None:
+        seen["closed"] = True
+
+    async def build(_settings: Settings, *, write_lock: object = None) -> object:
+        seen["handed"] = write_lock
+        return Night(), close
+
+    monkeypatch.setattr(app_module, "build_reflection", build)
+
+    with caplog.at_level(logging.INFO, logger="daemon.app"):
+        await app_module._session_pass(
+            _settings(tmp_path), "t20261231T043500Z", pass_lock, write_lock
+        )
+
+    assert seen == {"handed": write_lock, "locks": (True, False), "closed": True}
+    assert "session t20261231T043500Z: written" in caplog.text
+
+
+def _left_behind(settings: Settings, sid: str, last: datetime) -> None:
+    with open_store(settings) as store:
+        store.insert_message(
+            _typed(sid, last, "기타 연습 페이지 기억해 줘"),
+            log_file=f"memory/log/{last.astimezone():%Y-%m-%d}.md",
+        )
+
+
+async def test_boot_settles_a_session_left_unsettled_by_a_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review focus 1. The one-shot lived in the scheduler's memory, and the
+    process that held it is gone: the first thing boot does is settle what it
+    left, before the night's own catch-up."""
+    from daemon.reflection import Result
+
+    settings = _settings(tmp_path)
+    sid = "t20261231T010000Z"
+    _left_behind(settings, sid, datetime.now(UTC) - timedelta(hours=3))
+    order: list[object] = []
+
+    class Night:
+        async def run_session(self, session_id: str, *, force: bool = False) -> Result:
+            order.append(("session", session_id))
+            return Result(date=session_id, status="written")
+
+        async def catch_up(self) -> list[Result]:
+            order.append("night")
+            return []
+
+    async def close() -> None:
+        return None
+
+    async def build(_settings: Settings, *, write_lock: object = None) -> object:
+        return Night(), close
+
+    async def quiet_tick(*_args: object) -> None:
+        order.append("weekly")
+
+    monkeypatch.setattr(app_module, "build_reflection", build)
+    monkeypatch.setattr(app_module, "_persona_tick", quiet_tick)
+    monkeypatch.setattr(app_module, "_consolidation_tick", quiet_tick)
+
+    await app_module._boot_catchup(settings, asyncio.Lock(), asyncio.Lock())
+
+    assert order == [("session", sid), "night", "weekly", "weekly"]
+
+
+def test_boot_books_again_the_session_a_restart_cut_short(tmp_path: Path) -> None:
+    """The other half: a conversation two minutes old when the process went down
+    is not quiet yet, so there is nothing to settle - and nothing would ever
+    book it again if the owner does not write another line."""
+    settings = _settings(tmp_path, tools_enabled=False)
+    sid = "t20261231T020000Z"
+    last = datetime.now(UTC).replace(microsecond=0) - timedelta(minutes=2)
+    _left_behind(settings, sid, last)
+
+    app = create_app(settings)
+    with TestClient(app, base_url="http://127.0.0.1"):
+        job = app.state.scheduler.get_job(f"session-{sid}")
+        assert job is not None
+        assert job.trigger.run_date == last + timedelta(minutes=20, seconds=5)
+
+
+# --- fix round 1 -------------------------------------------------------------
+
+_MEETING = [
+    "네, 그러면 호반건설 킥오프 미팅 시작하도록 하겠습니다.",
+    "오늘 안건은 크게 세 가지고요, 일정하고 범위하고 그다음에 담당자 지정입니다.",
+    "저희 쪽에서는 지난주에 보내드린 제안서 기준으로 일단 범위를 잡아 봤는데요, "
+    "현장 검증까지 포함해서 대략 석 달 정도로 보고 있습니다.",
+    "네, 맞습니다.",
+    "그 부분은 실무 쪽에서 한 번 더 확인하고 말씀드리는 게 맞을 것 같아요.",
+    "혹시 도면 데이터는 어떤 형식으로 받을 수 있을까요? 저희가 지금 준비한 파이프라인은 "
+    "PDF 기준이라서 원본 캐드 파일이 있으면 정확도가 훨씬 올라가거든요.",
+    "아, 그렇군요. 그러면 다음 주까지 샘플 몇 개만 먼저 공유 부탁드리겠습니다.",
+    "보안 검토는 저희가 따로 문서 드릴게요.",
+    "일정은 12월 둘째 주 착수로 하고, 중간 보고는 1월 말에 한 번 하는 걸로 정리하겠습니다. "
+    "혹시 이견 있으시면 지금 말씀해 주세요.",
+    "네, 알겠습니다.",
+    "담당자는 저희 쪽은 제가 하고요, 호반 쪽은 박 차장님이 맡아 주시는 걸로 알고 있습니다.",
+]
+
+
+def _voiced(settings: Settings, sid: str, start: datetime, lines: list[str]) -> None:
+    with open_store(settings) as store:
+        for index, text in enumerate(lines):
+            for offset, role, content in ((0, "user", text), (1, "assistant", "네, 그렇군요.")):
+                ts = start + timedelta(seconds=10 * index + offset)
+                store.insert_message(
+                    replace(
+                        _typed(sid, ts, content),
+                        role=role,
+                        origin="owner" if role == "user" else "agent",
+                        session_kind="voice",
+                        modality="voice",
+                    ),
+                    log_file=f"memory/log/{ts.astimezone():%Y-%m-%d}.md",
+                )
+
+
+async def test_the_sweep_leaves_an_open_voice_session_and_judges_an_orphaned_one(
+    tmp_path: Path,
+) -> None:
+    """Two voice sessions with no marker. One is being spoken in right now and is
+    not touched. The other belonged to a process that died before the door could
+    judge it: it is judged first, so an overheard meeting is not handed to the
+    pass as the owner's words."""
+    from daemon.reflection import Result
+
+    settings = _settings(tmp_path)
+    start = datetime.now(UTC) - timedelta(hours=2)
+    live, orphan = "v20261231T050000Z", "v20261231T030000Z"
+    _voiced(settings, orphan, start, _MEETING)
+    _voiced(settings, live, start + timedelta(hours=1), ["벨라, 나 연희동으로 이사했어"])
+    asked: list[tuple[str, int]] = []
+
+    class Night:
+        async def run_session(self, session_id: str, *, force: bool = False) -> Result:
+            with open_store(settings) as store:
+                usable = [r for r in store.session_rows(session_id) if r["quality"] == "ok"]
+            asked.append((session_id, len(usable)))
+            return Result(date=session_id, status="empty")
+
+    await app_module._settle_unsettled(
+        settings, Night(), asyncio.Lock(), lambda: {live}  # type: ignore[arg-type]
+    )
+
+    # Listed before it was judged, so the pass is still asked - and finds nothing
+    # in it that it may read.
+    assert asked == [(orphan, 0)]
+    with open_store(settings) as store:
+        assert {row["quality"] for row in store.session_rows(orphan)} == {"ambient"}
+        assert {row["quality"] for row in store.session_rows(live)} == {"ok"}
+
+
+def test_every_caller_of_the_night_is_told_which_voice_session_is_open(
+    tmp_path: Path,
+) -> None:
+    """`app.state.open_voice` is what the cron, the boot catch-up and the admin's
+    button hand on. It follows the voice runtime's tracker."""
+    from types import SimpleNamespace
+
+    app = create_app(_settings(tmp_path, tools_enabled=False))
+    assert app.state.open_voice() == set()
+
+    tracker = SimpleNamespace(current="v20261231T050000Z")
+    app.state.voice_runtime = SimpleNamespace(sessions=tracker)
+    assert app.state.open_voice() == {"v20261231T050000Z"}
+    tracker.current = None
+    assert app.state.open_voice() == set()

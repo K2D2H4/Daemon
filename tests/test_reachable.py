@@ -115,9 +115,7 @@ PENDING_WIRING = {
     # Task 6 closed five: `MemoryRecall.lookup` (`daemon/memory/recall.py`) calls
     # `search_actions_fts`, `search_entries_fts`, `session_has_outside`,
     # `actions_between` and `actions_for_session`. It reads action rows straight from
-    # those and so did not need `actions_by_ids`, which waits for whoever resolves
-    # `evidence_actions`.
-    "actions_by_ids": (f"{V12} - Task 9 (session pass: evidence_actions)", {"store.py"}),
+    # those and so did not need `actions_by_ids`.
     # Built for `remember` to add a call's record late, and Task 8 found no case that
     # needs it: a spoken call's record is written before the model's next call, so it
     # is in the mirror when `remember` reads the session, and `remember`'s own record
@@ -126,9 +124,13 @@ PENDING_WIRING = {
         f"{V12} - Task 12 (final check): drop it, late action evidence is not needed",
         {"store.py"},
     ),
-    "sessions_between": (f"{V12} - Task 9 (nightly pick-up)", {"store.py"}),
-    "entries_for_session": (f"{V12} - Task 9 (session pass)", {"store.py"}),
-    "tool_calls_between": (f"{V12} - Task 9 (session pass)", {"store.py"}),
+    # Task 9 closed five, all from `daemon/reflection.py` and `daemon/session_pass.py`:
+    # the session pass resolves a remembered memory's `evidence_actions` through
+    # `actions_by_ids`, reads what the conversation stored through
+    # `entries_for_session` and the session's tool output through
+    # `tool_calls_between`; boot lists the sessions left unsettled through
+    # `sessions_between`; and both passes write a fact's relative days out with
+    # `absolutize`. `CuratedMemory.promote` has its caller there too.
 }
 """Built, tested, and called by nothing - declared the way PENDING_CLASSES declares
 an unbuilt class, because these are functions and that dict only holds types.

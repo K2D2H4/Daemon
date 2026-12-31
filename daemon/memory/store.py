@@ -1973,6 +1973,15 @@ class Store:
         gives. `commit=False` leaves it open for a caller that rewrites `core.md`
         before the mirror becomes durable (non-negotiable 1) - on a hit only; a
         miss leaves no transaction behind that this call opened.
+
+        **`commit=True`, the default, makes the promotion durable in the mirror
+        alone.** `core.md` is not rewritten: the row stays under `## 확인 대기` in
+        the file while it is active in sqlite, until some later write of the tier
+        re-renders it. That is the order non-negotiable 1 forbids, so nothing
+        outside a test calls it that way - `memory.curated.CuratedMemory.promote`
+        is the door, and it passes `commit=False`. And if this call found a
+        transaction already open, `commit=True` commits whatever the caller had
+        pending in it as well.
         """
         stamp = utc_iso(when)
         opened = not self.conn.in_transaction
@@ -2066,7 +2075,9 @@ class Store:
         *,
         when: datetime,
         reason: str,
-        by: Literal["owner", "consolidation", "correction", "expiry", "review"],
+        by: Literal[
+            "owner", "consolidation", "correction", "expiry", "review", "session", "nightly"
+        ],
         commit: bool = True,
     ) -> bool:
         """Move one fact between active / retired / expired. False when there is
@@ -2252,6 +2263,65 @@ class Store:
         if commit:
             self.conn.commit()
         return cursor.rowcount > 0
+
+    def absorb_entry(self, keep_id: int, other_id: int, *, commit: bool = True) -> None:
+        """Carry over to `keep` what `other` holds and its sentence does not say.
+
+        For a pass that ends one row in favour of another saying the same thing
+        (the nightly tidy-up, `daemon/reflection.py`): ending `other` must not
+        end what was attached to it.
+
+          * `no_mention` - set on either, set on the one that stays. A "don't
+            bring this up" is the owner's, and is never lost to a clean-up.
+          * `evidence` and `evidence_actions` - the union, `keep`'s first.
+          * `last_confirmed_at` - the later of the two.
+          * `quote` and `supersession_key` - `keep`'s own, or `other`'s where
+            `keep` has none. The key only when no active row holds it, so call
+            this after `other` has left `active`.
+
+        The evidence, the confirmation and the quote are not carried from a row
+        read off a tool's output onto one that is not: that would put outside
+        text behind a fact the owner's words stand behind (CONTRACTS 3).
+        `updated_at` is left alone, as in `confirm_entry`. An unknown id is a
+        no-op; `commit=False` rides the caller's transaction.
+        """
+        keep, other = self.entry_by_id(keep_id), self.entry_by_id(other_id)
+        if keep is None or other is None:
+            return
+        evidence = [int(item) for item in json.loads(keep["evidence"])]
+        actions = [int(item) for item in json.loads(keep["evidence_actions"])]
+        confirmed, quote = keep["last_confirmed_at"], keep["quote"]
+        if other["origin"] != "untrusted" or keep["origin"] == "untrusted":
+            evidence += [
+                int(item) for item in json.loads(other["evidence"]) if int(item) not in evidence
+            ]
+            actions += [
+                int(item)
+                for item in json.loads(other["evidence_actions"])
+                if int(item) not in actions
+            ]
+            stamps = [stamp for stamp in (confirmed, other["last_confirmed_at"]) if stamp]
+            confirmed = max(stamps, key=from_iso) if stamps else None
+            quote = quote or other["quote"]
+        key = keep["supersession_key"]
+        if key is None and other["supersession_key"] is not None:
+            if self.active_entry_for_key(other["supersession_key"]) is None:
+                key = other["supersession_key"]
+        self.conn.execute(
+            "UPDATE memory_entries SET no_mention = ?, evidence = ?, evidence_actions = ?, "
+            "last_confirmed_at = ?, quote = ?, supersession_key = ? WHERE id = ?",
+            (
+                1 if keep["no_mention"] or other["no_mention"] else 0,
+                json.dumps(evidence),
+                json.dumps(actions),
+                confirmed,
+                quote,
+                key,
+                int(keep_id),
+            ),
+        )
+        if commit:
+            self.conn.commit()
 
     def search_entries_fts(
         self, match_query: str, limit: int, *, statuses: Sequence[str] = ("active",)

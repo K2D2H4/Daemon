@@ -230,7 +230,15 @@ def absolutize(text: str, said: date) -> str:
     for match in AFTER_RE.finditer(text):
         days = int(match[1]) * (7 if match[2] == "주" else 1)
         found.append((match.start(), match.end(), said + timedelta(days=days)))
-    for match in _DAY_WORD_RE.finditer(text):
+    words = list(_DAY_WORD_RE.finditer(text))
+    for index, match in enumerate(words):
+        # Two day words with nothing between them are one word that names no day:
+        # "어제오늘" is "lately", "오늘내일" is "any day now". Each half rewritten
+        # gave two dates glued together.
+        if (index and words[index - 1].end() == match.start()) or (
+            index + 1 < len(words) and words[index + 1].start() == match.end()
+        ):
+            continue
         offset = _DAY_WORD_OFFSETS[match[0]]
         found.append((match.start(), match.end(), said + timedelta(days=offset)))
 
