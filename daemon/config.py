@@ -390,6 +390,31 @@ class Settings(BaseSettings):
     not on the wire: an unknown name comes back as a 1007 close the session treats as
     permanent, so a typo would end voice mode rather than fail the setting."""
 
+    gemini_live_compress_at: int = Field(
+        default=0, ge=0, alias="DAEMON_GEMINI_LIVE_COMPRESS_AT"
+    )
+    """Tokens of context at which a Gemini Live session's window slides: the server drops
+    the oldest turns down to DAEMON_GEMINI_LIVE_COMPRESS_TO and keeps the system instruction
+    (`contextWindowCompression.triggerTokens`). 0, the default, sends no such field and the
+    context grows until the model's limit.
+
+    Off until it has been run through the voice loop. The reference says the system
+    instruction stays and says nothing of the tool declarations; an earlier spike, its
+    window set to slide at 8,000 tokens, called its tool rightly 101 times in 108, which is
+    not this loop. And it would save little: every answer of the model is billed for the
+    whole context, but by the reports seen so far that is about 10,000 tokens whatever came
+    before, and an earlier look adds some 190 (daemon/MEASURED.md). 32000 is the number to
+    try: the 16,000 it is cut to hold the instructions and tools, the newest look and some
+    minutes of talk. While it is on, every look is sent with its pictures: one that showed
+    nothing new would point back at pictures the window may have dropped."""
+
+    gemini_live_compress_to: int = Field(
+        default=0, ge=0, alias="DAEMON_GEMINI_LIVE_COMPRESS_TO"
+    )
+    """What the window is cut down to when it slides (`slidingWindow.targetTokens`). 0: half
+    of DAEMON_GEMINI_LIVE_COMPRESS_AT, which is the server's own default and is sent all the
+    same, so that the log and the wire say one number. Has to be under COMPRESS_AT."""
+
     gemini_live_transport: str = Field(
         default="api_key", alias="DAEMON_GEMINI_LIVE_TRANSPORT"
     )
@@ -1108,6 +1133,16 @@ class Settings(BaseSettings):
                     f"{env} is {chosen!r}; expected one of {', '.join(SENSITIVITIES)}, "
                     "or empty to leave it to the server"
                 )
+
+        if self.gemini_live_compress_to and not (
+            self.gemini_live_compress_to < self.gemini_live_compress_at
+        ):
+            problems.append(
+                f"DAEMON_GEMINI_LIVE_COMPRESS_TO is {self.gemini_live_compress_to}; it is what "
+                "the context is cut down to once it reaches DAEMON_GEMINI_LIVE_COMPRESS_AT "
+                f"({self.gemini_live_compress_at}), so it has to be the smaller of the two, or "
+                "0 for half of it"
+            )
 
         if (
             self.gemini_live_voice

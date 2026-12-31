@@ -2627,7 +2627,11 @@ def _build_desktop(settings: Settings, store: Any) -> Any:
                 driver, marks, long_edge=settings.desktop_look_px or settings.screen_max_px
             ),
             confirmations=Confirmations(),
-            skip_same_look=settings.desktop_skip_same_look,
+            # With the window sliding, "as in the last pictures" may point at pictures the
+            # server has dropped, and nothing measured yet says when it drops them.
+            skip_same_look=(
+                settings.desktop_skip_same_look and not settings.gemini_live_compress_at
+            ),
         )
     except Exception as exc:
         # Guarded like the screen tools: losing this must not cost the voice.
@@ -2864,6 +2868,8 @@ def _voice_session(
         # Empty passes straight through as "leave it to the server", exactly
         # as before this setting existed (daemon/voice/gemini_live.py).
         voice_name=settings.gemini_live_voice,
+        compress_at=settings.gemini_live_compress_at,
+        compress_to=settings.gemini_live_compress_to,
     )
 
 

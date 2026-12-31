@@ -424,6 +424,8 @@ class GeminiLiveSession:
         tools: Sequence[ToolSpec] = (),
         tool_behavior: str = "",
         tool_scheduling: str = "",
+        compress_at: int = 0,
+        compress_to: int = 0,
         connect: Any = None,
         url: str = WS_URL,
         auth: Callable[[], dict[str, str]] | None = None,
@@ -451,6 +453,10 @@ class GeminiLiveSession:
             else f"models/{model}"
         )
         self._system_instruction = system_instruction
+        # At how many tokens of context the server slides the window, and down to how many;
+        # 0 and it is not asked to (`_setup_message`).
+        self._compress_at = compress_at
+        self._compress_to = compress_to or compress_at // 2
         # No language code: the native-audio models pick the language themselves
         # and reject being told, which matters for a Korean-first user.
         self._voice_name = voice_name
@@ -1060,6 +1066,14 @@ class GeminiLiveSession:
         detection = self._activity_detection()
         if detection:
             setup["realtimeInputConfig"] = {"automaticActivityDetection": detection}
+        if self._compress_at > 0:
+            # Only when asked for: a trigger of 0 closes the socket with 1007
+            # (evals/voice_multi_display_spike.py). int64 on this wire is a string. Both
+            # numbers, though the target has a default: half the trigger, as here.
+            setup["contextWindowCompression"] = {
+                "triggerTokens": str(self._compress_at),
+                "slidingWindow": {"targetTokens": str(self._compress_to)},
+            }
         return {"setup": setup}
 
     def _function_declarations(self) -> list[dict[str, Any]]:
