@@ -108,7 +108,6 @@ PENDING_WIRING = {
     # rendered from `pending_entries` and changed through `promote_entry` and
     # `set_entry_no_mention`. `core.md` reads its instructions through `active_entries`
     # with the rewrite's own date, so `active_instructions` is still Task 5's.
-    "active_instructions": (f"{V12} - Task 5 (standing block)", {"store.py"}),
     # What Task 2 built on top of those and nothing calls yet. `ActionLog` itself is in
     # PENDING_CLASSES, which is why its module may mention `actions_between` below.
     # `CuratedMemory.promote` is unreachable too, until the session pass (Task 9) calls

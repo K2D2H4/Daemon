@@ -727,7 +727,7 @@ async def test_the_night_writes_down_how_her_messages_landed_under_the_lock(
             order.append(f"closed with {store.count_observations()} observation(s)")
         assert not lock.locked()
 
-    async def build(_settings: Settings) -> object:
+    async def build(_settings: Settings, *, write_lock: object = None) -> object:
         return Reflected(), close
 
     def write(store: object, now: datetime) -> int:
@@ -769,7 +769,7 @@ async def test_a_night_that_cannot_write_them_still_returns_its_reflection(
     async def close() -> None:
         return None
 
-    async def build(_settings: Settings) -> object:
+    async def build(_settings: Settings, *, write_lock: object = None) -> object:
         return Reflected(), close
 
     def broken(*_a: object) -> int:
@@ -783,3 +783,141 @@ async def test_a_night_that_cannot_write_them_still_returns_its_reflection(
     assert "could not write how her own messages landed" in caplog.text
     with open_store(settings) as store:
         assert store.count_observations() == 0
+
+
+# --- two locks: one pass at a time, and core.md written by one at a time -----
+
+
+async def test_two_passes_never_overlap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`pass_lock` is held for a whole run, so the nightly pass, the persona
+    pass and the weekly memory pass queue behind each other. `catchup_lock` is
+    not taken by the helpers at all - it is handed to the pass, which takes it
+    only while it writes - so it stays free for the whole of a model call."""
+    import asyncio
+
+    from daemon import app as app_mod
+    from daemon.memory.consolidation import ConsolidationResult
+    from daemon.persona.evolve import EvolutionResult
+
+    settings = _settings(tmp_path)
+    pass_lock, write_lock = asyncio.Lock(), asyncio.Lock()
+    running: list[str] = []
+    most = 0
+    handed: dict[str, object] = {}
+    write_lock_held: list[bool] = []
+    order: list[str] = []
+
+    async def work(name: str) -> None:
+        nonlocal most
+        running.append(name)
+        most = max(most, len(running))
+        order.append(f"{name} in")
+        write_lock_held.append(write_lock.locked())
+        # Long enough for the others to arrive at the lock, were it not held.
+        for _ in range(5):
+            await asyncio.sleep(0)
+        order.append(f"{name} out")
+        running.remove(name)
+
+    async def close() -> None:
+        return None
+
+    class Night:
+        async def catch_up(self) -> list[str]:
+            await work("reflection")
+            return []
+
+    class Week:
+        async def run(self, *, now: object = None, force: bool = False) -> EvolutionResult:
+            await work("persona")
+            return EvolutionResult("2026-12-28", 0, 0, 0, 0, "", ())
+
+    class Sheet:
+        async def run(self, now: object, *, force: bool = False) -> ConsolidationResult:
+            await work("consolidation")
+            return ConsolidationResult([], [], [], tmp_path / "x.md", status="skipped")
+
+    async def build_night(_settings: Settings, *, write_lock: object = None) -> object:
+        handed["reflection"] = write_lock
+        return Night(), close
+
+    async def build_week(_settings: Settings) -> object:
+        return Week(), close
+
+    async def build_sheet(_settings: Settings, *, write_lock: object = None) -> object:
+        handed["consolidation"] = write_lock
+        return Sheet(), close
+
+    monkeypatch.setattr(app_mod, "build_reflection", build_night)
+    monkeypatch.setattr(app_mod, "build_persona_evolution", build_week)
+    monkeypatch.setattr(app_mod, "build_consolidation", build_sheet)
+
+    await asyncio.wait_for(
+        asyncio.gather(
+            app_mod.run_reflection_now(settings, pass_lock, write_lock),
+            app_mod.run_persona_evolution_now(settings, pass_lock, write_lock),
+            app_mod.run_consolidation_now(settings, pass_lock, write_lock),
+        ),
+        timeout=5,
+    )
+
+    assert most == 1, order
+    assert len(order) == 6
+    # The passes that write core.md were handed the write lock, by identity...
+    assert handed == {"reflection": write_lock, "consolidation": write_lock}
+    # ...and nobody held it on their behalf while they ran.
+    assert write_lock_held == [False, False, False]
+    assert not pass_lock.locked() and not write_lock.locked()
+
+
+def test_the_scheduler_hands_every_pass_both_locks(tmp_path: Path) -> None:
+    """Identity, not type: a fresh `asyncio.Lock()` would serialise nothing. And
+    two different locks - one object for both is the old behaviour, where a
+    correction waited out a pass's model calls."""
+    app = create_app(_settings(tmp_path))
+    with TestClient(app, base_url="http://127.0.0.1"):
+        pass_lock, write_lock = app.state.pass_lock, app.state.catchup_lock
+        assert pass_lock is not write_lock
+        for job_id in ("reflection", "persona-evolution", "memory-consolidation"):
+            job = app.state.scheduler.get_job(job_id)
+            assert job.args[1] is pass_lock, job_id
+            assert job.args[2] is write_lock, job_id
+
+
+async def test_the_weekly_persona_pass_is_built_reading_standing_instructions(
+    tmp_path: Path,
+) -> None:
+    from daemon.memory.curated import CuratedMemory
+
+    settings = _settings(tmp_path)
+    with open_store(settings) as store:
+        await CuratedMemory(settings.data_dir, store).add("해요체로 말한다", kind="instruction")
+        await CuratedMemory(settings.data_dir, store).add("연희동에 산다", kind="trait")
+
+    evolution, close = await build_persona_evolution(settings)
+    try:
+        # Instructions only: a fact about the owner is not something to obey.
+        assert evolution._instructions() == ["해요체로 말한다"]
+    finally:
+        await close()
+
+
+async def test_the_passes_are_built_with_the_write_lock_they_are_handed(tmp_path: Path) -> None:
+    import asyncio
+
+    from daemon.app import build_consolidation, build_reflection
+
+    lock = asyncio.Lock()
+    settings = _settings(tmp_path)
+    for build in (build_reflection, build_consolidation):
+        built, close = await build(settings, write_lock=lock)
+        try:
+            assert built._write_lock is lock
+        finally:
+            await close()
+        # The CLI builds with none: another process, which the lock cannot reach.
+        bare, close = await build(settings)
+        try:
+            assert bare._write_lock is None
+        finally:
+            await close()

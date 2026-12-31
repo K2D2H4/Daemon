@@ -586,10 +586,11 @@ OWNER_RESTORE = "owner_restore"
 FACT_LOCK_WAIT_SECONDS = 3.0
 """How long a fact button waits for `catchup_lock` - `correct_memory`'s bound
 (`tools/memory_tool.LOCK_WAIT_SECONDS`), for its reason. The nightly and weekly
-passes hold the lock across their model calls, which is minutes; a click that
-waits that long is a page that looks hung, and a browser that gives up first
-leaves the owner not knowing whether the fact changed. Past this the answer is
-a 409 saying nothing was changed."""
+passes hold the lock only while they write, not across their model calls, so
+this is rarely reached; it is still a bound, because a click that waits without
+one is a page that looks hung, and a browser that gives up first leaves the
+owner not knowing whether the fact changed. Past this the answer is a 409
+saying nothing was changed."""
 
 FACT_STATUSES = ("active", "retired", "expired")
 """`memory_entries.status`, exactly. `retired` is the page's "Wrong" (it was never
@@ -737,7 +738,7 @@ async def persona_seed(request: Request) -> JSONResponse:
 async def persona_seed_save(request: Request) -> JSONResponse:
     """Replace `persona/seed.md` with what the owner typed.
 
-    No `catchup_lock`, unlike the three handlers below it. Nothing else in the
+    No lock, unlike the three handlers below it. Nothing else in the
     daemon writes this file, and the passes that *read* it (`persona/evolve.py`,
     `proactivity/judge.py`, `load_persona` on every turn) get the old text or the
     new one from an atomic replace - never a half-written file. A lock here would
@@ -808,7 +809,9 @@ async def persona_forget(request: Request) -> JSONResponse:
             # snapshot - only the other direction (file has an orphan the mirror
             # doesn't). Without this lock, a weekly `add()` finishing inside that
             # window would have its new bullets silently dropped by this rewrite.
-            async with request.app.state.catchup_lock:
+            # `pass_lock`, not `catchup_lock`: the weekly persona pass is the
+            # other writer of `learned.md`, and `pass_lock` is the one it holds.
+            async with request.app.state.pass_lock:
                 retired = await LearnedRules(settings.data_dir, store).retire(rule_id, why=why)
         except LearnedFileDiverged as diverged:
             # 409, and the exception's own words. This is a refusal with a fix -
@@ -825,13 +828,16 @@ async def persona_forget(request: Request) -> JSONResponse:
 async def reflect_now(request: Request) -> JSONResponse:
     """Run the reflection pass over every unreflected day, now.
 
-    Takes `app.state.catchup_lock` - the same lock the 04:00 cron and the boot
+    Takes `app.state.pass_lock` - the same lock the 04:00 cron and the boot
     catch-up take. Two `run(date)` for one day double-write its append-only
-    artifact and its observations (daemon/app.py:232-237).
+    artifact and its observations (`_lifespan` in daemon/app.py). The pass is
+    also handed `app.state.catchup_lock`, which it holds only while it writes
+    `core.md`.
     """
     settings = request.app.state.settings
+    state = request.app.state
     try:
-        results = await run_reflection_now(settings, request.app.state.catchup_lock)
+        results = await run_reflection_now(settings, state.pass_lock, state.catchup_lock)
     except Exception as exc:  # noqa: BLE001 - a person is waiting for the answer
         raise HTTPException(status_code=502, detail=str(exc)) from None
     return JSONResponse(
@@ -855,7 +861,7 @@ async def reflect_now(request: Request) -> JSONResponse:
 @router.post("/api/persona/evolve")
 async def persona_evolve(request: Request) -> JSONResponse:
     """Run the weekly persona pass now - the only way to see it without waiting
-    for Monday 05:00. Same lock, same reason as `reflect_now`."""
+    for Monday 05:00. Same two locks, same reason as `reflect_now`."""
     try:
         body = await request.json()
     except (json.JSONDecodeError, ValueError):
@@ -866,7 +872,10 @@ async def persona_evolve(request: Request) -> JSONResponse:
     settings = request.app.state.settings
     try:
         result = await run_persona_evolution_now(
-            settings, request.app.state.catchup_lock, force=force
+            settings,
+            request.app.state.pass_lock,
+            request.app.state.catchup_lock,
+            force=force,
         )
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=502, detail=str(exc)) from None

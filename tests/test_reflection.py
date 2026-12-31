@@ -2165,3 +2165,156 @@ async def test_a_day_of_only_ambient_rows_creates_no_entity(
     await pass_for(data_dir, store).run(DAY)
 
     assert store.entity_by_name("지현") is None
+
+
+# --- the write lock is held only while writing (docs/adr/0027) ---------------
+#
+# The pass used to run with `catchup_lock` held from start to finish, model calls
+# included, so a correction made meanwhile was refused. Now it holds the lock
+# only for the stretch that writes, and reads again what it is about to change.
+
+
+class HeldModel(HonestModel):
+    """`HonestModel`, except that the conversation call does not answer until
+    the test lets it: `out` is set once the call is in flight."""
+
+    def __init__(self, reply: str) -> None:
+        import asyncio
+
+        super().__init__(reply)
+        self.out = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def complete(self, messages: list[Message], **kwargs: Any) -> Any:
+        if messages[0].content == SYSTEM:
+            self.out.set()
+            await self.release.wait()
+        return await super().complete(messages, **kwargs)
+
+
+async def held_pass(data_dir: Path, store: Store, reply: str) -> tuple[Any, Any, HeldModel]:
+    """A pass started and stopped inside its first model call: the running task,
+    the write lock it was given, and the model to release."""
+    import asyncio
+
+    lock = asyncio.Lock()
+    model = HeldModel(reply)
+    night = Reflection(data_dir, store, gateway_for(model), write_lock=lock)
+    running = asyncio.create_task(night.run(DAY))
+    await asyncio.wait_for(model.out.wait(), timeout=2)
+    # Checked here so that a pass holding the lock fails every test below, not
+    # hangs it: they go on to take the lock themselves.
+    assert not lock.locked(), "the pass must not hold the write lock across a model call"
+    return running, lock, model
+
+
+async def test_a_correction_goes_through_while_the_reflection_model_call_is_out(
+    data_dir: Path, store: Store
+) -> None:
+    import asyncio
+
+    from daemon.tools.memory_tool import CorrectMemory
+
+    [job] = await seed(data_dir, store, ("스타벅스에서 일한다", None))
+    record(store, "오늘은 좀 피곤하네")
+    running, lock, model = await held_pass(data_dir, store, json.dumps({"facts": []}))
+
+    tool = CorrectMemory(
+        curated.CuratedMemory(data_dir, store), store, lock=lock, lock_timeout=0.05
+    )
+    # No ToolError: before, this was "your memory is being tidied right now".
+    said = await tool.run({"fact_id": job, "action": "expire"})
+
+    assert "스타벅스에서 일한다" in said
+    assert entry(store, job)["status"] == "expired"
+    model.release.set()
+    result = await asyncio.wait_for(running, timeout=2)
+    assert result.status == "written"
+    assert not lock.locked()
+
+
+async def test_reflection_does_not_overwrite_a_fact_changed_during_its_call(
+    data_dir: Path, store: Store
+) -> None:
+    import asyncio
+
+    [old] = await seed(data_dir, store, ("스타벅스에서 일한다", None))
+    record(store, "나 요즘 스타벅스 본사로 출근해")
+    running, lock, model = await held_pass(
+        data_dir, store, update_reply(old, "스타벅스 본사에서 일한다")
+    )
+
+    # The owner says, while the model is still reading yesterday: that is wrong.
+    async with lock:
+        await curated.CuratedMemory(data_dir, store).set_status(
+            old, "retired", reason="owner_correction", by="correction", now=datetime.now(UTC)
+        )
+    model.release.set()
+    result = await asyncio.wait_for(running, timeout=2)
+
+    assert result.facts == 0
+    assert any("changed during the pass" in problem for problem in result.problems)
+    # Not stored beside the correction either: the pass's fact was a rewrite of
+    # one the owner has since taken back.
+    assert [row["body"] for row in stored(store)] == ["스타벅스에서 일한다"]
+    assert curated.read(data_dir) == []
+    # And the artifact, written after the second look, does not claim it.
+    assert "스타벅스 본사에서 일한다" not in artifact(data_dir).split("## 넣지 않은 것과 문제")[0]
+
+
+async def test_a_fact_remembered_during_the_pass_wins_over_the_pass(
+    data_dir: Path, store: Store
+) -> None:
+    import asyncio
+
+    record(store, "나 연희동 살아")
+    reply = json.dumps(
+        {"facts": [{"body": "연희동에 산다", "importance": 8, "key": "home"}]},
+        ensure_ascii=False,
+    )
+    running, lock, model = await held_pass(data_dir, store, reply)
+
+    # Said in the conversation while the pass was out, under the same key - and
+    # later than anything the pass read. `now` is ahead of the pass's start by
+    # more than the column's one-second grain.
+    async with lock:
+        remembered = await curated.CuratedMemory(data_dir, store).add(
+            "망원동으로 이사했다",
+            importance=8,
+            supersession_key="home",
+            route="remember",
+            now=datetime.now(UTC) + timedelta(minutes=5),
+        )
+    model.release.set()
+    result = await asyncio.wait_for(running, timeout=2)
+
+    assert result.facts == 0
+    assert any("changed during the pass" in problem for problem in result.problems)
+    assert entry(store, remembered)["status"] == "active"
+    assert curated.read(data_dir) == ["망원동으로 이사했다"]
+
+
+async def test_a_fact_untouched_during_the_pass_is_still_replaced(
+    data_dir: Path, store: Store
+) -> None:
+    """The other half: the second look must not refuse what nobody changed, even
+    with another fact corrected in the meantime."""
+    import asyncio
+
+    old, other = await seed(
+        data_dir, store, ("스타벅스에서 일한다", None), ("고양이를 키운다", None)
+    )
+    record(store, "나 요즘 스타벅스 본사로 출근해")
+    running, lock, model = await held_pass(
+        data_dir, store, update_reply(old, "스타벅스 본사에서 일한다")
+    )
+    async with lock:
+        await curated.CuratedMemory(data_dir, store).set_status(
+            other, "expired", reason="owner_correction", by="correction", now=datetime.now(UTC)
+        )
+    model.release.set()
+    result = await asyncio.wait_for(running, timeout=2)
+
+    assert result.facts == 1 and result.problems == []
+    assert entry(store, old)["status"] == "retired"
+    assert curated.read(data_dir) == ["스타벅스 본사에서 일한다"]

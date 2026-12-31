@@ -765,3 +765,50 @@ async def test_retiring_a_rule_does_not_let_next_weeks_pass_revive_it(
 
     assert second.skipped.startswith("not enough observations")
     assert store.active_persona_rules() == []
+
+
+# --- standing instructions (docs/adr/0027) -----------------------------------
+
+
+async def test_evolve_prompt_lists_standing_instructions(data_dir: Path, store: Store) -> None:
+    """What the owner asked for directly is shown beside the rules, so the pass
+    neither restates it as a rule of its own nor infers one against it."""
+    add_observations(store, 10)
+    asked: list[str] = []
+
+    def instructions() -> list[str]:
+        asked.append("read")
+        return ["해요체로 말한다", "설정은 관리 화면에서 바꾼다"]
+
+    provider = FakeProvider(FULL_REPLY)
+    evolution = PersonaEvolution(
+        data_dir, store, gateway_for(provider), min_observations=5, instructions=instructions
+    )
+    await evolution.run(now=NOW)
+
+    prompt = provider.calls[0][-1].content
+    heading = "# 사장님이 직접 준 상시 지시 (이와 겹치거나 어긋나는 규칙은 만들지 않는다)"
+    assert f"{heading}\n- 해요체로 말한다\n- 설정은 관리 화면에서 바꾼다\n" in prompt
+    # After the rules and before the observations, which stay last.
+    assert prompt.index("# 지금 활성인 규칙") < prompt.index(heading)
+    assert prompt.index(heading) < prompt.index("# 아직 규칙으로 정리되지 않은 관찰")
+    assert asked == ["read"]
+
+
+async def test_no_standing_instruction_adds_no_heading_and_a_skipped_pass_reads_none(
+    data_dir: Path, store: Store
+) -> None:
+    add_observations(store, 10)
+    provider = FakeProvider(FULL_REPLY)
+    await PersonaEvolution(
+        data_dir, store, gateway_for(provider), min_observations=5, instructions=lambda: []
+    ).run(now=NOW)
+    assert "상시 지시" not in provider.calls[0][-1].content
+
+    def never() -> list[str]:
+        raise AssertionError("a pass that makes no call must not read the instructions")
+
+    skipped = await PersonaEvolution(
+        data_dir, store, gateway_for(FakeProvider(FULL_REPLY)), instructions=never
+    ).run(now=NOW)
+    assert skipped.skipped == "already run this week"

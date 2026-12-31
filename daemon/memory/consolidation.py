@@ -74,11 +74,13 @@ copies of that rule is how one of them stops being the rule.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import sqlite3
 import unicodedata
 from collections.abc import Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -137,6 +139,11 @@ SECTIONS: tuple[str, ...] = get_args(Section)
 REMOVALS = frozenset({"retire", "expire", "merge"})
 FACT_KINDS = frozenset({"trait", "state"})
 
+INSTRUCTIONS_KEY = "# 상시 지시 (참고, 판정하지 않는다)"
+"""The request key standing instructions are shown under. They are the owner's
+"from now on" and are not facts about the owner: nothing here rules on one."""
+INSTRUCTION_NOT_RULED = "a standing instruction is not ruled on by this pass"
+
 DEFAULT_SECTION = "기본 정보"
 STATE_SECTION = "지금 진행 중"
 
@@ -148,6 +155,8 @@ SYSTEM = """너는 한 사람에 대해 기억하고 있는 사실 전체를 일
   사람의 말로 확인된 날, 없으면 null), evidence (그 사실의 근거였던 이 사람의 말).
 - recent: 지난 7일 동안 이 사람이 너에게 직접 한 말. id 가 붙어 있다.
 - entities: 메모가 있는 이름들.
+- "# 상시 지시 (참고, 판정하지 않는다)": 이 사람이 직접 준 상시 지시 (있을 때만).
+  사실이 아니다. 참고만 하고, facts 판정에 넣지 않으며 target 으로도 쓰지 않는다.
 
 facts 의 모든 사실에 대해, 빠짐없이, 하나씩만 판정한다.
 
@@ -305,7 +314,10 @@ def _line(raw: object) -> str:
 
 
 def _proposals(
-    raw: dict[str, object] | None, fact_ids: set[int], problems: list[str]
+    raw: dict[str, object] | None,
+    fact_ids: set[int],
+    problems: list[str],
+    instruction_ids: frozenset[int] | set[int] = frozenset(),
 ) -> list[Proposal] | None:
     """One ruling per shown fact - or None, meaning the reply rules on nothing.
 
@@ -318,6 +330,11 @@ def _proposals(
     one and a made-up `section` is none, and the ruling then stands or falls on
     its own in `Consolidation._rule` - a `retire` with nothing cited is rejected
     there, by name, in the artifact.
+
+    Nor is a ruling on one of `instruction_ids`. Standing instructions are shown
+    for reference with their numbers, so a ruling on one names something that
+    was shown; it is read like any other and `Consolidation.run` rejects it by
+    name. None is asked for, so a missing one is not a gap in the list.
     """
     listed = raw.get("facts") if raw is not None else None
     if not isinstance(listed, list):
@@ -331,7 +348,11 @@ def _proposals(
             sound = False
             continue
         fact_id, action = item.get("id"), item.get("action")
-        if isinstance(fact_id, bool) or not isinstance(fact_id, int) or fact_id not in fact_ids:
+        if (
+            isinstance(fact_id, bool)
+            or not isinstance(fact_id, int)
+            or fact_id not in fact_ids | instruction_ids
+        ):
             problems.append(f"a ruling named no fact that was shown: {fact_id!r}")
             sound = False
         elif not isinstance(action, str) or action not in ACTIONS:
@@ -736,9 +757,13 @@ def _write(path: Path, text: str) -> None:
 class Consolidation:
     """One week's pass. Constructed per run; holds no state between them.
 
-    The caller holds `app.state.catchup_lock` around `run` (`daemon/app.py`):
-    this rewrites `core.md` several times, and the nightly pass, the persona
-    pass and `correct_memory` all write the same file on the same rule.
+    The caller holds `app.state.pass_lock` around `run` (`daemon/app.py`), which
+    keeps the tidy-up passes off each other and nothing else. `write_lock` is
+    `app.state.catchup_lock`, the lock every `core.md` write takes - the nightly
+    pass, `correct_memory`, the admin's fact buttons. This pass takes it only
+    for the stretch that writes, after both model calls have answered, so a
+    correction made while a call is out goes through; `_apply` then reads each
+    fact again and leaves alone the ones that changed in between.
     """
 
     def __init__(
@@ -748,12 +773,15 @@ class Consolidation:
         gateway: LLMGateway,
         curated: CuratedMemory,
         notes: EntityNotes,
+        *,
+        write_lock: asyncio.Lock | None = None,
     ) -> None:
         self._data_dir = data_dir
         self._store = store
         self._gateway = gateway
         self._curated = curated
         self._notes = notes
+        self._write_lock = write_lock
 
     async def run(self, now: datetime, *, force: bool = False) -> ConsolidationResult:
         week = week_start(now)
@@ -762,9 +790,14 @@ class Consolidation:
             return ConsolidationResult([], [], [], path, status="skipped",
                                        detail=f"{path.name} already exists")
 
+        # Standing instructions are not in this read (`active_entries` leaves
+        # them out by default): they are shown for reference and never ruled on.
         facts = {
             int(row["id"]): row
             for row in self._store.active_entries(ALL_ACTIVE, today=local_date(now))
+        }
+        instructions = {
+            int(row["id"]): row for row in self._store.active_instructions(ALL_ACTIVE)
         }
         if not facts:
             # Nothing to rule on, so no call - this runs every week on installs
@@ -806,7 +839,7 @@ class Consolidation:
                     Message(
                         role="user",
                         content=json.dumps(
-                            self._request(now, facts, shown, window, entities),
+                            self._request(now, facts, shown, window, entities, instructions),
                             ensure_ascii=False,
                         ),
                     ),
@@ -818,11 +851,14 @@ class Consolidation:
             logger.warning("consolidation: model unavailable for %s (%s)", week, exc)
             return ConsolidationResult([], [], [], path, status="unavailable", detail=str(exc))
 
-        bodies = {fact_id: " ".join(str(row["body"]).split()) for fact_id, row in facts.items()}
+        bodies = {
+            fact_id: " ".join(str(row["body"]).split())
+            for fact_id, row in (facts | instructions).items()
+        }
         counts = {"facts_read": len(facts), "messages_read": len(window)}
         problems: list[str] = []
         raw = extract_json(completion.text)
-        proposals = _proposals(raw, set(facts), problems)
+        proposals = _proposals(raw, set(facts), problems, set(instructions))
         if raw is None or proposals is None:
             # Fail closed, and whole: see the module docstring. The week is
             # marked - the model answered - and the artifact says what it said.
@@ -835,9 +871,17 @@ class Consolidation:
             return result
 
         result = ConsolidationResult([], [], [], path, problems=problems)
-        removal_ids = {p.fact_id for p in proposals if p.action in REMOVALS}
+        removal_ids = {
+            p.fact_id for p in proposals if p.action in REMOVALS and p.fact_id in facts
+        }
         accepted: list[Proposal] = []
         for proposal in proposals:
+            if proposal.fact_id in instructions:
+                # Whatever it says, `keep` included: an instruction ends when the
+                # owner says so, and this pass is not the owner. Refused here and
+                # not by leaving the id unknown, which would void the whole reply.
+                result.rejected.append((proposal, INSTRUCTION_NOT_RULED))
+                continue
             if proposal.action == "keep":
                 continue
             checked, why = self._rule(proposal, facts, shown, window_ids, removal_ids, now)
@@ -885,30 +929,36 @@ class Consolidation:
         # again over whatever the sheet now is.
         plan = path.with_suffix(".plan")
         quotes = {message_id: quote(row) for message_id, row in shown.items()}
-        result.applied = list(to_apply)
-        result.entities_applied = list(entity_plan)
-        _write(
-            plan, render_artifact(week, result, bodies, planned=True, quotes=quotes, **counts)
-        )
+        # Both model calls have answered; only now is the write lock taken, and
+        # it is held to the last write. `seen` is each fact's `updated_at` as the
+        # model was shown it - what `_apply` compares against.
+        seen = {fact_id: str(row["updated_at"]) for fact_id, row in facts.items()}
+        async with self._write_lock if self._write_lock is not None else nullcontext():
+            result.applied = list(to_apply)
+            result.entities_applied = list(entity_plan)
+            _write(
+                plan,
+                render_artifact(week, result, bodies, planned=True, quotes=quotes, **counts),
+            )
 
-        result.applied = []
-        for proposal in to_apply:
-            why = await self._apply(proposal, shown, now)
-            if why:
-                result.rejected.append((proposal, why))
-            else:
-                result.applied.append(proposal)
-        result.entities_applied = []
-        for entity in entity_plan:
-            why = await self._apply_entity(entity, now)
-            if why:
-                result.entities_rejected.append((entity, why))
-            else:
-                result.entities_applied.append(entity)
+            result.applied = []
+            for proposal in to_apply:
+                why = await self._apply(proposal, shown, now, seen)
+                if why:
+                    result.rejected.append((proposal, why))
+                else:
+                    result.applied.append(proposal)
+            result.entities_applied = []
+            for entity in entity_plan:
+                why = await self._apply_entity(entity, now)
+                if why:
+                    result.entities_rejected.append((entity, why))
+                else:
+                    result.entities_applied.append(entity)
 
-        _write(path, render_artifact(week, result, bodies, quotes=quotes, **counts))
-        plan.unlink(missing_ok=True)
-        self._write_profile({p.fact_id: p.section for p in proposals if p.section}, now)
+            _write(path, render_artifact(week, result, bodies, quotes=quotes, **counts))
+            plan.unlink(missing_ok=True)
+            self._write_profile({p.fact_id: p.section for p in proposals if p.section}, now)
         return result
 
     # --- what the model is shown --------------------------------------------
@@ -920,11 +970,26 @@ class Consolidation:
         shown: dict[int, sqlite3.Row],
         window: Sequence[sqlite3.Row],
         entities: Sequence[sqlite3.Row],
+        instructions: dict[int, sqlite3.Row] | None = None,
     ) -> dict[str, object]:
         def day(iso: str | None) -> str | None:
             return None if not iso else local_date(parse_iso(iso))
 
+        # Shown so a fact that only restates an instruction can be seen for what
+        # it is. Left out entirely when there are none, rather than an empty
+        # section the model has to interpret.
+        reference = (
+            {
+                INSTRUCTIONS_KEY: [
+                    {"id": fact_id, "body": row["body"]}
+                    for fact_id, row in instructions.items()
+                ]
+            }
+            if instructions
+            else {}
+        )
         return {
+            **reference,
             "today": local_date(now),
             "facts": [
                 {
@@ -1062,16 +1127,39 @@ class Consolidation:
         return checked, ""
 
     async def _apply(
-        self, proposal: Proposal, shown: dict[int, sqlite3.Row], now: datetime
+        self,
+        proposal: Proposal,
+        shown: dict[int, sqlite3.Row],
+        now: datetime,
+        seen: dict[int, str] | None = None,
     ) -> str:
         """Make one change, markdown first. "" when it was made, else why not -
         one failed write must not cost the rest of the week, and must not be
-        invisible either."""
+        invisible either.
+
+        The fact, and the fact a merge or a retirement points at, are read again
+        here, with the write lock held. `seen` is each one's `updated_at` as the
+        model was shown it: a row that is no longer active, or whose `updated_at`
+        moved, was changed while the calls were out - by `correct_memory` or an
+        admin button - and the ruling was made about a sheet that no longer
+        exists, so it is not applied. Compared for equality and not against a
+        start time because the column is whole seconds. Nothing this pass does
+        moves the `updated_at` of a row it leaves active (a confirmation and a
+        re-kind deliberately do not, `Store.confirm_entry`), so its own earlier
+        changes never read as someone else's.
+        """
         fact_id = proposal.fact_id
         try:
-            row = self._store.entry_by_id(fact_id)
-            if row is None or row["status"] != "active":
-                return "no longer an active fact"
+            for checked in (fact_id, proposal.target_id):
+                if checked is None:
+                    continue
+                row = self._store.entry_by_id(checked)
+                if (
+                    row is None
+                    or row["status"] != "active"
+                    or (seen is not None and seen.get(checked) != row["updated_at"])
+                ):
+                    return f"#{checked} changed during the pass"
             if proposal.action == "confirm":
                 # When the owner said it, not when this ran - the age shown at
                 # injection counts from here.

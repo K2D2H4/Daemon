@@ -770,18 +770,26 @@ def test_f_the_persona_write_surface_is_the_three_routes_we_meant() -> None:
 def test_e_the_app_exposes_the_catchup_lock(tmp_path: Path) -> None:
     """Without this the two run-now endpoints cannot take the lock the crons take,
     and a click during the 04:00 cron double-writes the append-only artifact
-    (daemon/app.py:232-237). A type check alone is not enough - a fresh, unshared
-    `asyncio.Lock()` would pass `isinstance` while serialising nothing against the
-    crons, so this asserts identity against the exact lock object each scheduled
-    job was handed."""
+    (`_lifespan` in daemon/app.py). A type check alone is not enough - a fresh,
+    unshared `asyncio.Lock()` would pass `isinstance` while serialising nothing
+    against the crons, so this asserts identity against the exact lock object each
+    scheduled job was handed.
+
+    Two locks since docs/adr/0027: `pass_lock` keeps the passes off each other
+    for a whole run, and `catchup_lock` - the one `core.md` is written under - is
+    handed on to the pass, which takes it only while it writes."""
     app = create_app(_settings(tmp_path))
     with TestClient(app, base_url=LOOPBACK):
-        lock = app.state.catchup_lock
-        assert isinstance(lock, asyncio.Lock)
+        pass_lock, write_lock = app.state.pass_lock, app.state.catchup_lock
+        assert isinstance(pass_lock, asyncio.Lock)
+        assert isinstance(write_lock, asyncio.Lock)
+        assert pass_lock is not write_lock
         reflect_job = app.state.scheduler.get_job("reflection")
         persona_job = app.state.scheduler.get_job("persona-evolution")
-        assert reflect_job.args[1] is lock
-        assert persona_job.args[1] is lock
+        assert reflect_job.args[1] is pass_lock
+        assert persona_job.args[1] is pass_lock
+        assert reflect_job.args[2] is write_lock
+        assert persona_job.args[2] is write_lock
 
 
 def test_the_proactive_job_is_handed_a_getter_not_a_bridge(tmp_path: Path) -> None:
@@ -818,7 +826,7 @@ async def test_run_reflection_now_raises_where_the_tick_swallows(
     needs the failure, or the browser reports success for a pass that never ran."""
     from daemon import app as app_mod
 
-    async def boom(settings):
+    async def boom(settings, *, write_lock=None):
         raise RuntimeError("no provider")
 
     monkeypatch.setattr(app_mod, "build_reflection", boom)
@@ -837,11 +845,14 @@ async def test_run_reflection_now_raises_where_the_tick_swallows(
 async def test_run_reflection_now_holds_the_lock_while_it_runs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """`lock` is the pass lock and is held for the run. The write lock is not:
+    it is handed to the pass, and stays free while the pass is out."""
     from daemon import app as app_mod
 
     held = asyncio.Event()
     release = asyncio.Event()
     closed = False
+    handed: list[object] = []
 
     class SlowReflection:
         async def catch_up(self):
@@ -849,7 +860,9 @@ async def test_run_reflection_now_holds_the_lock_while_it_runs(
             await release.wait()
             return []
 
-    async def build(settings):
+    async def build(settings, *, write_lock=None):
+        handed.append(write_lock)
+
         async def close() -> None:
             nonlocal closed
             closed = True
@@ -857,11 +870,15 @@ async def test_run_reflection_now_holds_the_lock_while_it_runs(
         return SlowReflection(), close
 
     monkeypatch.setattr(app_mod, "build_reflection", build)
-    lock = asyncio.Lock()
-    task = asyncio.create_task(app_mod.run_reflection_now(_settings(tmp_path), lock))
-    await held.wait()
+    lock, write_lock = asyncio.Lock(), asyncio.Lock()
+    task = asyncio.create_task(
+        app_mod.run_reflection_now(_settings(tmp_path), lock, write_lock)
+    )
+    await asyncio.wait_for(held.wait(), timeout=2)
 
     assert lock.locked()
+    assert not write_lock.locked()
+    assert handed == [write_lock]
     # The gateway/store is still open while the work runs - `close()` fires only
     # once the pass is done, in the `finally`.
     assert not closed
@@ -886,7 +903,7 @@ async def test_run_reflection_now_closes_the_gateway_even_when_the_work_raises(
         async def catch_up(self):
             raise RuntimeError("model unavailable")
 
-    async def build(settings):
+    async def build(settings, *, write_lock=None):
         async def close() -> None:
             nonlocal closed
             closed = True
@@ -965,13 +982,15 @@ async def test_run_persona_evolution_now_holds_the_lock_while_it_runs(
         return SlowEvolution(), close
 
     monkeypatch.setattr(app_mod, "build_persona_evolution", build)
-    lock = asyncio.Lock()
+    lock, write_lock = asyncio.Lock(), asyncio.Lock()
     task = asyncio.create_task(
-        app_mod.run_persona_evolution_now(_settings(tmp_path), lock, force=True)
+        app_mod.run_persona_evolution_now(_settings(tmp_path), lock, write_lock, force=True)
     )
-    await held.wait()
+    await asyncio.wait_for(held.wait(), timeout=2)
 
     assert lock.locked()
+    # The persona pass writes learned.md, never core.md: it leaves this alone.
+    assert not write_lock.locked()
     assert not closed
     release.set()
     result = await task
@@ -1069,20 +1088,22 @@ def test_forget_rejects_a_bool_or_float_id(tmp_path: Path) -> None:
     assert as_string.status_code == 400
 
 
-def test_e_the_run_now_endpoints_take_the_shared_lock(
+def test_admin_run_now_takes_both_locks(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Both buttons must serialise against the cron and the boot task."""
+    """Both buttons must serialise against the cron and the boot task - that is
+    `pass_lock` - and hand on the lock `core.md` is written under, in that
+    order. Swapped, a button would hold the write lock for a whole pass again."""
     from daemon.admin import routes as routes_mod
 
     seen: list[object] = []
 
-    async def fake_reflect(settings, lock):
-        seen.append(lock)
+    async def fake_reflect(settings, lock, write_lock=None):
+        seen.append((lock, write_lock))
         return []
 
-    async def fake_evolve(settings, lock, *, force=False):
-        seen.append(lock)
+    async def fake_evolve(settings, lock, write_lock=None, *, force=False):
+        seen.append((lock, write_lock))
 
         class R:
             date, skipped = "2026-08-24", None
@@ -1098,7 +1119,9 @@ def test_e_the_run_now_endpoints_take_the_shared_lock(
     with TestClient(app, base_url=LOOPBACK) as client:
         assert client.post("/admin/api/reflect", json={}).status_code == 200
         assert client.post("/admin/api/persona/evolve", json={}).status_code == 200
-        assert seen == [app.state.catchup_lock, app.state.catchup_lock]
+        both = (app.state.pass_lock, app.state.catchup_lock)
+        assert both[0] is not both[1]
+        assert seen == [both, both]
 
 
 def test_reflect_reports_the_pass_it_ran(
@@ -1111,7 +1134,7 @@ def test_reflect_reports_the_pass_it_ran(
         messages_read, facts, entities, observations = 41, 2, 1, 1
         problems: list[str] = []
 
-    async def fake_reflect(settings, lock):
+    async def fake_reflect(settings, lock, write_lock=None):
         return [Result()]
 
     monkeypatch.setattr(routes_mod, "run_reflection_now", fake_reflect)
@@ -1133,7 +1156,7 @@ def test_a_failed_pass_is_a_502_not_a_silent_ok(
 ) -> None:
     from daemon.admin import routes as routes_mod
 
-    async def boom(settings, lock):
+    async def boom(settings, lock, write_lock=None):
         raise RuntimeError("provider unreachable")
 
     monkeypatch.setattr(routes_mod, "run_reflection_now", boom)
@@ -1182,7 +1205,7 @@ def test_evolve_rejects_a_non_object_body(tmp_path: Path) -> None:
     assert r.json()["detail"] == "body must be an object"
 
 
-def test_forget_holds_the_catchup_lock_while_it_retires(
+def test_forget_holds_the_pass_lock_while_it_retires(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """`LearnedRules.retire` snapshots the active rows, then awaits a file read
@@ -1190,8 +1213,8 @@ def test_forget_holds_the_catchup_lock_while_it_retires(
     (a bullet the mirror does not know), never the reverse. So a weekly `add()`
     that finishes inside that window would have its new bullets silently
     dropped by this rewrite, with nothing to detect it. This proves the retire
-    call actually runs with `catchup_lock` held, the same lock
-    reflect_now/persona_evolve take."""
+    call actually runs with `pass_lock` held - the lock the weekly persona pass
+    holds for its whole run, and the only one it takes."""
     from daemon.admin import routes as routes_mod
     from daemon.app import DB_FILENAME
 
@@ -1209,7 +1232,7 @@ def test_forget_holds_the_catchup_lock_while_it_retires(
     async def spying_retire(self, rule_id, *, why, now=None):
         # Records whether the lock is held *during* the call, then defers to
         # the real implementation so the request still succeeds normally.
-        seen_locked.append(app.state.catchup_lock.locked())
+        seen_locked.append(app.state.pass_lock.locked())
         return await real_retire(self, rule_id, why=why, now=now)
 
     monkeypatch.setattr(routes_mod.LearnedRules, "retire", spying_retire)
@@ -1229,7 +1252,7 @@ def test_evolve_reports_a_failed_pass_as_502(
     silent success either."""
     from daemon.admin import routes as routes_mod
 
-    async def boom(settings, lock, *, force=False):
+    async def boom(settings, lock, write_lock=None, *, force=False):
         raise RuntimeError("model unavailable")
 
     monkeypatch.setattr(routes_mod, "run_persona_evolution_now", boom)
@@ -1264,10 +1287,10 @@ def test_the_run_now_routes_serialise_every_field_of_the_real_dataclasses(
         retired=1, skipped="", problems=("증거 부족",),
     )
 
-    async def fake_reflect(settings, lock):
+    async def fake_reflect(settings, lock, write_lock=None):
         return [real_result]
 
-    async def fake_evolve(settings, lock, *, force=False):
+    async def fake_evolve(settings, lock, write_lock=None, *, force=False):
         return real_evolution
 
     monkeypatch.setattr(routes_mod, "run_reflection_now", fake_reflect)
