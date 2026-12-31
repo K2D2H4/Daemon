@@ -65,8 +65,17 @@ class PreOpenedSession:
     wrapped session itself: from then on the conversation talks to the real thing.
     """
 
-    def __init__(self, session: VoiceSession, *, timeline: VoiceTimeline | None = None) -> None:
+    def __init__(
+        self,
+        session: VoiceSession,
+        *,
+        timeline: VoiceTimeline | None = None,
+        opened: bool = False,
+    ) -> None:
         self._session = session
+        self._opened = opened
+        """The handshake is already done (daemon/voice/standby.py): there is only the
+        hand-over left, and entering `session` again would be a second handshake."""
         self._timeline = timeline
         self._task: asyncio.Task[Any] | None = None
         self._claimed = False
@@ -86,11 +95,15 @@ class PreOpenedSession:
         if self._task is not None or self._discarded:
             return
         self.started_at = asyncio.get_running_loop().time()
-        if self._timeline is not None:
+        if self._timeline is not None and not self._opened:
             self._timeline.mark("handshake started")
         self._task = asyncio.create_task(self._open(), name="voice-preopen")
 
     async def _open(self) -> Any:
+        if self._opened:
+            if self._timeline is not None:
+                self._timeline.mark("standby session taken")
+            return self._session
         opened = await self._session.__aenter__()
         if self._timeline is not None:
             self._timeline.mark("setup complete")

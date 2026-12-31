@@ -421,6 +421,24 @@ def test_a_misspelled_speech_sensitivity_fails_at_startup() -> None:
         make_settings(voice_end_sensitivity="medium")
 
 
+def test_the_live_window_does_not_slide_unless_asked_and_is_cut_to_less_than_it_slides_at() -> (
+    None
+):
+    off = make_settings(provider="ollama")
+    assert (off.gemini_live_compress_at, off.gemini_live_compress_to) == (0, 0)
+    on = make_settings(
+        provider="ollama", gemini_live_compress_at=32000, gemini_live_compress_to=12000
+    )
+    assert (on.gemini_live_compress_at, on.gemini_live_compress_to) == (32000, 12000)
+    for numbers in (
+        {"gemini_live_compress_at": 32000, "gemini_live_compress_to": 32000},
+        {"gemini_live_compress_at": 32000, "gemini_live_compress_to": 40000},
+        {"gemini_live_compress_to": 16000},  # cut to, and never told when
+    ):
+        with pytest.raises(ConfigError, match="DAEMON_GEMINI_LIVE_COMPRESS_TO"):
+            make_settings(provider="ollama", **numbers)
+
+
 def test_an_unknown_gemini_live_voice_fails_at_startup() -> None:
     with pytest.raises(ConfigError, match="DAEMON_GEMINI_LIVE_VOICE"):
         make_settings(provider="ollama", gemini_live_voice="NotAVoice")

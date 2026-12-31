@@ -231,6 +231,33 @@ async def test_an_unconfigured_session_lets_the_server_decide_turn_boundaries() 
     assert "realtimeInputConfig" not in connection.messages("setup")[0]
 
 
+async def test_an_unconfigured_session_does_not_ask_for_a_sliding_window() -> None:
+    """The field is left out, not sent as 0: a trigger of 0 closes the socket with 1007."""
+    connection = FakeConnection(SETUP_COMPLETE)
+    async with session(connection):
+        pass
+
+    assert "contextWindowCompression" not in connection.messages("setup")[0]
+
+
+@pytest.mark.parametrize(
+    ("numbers", "cut_to"),
+    [({"compress_at": 32000}, "16000"), ({"compress_at": 32000, "compress_to": 12000}, "12000")],
+)
+async def test_a_sliding_window_is_asked_for_with_both_numbers_as_the_wire_spells_them(
+    numbers: dict[str, int], cut_to: str
+) -> None:
+    """int64 is a string on this wire, and the target is said though it has a default."""
+    connection = FakeConnection(SETUP_COMPLETE)
+    async with session(connection, **numbers):
+        pass
+
+    assert connection.messages("setup")[0]["contextWindowCompression"] == {
+        "triggerTokens": "32000",
+        "slidingWindow": {"targetTokens": cut_to},
+    }
+
+
 async def test_endpointing_settings_reach_setup_in_the_wire_spelling() -> None:
     """`low` is what a person writes in .env; `START_SENSITIVITY_LOW` is what the
     server accepts, and anything else closes the socket with 1007."""

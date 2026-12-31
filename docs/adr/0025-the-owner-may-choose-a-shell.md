@@ -128,7 +128,10 @@ file that do would never be complete. "Command" below means either.
 browser reads, `web_search`, `read_file`, `see_screen` and `start_screen_share`. Or `list_dir`
 returned an unsafe name, which it says of that one result (next paragraph). Or the recent
 window holds a forward, the reply to one, or a rebuilt row. Or recall brought back a message
-recorded as `untrusted`. Or the turn is a delegated task, whose words are a model's. The calls
+recorded as `untrusted`. Or the turn is a delegated task, whose words are a model's. Or, on
+voice, the result of such a task was put to the live session to be said (2026-12-31): that
+turn is not the owner's and runs no tool at all, so the mark stays through the owner's first
+utterance after it and a command there asks; the utterance after that is clean. The calls
 of one round are judged by what had come back before the round; on voice each call is its own
 round.
 

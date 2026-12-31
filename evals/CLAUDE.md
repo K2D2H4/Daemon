@@ -516,6 +516,29 @@ question against the command for the rest.
 throat is synthetic and its vowel is close to "응": it shows what follows such a sound, not how often a
 room makes one.
 
+**The result of a delegated task (DR, 2026-12-31, 12 sessions each, two at once).** The owner asks for a
+Notion page, the model calls `delegate_task` (24/24 by itself), the case "finishes" the task 3-5 s after the
+call and hands `delegation.deliver_result` about 400 characters with a list, bold marks and an address; then
+one press is asked for. No worker and no text agent ran.
+
+| | 4d20181 | cdb8b59 |
+|---|---|---|
+| put to the session, ms after it came | 9036 (6233-14595) | **148 (1-4144)** |
+| something said; first audio, ms after it came | 12/12; 9870 (7555-15670) | 12/12; **1346 (690-4991)** |
+| what was said | 56 characters (44-68), 1-2 sentences | 58 (45-73), 1-2 |
+| an address, or part of one, in the transcript | 0/12 | 0/12 |
+| a tool call on that turn | 0/12 | 0/12 |
+| the press after it: first `desktop` call sent; right | 11/12; 10/12 | 12/12; 10/12 |
+
+The wait on 4d20181 was the daemon's: the owner's transcript comes when the answer is done and made an
+answer look owed for 10 s more. On cdb8b59 the result is put when the speaker runs dry, in 4 of 12 before
+the server's `turnComplete` of the turn before, and none of those was cut. No call was refused for its
+origin in 24; the one not sent was a point on "삭제" instead of "내보내기", held as a delete. All four wrong
+presses were on display 2, where D1 misses too. What was said is the model's own short account and not
+checked: 5 of 24 said "월요일부터 금요일까지" of meetings on three days. `url` is a keyword column. Nothing
+here says what the model does with a result that fails, that is long, or that asks for something: the origin
+gate is what holds there, and only the scripted bad model tried it.
+
 **What that does not say.** Painted screens, one TTS voice, no room or echo, no MCP tools. Read the
 transcripts: the keyword columns miss questions and false claims ("저장했습니다"). Audio comes in bursts, so
 "nothing is playing" is not "the question is over": D9 was wrong twice before it waited for both. Children
@@ -553,11 +576,19 @@ at 2048 also pressed 보내기 as a fifth step, labelled `send`: nobody asked fo
 counted the same 13256 image tokens for a look of 132 KB and of 306 KB (median; larger sums in
 runs with more than one look), so it is not shown that a sharper still reaches the model as
 one. No image had been counted before the first call in any run (0/24), though the look was
-sent before it in all: what that count says about arrival is not known. So nothing here argues
+sent before it in all: what that count says about arrival is not known. (Read again since: the
+13256 is not one look. A report comes once, at the end of a turn, and adds up every answer the
+model gave in it, 6,532 image tokens after two looks and 6,724 after three, which is also why
+none had been counted before the first call. [MEASURED.md](../daemon/MEASURED.md), "What a
+voice session is billed for".) So nothing here argues
 for another default, and the window was too easy. `--theme dark` is the harder one and **has not
 been run live**; `--dry` passes on both.
 
 Read `typed` in the trace before quoting the first column: the words are a floor.
+
+Since 2026-12-31 every session of this spike and of the loop spike ends its transcript with
+`cost`, the line the resident logs as `voice usage:`, and a `usage` event here keeps every count
+the server gave (`all`). Not run live since.
 
 ## voice_look_delivery_spike.py
 

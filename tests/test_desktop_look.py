@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 from PIL import Image, ImageDraw
 
-from daemon.desktop.driver import Control, Display
+from daemon.desktop.driver import Control, Display, Front
 from daemon.desktop.look import Look, Looker
 from daemon.desktop.marks import Marks, StaleMark, UnknownMark
 
@@ -188,6 +188,26 @@ async def test_force_gives_a_look_even_when_nothing_changed():
     await look.look()
     assert await look.look(force=True) is not None
     assert marks.resolve(3) and driver.calls.count("visible_controls") == 2
+
+
+async def test_a_look_says_which_window_was_in_front_and_is_not_lost_when_the_mac_does_not():
+    class Fronted(FakeDriver):
+        window: Front | None = Front(pid=4, app="Notes", window=9)
+
+        def front(self) -> Front:
+            if self.window is None:
+                raise OSError("no answer")
+            return self.window
+
+    driver = Fronted()
+    look = await looker(driver).look()
+    assert look is not None and look.front == (4, 9)
+    driver.window = None
+    look = await looker(driver).look()
+    assert look is not None and look.front is None and look.pictures
+    # A driver that cannot say at all.
+    look = await looker(FakeDriver()).look()
+    assert look is not None and look.front is None
 
 
 async def test_a_new_voice_session_gets_its_pictures_though_nothing_changed():

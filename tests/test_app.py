@@ -23,7 +23,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from daemon import app as app_module
-from daemon import mic_floor
+from daemon import mic_floor, tasks
 from daemon.app import (
     PROACTIVE_TICK_MINUTES,
     _proactive_tick,
@@ -184,6 +184,49 @@ async def test_the_stills_of_desktop_have_their_own_long_edge_and_see_screens_by
     async with _runtime(made) as runtime:
         assert runtime.desktop._looker._long_edge == edge
     assert made.screen_max_px == settings.get("DAEMON_SCREEN_MAX_PX", 1536)
+
+
+@pytest.mark.parametrize(
+    ("settings", "sent"),
+    [
+        ({}, None),
+        ({"DAEMON_GEMINI_LIVE_COMPRESS_AT": 32000}, ("32000", "16000")),
+        (
+            {"DAEMON_GEMINI_LIVE_COMPRESS_AT": 32000, "DAEMON_GEMINI_LIVE_COMPRESS_TO": 9000},
+            ("32000", "9000"),
+        ),
+    ],
+)
+async def test_the_live_sessions_window_slides_where_the_settings_say(
+    tmp_path: Path, settings: dict[str, int], sent: tuple[str, str] | None
+) -> None:
+    made = _voice_settings(tmp_path, **settings)
+    route = made.route_for(tasks.Task.CHAT_VOICE)
+    session = app_module._voice_session(made, route, None, "x", ())
+    asked = session._setup_message()["setup"].get("contextWindowCompression")
+    await session.close()  # it filters the key out of every log from the day it is made
+    assert asked == (
+        sent and {"triggerTokens": sent[0], "slidingWindow": {"targetTokens": sent[1]}}
+    )
+
+
+@pytest.mark.parametrize(
+    ("settings", "skips"),
+    [
+        ({}, False),
+        ({"DAEMON_DESKTOP_SKIP_SAME_LOOK": True}, True),
+        # "As in the last pictures" may point at pictures a sliding window has dropped.
+        (
+            {"DAEMON_DESKTOP_SKIP_SAME_LOOK": True, "DAEMON_GEMINI_LIVE_COMPRESS_AT": 32000},
+            False,
+        ),
+    ],
+)
+async def test_a_look_that_shows_nothing_new_is_left_out_only_where_that_is_switched_on(
+    tmp_path: Path, drivers: list[_Driver], settings: dict[str, Any], skips: bool
+) -> None:
+    async with _runtime(_voice_settings(tmp_path, **settings)) as runtime:
+        assert runtime.desktop._skip_same is skips
 
 
 @pytest.mark.parametrize(

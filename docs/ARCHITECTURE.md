@@ -168,7 +168,10 @@ have it.
    (`daemon/desktop/marks.py`). It goes out through `VoiceSession.send_images` without
    ending the turn. A look at unchanged screens is not sent again, unless an application
    is still building its list of controls, and none is taken while a batch runs or a
-   question waits for its answer.
+   question waits for its answer. With `DAEMON_DESKTOP_SKIP_SAME_LOOK=true` (off by
+   default) neither is one whose every display shows what the last pictures the model was
+   given did (`DesktopTool._new_to_them`): it counts as given, and the first of a session
+   always goes.
 2. **A batch.** The model calls `desktop` with 1 to 8 steps. `daemon/desktop/plan.py` checks
    it whole and cuts it where a click would need a new picture.
 3. **The question.** If a step pays or deletes, nothing is sent: `daemon/desktop/confirm.py`
@@ -179,7 +182,8 @@ have it.
    `DesktopDriver` protocol, and stops before the next one if the owner speaks, uses the
    keyboard or a mouse button, or the window changes. A click is a point, 0-1000 on the picture of
    a display, and is sent only while it is on what the model's look showed there: the same
-   control, or where none is known the same pixels.
+   control, or where none is known the same pixels. A batch that begins by acting in the window
+   in front is not sent at all when that is another window than on the look the model has.
 5. **The rest of a cut batch.** After a fresh look `daemon/tools/desktop.py` sends the click
    that waited, and what follows it up to the next cut, without asking the model again. It
    does so only if `BatchRunner.goes_on` finds that click on what it was on, with
@@ -187,7 +191,8 @@ have it.
    rest goes back to the model. Each round costs a settle (`Looker.settle`: until two pictures
    in a row are alike, `daemon/desktop/stills.py`) and a look.
 6. **The result**, as text, with a new look inside it, or after it on a model not measured
-   reading it there.
+   reading it there. With that setting on, where the screens are as in the last pictures
+   the model has, the text says so and no pictures come.
 
 It is `guarded`, so the policy and the audit row are `ToolRunner`'s as for any other tool.
 

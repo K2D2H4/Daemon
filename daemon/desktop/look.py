@@ -14,7 +14,7 @@ from typing import Any
 
 from daemon.desktop.driver import DesktopDriver, Display
 from daemon.desktop.marks import Marks, Seen
-from daemon.desktop.stills import REST_SHARE, difference, one_picture
+from daemon.desktop.stills import REST_SHARE, difference, one_picture, shows_the_same
 
 log = logging.getLogger(__name__)
 
@@ -29,9 +29,12 @@ _AT_LEAST = 0.35  # a calm screen gets this too: the answer may be late, or a hi
 
 @dataclass(frozen=True, slots=True)
 class Look:
-    pictures: tuple[bytes, ...]  # one JPEG per display, its label drawn on
+    # One JPEG per display, its label drawn on. Empty where the screens are as the model
+    # has them (`NOTHING_NEW`): then there is nothing to send, and it is given as it is.
+    pictures: tuple[bytes, ...]
     note: str  # which picture is which display
     seen: Seen = Seen()  # what it found, and the pictures as they were captured
+    front: tuple[int, int] | None = None  # (pid, window) in front as they were; None: not said
 
 
 class Looker:
@@ -125,6 +128,7 @@ class Looker:
             return None
         # Compared before the listing, not after: a new one replaces what the old one found.
         self._last = None
+        front = await self._front()
         controls = await self._call(
             self._driver.visible_controls, limit_seconds=self._list_seconds
         )
@@ -138,7 +142,17 @@ class Looker:
         drawn = await self._call(_draw_all, pictures, displays)
         if not coming:  # or the controls on their way would wait for the screen to change
             self._last = (displays, pictures, changes)
-        return Look(drawn, _note(displays), seen)
+        return Look(drawn, _note(displays), seen, front)
+
+    async def _front(self) -> tuple[int, int] | None:
+        """The window in front as the pictures were taken, for `BatchRunner.front_moved`. A
+        look is not lost to it: None when the Mac does not say."""
+        try:
+            front = await self._call(self._driver.front)
+        except Exception:
+            log.warning("desktop: could not read what is in front", exc_info=True)
+            return None
+        return front.pid, front.window
 
     async def _call(self, method: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
         """Off the event loop. One that is still running when the look is given up cannot
@@ -157,6 +171,18 @@ def _at_rest(one: Sequence[bytes], other: Sequence[bytes]) -> bool:
     return len(one) == len(other) and all(
         difference(*each) <= REST_SHARE for each in zip(one, other, strict=True)
     )
+
+
+NOTHING_NEW = "The screens are as in the last pictures you were given, so no new ones are sent."
+
+
+def shows_nothing_new(look: Look, theirs: Sequence[bytes]) -> bool:
+    """Whether every display shows in `look` what it does in `theirs`: the stills the model
+    was last given, one of each display in the same order, as captured. All of them or none:
+    with only the display that had changed sent, a press on another was right 12 times in 27
+    (daemon/MEASURED.md). False when the two cannot be compared."""
+    fresh = look.seen.pictures
+    return bool(fresh) and len(theirs) == len(fresh) and all(map(shows_the_same, theirs, fresh))
 
 
 def _note(displays: Sequence[Display]) -> str:
