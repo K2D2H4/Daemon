@@ -282,7 +282,7 @@ async def test_the_owner_asks_it_to_do_something_and_it_does(
 
         body = await health(app)
         assert body["conversation_loop"] == "running"
-        assert "12 tools" in body["tools"] or "9 tools" in body["tools"]
+        assert "13 tools" in body["tools"] or "10 tools" in body["tools"]
 
     # --- and now what is on disk, after a clean shutdown ---
     day = next((tmp_path / "memory" / "log").glob("*.md")).read_text(encoding="utf-8")
@@ -695,7 +695,7 @@ async def test_the_browser_group_is_reachable_end_to_end(
 
     async with app.router.lifespan_context(app):
         body = await health(app)
-        assert "12 tools" in body["tools"]
+        assert "13 tools" in body["tools"]
         assert "browser=Google Chrome" in body["tools"]
 
         api.send(1, "이 페이지 뭐라고 써있어?")

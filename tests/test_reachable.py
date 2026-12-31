@@ -118,9 +118,6 @@ PENDING_WIRING = {
     # those and so did not need `actions_by_ids`, which waits for whoever resolves
     # `evidence_actions`.
     "actions_by_ids": (f"{V12} - Task 9 (session pass: evidence_actions)", {"store.py"}),
-    # Built by Task 6 beside the reader recall uses, for the nightly pass to write
-    # relative days out as dates.
-    "absolutize": (f"{V12} - Task 9 (nightly tidy: relative dates)", {"timeparse.py"}),
     "add_entry_action_evidence": (f"{V12} - Task 8 (remember, late evidence)", {"store.py"}),
     "sessions_between": (f"{V12} - Task 9 (nightly pick-up)", {"store.py"}),
     "entries_for_session": (f"{V12} - Task 9 (session pass)", {"store.py"}),

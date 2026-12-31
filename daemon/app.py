@@ -4264,9 +4264,10 @@ async def _build_tools(
     `_build_recall` built for it, each passed by every layer that serves the
     owner's own turns: the text path, the boot-once voice runtime and a standalone
     `run_voice`. `recall` is what the owner's `recall` tool searches; with none
-    there is no such tool. Nothing here reads `sessions` yet: it is for the tool
-    that writes memory inside a conversation (docs/adr/0027), which needs to know
-    which conversation that is.
+    there is no such tool. `sessions` is what `remember` saves into - the tool that
+    writes memory inside a conversation (docs/adr/0027) has to know which
+    conversation that is - and with none there is no such tool either: a layer
+    that serves no conversation of the owner's has nothing to save one in.
     """
     if not settings.tools_enabled:
         return None, None, "off (DAEMON_TOOLS_ENABLED)"
@@ -4337,6 +4338,32 @@ async def _build_tools(
             registry.register(OwnerRecall(recall))
         except Exception as exc:
             logger.error("recall could not be built, continuing without it: %s", exc)
+
+    # And the way to keep: `remember` (docs/adr/0027), on every surface that has a
+    # conversation of the owner's to save into. A connection of its own for the
+    # reason `correct_memory` has one - the new row is uncommitted across the await
+    # that fsyncs core.md - and the same lock, which the tidy-up passes take only
+    # while they write. The voice layer's tool follows the voice tracker, so the
+    # utterance that asked for a save can be added once it is written down.
+    if sessions is not None:
+        try:
+            from daemon.memory.curated import CuratedMemory
+            from daemon.memory.store import Store
+            from daemon.tools.remember_tool import Remember
+
+            own = Store.open(settings.data_dir / DB_FILENAME)
+            registry.register(
+                Remember(
+                    CuratedMemory(settings.data_dir, own),
+                    own,
+                    sessions,
+                    surface=sessions.surface,
+                    lock=catchup_lock,
+                    owns_store=True,
+                )
+            )
+        except Exception as exc:
+            logger.error("remember could not be built, continuing without it: %s", exc)
 
     # Beside it, and on every surface for the same reason: "그만" and "좀 덜 말해"
     # are how the owner turns her down, up or off (rail 1). In wake mode only.
