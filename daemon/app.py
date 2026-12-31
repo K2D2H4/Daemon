@@ -33,7 +33,14 @@ from fastapi import FastAPI
 from daemon import __version__, mic_floor
 from daemon.channels.base import Channel
 from daemon.clock import now_iso
-from daemon.companion import DESKTOP_CONTRACT, Companion, ResolveId, render_owner
+from daemon.companion import (
+    DESKTOP_CONTRACT,
+    MEMORY_HONESTY,
+    Companion,
+    ResolveId,
+    StandingMemory,
+    render_owner,
+)
 from daemon.config import (
     ANTHROPIC,
     DESKTOP_VOICE_MODELS,
@@ -538,6 +545,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
                 # channel and writer, where nothing above ran - one with no store
                 # behind it to continue from.
                 sessions=text_sessions or _session_tracker(settings, "text"),
+                standing=_standing_memory(store),
             ),
             max_tool_rounds=settings.tools_max_rounds,
             face=app.state.face,
@@ -576,6 +584,9 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
                     resolve_id=resolve_id,
                     tools=tools,
                     shell=settings.tools_shell,
+                    # A delegated task is still her, doing what the owner asked for:
+                    # the same standing instructions as the turn that queued it.
+                    standing=_standing_memory(store),
                 )
 
             run_request = build_run_request(
@@ -2969,6 +2980,7 @@ async def run_voice(
                 store, QualitySidecar(settings.data_dir), wake_aliases=settings.wake_aliases
             ),
             sessions=sessions,
+            standing=_standing_memory(store),
         )
         # Seed and learned rules both, same as the text path, and through the same
         # `Companion.persona` -> `load_persona`: a conversation surface is a
@@ -3004,6 +3016,14 @@ async def run_voice(
             block
             for block in (
                 seed,
+                # The standing instructions and the facts, read once as the session
+                # opens (docs/design/2026-12-31-living-memory-design.md D). They used
+                # to reach voice only with the first search, which lands a turn late
+                # (daemon/voice/conversation.py, `_prepare`) - and instructions did not
+                # reach it at all, which is how "요체로" held in text and not out loud.
+                # The search still runs; it now sends only what it added (`_offer`).
+                companion.standing_block(facts=True),
+                MEMORY_HONESTY,
                 # Through `Companion.tool_rules`, not the bare constant: the method is
                 # what carries the Google account hint, and the constant is how voice
                 # spent 11 of 18 tool calls failing on an invented `user_google_email`
@@ -4460,6 +4480,17 @@ def _session_tracker(settings: Settings, surface: Any, store: Any = None) -> Ses
     return SessionTracker(
         surface, quiet=timedelta(minutes=settings.session_quiet_minutes), seed=seed
     )
+
+
+def _standing_memory(store: Any) -> StandingMemory | None:
+    """What a `Companion` reads its standing instructions and facts through, or
+    None with no store behind it - an injected channel and writer, where nothing
+    was opened to read them from."""
+    if store is None:
+        return None
+    from daemon.memory.standing import StandingReader
+
+    return StandingReader(store)
 
 
 def _id_resolver(writer: Any) -> ResolveId:

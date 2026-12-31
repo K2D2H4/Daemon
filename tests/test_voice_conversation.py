@@ -2032,6 +2032,55 @@ async def test_the_same_turn_is_not_seeded_twice() -> None:
     assert session.sent_while_generating == []
 
 
+def _fact(content: str = "서울에 산다", entry_id: int = 7) -> RecalledItem:
+    return RecalledItem(
+        content=content,
+        ts=datetime(2026, 8, 1, 10, 0, tzinfo=UTC),
+        role="memory",
+        score=5.0,
+        reason="curated",
+        origin="owner",
+        entry_id=entry_id,
+        kind="trait",
+    )
+
+
+async def test_voice_prefetch_does_not_resend_the_facts() -> None:
+    """The session was opened with the facts in its system instruction
+    (`daemon/app.py`, `run_voice`), so the prefetch carries only what the search
+    added."""
+    session = FakeSession(Says("user", "치과 예약 언제였지"), b"\x01", Turn())
+    conv = conversation(session, recall=FakeRecall(_fact(), _item()))
+    await run(conv)
+
+    (sent,) = [text for text in session.contexts if "치과 예약은" in text]
+    assert "서울에 산다" not in sent and "known-about-user" not in sent
+    assert not any("서울에 산다" in text for text in session.contexts)
+
+
+async def test_a_search_that_found_only_facts_sends_nothing() -> None:
+    session = FakeSession(Says("user", "나 어디 살지"), b"\x01", Turn())
+    quiet = FakeSession(Says("user", "나 어디 살지"), b"\x01", Turn())
+    await run(conversation(session, recall=FakeRecall(_fact())))
+    await run(conversation(quiet, recall=FakeRecall()))
+
+    assert not any("서울에 산다" in text for text in session.contexts)
+    assert len(session.contexts) == len(quiet.contexts), "an empty block went on the wire"
+
+
+async def test_the_same_search_under_reordered_facts_is_not_sent_again() -> None:
+    """Which fact a query names changes the order of the facts and not what was
+    found, so it is not a new thing to put in front of the model."""
+    session = FakeSession(Says("user", "치과 예약 언제였지"), b"\x01", Turn())
+    conv = conversation(session, recall=FakeRecall(_fact(), _item()))
+    await run(conv)
+    before = len(session.contexts)
+
+    await conv._offer(session, [_item(), _fact("커피를 좋아한다", 8), _fact()])
+
+    assert len(session.contexts) == before
+
+
 # --- the utterance that opened the session, and the cue that invites the next ---
 # The gate used to consume "루시 뭐 해", match on the alias, and throw the sound away,
 # so the session opened deaf to the question it was opened for. Measured on a real

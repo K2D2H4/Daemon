@@ -1831,7 +1831,12 @@ class VoiceConversation:
         # nonce differs every time by design, so comparing sent payloads directly
         # would make two blocks carrying identical memories always look different -
         # and the model would be handed the same facts on every partial transcript.
-        identity = self._companion.recall_key(items)
+        #
+        # Without the curated facts, in the key and in the block: the session was
+        # opened with them in its system instruction (`daemon/app.py`, `run_voice`),
+        # so this carries only what the search added - and a search that added
+        # nothing has an empty key and sends nothing.
+        identity = self._companion.recall_key(items, curated=False)
         if not identity or identity == self._offered:
             return
         if self._generating or self._answering_tool:
@@ -1846,7 +1851,7 @@ class VoiceConversation:
         self._offered = identity
         self._companion.note_recalled(items, lasting=True)
         try:
-            await session.send_context(self._companion.recall_block(items))
+            await session.send_context(self._companion.recall_block(items, curated=False))
         except Exception:
             logger.exception("voice: recall could not be put in front of the model")
 

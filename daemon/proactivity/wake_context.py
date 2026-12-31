@@ -1,8 +1,9 @@
 """What she is shown each time she wakes (docs/design/2026-12-30-proactivity-design.md 1).
 
 Code assembles it, every wake, in one fixed order: now, what she herself did today,
-what she has learned about when to talk, the owner, the day, what she already looked
-up, and her later list. No model call and nothing is written.
+what she has learned about when to talk, what the owner told her to do from now on,
+the owner, the day, what she already looked up, and her later list. No model call and
+nothing is written.
 
 Every read is bounded by `now`, because the replay harness steps the clock through
 this code. Every string other people wrote - and her own earlier lines, which were
@@ -33,9 +34,12 @@ from daemon.proactivity.outcomes import IGNORED_AFTER
 from daemon.proactivity.wake_tools import fence
 from daemon.tools.web_search import MAX_QUERY_CHARS, MAX_SNIPPET_CHARS, MAX_TITLE_CHARS
 
-CONTEXT_CHAR_BUDGET = 24_000
+CONTEXT_CHAR_BUDGET = 26_000
 """The whole context. Every block but the conversation has a cap of its own
-(`BLOCK_CHARS`), and the conversation gets whatever the others did not use."""
+(`BLOCK_CHARS`), and the conversation gets whatever the others did not use.
+
+24,000 until the standing instructions got a block: its 2,000 were added here
+rather than taken from the conversation's floor or another block's cap."""
 
 CONVERSATION_FLOOR = 5_000
 """What the conversation is left when every other block is at its cap: about 16
@@ -47,6 +51,7 @@ BLOCK_CHARS = {
     "지금": 900,
     "오늘의 너": 2_000,
     "먼저 말 걸 때 (배운 것)": 1_400,
+    "상시 지시": 2_000,
     "유저에 대해 아는 것": 3_000,
     "USER.md": 2_800,
     "아직 결과를 못 들은 일": 900,
@@ -110,6 +115,7 @@ async def assemble(
         _now_block(now, trigger, reading, store, journal, quiet),
         _herself_block(now, store, journal, nonce),
         rules,
+        _instructions_block(now, store),
         facts,
         _profile_block(data_dir, current_ids, nonce),
     ]
@@ -318,6 +324,44 @@ def _rules_block(rules: Sequence[str]) -> tuple[str, Sequence[str]]:
     # `_capped` returns its last `render`, so `shown` is what the block holds.
     text = _capped(lines, BLOCK_CHARS[title], render)
     return text, rules[len(rules) - shown :]
+
+
+# --- standing instructions ----------------------------------------------------
+
+
+def _instructions_block(now: datetime, store: Store) -> str:
+    """What the owner asked for "from now on", newest first: the lines the chat
+    prompt shows (`daemon/companion.py`, `render_standing`), so she speaks first
+    the way she answers.
+
+    Not fenced, like the learned rules above it and unlike the facts below: these
+    are the owner's own instructions (docs/adr/0027) and are to be followed. The id
+    stays `[#N]` - it is not a ground a message can cite, as `[f:N]` is.
+
+    Read through `active_entries` with this wake's date, not through the store's
+    dedicated read, which filters by the clock's: the replay harness steps `now`
+    through this code. That read is ordered for facts, so the order is made here.
+    """
+    latest = utc_iso(now)
+    title = "상시 지시"
+    rows = sorted(
+        (
+            row
+            for row in store.active_entries(
+                MAX_FACTS, today=local_date(now), kinds="instructions"
+            )
+            if row["created_at"] <= latest
+        ),
+        key=lambda row: (row["updated_at"], row["id"]),
+        reverse=True,
+    )
+    lines = [f"- [#{row['id']}] {_one_line(row['body'], LINE_CHARS)}" for row in rows]
+
+    def render(kept: Sequence[str], cut: int) -> str:
+        body = [*kept, *_cut(cut, "더 오래된")]
+        return "\n".join([f"## {title}", *(body or ["(없다)"])])
+
+    return _capped(lines, BLOCK_CHARS[title], render, keep_last=False)
 
 
 # --- the owner ----------------------------------------------------------------
