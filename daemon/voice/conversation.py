@@ -142,7 +142,9 @@ DELEGATED_RESULT = (
 nonce as `SPEAK_VERBATIM` is and for its reason: the text is the text agent's reply, which
 may repeat what a connector or a web page said, and it goes to a model that holds tools.
 The fence is something the model reads. What holds is in `_tell_result`: the turn is not the
-owner's, so no tool runs for it. **The wording has not been measured against the live model.**"""
+owner's, so no tool runs for it. Measured on gemini-live-1 with one result, a success with a
+list and an address in it (evals/CLAUDE.md, DR): said in 24 of 24, one or two sentences, no
+address, no tool call. A result that failed, or one that asks for something, was not tried."""
 
 _WRITTEN = ": the full text has been sent to them in writing"
 
