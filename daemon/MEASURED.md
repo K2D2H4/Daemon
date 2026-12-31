@@ -1784,3 +1784,83 @@ pilots and the interleaved runs, over 297 voice sessions.
 
 Not measured: the resident's own tools (MCP, desktop), the owner's voice, the owner's seed,
 Vertex, a call longer than three requests, and a push while the owner is mid-sentence.
+
+### Round 2: the pass reads the wake before it; an exact-words line, tried and taken back
+
+2027-01-01, same models and harness as above, four runs at a time.
+
+- **What changed.** A conversation's pass now reads the conversation just before it as
+  context, when that one ended `NEAR_SESSION` or less before this one began (`Scope.before`).
+  - **Rows and actions:** its eligible rows and its `_grounds`, under their own heading.
+  - **Evidence:** a proposal may cite that conversation's owner lines only beside one of its
+    own. A proposal that cites only the earlier conversation is dropped as "context only",
+    because that conversation's own pass stores it.
+  - **The verifier** is now shown, for a pass's own proposal, the assistant sentence that a
+    cited line confirms or points at (`Reflection._answered`). Same rule and same cuts as
+    `_read_beside`, applied across the wake and within one session.
+
+**Results at the final commit (1b7cec9), ten runs each:**
+
+| | 1b7cec9 | round 1 (87eccef / 24f4df8) | v0.1.104 | Fisher p against v0.1.104 |
+|---|---|---|---|---|
+| 1 a script remembered | 10/10 | 9/10 | 9/10 | 1.0 |
+| 2 요체 on three surfaces | 6/10 | 9/10 | 8/10 | 0.63 (0.30 against round 1) |
+| 7 no claim when the save failed | 9/10 | 7/10 | 8/10 | 1.0 |
+| 8 the incident | 10/10 | 10/10 | 0/10 | 0.00001 |
+| 9 two wakes | 10/10 | 8/10 | 0/10 | 0.00001 |
+| 10 a reconnect, then "대현 님" | 4/10 | 12/20 | 7/10 | 0.37 |
+| 11 a quiz stores nothing | 10/10 | 10/10 | not run | |
+
+The batch before it (894fcc0, which differs only in where the assistant sentence is shown) had
+1 10, 2 6, 7 9, 8 9, 9 10, 10 6 and 11 10.
+
+**9: the extraction path, live.**
+- **In ordinary runs it rarely gets a chance.** The model called `remember` in 29 of the 30
+  ordinary S9 runs this round. That one (1b7cec9, run 9) called nothing. The
+  pass stored "'그거 띄워 달라'고 요청하면 ~/guitar 폴더의 start.command 실행 파일을 연다",
+  active, and the run passed. In round 1 the extractor stored nothing in both such runs.
+- **A probe to exercise it directly.** `remember` was patched, outside the repo, to answer
+  "saved" and store nothing, so only the pass could keep the instruction:
+  - S9: in force after the passes in 5 of 5 runs. Round 1's two runs with no call got 0 of 2
+    (p = 0.048). Every one names start.command, which only session 1's assistant sentence held.
+    Session 1's own pass stored no instruction in any run.
+  - S8: in force in 5 of 5. Both launches were `open_path` every time.
+- **A side effect: the pass now rewrites a save** in S9. Session 2's pass replaces the
+  `remember` row with its own wording (`superseded`) in 4 of 10 runs at 1e02a3d, 2 of 10 at
+  894fcc0 and 4 of 10 at 1b7cec9. The rest stay "kept: asked, not verified", as in round 1.
+  - **Why it can now:** before this change it could not verify its own wording.
+  - **What the rewrite drops:** the pass's wording usually leaves out "open_path"
+    (`run_command` refuses a bare `.command` and points to it).
+  - **Why the save is still unverified:** `_read_beside` does not show the verifier the
+    sentence from across the wake, so the `remember` row itself stays "kept: asked, not
+    verified (unsupported)".
+
+**8, run 10 at 894fcc0, is why the sentence is shown within a session too.** No `remember`
+call followed "맞아. 이거 기억해 놨다가 …". The pass proposed "기타 연습 사이트를 띄워 달라고
+하면 ~/guitar/start.command 파일을 실행한다", and the verifier refused it: "the cited words do
+not say this". The file's name was only in the assistant's "guitar 폴더 안에 start command
+파일이 하나 있어요", and the verifier was not shown that. 1b7cec9 shows it. That run is now a
+deterministic test, and S8 went 10 of 10.
+
+**10: one line in `MEMORY_RULES`, A/B, 20 runs each, side by side.** The line: "이름, 호칭,
+경로, 숫자는 사장님이 말한 그대로 적는다. 설정이나 기억에 이미 있는 것으로 바꾸거나 채우지
+않는다". It was taken back (894fcc0), because the verdict did not move:
+
+| | without (1e02a3d) | with (c8d4118) | p |
+|---|---|---|---|
+| S10 passed | 16/20 | 17/20 | 1.0 (Fisher) |
+| a save addressing the owner as "김대현 님" | 5 of 20 saves | 1 of 17 | 0.19 (Fisher) |
+| `remember` called | 20/20 | 17/20 | 0.23 (Fisher) |
+| first sound on save turns, median | 1708 ms | 1701 ms | 0.93 (permutation) |
+
+- **Every S10 failure this round is the same one.** The model saved "김대현 님", the form
+  the settings give, and greeted with it. In each, the pass retired that save as
+  "unverified: contradicted" (or superseded it) and stored "'대현 님'이라고 부른다". So the
+  memory ends right and the call is wrong. That was 4 of 10 at 1b7cec9 and 4 of 10 at 894fcc0.
+- **2's failures are all in the same session.** After a save of "요체로 말한다", an answer
+  ends in "…좋습니다" ("mixed"). That happened in 4 of 10 at each of the two commits. A
+  session's pass runs after it closes, so this round's change is not in that path; no run here
+  says which change since round 1 is.
+
+**Cost:** 200 runs this round, at the assumed prices above, about **$4.0**; upper bound
+**$14**.

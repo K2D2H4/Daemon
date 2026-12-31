@@ -704,7 +704,20 @@ in. The whole table is in `daemon/MEASURED.md`, "The memory edge cases, live, be
   carries the sentence across a reconnect on v0.1.104 too. Read `reconnect_instruction_has_it`
   for the mechanism: 12/12 here, 0/4 on v0.1.104.
 
+**2027-01-01, round 2, at 1b7cec9:** 1 10/10, 2 6/10, 7 9/10, 8 10/10, 9 10/10, 10 4/10,
+11 10/10. The details are in `daemon/MEASURED.md`, "Round 2".
+- **9's missing call:** the session pass now reads the wake before it as context, so it can
+  stand in for a `remember` that was never called. It did once in the ten runs, and in 5 of 5
+  of a probe where `remember` stored nothing.
+- **10:** an exact-words line in `MEMORY_RULES` did not move the verdict (17/20 against 16/20)
+  and was taken back. 10 still fails on the "김대현 님" save.
+- **2:** fails on a same-session "…좋습니다" after the save, 4 of 10 at each of two commits.
+
 **Gotchas, 2027-01-01:**
+- **A pass-only path hides behind `remember`.** The model calls `remember` in nearly every S8
+  and S9 run, so ten runs barely exercise the pass that stands in for a missing call. To
+  measure that path, patch `Remember.run` (outside the repo) to answer "saved" and store
+  nothing. Then whatever is in force came from the pass.
 - **대현 needed `SAID_AS`.** `say` reads 대현 as 대한 in the transcript (1 in 2 times),
   and the model saved "대한 님". Spelled "대 혀은", the transcript read 대현 10 times in 10.
 - **Paths are compared as files.** The model writes `~/guitar/...` for `~/Guitar/...`, macOS opens
