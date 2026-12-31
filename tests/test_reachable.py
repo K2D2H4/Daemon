@@ -526,7 +526,7 @@ def test_the_voice_path_reads_its_tool_rules_through_the_companion() -> None:
 
 
 def test_every_companion_the_app_builds_is_told_about_the_shell() -> None:
-    """Text, delegated work and voice each build their own `Companion`. One built without
+    """Text, delegated work, voice and its standby each build a `Companion`. One built without
     `shell=` offers the command line and still says to prefer read_file over it."""
     tree = ast.parse((DAEMON / "app.py").read_text(encoding="utf-8"))
     built = [
@@ -534,7 +534,7 @@ def test_every_companion_the_app_builds_is_told_about_the_shell() -> None:
         for node in ast.walk(tree)
         if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "Companion"
     ]
-    assert len(built) == 3
+    assert len(built) == 4
     for call in built:
         assert "shell" in {keyword.arg for keyword in call.keywords}, f"app.py:{call.lineno}"
 
