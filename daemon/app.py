@@ -1637,14 +1637,14 @@ async def build_memory_review(
 
 
 async def build_persona_evolution(
-    settings: Settings,
+    settings: Settings, *, write_lock: asyncio.Lock | None = None
 ) -> tuple[PersonaEvolution, Callable[[], Awaitable[None]]]:
     """A `PersonaEvolution` and the coroutine that releases what it holds.
 
     Follows `build_reflection` exactly, for the same reason: this is the only
     file allowed to import concrete providers, and `daemon persona evolve` needs
     the same object the Monday scheduler job runs - a scheduled pass nobody can
-    run by hand is a pass nobody can verify.
+    run by hand is a pass nobody can verify. `write_lock` as in `build_reflection`.
     """
     from daemon.fs import harden_existing
     from daemon.memory.store import Store
@@ -1674,6 +1674,7 @@ async def build_persona_evolution(
             # What the owner asked for directly, so the pass does not infer a
             # rule that repeats or contradicts it.
             instructions=lambda: [row["body"] for row in store.active_instructions()],
+            write_lock=write_lock,
         ),
         close,
     )
@@ -2427,11 +2428,14 @@ async def run_persona_evolution_now(
     `lock` is `app.state.pass_lock` here too: two `run()` in one week would
     both write the week's diary and re-consume observations.
 
-    `write_lock` is accepted so the three helpers are called alike, and is not
-    used: this pass writes `persona/learned.md` and never `core.md`, and what
-    else writes that file - the admin's rule retirement - takes `pass_lock`.
+    `write_lock` is `app.state.catchup_lock`, handed to the pass as it is to the
+    other two. The pass never writes `core.md`, but its one write holds a sqlite
+    transaction open across a file fsync, and it takes the lock for that
+    stretch so a correction arriving then waits instead of failing on a locked
+    database (`PersonaEvolution.__init__`). What else writes `learned.md` - the
+    admin's rule retirement - takes `pass_lock`.
     """
-    evolution, close = await build_persona_evolution(settings)
+    evolution, close = await build_persona_evolution(settings, write_lock=write_lock)
     try:
         async with lock if lock is not None else nullcontext():
             return await evolution.run(force=force)

@@ -106,8 +106,8 @@ PENDING_WIRING = {
     # Task 2 closed six of them: `daemon reindex` calls `assign_sessions` and
     # `count_actions_for_log_file`, `ActionLog` calls `insert_action`, and `core.md` is
     # rendered from `pending_entries` and changed through `promote_entry` and
-    # `set_entry_no_mention`. `core.md` reads its instructions through `active_entries`
-    # with the rewrite's own date, so `active_instructions` is still Task 5's.
+    # `set_entry_no_mention`. Task 7 closed `active_instructions`: the weekly memory
+    # pass and the weekly persona pass read the standing instructions through it.
     # What Task 2 built on top of those and nothing calls yet. `ActionLog` itself is in
     # PENDING_CLASSES, which is why its module may mention `actions_between` below.
     # `CuratedMemory.promote` is unreachable too, until the session pass (Task 9) calls

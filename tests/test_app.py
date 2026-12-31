@@ -841,7 +841,8 @@ async def test_two_passes_never_overlap(tmp_path: Path, monkeypatch: pytest.Monk
         handed["reflection"] = write_lock
         return Night(), close
 
-    async def build_week(_settings: Settings) -> object:
+    async def build_week(_settings: Settings, *, write_lock: object = None) -> object:
+        handed["persona"] = write_lock
         return Week(), close
 
     async def build_sheet(_settings: Settings, *, write_lock: object = None) -> object:
@@ -864,7 +865,9 @@ async def test_two_passes_never_overlap(tmp_path: Path, monkeypatch: pytest.Monk
     assert most == 1, order
     assert len(order) == 6
     # The passes that write core.md were handed the write lock, by identity...
-    assert handed == {"reflection": write_lock, "consolidation": write_lock}
+    assert handed == {
+        "reflection": write_lock, "persona": write_lock, "consolidation": write_lock
+    }
     # ...and nobody held it on their behalf while they ran.
     assert write_lock_held == [False, False, False]
     assert not pass_lock.locked() and not write_lock.locked()
@@ -909,7 +912,7 @@ async def test_the_passes_are_built_with_the_write_lock_they_are_handed(tmp_path
 
     lock = asyncio.Lock()
     settings = _settings(tmp_path)
-    for build in (build_reflection, build_consolidation):
+    for build in (build_reflection, build_consolidation, build_persona_evolution):
         built, close = await build(settings, write_lock=lock)
         try:
             assert built._write_lock is lock

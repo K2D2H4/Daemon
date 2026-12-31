@@ -812,3 +812,62 @@ async def test_no_standing_instruction_adds_no_heading_and_a_skipped_pass_reads_
         data_dir, store, gateway_for(FakeProvider(FULL_REPLY)), instructions=never
     ).run(now=NOW)
     assert skipped.skipped == "already run this week"
+
+
+async def test_the_write_lock_is_free_during_the_model_call_and_held_for_the_write(
+    data_dir: Path, store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A correction made while the model is out must not be refused, and one made
+    while `learned.md` is being written must wait rather than meet a locked
+    database - so the lock is taken for the write and for nothing else."""
+    import asyncio
+
+    add_observations(store, 10)
+    lock = asyncio.Lock()
+    seen: dict[str, bool] = {}
+
+    class Watching(FakeProvider):
+        async def complete(self, messages: Any, **kwargs: Any) -> Any:
+            seen["model call"] = lock.locked()
+            return await super().complete(messages, **kwargs)
+
+    rules = LearnedRules(data_dir, store)
+    real_add = rules.add
+
+    async def watched_add(*args: Any, **kwargs: Any) -> Any:
+        seen["write"] = lock.locked()
+        return await real_add(*args, **kwargs)
+
+    monkeypatch.setattr(rules, "add", watched_add)
+    evolution = PersonaEvolution(
+        data_dir, store, gateway_for(Watching(FULL_REPLY)),
+        min_observations=5, rules=rules, write_lock=lock,
+    )
+    result = await asyncio.wait_for(evolution.run(now=NOW), timeout=5)
+
+    assert result.added == 1
+    assert seen == {"model call": False, "write": True}
+    assert not lock.locked()
+
+
+async def test_a_write_that_fails_lets_go_of_the_write_lock(
+    data_dir: Path, store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    add_observations(store, 10)
+    lock = asyncio.Lock()
+    rules = LearnedRules(data_dir, store)
+
+    async def diverged(*args: Any, **kwargs: Any) -> Any:
+        raise LearnedFileDiverged(["손으로 쓴 규칙"])
+
+    monkeypatch.setattr(rules, "add", diverged)
+    evolution = PersonaEvolution(
+        data_dir, store, gateway_for(FakeProvider(FULL_REPLY)),
+        min_observations=5, rules=rules, write_lock=lock,
+    )
+    result = await asyncio.wait_for(evolution.run(now=NOW), timeout=5)
+
+    assert result.added == 0 and result.problems
+    assert not lock.locked()

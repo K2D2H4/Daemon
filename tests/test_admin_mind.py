@@ -927,7 +927,7 @@ async def test_run_persona_evolution_now_raises_where_the_tick_swallows(
     exactly what `_persona_tick`'s swallow exists to prevent."""
     from daemon import app as app_mod
 
-    async def boom(settings):
+    async def boom(settings, *, write_lock=None):
         raise RuntimeError("no provider")
 
     monkeypatch.setattr(app_mod, "build_persona_evolution", boom)
@@ -974,7 +974,7 @@ async def test_run_persona_evolution_now_holds_the_lock_while_it_runs(
                 problems=(),
             )
 
-    async def build(settings):
+    async def build(settings, *, write_lock=None):
         async def close() -> None:
             nonlocal closed
             closed = True

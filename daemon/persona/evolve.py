@@ -37,11 +37,13 @@ was concluded.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import re
 import sqlite3
 from collections.abc import Callable, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -151,6 +153,7 @@ class PersonaEvolution:
         proactive_max_active: int = 10,
         proactive_scope: bool = True,
         instructions: Callable[[], list[str]] | None = None,
+        write_lock: asyncio.Lock | None = None,
     ) -> None:
         """`max_active` and `max_new` bound the persona-scope rules she infers;
         `proactive_max_active` and `proactive_max_new` bound the ones about when
@@ -165,7 +168,14 @@ class PersonaEvolution:
         `instructions` returns the standing instructions in force - what the
         owner asked for directly (`memory_entries.kind = 'instruction'`). They are
         shown to the model so it neither restates one as a rule of its own nor
-        infers a rule against one. Read when the prompt is built, not here."""
+        infers a rule against one. Read when the prompt is built, not here.
+
+        `write_lock` is `app.state.catchup_lock`. This pass never writes
+        `core.md`, but `LearnedRules.add` holds a sqlite transaction open across
+        the fsync of `learned.md`, and a correction starting inside that window
+        on another connection waits out sqlite's busy timeout and fails with
+        "database is locked". Taken for that write alone - never across the
+        model call - so the correction waits a moment instead."""
         self._data_dir = data_dir
         self._store = store
         self._gateway = gateway
@@ -177,6 +187,7 @@ class PersonaEvolution:
         self._min_observations = min_observations
         self._rules = rules or LearnedRules(data_dir, store)
         self._instructions = instructions
+        self._write_lock = write_lock
 
     def diary_path(self, date: str) -> Path:
         return self._data_dir / DIARY_SUBDIR / f"{date}.md"
@@ -386,7 +397,10 @@ class PersonaEvolution:
         problems.extend(evidence_problems)
 
         try:
-            added_ids = await self._rules.add(winners, now=moment) if winners else []
+            # The pass's only write to sqlite and to `learned.md`, and the only
+            # stretch it holds the write lock for.
+            async with self._write_lock if self._write_lock is not None else nullcontext():
+                added_ids = await self._rules.add(winners, now=moment) if winners else []
         except LearnedFileDiverged as exc:
             # Gate 4 already checks this before the model is ever called, so
             # reaching this is a race rather than the normal path - but
