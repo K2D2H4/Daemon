@@ -630,10 +630,9 @@ async def memory_fact_status(request: Request, fact_id: int) -> JSONResponse:
         if store.entry_by_id(fact_id) is None:
             raise HTTPException(status_code=404, detail=f"no fact with id {fact_id}")
         try:
-            # The lock reflection holds for a pass (as `persona_forget` takes it
-            # for the learned rules): core.md is rewritten whole from what this
-            # connection can see, and a pass mid-write on its own connection has
-            # rows this one cannot.
+            # The lock a pass holds while it writes: core.md is rewritten whole
+            # from what this connection can see, and a pass mid-write on its own
+            # connection has rows this one cannot.
             lock = request.app.state.catchup_lock
             try:
                 await asyncio.wait_for(lock.acquire(), FACT_LOCK_WAIT_SECONDS)

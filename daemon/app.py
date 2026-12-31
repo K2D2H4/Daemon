@@ -2373,18 +2373,22 @@ async def run_reflection_now(
     held for the whole run, and nothing in a conversation waits on it.
 
     `write_lock` is `app.state.catchup_lock`, the lock for writing `core.md`. It
-    is not taken here: the pass is handed it and holds it only while it writes
-    (`Reflection._reflect`), so a correction made while the model is out is not
-    refused.
+    is not held around the pass: the pass is handed it and holds it only while
+    it writes (`Reflection._reflect`), so a correction made while the model is
+    out is not refused.
 
     After the days are reflected on, and under the same `lock`, how each message
     she sent first landed is written down as observations (`_observe_outcomes`).
+    That is a sqlite write on a connection of its own, so it takes `write_lock`
+    for its moment too: a correction holds its transaction open across a file
+    fsync, and a write landing inside that fails on a locked database.
     """
     reflection_pass, close = await build_reflection(settings, write_lock=write_lock)
     try:
         async with lock if lock is not None else nullcontext():
             results = await reflection_pass.catch_up()
-            _observe_outcomes(settings)
+            async with write_lock if write_lock is not None else nullcontext():
+                _observe_outcomes(settings)
             return results
     finally:
         with suppress(Exception):

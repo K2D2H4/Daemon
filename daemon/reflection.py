@@ -1510,21 +1510,43 @@ class Reflection:
         whether or not the model knew it was there - a fact remembered during the
         pass under the same key is exactly that row.
 
+        The key is checked against who holds it now *and* who held it when the
+        model was shown the tier. The second half is the one that is easy to
+        miss: the owner retires "스타벅스에서 일한다" (key `job`) while the model is
+        out, and the model - which was shown it as true - restates it under `job`
+        with no `updates`. Nobody holds the key any more, so looking only at the
+        current holder would store the very fact the owner just took back.
+
         "Changed" is read off the row, not off a clock alone. A row the model
         was shown has changed if it is no longer active or its `updated_at` is
-        not the one that was shown. `updated_at` is whole seconds, so comparing
-        it with `started_at` would miss a correction made in the second the pass
-        began; the comparison with `started_at` is only for a row that was not
-        shown, where there is nothing else to compare against. An id that names
-        no row at all is not this function's: `_resolve_updates` reports it.
+        not the one that was shown. A row that was not shown has only the clock:
+        it changed if its `updated_at` is not before the second the pass began.
+        `updated_at` is whole seconds, so that second is a tie, and a tie goes to
+        the conversation - the pass drops a fact it might have kept rather than
+        overwrite one the owner might just have given. An id that names no row at
+        all is not this function's: `_resolve_updates` reports it.
         """
         shown = {int(row["id"]): row["updated_at"] for row in known}
+        began = started_at.replace(microsecond=0)
 
         def changed(row: sqlite3.Row) -> bool:
             before = shown.get(int(row["id"]))
             if before is not None:
                 return row["status"] != "active" or row["updated_at"] != before
-            return parse_iso(row["updated_at"]) > started_at
+            return parse_iso(row["updated_at"]) >= began
+
+        def moved_under(key: str) -> int | None:
+            """The id of a changed row that holds `key` now or held it when shown."""
+            holder = self._store.active_entry_for_key(key)
+            if holder is not None and changed(holder):
+                return int(holder["id"])
+            for row in known:
+                if row["supersession_key"] != key:
+                    continue
+                now = self._store.entry_by_id(int(row["id"]))
+                if now is None or changed(now):
+                    return int(row["id"])
+            return None
 
         facts = []
         for fact in conclusion.facts:
@@ -1535,10 +1557,10 @@ class Reflection:
                     f"have replaced it was not stored: {fact.body}"
                 )
                 continue
-            holder = self._store.active_entry_for_key(fact.key) if fact.key else None
-            if holder is not None and changed(holder):
+            moved = moved_under(fact.key) if fact.key else None
+            if moved is not None:
                 problems.append(
-                    f"fact #{holder['id']} ({fact.key}) changed during the pass, so "
+                    f"fact #{moved} ({fact.key}) changed during the pass, so "
                     f"what would have replaced it was not stored: {fact.body}"
                 )
                 continue

@@ -806,15 +806,21 @@ async def test_an_update_pointing_nowhere_keeps_the_fact_and_says_so(
 
 
 async def test_an_update_cannot_retire_an_already_retired_fact(
-    data_dir: Path, store: Store
+    data_dir: Path, store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Superseding a fact that is already superseded would move the pointer of a
     row that has been settled, rewriting history rather than extending it."""
+    import daemon.reflection as reflection_module
+
     [old] = await seed(data_dir, store, ("사용자의 이름은 김대현이다", "user_name"))
     await seed(data_dir, store, ("이름은 김대현이며, 9년차 엔지니어다", "user_name"))
     assert entry(store, old)["status"] == "retired"
     settled = entry(store, old)["superseded_by"]
     record(store, "무슨 말")
+    # The fact was retired well before this night's pass, not in the second it
+    # begins - that tie is a change made during the pass, and has its own test.
+    later = datetime.now(UTC) + timedelta(minutes=1)
+    monkeypatch.setattr(reflection_module, "clock_now", lambda: later)
 
     result = await Reflection(
         data_dir, store, gateway_for(HonestModel(update_reply(old, "완전히 다른 사실")))
@@ -2318,3 +2324,70 @@ async def test_a_fact_untouched_during_the_pass_is_still_replaced(
     assert result.facts == 1 and result.problems == []
     assert entry(store, old)["status"] == "retired"
     assert curated.read(data_dir) == ["스타벅스 본사에서 일한다"]
+
+
+async def test_a_fact_retired_during_the_pass_does_not_come_back_under_its_key(
+    data_dir: Path, store: Store
+) -> None:
+    """The model was shown the fact as true and restates it under the same key,
+    with no `updates`. By then nobody holds the key, so only the row that held it
+    when the tier was shown can say the owner took it back."""
+    import asyncio
+
+    [old] = await seed(data_dir, store, ("스타벅스에서 일한다", "job"))
+    record(store, "나 요즘 스타벅스 본사로 출근해")
+    reply = json.dumps(
+        {"facts": [{"body": "스타벅스 본사에서 일한다", "importance": 9, "key": "job"}]},
+        ensure_ascii=False,
+    )
+    running, lock, model = await held_pass(data_dir, store, reply)
+    async with lock:
+        await curated.CuratedMemory(data_dir, store).set_status(
+            old, "retired", reason="owner_correction", by="correction", now=datetime.now(UTC)
+        )
+    model.release.set()
+    result = await asyncio.wait_for(running, timeout=2)
+
+    assert result.facts == 0
+    assert any(
+        f"fact #{old} (job) changed during the pass" in problem for problem in result.problems
+    )
+    assert [(row["body"], row["status"]) for row in stored(store)] == [
+        ("스타벅스에서 일한다", "retired")
+    ]
+    assert curated.read(data_dir) == []
+
+
+async def test_a_fact_remembered_in_the_second_the_pass_began_still_wins(
+    data_dir: Path, store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`updated_at` is whole seconds. A row the pass was never shown, stamped in
+    the very second the pass began, may be from before it or from during it; the
+    tie goes to the conversation."""
+    import asyncio
+
+    import daemon.reflection as reflection_module
+
+    began = datetime(2026, 12, 31, 4, 0, 0, 700_000, tzinfo=UTC)
+    monkeypatch.setattr(reflection_module, "clock_now", lambda: began)
+    record(store, "나 연희동 살아")
+    reply = json.dumps(
+        {"facts": [{"body": "연희동에 산다", "importance": 8, "key": "home"}]},
+        ensure_ascii=False,
+    )
+    running, lock, model = await held_pass(data_dir, store, reply)
+    async with lock:
+        remembered = await curated.CuratedMemory(data_dir, store).add(
+            "망원동으로 이사했다",
+            importance=8,
+            supersession_key="home",
+            route="remember",
+            # 200ms after the pass began; the column stores 04:00:00 for both.
+            now=began.replace(microsecond=900_000),
+        )
+    model.release.set()
+    result = await asyncio.wait_for(running, timeout=2)
+
+    assert result.facts == 0
+    assert entry(store, remembered)["status"] == "active"
+    assert curated.read(data_dir) == ["망원동으로 이사했다"]

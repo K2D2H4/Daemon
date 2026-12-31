@@ -1341,8 +1341,10 @@ async def test_a_merge_into_a_fact_changed_during_the_call_is_rejected(
 async def test_a_rekind_by_the_pass_does_not_block_a_merge_into_the_same_fact(
     data_dir: Path, store: Store, curated: CuratedMemory, notes: EntityNotes
 ) -> None:
-    """The second look compares against what the model was shown, and the pass's
-    own earlier write moves `updated_at` - which must not read as someone else's."""
+    """The second look compares each row against what the model was shown, so the
+    pass's own earlier change to a row must not read as someone else's. A re-kind
+    leaves `updated_at` alone (`Store.set_entry_kind`), which is why it does not;
+    this pins that the two stay in step."""
     cited = said(store, "나 개발자로 일해", days_ago=2)
     winner = await fact(curated, "개발자로 일한다", kind=None, days_ago=30, evidence=(cited,))
     twin = await fact(curated, "개발 일을 한다", days_ago=40, evidence=(cited,))

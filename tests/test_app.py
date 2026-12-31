@@ -924,3 +924,36 @@ async def test_the_passes_are_built_with_the_write_lock_they_are_handed(tmp_path
             assert bare._write_lock is None
         finally:
             await close()
+
+
+async def test_how_her_messages_landed_is_written_under_the_write_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Free while the pass runs, held for the observation write that follows it:
+    a correction holds a transaction open across a file fsync, and a sqlite write
+    landing inside that fails on a locked database."""
+    settings = _settings(tmp_path)
+    pass_lock, write_lock = asyncio.Lock(), asyncio.Lock()
+    seen: dict[str, tuple[bool, bool]] = {}
+
+    class Night:
+        async def catch_up(self) -> list[str]:
+            seen["pass"] = (pass_lock.locked(), write_lock.locked())
+            return []
+
+    async def close() -> None:
+        return None
+
+    async def build(_settings: Settings, *, write_lock: object = None) -> object:
+        return Night(), close
+
+    def observe(_settings: Settings) -> None:
+        seen["observations"] = (pass_lock.locked(), write_lock.locked())
+
+    monkeypatch.setattr("daemon.app.build_reflection", build)
+    monkeypatch.setattr("daemon.app._observe_outcomes", observe)
+
+    assert await run_reflection_now(settings, pass_lock, write_lock) == []
+
+    assert seen == {"pass": (True, False), "observations": (True, True)}
+    assert not pass_lock.locked() and not write_lock.locked()
