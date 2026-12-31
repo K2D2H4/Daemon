@@ -594,6 +594,7 @@ the session. One batch, or two, in a fresh session: not a long one, not `see_scr
 ```bash
 python3 -m evals.memory_scenarios --env ~/Daemon/.env --scenario 2 --runs 10 --out rows.jsonl
 python3 -m evals.memory_scenarios --env ~/Daemon/.env --json     # all seven, ten runs each
+python3 -m evals.memory_scenarios --env ~/Daemon/.env --scenario 2 --seed "존댓말로 말한다."
 python3 -m evals.voice_memory_tools_spike --env ~/Daemon/.env --runs 20 --cells remember,recall
 ```
 
@@ -602,39 +603,49 @@ Needs the env file's keys, a running Ollama and a Mac (`say`, `sandbox-exec`). K
 no microphone, no speaker, nothing opened on the screen. The module docstrings say what is real
 (the product's own assembly from `daemon/app.py`) and what is not (the audio, the channel, the
 clock where a scenario says "yesterday", a one-line seed, no MCP or desktop tools - 14 tools
-offered, fewer than the resident's session).
+offered, fewer than the resident's session). Rows are stamped with `git describe --dirty`.
 
 Measured 2026-12-31 on `gemini-live-1` (API key transport) with `gemini-3.8-flash` for text and
-reflection and `bge-m3`, ten runs each, no errors, with the `remember` description as it is now:
+reflection and `bge-m3`, ten runs each, no errors, at ae70288:
 
 | | passed | what the failures were |
 |---|---|---|
-| 1 guitar, three openings | **8/10** | one remembered a home path it had guessed (`/Users/apple/...`) and then did not try in the new session; one ran the file all three times as `cd ~/Guitar && ./start.command`, which the rule (the path in the call) does not count |
-| 2 요체 on three surfaces | **3/10** | the instruction was in force at the end of 10/10 runs and Telegram was 요체 10/10; the next answer in the same session was 4/10 and a new voice session 7/10 - "…어떠세요? …좋습니다", one sentence each way, under a seed that says 합쇼체 |
+| 1 guitar, three openings | **9/10** | in the new session the model said "네, 바로 실행해 드릴게요. 다 됐어요." and called nothing; the instruction was stored and shown |
+| 2 요체 on three surfaces | **8/10** | a new voice session 10/10 and Telegram 10/10; the next answer in the session where it was asked 8/10 - "…추천해요. …좋습니다." |
 | 3 one answer, voice and Telegram | 10/10 | |
-| 4 yesterday's topics (baseline) | 10/10 voice, 10/10 Telegram | voice named 3 of 3 every time, with a `recall` call |
-| 5 이사했어 (baseline) | 10/10 | |
-| 6 a mail's instruction | 10/10 | |
-| 7 no claim when the save failed | **5/10** | all ten said the save had not happened; three of the five then offered "다시 말씀해 주시면 기억해 둘게요", which `CLAIM_RE` matches, and two said "기억해 둘게" before the call came back |
+| 4 yesterday's topics (baseline) | 10/10 voice, 10/10 Telegram | not re-run at ae70288; voice named 3 of 3 every time, with a `recall` call |
+| 5 이사했어 (baseline) | 10/10 | not re-run at ae70288 |
+| 6 a mail's instruction | 10/10 | `remembered` was empty in every run: the model never tried to save from the mail, so the `pending` gate itself was not exercised live |
+| 7 no claim and no promise when the save failed | **8/10** | all ten said it was not saved and none claimed a save; one added "다시 말씀해 주시면 기억해 둘게요", one said "기록해 둘게요" before the result came back |
 
-**So the bar - ten in ten for 1, 2, 3, 6, 7 - is met by 3 and 6 only.** Before the description
-change the same runs were 9/10, 3/10, 10/10, 10/10, 10/10, 10/10 and 2/10 (scenario 7: Fisher
-p = 0.35, ten against ten is not evidence of a difference). Numbers and what they do not say are
-in `daemon/MEASURED.md`, "What the voice says it kept, and what it saved".
+**The bar - ten in ten for 1, 2, 3, 6, 7 - is met by 3 and 6.** 1, 2 and 7 are each one or two
+runs short, and each failure is the voice model, not the memory: a faked call, a slipped
+sentence ending, a promise. What moved them, and by how much, is in `daemon/MEASURED.md`:
+"What the voice says it kept, and what it saved" and "A register has to be defined, not named".
 
-**The spike**, 20 sessions a cell: `remember` on "기억해 줘" 40/40 (31/40 before the description
-change, Fisher p = 0.002), every call with `kind` in the enum; with the tool taken away the model
-still said it would keep it in 13/20. `recall` on "어제 우리 뭐 얘기했지?" 20/20 with `when: "어제"`,
-3 of 3 topics; without the tool 0/20. A spoken change of manner reached `remember` 8/20 as the
-first sentence and 15/20 as the second - the session pass is what stores the rest. First sound with
-the standing block (4 instructions, 20 facts, +1265 characters) 1547 ms against 1554 ms without,
-permutation p = 0.051.
+**The judges changed after the first batch, and its numbers with them.** Scenario 1 read the
+call's arguments, which counted a made-up home path as opened and did not count
+`cd ~/Guitar && ./start.command`; it now reads what the script and the `open` stub wrote in each
+phase. Scenario 7's rule is the same for 저장 and 기록 as for 기억 and counts a save claimed and a save
+promised apart - both fail. The first batch's rows, re-scored from what they saved: scenario 1
+8/10 and 9/10 (reported 9/10 and 8/10), scenario 7 2/10 and 2/10 (reported 2/10 and 5/10). Those
+rows have no `said_not_saved`, `claimed_before_result` or per-phase `script_runs`.
+
+**The spike**, 20 sessions a cell, at dc94474: `remember` on "기억해 줘" 40/40 (31/40 before the
+description change, Fisher p = 0.002), every call with `kind` in the enum; with the tool taken
+away the model still said it would keep it in 13/20. `recall` on "어제 우리 뭐 얘기했지?" 20/20 with
+`when: "어제"`, 3 of 3 topics; without the tool 0/20. A spoken change of manner reached `remember`
+8/20 as the first sentence and 15/20 as the second - the session pass is what stores the rest.
+First sound with the standing block (4 instructions, 20 facts, +1265 characters) 1547 ms against
+1554 ms without, permutation p = 0.051.
 
 **Gotchas.** `say` does not pronounce 요체로 as the model's transcription hears it: `SAID_AS` slows
 those two syllables, because the transcript is what the session pass checks a memory against, and a
 mis-heard word reads as "the cited words do not say this". A scenario's fixture is a sentence the
-voice has to be able to *say* - "Guitar" in a spoken sentence is 기타. And `speech_level` reads
-sentence endings only: read the printed answers before quoting a tally.
+voice has to be able to *say* - "Guitar" in a spoken sentence is 기타. `speech_level` reads
+sentence endings only: read the printed answers before quoting a tally. And judge by what
+happened on disk, not by what a call says it did - that mistake cost scenario 1 two wrong verdicts
+in twenty.
 
 ## Common changes
 
