@@ -713,6 +713,14 @@ in. The whole table is in `daemon/MEASURED.md`, "The memory edge cases, live, be
   and was taken back. 10 still fails on the "김대현 님" save.
 - **2:** fails on a same-session "…좋습니다" after the save, 4 of 10 at each of two commits.
 
+**2027-01-01, round 3, at 5277a5b:** 2 6/10, 7 10/10, 8 10/10, 9 9/10, 10 5/10, 11 10/10.
+`daemon/MEASURED.md`, "Round 3".
+- **Read 10's entries, not only its verdict.** After the pass the memory is right in 9 of 10
+  runs, because every "김대현 님" save is corrected. The verdict only sees the greeting during
+  the call.
+- **The one wrong memory came from the transcript.** The utterance was written down as
+  "배현", and the pass corrected a right save to match that.
+
 **Gotchas, 2027-01-01:**
 - **A pass-only path hides behind `remember`.** The model calls `remember` in nearly every S8
   and S9 run, so ten runs barely exercise the pass that stands in for a missing call. To
