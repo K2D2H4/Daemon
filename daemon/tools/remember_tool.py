@@ -90,6 +90,9 @@ _ISO_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 _NOT_SAVED = "nothing was saved"
 
+DELEGATE_CHANNEL = "delegate"
+"""The channel of a task a voice session handed over (`daemon/delegation.py`)."""
+
 
 class Remember:
     """Implements the `Tool` protocol in daemon/tools/base.py."""
@@ -133,6 +136,9 @@ class Remember:
         self._waiting_session: str | None = None
         # Utterances reported while this connection was in the middle of a save.
         self._missed: list[int] = []
+        # Calls in the spoken turn under way, and the session it is in.
+        self._calls = 0
+        self._counted_session: str | None = None
         if surface == "voice":
             sessions.subscribe(on_row=self.bind_late)
         self.spec = ToolSpec(
@@ -221,12 +227,16 @@ class Remember:
             tool=REMEMBER_TOOL_NAME,
             rule="A memory is only saved on the owner's own words",
         )
-        if turn.count(REMEMBER_TOOL_NAME) >= REMEMBER_PER_TURN:
+        if turn.channel() == DELEGATE_CHANNEL:
+            # A task handed over from a voice session runs on the text tool layer
+            # with no message of the owner's behind it. `owner_turn_row` cannot tell:
+            # a message the owner typed meanwhile is the newest row, and the save
+            # would rest on a sentence about something else.
             raise ToolError(
-                f"remember has already run {REMEMBER_PER_TURN} times this turn; "
-                f"{_NOT_SAVED} this time"
+                "a handed-over task cannot save a memory: the owner's words are in "
+                f"the voice conversation, not here; {_NOT_SAVED}"
             )
-        turn.add(REMEMBER_TOOL_NAME)
+        self._count_the_call()
 
         if self._lock is not None:
             try:
@@ -248,6 +258,32 @@ class Remember:
             if self._lock is not None:
                 self._lock.release()
             self._bind_missed()
+
+    def _count_the_call(self) -> None:
+        """At most `REMEMBER_PER_TURN` per turn, refused before anything is read.
+
+        Typed, the loop marks the turn (`tools/turn.py`). Spoken, nothing does: a
+        voice session is one long exchange with no `turn.begin()` in it. What marks
+        a spoken turn is the owner's utterance being written down, which happens
+        after the calls of that turn - so the count is kept here and `_heard`
+        starts it again.
+        """
+        if self._surface == "voice":
+            session = self._sessions.current
+            if session != self._counted_session:
+                self._counted_session, self._calls = session, 0
+            used = self._calls
+        else:
+            used = turn.count(REMEMBER_TOOL_NAME)
+        if used >= REMEMBER_PER_TURN:
+            raise ToolError(
+                f"remember has already run {REMEMBER_PER_TURN} times this turn; "
+                f"{_NOT_SAVED} this time"
+            )
+        if self._surface == "voice":
+            self._calls += 1
+        else:
+            turn.add(REMEMBER_TOOL_NAME)
 
     async def _save(
         self,
@@ -293,7 +329,11 @@ class Remember:
             for row in self._store.actions_for_session(session)
             if not row["outside"] and not row["reindexed"] and row["tool"] != REMEMBER_TOOL_NAME
         ][-MAX_EVIDENCE:]
-        quote = str(said[-1]["content"])[:QUOTE_CHARS] if said else None
+        voice = self._surface == "voice"
+        # Typed, the newest row is the message that asked. Spoken, that sentence is
+        # not written yet and the newest row is about something earlier: the quote,
+        # and the row a repeat is confirmed by, are left for `bind_late`.
+        quote = str(said[-1]["content"])[:QUOTE_CHARS] if said and not voice else None
 
         body = " ".join(what.split())
         if kind != "instruction":
@@ -302,13 +342,14 @@ class Remember:
             body = absolutize(body, today)
 
         now = clock.now()
-        same = self._same_body(body)
+        same = self._same_body(body, session)
         if same is not None:
             entry_id = int(same["id"])
             if same["status"] == "pending":
                 return _pending_reply(entry_id)
-            # Said again: the newest of the owner's words confirms it.
-            await self._write(self._curated.confirm(entry_id, evidence[-1:], now, now=now))
+            # Said again: the message that said so confirms it.
+            confirmed_by = [] if voice else evidence[-1:]
+            await self._write(self._curated.confirm(entry_id, confirmed_by, now, now=now))
             self._wait_for_the_utterance(entry_id, session)
             logger.info("remember: fact %d said again, confirmed", entry_id)
             return f"already remembered as #{entry_id}"
@@ -323,7 +364,6 @@ class Remember:
                 )
 
         pending = self._store.session_has_outside(session)
-        voice = self._surface == "voice"
         entry_id = await self._write(
             self._curated.add(
                 body,
@@ -356,11 +396,22 @@ class Remember:
             return _pending_reply(entry_id)
         return f"saved as #{entry_id}; it applies from your next reply."
 
-    def _same_body(self, body: str) -> sqlite3.Row | None:
-        """A memory in force, or waiting to be checked, that says exactly this."""
+    def _same_body(self, body: str, session: str) -> sqlite3.Row | None:
+        """A memory in force that says exactly this, or one this conversation saved
+        and that is waiting to be checked.
+
+        Not one waiting from another conversation. That one waits because *its*
+        session had read somebody else's text; answering with it would leave what
+        the owner has just said, in a session that read nothing, out of every
+        prompt until a pass got round to the other one.
+        """
         rows = [
             *self._store.active_entries(ALL_ACTIVE, kinds="all"),
-            *self._store.pending_entries(),
+            *(
+                row
+                for row in self._store.pending_entries()
+                if row["session_id"] == session
+            ),
         ]
         for row in rows:
             if " ".join(str(row["body"]).split()) == body:
@@ -393,7 +444,9 @@ class Remember:
     def bind_late(self, message_id: int | None, message: LoggedMessage) -> None:
         """A row was recorded (`SessionTracker.subscribe`). When it is the owner
         speaking in the session this tool saved into, it becomes evidence of every
-        memory saved there that no utterance has followed yet.
+        memory saved there that no utterance has followed yet - and the quote of
+        those that have none. It is also where a spoken turn ends, so the per-turn
+        count starts again.
 
         Mirror only, like all evidence. A quote filled in here reaches `core.md`
         with the next rewrite of it; the file's quote is display and is never read
@@ -407,19 +460,17 @@ class Remember:
             # (docs/CONTRACTS.md 1), so the utterance waits for `run` to finish.
             self._missed.append(message_id)
             return
-        self._bind(message_id)
+        self._heard(message_id)
 
     def _bind_missed(self) -> None:
         missed, self._missed = self._missed, []
         for message_id in missed:
             try:
-                self._bind(message_id)
+                self._heard(message_id)
             except Exception:
                 logger.exception("remember: could not add utterance %d as evidence", message_id)
 
-    def _bind(self, message_id: int) -> None:
-        if not self._waiting:
-            return
+    def _heard(self, message_id: int) -> None:
         # Judged by the row and not by what the caller passed: the door may have
         # labelled it `noise` as it landed, and only the columns say so.
         row = self._store.messages_by_ids([message_id]).get(message_id)
@@ -428,8 +479,13 @@ class Remember:
             or not _usable(row)
             or row["reindexed"]
             or row["session_kind"] != "voice"
-            or row["session_id"] != self._waiting_session
         ):
+            return
+        if row["session_id"] == self._counted_session:
+            # The owner's utterance is written after the calls of its turn: the
+            # next call belongs to the next one.
+            self._calls = 0
+        if not self._waiting or row["session_id"] != self._waiting_session:
             return
         quote = str(row["content"])[:QUOTE_CHARS]
         try:

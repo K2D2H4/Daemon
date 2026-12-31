@@ -526,6 +526,60 @@ async def test_the_same_body_waiting_to_be_checked_is_not_stored_twice(
     assert len(_entries(store)) == 1
 
 
+async def test_the_same_body_waiting_in_another_session_does_not_swallow_a_clean_save(
+    tool: Remember, store: Store, sessions: SessionTracker, data_dir: Path
+) -> None:
+    """Session A read a mail and saved X as pending. Session B read nothing and the
+    owner says X: that is a memory of its own, in force now, not A's still waiting."""
+    _say(store, sessions, "방금 온 메일 읽어 줘")
+    _did(store, sessions, "google__get_gmail_message", {"id": "m1"}, outside=True)
+    _say(store, sessions, "나 연희동 살아, 기억해")
+    waiting = _saved_id(await tool.run({"what": "연희동에 산다", "kind": "fact"}))
+    assert _entry(store, waiting)["status"] == "pending"
+
+    sessions.open(SAID + timedelta(hours=3))
+    said = _say(store, sessions, "나 연희동 사는 거 기억해 줘")
+    reply = await tool.run({"what": "연희동에 산다", "kind": "fact"})
+
+    clean = _saved_id(reply)
+    assert clean != waiting
+    assert reply == ACTIVE_REPLY.format(n=clean)
+    row = _entry(store, clean)
+    assert (row["status"], row["session_id"]) == ("active", sessions.current)
+    assert json.loads(row["evidence"]) == [said]
+    assert _entry(store, waiting)["status"] == "pending"
+    parsed = curated.read_core(data_dir)
+    assert (parsed.active, parsed.pending) == (["연희동에 산다"], ["연희동에 산다"])
+
+
+async def test_a_handed_over_task_saves_nothing(
+    data_dir: Path, db: sqlite3.Connection
+) -> None:
+    """`delegate_task` runs on the text tool layer with no message of the owner's
+    behind it. Here the owner typed something while it ran, so that message is the
+    newest row and the turn-row check alone would pass it. Through
+    `Companion.run_tools`, which is what tells the tool the channel."""
+    store = Store(db)
+    sessions = SessionTracker("text")
+    tool = Remember(curated.CuratedMemory(data_dir, store), store, sessions, surface="text")
+    companion = Companion(object(), data_dir=data_dir, tools=_runner(tool, store))  # type: ignore[arg-type]
+    _say(store, sessions, "오늘 저녁 뭐 먹지")
+
+    outcome = await companion.run_tools(
+        [_call("연희동에 산다")], origin="owner", channel="delegate", sender_id="1"
+    )
+
+    assert not outcome.results[0].ok
+    assert "nothing was saved" in outcome.results[0].content
+    assert _entries(store) == []
+
+    # The same row, on the owner's own typed turn, is something to save on.
+    typed = await companion.run_tools(
+        [_call("연희동에 산다")], origin="owner", channel="telegram", sender_id="1"
+    )
+    assert typed.results[0].ok, typed.results[0].content
+
+
 async def test_text_turn_with_no_owner_row_saves_nothing(
     tool: Remember, store: Store, sessions: SessionTracker, data_dir: Path
 ) -> None:
@@ -720,11 +774,68 @@ async def test_voice_keeps_what_was_already_said_and_adds_the_utterance(
 
     row = _entry(store, entry)
     assert json.loads(row["evidence"]) == [earlier]
-    assert row["quote"] == "나 요즘 수영 다녀"
+    assert row["quote"] is None, "the newest row is not the sentence that asked"
     said = _say(store, voice_sessions, "그거 기억해 둬")
     row = _entry(store, entry)
     assert json.loads(row["evidence"]) == [earlier, said]
-    assert row["quote"] == "나 요즘 수영 다녀", "a quote that was there is not replaced"
+    assert row["quote"] == "그거 기억해 둬"
+
+
+async def test_a_spoken_repeat_is_confirmed_by_the_utterance_that_repeated_it(
+    voice_tool: Remember, tier: curated.CuratedMemory, store: Store,
+    voice_sessions: SessionTracker,
+) -> None:
+    """The row before the call is about something else; citing it would record a
+    sentence that did not say this."""
+    known = await tier.add(
+        "수영을 다닌다", kind="state", origin="owner", observed_at=SAID, evidence=(41,),
+        quote="나 수영 다녀", now=SAID,
+    )
+    _say(store, voice_sessions, "오늘 날씨 어때?")
+
+    reply = await voice_tool.run({"what": "수영을 다닌다", "kind": "state"})
+
+    assert reply == f"already remembered as #{known}"
+    assert json.loads(_entry(store, known)["evidence"]) == [41]
+    said = _say(store, voice_sessions, "나 수영 다니는 거 알지?")
+    row = _entry(store, known)
+    assert json.loads(row["evidence"]) == [41, said]
+    assert row["quote"] == "나 수영 다녀", "a quote that was there is not replaced"
+
+
+async def test_fourth_spoken_call_before_the_next_utterance_is_refused(
+    voice_tool: Remember, store: Store, voice_sessions: SessionTracker
+) -> None:
+    """A voice session has no `turn.begin()`: the turn ends where the owner's
+    utterance is written down, and the count starts again there - not at her own
+    line, and not at a row the door set aside."""
+    for body in ("연희동에 산다", "고양이를 키운다", "커피를 좋아한다"):
+        await voice_tool.run({"what": body, "kind": "fact"})
+
+    with pytest.raises(ToolError, match=f"{REMEMBER_PER_TURN} times"):
+        await voice_tool.run({"what": "수영을 한다", "kind": "fact"})
+    _say(store, voice_sessions, "네, 기억할게요.", role="assistant", origin="agent")
+    _say(store, voice_sessions, "ㅋㅋㅋㅋ", quality="noise")
+    with pytest.raises(ToolError, match=f"{REMEMBER_PER_TURN} times"):
+        await voice_tool.run({"what": "수영을 한다", "kind": "fact"})
+    assert len(_entries(store)) == REMEMBER_PER_TURN
+
+    _say(store, voice_sessions, "나 연희동 살고 고양이 키우고 커피 좋아하고 수영해")
+    await voice_tool.run({"what": "수영을 한다", "kind": "fact"})
+    assert len(_entries(store)) == REMEMBER_PER_TURN + 1
+
+
+async def test_a_new_voice_session_starts_the_count_again(
+    voice_tool: Remember, store: Store, voice_sessions: SessionTracker
+) -> None:
+    for body in ("연희동에 산다", "고양이를 키운다", "커피를 좋아한다"):
+        await voice_tool.run({"what": body, "kind": "fact"})
+    voice_sessions.close()
+    voice_sessions.open(SAID + timedelta(hours=1))
+
+    await voice_tool.run({"what": "수영을 한다", "kind": "fact"})
+
+    assert len(_entries(store)) == REMEMBER_PER_TURN + 1
 
 
 async def test_late_evidence_is_only_the_owners_words_of_that_session(
@@ -895,6 +1006,43 @@ async def test_the_assembled_tool_layers_carry_it_on_both_surfaces(
     finally:
         await runner.aclose()
         await runtime.tools.aclose()
+
+
+async def test_a_remember_that_cannot_be_built_leaves_no_connection_open(
+    store: Store, data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Unregistered, nothing would close the connection opened for it."""
+    import daemon.tools.remember_tool as module
+    from daemon.app import _build_tools
+
+    opened: list[Store] = []
+    real_open = Store.open
+
+    def spy_open(path: Any) -> Store:
+        opened.append(real_open(path))
+        return opened[-1]
+
+    def broken(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("no remember today")
+
+    monkeypatch.setattr(Store, "open", staticmethod(spy_open))
+    monkeypatch.setattr(module, "Remember", broken)
+
+    runner, _bridge, _status = await _build_tools(
+        _settings(data_dir), store, sessions=SessionTracker("text")
+    )
+    try:
+        names = {spec.name for spec in runner.specs()}
+        assert REMEMBER_TOOL_NAME not in names and "correct_memory" in names
+        closed = []
+        for own in opened:
+            try:
+                own.conn.execute("SELECT 1")
+            except sqlite3.ProgrammingError:
+                closed.append(own)
+        assert len(closed) == 1, "the connection opened for remember was left open"
+    finally:
+        await runner.aclose()
 
 
 async def test_no_session_tracker_means_no_remember(store: Store, data_dir: Path) -> None:

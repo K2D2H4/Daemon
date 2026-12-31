@@ -4352,16 +4352,21 @@ async def _build_tools(
             from daemon.tools.remember_tool import Remember
 
             own = Store.open(settings.data_dir / DB_FILENAME)
-            registry.register(
-                Remember(
-                    CuratedMemory(settings.data_dir, own),
-                    own,
-                    sessions,
-                    surface=sessions.surface,
-                    lock=catchup_lock,
-                    owns_store=True,
+            try:
+                registry.register(
+                    Remember(
+                        CuratedMemory(settings.data_dir, own),
+                        own,
+                        sessions,
+                        surface=sessions.surface,
+                        lock=catchup_lock,
+                        owns_store=True,
+                    )
                 )
-            )
+            except BaseException:
+                # Not registered, so nothing would ever close it.
+                own.close()
+                raise
         except Exception as exc:
             logger.error("remember could not be built, continuing without it: %s", exc)
 

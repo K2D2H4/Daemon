@@ -45,6 +45,7 @@ from daemon.memory.quality import Quality, classify_utterance
 from daemon.memory.sessions import SessionTracker
 from daemon.persona import loader as persona
 from daemon.persona import tics
+from daemon.tools import turn
 from daemon.tools.base import ToolResult
 from daemon.tools.command_gate import CommandGate
 from daemon.tools.mcp import NAME_SEPARATOR, google_authenticated_email
@@ -984,6 +985,7 @@ class Companion:
         owner's turn, the action record of each call that ran (`_note_action`).
         """
         assert self._tools is not None  # only reachable when specs() was non-empty
+        turn.on_channel(channel)
         outcome = await self._tools.execute(
             calls,
             TurnContext(
