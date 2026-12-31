@@ -357,6 +357,7 @@ def test_a_turn_offered_remember_is_told_when_to_save(data_dir: Path, surface: s
         "replaces",
         "proactive_preference",
         "따로 알리지 않는다",
+        "말한 그대로",
     ):
         assert needed in MEMORY_RULES, needed
 
