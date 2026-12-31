@@ -1592,3 +1592,25 @@ async def test_a_noun_of_the_body_brings_it_back_whatever_its_particle(
     items = await MemoryRecall(store, None, now=NOW).search(query)
 
     assert hushed in {item.entry_id for item in items}
+
+
+@pytest.mark.parametrize(
+    ("body", "query", "brought"),
+    [
+        ("아버지가 작년에 돌아가셨다", "작년에 뭐 했지?", False),
+        ("아버지가 작년에 돌아가셨다", "아버지 얘기 좀 해도 돼?", True),
+        ("전 회사 ABC에서 해고됐다", "회사 가기 싫다", False),
+        ("I was fired from Acme last year", "how was last year", False),
+        ("병원에 다니고 있다", "병원까지 얼마나 걸려", True),
+        ("병원보다 상담이 낫다고 한다", "병원 어디였지", True),
+    ],
+)
+async def test_a_no_mention_fact_answers_to_its_nouns_and_not_to_time_words(
+    store: Store, body: str, query: str, brought: bool
+) -> None:
+    hushed = entry(store, body)
+    store.set_entry_no_mention(hushed, True)
+
+    items = await MemoryRecall(store, None, now=NOW).search(query)
+
+    assert (hushed in {item.entry_id for item in items}) is brought
