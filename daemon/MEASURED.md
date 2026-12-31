@@ -1814,6 +1814,11 @@ Vertex, a call longer than three requests, and a push while the owner is mid-sen
 The batch before it (894fcc0, which differs only in where the assistant sentence is shown) had
 1 10, 2 6, 7 9, 8 9, 9 10, 10 6 and 11 10.
 
+**2's 6/10 is not a regression.** Twenty runs a side, alternating, on two pinned worktrees:
+round-1 product (c04cf8e) 14/20, 1b7cec9 17/20 (p = 0.45). In 8 of the 9 failures a voice answer
+in the same session after the save ends in "…좋습니다" - the failure round 1 already saw. Both
+9/10 and 6/10 are draws from a pass rate around 70-85%.
+
 **9: the extraction path, live.**
 - **In ordinary runs it rarely gets a chance.** The model called `remember` in 29 of the 30
   ordinary S9 runs this round. That one (1b7cec9, run 9) called nothing. The
