@@ -919,7 +919,7 @@ def test_the_wake_tools_are_exactly_the_nine() -> None:
     }
     assert WAKE_TOOLS == WAKE_OUTCOME_TOOLS | WAKE_SWITCHED_TOOLS
     assert len(WAKE_TOOLS) == 9
-    assert WAKE_ONLY_TOOLS == WAKE_TOOLS - {"web_search"}
+    assert WAKE_ONLY_TOOLS == WAKE_TOOLS - {"web_search", "recall"}
 
 
 @pytest.mark.parametrize("mode", MODES)
@@ -1052,3 +1052,72 @@ async def test_a_voice_turn_cannot_run_web_search_by_naming_it(
     assert policy(store, mode=mode).decide(
         other, {}, origin="owner", turn_kind=VOICE_TURN
     ).verdict == "allow"
+
+
+# --- the owner's recall (docs/CONTRACTS.md 10, docs/adr/0027) ------------------
+#
+# The second name on the wake's list that an owner turn also has a tool for. Same
+# shape as `web_search`: one name, two registries, and the wake's side unchanged.
+
+
+def test_wake_tools_are_still_exactly_the_nine() -> None:
+    """The owner's `recall` is not a tenth wake tool and takes none away."""
+    assert WAKE_TOOLS == {
+        "recall", "calendar_read", "notes_read", "web_search", "hold",
+        "say", "offer", "stay_quiet", "next_wake_in",
+    }
+    assert WAKE_SWITCHED_TOOLS == {"recall", "calendar_read", "notes_read", "web_search", "hold"}
+    assert WAKE_ONLY_TOOLS == {
+        "calendar_read", "notes_read", "hold", "say", "offer", "stay_quiet", "next_wake_in"
+    }
+
+
+@pytest.mark.parametrize("turn_kind", ["", VOICE_TURN])
+@pytest.mark.parametrize("mode", MODES)
+async def test_owner_turn_may_run_recall(store: StubStore, mode: str, turn_kind: str) -> None:
+    """Decided like any other read-only owner tool - by origin, the switch and its
+    risk - in every mode, typed or spoken: on a voice turn it runs directly and is
+    not handed to `delegate_task`."""
+    tool = named("recall", risk="safe")
+
+    decided = policy(store, mode=mode).decide(
+        tool, {"query": "기타"}, origin="owner", turn_kind=turn_kind
+    )
+
+    assert decided.verdict == "allow"
+    assert decided.reason == "read-only tool"
+    off = policy(store, mode=mode, enabled=False)
+    assert off.decide(tool, {}, origin="owner", turn_kind=turn_kind).verdict == "deny"
+
+
+@pytest.mark.parametrize("turn_kind", ["", VOICE_TURN])
+@pytest.mark.parametrize("origin", ["untrusted", "agent", "system", ""])
+async def test_untrusted_turn_may_not(store: StubStore, origin: str, turn_kind: str) -> None:
+    """A forward, and a voice session opened to speak her line, are not the owner
+    asking. `full` and a standing grant are both in force here."""
+    store.grants["recall"] = [ANY_CHANNEL]
+
+    decided = policy(store, mode="full").decide(
+        named("recall", risk="safe"), {"query": "기타"}, origin=origin, turn_kind=turn_kind
+    )
+
+    assert decided.verdict == "deny"
+    assert "not the owner's own words" in decided.reason
+
+
+async def test_a_wake_still_runs_its_own_recall(store: StubStore) -> None:
+    decided = policy(store, mode="off").decide(
+        named("recall"), {"query": "면접"}, origin="agent", turn_kind=WAKE_TURN
+    )
+    assert (decided.verdict, decided.reason) == ("allow", "wake tool")
+
+
+@pytest.mark.parametrize("name", ["say", "offer", "hold", "stay_quiet", "next_wake_in"])
+async def test_say_is_still_refused_on_an_owner_turn(store: StubStore, name: str) -> None:
+    """Opening `recall` to the owner opened nothing beside it."""
+    store.grants[name] = [ANY_CHANNEL]
+
+    decided = policy(store, mode="full").decide(named(name, risk="safe"), {}, origin="owner")
+
+    assert decided.verdict == "deny"
+    assert decided.reason == f"{name} only runs on a proactive wake"

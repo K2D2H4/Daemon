@@ -30,9 +30,9 @@ origin-agent turn may run tools: a proactive wake, and only the nine in
 else - not the mode, not the allowlist, not a grant, not `tool.risk` - so no
 setting can widen it and no setting is needed to get it. Every other agent turn is
 exactly as toolless as the paragraph above says. Four of the nine - the ways a wake
-ends - are decided above the `_enabled` check; `WAKE_OUTCOME_TOOLS` says why. Eight
-of the nine run on a wake and nowhere else. The ninth, `web_search`, is also an
-ordinary owner tool under the same name (`WAKE_ONLY_TOOLS`).
+ends - are decided above the `_enabled` check; `WAKE_OUTCOME_TOOLS` says why. Seven
+of the nine run on a wake and nowhere else. The other two, `web_search` and
+`recall`, are also ordinary owner tools under the same names (`WAKE_ONLY_TOOLS`).
 """
 
 from __future__ import annotations
@@ -95,12 +95,14 @@ WAKE_SWITCHED_TOOLS = frozenset({"recall", "calendar_read", "notes_read", "web_s
 WAKE_TOOLS = WAKE_OUTCOME_TOOLS | WAKE_SWITCHED_TOOLS
 """Everything a wake may run."""
 
-WAKE_ONLY_TOOLS = WAKE_TOOLS - {"web_search"}
-"""The names nothing but a wake may run. `web_search` is left out: the owner's turn
-has a tool of that name too (`tools/web_search.py`), a different object in a
-different registry, decided below like any other read-only owner tool. A wake's
-own `web_search` lives only in the registry built for that wake, so an owner turn
-cannot reach it either way."""
+WAKE_ONLY_TOOLS = WAKE_TOOLS - {"web_search", "recall"}
+"""The names nothing but a wake may run. `web_search` and `recall` are left out:
+the owner's turn has a tool of each name too (`tools/web_search.py`,
+`tools/recall_tool.py`), a different object in a different registry, decided below
+like any other read-only owner tool. A wake's own two live only in the registry
+built for that wake, so an owner turn cannot reach them either way - which matters
+for `recall`, because the wake's shows everything and the owner's leaves out what
+the owner did not write."""
 
 VOICE_TURN = "voice"
 """A spoken turn (`TurnContext.kind`). It opens nothing. It only closes the tools in

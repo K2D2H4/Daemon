@@ -1052,7 +1052,10 @@ def _build_recall(settings: Settings, store: Any) -> tuple[Recall | None, str, A
     try:
         embedder = OllamaEmbedder(settings.ollama_base_url, settings.embed_model)
         recall = MemoryRecall(
-            store, embedder, half_life_days=settings.recall_half_life_days
+            store,
+            embedder,
+            half_life_days=settings.recall_half_life_days,
+            data_dir=settings.data_dir,
         )
         return recall, "ready", embedder
     except Exception as exc:
@@ -4196,9 +4199,10 @@ async def _build_tools(
     `sessions` is the caller's surface's `SessionTracker` and `recall` the search
     `_build_recall` built for it, each passed by every layer that serves the
     owner's own turns: the text path, the boot-once voice runtime and a standalone
-    `run_voice`. Nothing here reads either yet. They are for the two tools that
-    write and search memory inside a conversation (docs/adr/0027), which need to
-    know which conversation that is and to search what the turn's own recall does.
+    `run_voice`. `recall` is what the owner's `recall` tool searches; with none
+    there is no such tool. Nothing here reads `sessions` yet: it is for the tool
+    that writes memory inside a conversation (docs/adr/0027), which needs to know
+    which conversation that is.
     """
     if not settings.tools_enabled:
         return None, None, "off (DAEMON_TOOLS_ENABLED)"
@@ -4256,6 +4260,19 @@ async def _build_tools(
         )
     except Exception as exc:
         logger.error("correct_memory could not be built, continuing without it: %s", exc)
+
+    # And the way to look: the owner's `recall` (docs/adr/0027), over the same
+    # search the turn's own recall block comes from. Every surface, like the
+    # correction above - the schema is flat, and "어제 말한 그거" is said aloud. Not
+    # the wake's tool of the same name: that one lives in the registry built for
+    # each wake and shows what this one leaves out (docs/CONTRACTS.md 10).
+    if recall is not None:
+        try:
+            from daemon.tools.recall_tool import OwnerRecall
+
+            registry.register(OwnerRecall(recall))
+        except Exception as exc:
+            logger.error("recall could not be built, continuing without it: %s", exc)
 
     # Beside it, and on every surface for the same reason: "그만" and "좀 덜 말해"
     # are how the owner turns her down, up or off (rail 1). In wake mode only.

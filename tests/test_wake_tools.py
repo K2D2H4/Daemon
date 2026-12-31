@@ -691,7 +691,11 @@ async def test_the_tools_run_on_a_wake_turn_and_nowhere_else(
     assert len(session.looked) == 4
 
     owner = TurnContext(origin="owner", channel="telegram", sender_id="1")
-    refused = await runner.execute(calls[:3], owner)
+    # `recall` and `web_search` are left out: an owner turn has tools of those names
+    # too, so the name is not what is refused (docs/CONTRACTS.md 10). What keeps the
+    # wake's own two from an owner turn is that they live only in a wake's registry.
+    refused = await runner.execute(calls[1:3], owner)
+    assert len(refused.results) == 2
     assert not any(result.ok for result in refused.results)
 
 

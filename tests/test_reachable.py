@@ -111,11 +111,15 @@ PENDING_WIRING = {
     # it, and is not listed for the reason `session_rows` is not: "promote" is a
     # substring of `promote_entry` and a word three other modules already write.
     "set_no_mention": (f"{V12} - Task 10 (admin: don't bring up)", {"curated.py"}),
-    "search_actions_fts": (f"{V12} - Task 6 (recall lookup)", {"store.py"}),
-    "search_entries_fts": (f"{V12} - Task 6 (recall lookup)", {"store.py"}),
-    "actions_by_ids": (f"{V12} - Task 6 (recall lookup)", {"store.py"}),
-    "session_has_outside": (f"{V12} - Task 6 (recall lookup) and Task 8 (remember)", {"store.py"}),
-    "actions_for_session": (f"{V12} - Task 8 (remember)", {"store.py"}),
+    # Task 6 closed five: `MemoryRecall.lookup` (`daemon/memory/recall.py`) calls
+    # `search_actions_fts`, `search_entries_fts`, `session_has_outside`,
+    # `actions_between` and `actions_for_session`. It reads action rows straight from
+    # those and so did not need `actions_by_ids`, which waits for whoever resolves
+    # `evidence_actions`.
+    "actions_by_ids": (f"{V12} - Task 9 (session pass: evidence_actions)", {"store.py"}),
+    # Built by Task 6 beside the reader recall uses, for the nightly pass to write
+    # relative days out as dates.
+    "absolutize": (f"{V12} - Task 9 (nightly tidy: relative dates)", {"timeparse.py"}),
     "add_entry_action_evidence": (f"{V12} - Task 8 (remember, late evidence)", {"store.py"}),
     "sessions_between": (f"{V12} - Task 9 (nightly pick-up)", {"store.py"}),
     "entries_for_session": (f"{V12} - Task 9 (session pass)", {"store.py"}),
@@ -276,6 +280,9 @@ WIRED_CLASSES = (
     # and the rules about speaking first that it reads.
     "QuietUntil",
     "ProactivePreference",
+    # The owner's `recall` (`_build_tools`, beside `correct_memory`, wherever the
+    # caller passes the turn's own recall): docs/adr/0027.
+    "OwnerRecall",
 
     # The face: `create_app` builds the one bus for the process and hands it to
     # `ConversationLoop`, `ToolRunner` and the voice conversation, all by keyword.
