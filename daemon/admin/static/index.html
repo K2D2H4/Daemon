@@ -582,9 +582,19 @@ textarea[disabled]{opacity:.5}
       <div id="tidy-view" style="margin-top:10px"></div>
     </div>
     <div class="card">
+      <div class="card-head"><span class="card-title">INSTRUCTIONS</span>
+        <span class="right cap" id="instruction-count"></span></div>
+      <div id="instruction-list"><p class="empty">Loading…</p></div>
+    </div>
+    <div class="card">
       <div class="card-head"><span class="card-title">FACTS</span>
         <span class="right cap" id="fact-count"></span></div>
       <div id="fact-list"><p class="empty">Loading…</p></div>
+    </div>
+    <div class="card">
+      <div class="card-head"><span class="card-title">WAITING TO BE CHECKED</span>
+        <span class="right cap" id="pending-count"></span></div>
+      <div id="pending-list"><p class="empty">Loading…</p></div>
     </div>
     <div class="card">
       <div class="card-head"><span class="card-title">HISTORY</span>
@@ -1274,7 +1284,10 @@ function detailRow({extra='',chipClass,chip,body,meta,metaClips=false,ts,actions
 // confirmed, and the words behind it - quoted, because a message id cannot be
 // read. `more` is markup, so everything in it is escaped here. The quotes go
 // in a `pre.well` like the body does: they are her owner's words, not copy.
-const FACT_KIND={trait:"trait (does not change)",state:"state (true for now)"};
+const FACT_KIND={trait:"trait (does not change)",state:"state (true for now)",
+  instruction:"standing instruction"};
+// Which write path stored it (docs/adr/0027).
+const ROUTE={remember:"Saved in conversation",session:"Session tidy-up",nightly:"Nightly"};
 function day(iso){return iso?new Date(iso).toLocaleDateString():null;}
 function factProvenance(f){
   const said=day(f.observed_at),confirmed=day(f.last_confirmed_at);
@@ -1284,9 +1297,19 @@ function factProvenance(f){
     .filter(Boolean).join(' · ');
   const cited=(f.evidence||[]).map(e=>'#'+Number(e.id)+'  '
     +(e.quote==null?"(message not found)":e.quote)).join('\n');
-  return `<p class="meta">${esc(age)}</p>`
+  const from=[ROUTE[f.route]||f.route,day(f.created_at)].filter(Boolean).join(' · ');
+  const ran=(f.actions||[]).map(a=>a.tool+'  '+JSON.stringify(a.arguments)).join('\n');
+  return `<p class="meta">${esc(from)}</p><p class="meta">${esc(age)}</p>`
+    +(f.quote?`<p class="meta">Quoted</p><pre class="well">${esc(f.quote)}</pre>`:'')
+    +(ran?`<p class="meta">Actions it rests on</p><pre class="well">${esc(ran)}</pre>`:'')
     +(cited?`<p class="meta">Evidence</p><pre class="well">${esc(cited)}</pre>`
       :`<p class="meta">No evidence recorded</p>`);
+}
+// "Don't bring up" is not an ending: the memory stays and answers a question.
+function mentionButton(f){
+  const id=Number(f.id);
+  return `<button class="btn" data-mention="${id}" data-hush="${f.no_mention?0:1}">`
+    +`${f.no_mention?"Bring up again":"Don't bring up"}</button>`;
 }
 function factRow(f){
   const id=Number(f.id);
@@ -1295,7 +1318,22 @@ function factRow(f){
     // The id leads, because it is how a history row names its replacement.
     meta:['#'+id,f.key,f.triggers.join(', ')].filter(Boolean).join(' · '),
     actions:`<button class="btn" data-fact="${id}" data-to="retired">Wrong</button> `
+      +`<button class="btn" data-fact="${id}" data-to="expired">Outdated</button> `
+      +mentionButton(f)});
+}
+// An instruction in force, and a memory stored but not yet checked.
+function instructionRow(r){
+  const id=Number(r.id);
+  return detailRow({chipClass:'k-reflect',chip:'rule',body:r.body,ts:r.updated_at,
+    meta:'#'+id,more:factProvenance(r),
+    actions:`<button class="btn" data-fact="${id}" data-to="retired">Wrong</button> `
       +`<button class="btn" data-fact="${id}" data-to="expired">Outdated</button>`});
+}
+function pendingRow(r){
+  const id=Number(r.id);
+  return detailRow({chipClass:'k-refused',chip:'pending',body:r.body,ts:r.updated_at,
+    meta:'#'+id,more:factProvenance(r),
+    actions:`<button class="btn" data-fact="${id}" data-to="retired">Wrong</button>`});
 }
 // A fact that ended, and why. `status_by` is who ended it: you on this page, a
 // correction you made in conversation, the nightly pass replacing it with a
@@ -1312,11 +1350,26 @@ function historyRow(f){
   // translate, the rest is hers and is shown as she gave it.
   const [word,...rest]=String(f.status_reason||'').split(': ');
   const reason=FACT_WHY[word]?FACT_WHY[word]+(rest.length?' ('+rest.join(': ')+')':''):f.status_reason;
-  const why=['#'+id,reason,FACT_BY[f.status_by]||f.status_by,
+  // The pass that runs when a conversation ends took back what was saved in it.
+  const ended=f.status_by==="session"&&f.status_reason!=="superseded"
+    ?[`Saved in conversation, then withdrawn: ${f.status_reason}`]
+    :[reason,FACT_BY[f.status_by]||f.status_by];
+  const why=['#'+id,...ended,
     f.superseded_by!=null?`replaced by #${f.superseded_by}`:null].filter(Boolean).join(' · ');
   return detailRow({extra:' muted',chipClass:'k-refused',chip:f.status,body:f.body,
     ts:f.updated_at,metaClips:true,meta:why,more:factProvenance(f),
-    actions:`<button class="btn" data-fact="${id}" data-to="active">Restore</button>`});
+    actions:`<button class="btn" data-fact="${id}" data-to="active">Restore</button>`
+      +(f.kind==="instruction"?'':' '+mentionButton(f))});
+}
+async function setMention(id,hush){
+  $("#memory-note").textContent="Saving…";
+  try{await api(`/admin/api/memory/${id}/mention`,{method:"POST",
+        headers:{"content-type":"application/json"},body:JSON.stringify({no_mention:hush})});
+    $("#memory-note").textContent=hush
+      ?`Fact ${id}: she will not bring it up on her own. Ask about it and she still answers.`
+      :`Fact ${id}: she may bring it up again.`;
+    await loadMemory();
+  }catch(e){$("#memory-note").textContent=e.message;}
 }
 async function setFactStatus(id,status){
   $("#memory-note").textContent="Saving…";
@@ -1396,12 +1449,20 @@ async function loadMemory(){
       +(m.facts_list_truncated?' · not all facts shown':'');
     $('#fact-list').innerHTML=held.length?held.map(factRow).join('')
       :'<p class="empty">Nothing curated yet. Facts land here after a reflection pass.</p>';
+    $('#instruction-count').textContent=`${m.instructions.length} in force`;
+    $('#instruction-list').innerHTML=m.instructions.length?m.instructions.map(instructionRow).join('')
+      :'<p class="empty">No standing instructions. What you ask for from now on lands here.</p>';
+    $('#pending-count').textContent=`${m.pending.length} waiting`;
+    $('#pending-list').innerHTML=m.pending.length?m.pending.map(pendingRow).join('')
+      :'<p class="empty">Nothing is waiting.</p>';
     $('#history-count').textContent=`${m.facts_retired} retired · ${m.facts_expired} expired`
       +(m.facts_list_truncated?' · not all shown':'');
     $('#history-list').innerHTML=ended.length?ended.map(historyRow).join('')
       :'<p class="empty">Nothing has ended yet. A fact you mark wrong or outdated, or one a newer fact replaces, lands here.</p>';
     $$('[data-fact]').forEach(b=>b.addEventListener('click',
       ()=>setFactStatus(+b.dataset.fact,b.dataset.to)));
+    $$('[data-mention]').forEach(b=>b.addEventListener('click',
+      ()=>setMention(+b.dataset.mention,b.dataset.hush==="1")));
     $('#entity-count').textContent=`${m.entities_total}`
       +(m.entities_list_truncated?' · not all entities shown':'')
       +(m.entities_bodies_truncated?' · some notes not loaded':'');
@@ -1420,6 +1481,7 @@ async function loadMemory(){
     const msg=`<p class="empty">${esc(e.message)}</p>`;
     $('#fact-list').innerHTML=msg;$('#entity-list').innerHTML=msg;$('#reflect-list').innerHTML=msg;
     $('#label-list').innerHTML=msg;$('#history-list').innerHTML=msg;
+    $('#instruction-list').innerHTML=msg;$('#pending-list').innerHTML=msg;
     $('#profile-view').innerHTML=msg;$('#tidy-view').innerHTML='';
   }
 }

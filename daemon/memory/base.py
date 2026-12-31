@@ -66,7 +66,7 @@ class RecalledItem:
     message_id: int | None = None
     """`messages.id`, for a caller that needs a stable identity for this item -
     `daemon/proactivity/candidates.py`'s type E dedups on it. `None` for the
-    curated tier (`_curated_item` in recall.py): those rows are `memory_entries`,
+    curated tier (`curated_item` in recall.py): those rows are `memory_entries`,
     a different id space from `messages`, and stamping a `memory_entries` id in
     here would let two unrelated memories collide on the same dedup key. Defaults
     to `None` so existing constructors keep working."""

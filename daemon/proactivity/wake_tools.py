@@ -169,7 +169,11 @@ class RecallTool:
             line
             for item in items
             # A replay steps the clock: nothing recorded after `now` is hers to see.
-            if item.ts <= session.now and (line := _recall_line(item, session.now))
+            # A wake speaks first, so what the owner asked not to have brought up
+            # is not hers to find here (docs/adr/0027).
+            if not item.no_mention
+            and item.ts <= session.now
+            and (line := _recall_line(item, session.now))
         ][:RECALL_MAX_ITEMS]
         if not lines:
             return fence("기억을 찾아본 결과다.", "(찾지 못했다)", session.nonce)

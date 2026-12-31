@@ -2462,6 +2462,15 @@ class Store:
         ).fetchone()
         return int(row["n"])
 
+    def count_active_instructions(self) -> int:
+        """The standing instructions among `count_entries`, for a caller that
+        counts facts."""
+        row = self.conn.execute(
+            "SELECT COUNT(*) AS n FROM memory_entries "
+            "WHERE status = 'active' AND kind = 'instruction'"
+        ).fetchone()
+        return int(row["n"])
+
     def count_retired_entries(self) -> int:
         row = self.conn.execute(
             "SELECT COUNT(*) AS n FROM memory_entries WHERE status = 'retired'"

@@ -34,6 +34,7 @@ from daemon.memory.recall import (
     MemoryRecall,
     fts_query,
 )
+from daemon.memory.standing import StandingReader
 from daemon.memory.store import Store
 
 NOW = datetime(2026, 8, 3, 12, 0, 0, tzinfo=UTC)
@@ -1494,3 +1495,56 @@ async def test_a_timeout_on_one_row_neither_shortens_it_nor_loses_what_landed(
     assert await recall.backfill() == 1
     assert embedder.calls[-2:] == [[slow], ["poison"]]
     assert len(store.load_embeddings("fake-gram")[0]) == 2
+
+
+# --- "don't bring up" (docs/adr/0027) -----------------------------------------
+
+
+async def test_no_mention_fact_is_not_injected_unless_the_query_names_it(store: Store) -> None:
+    hushed = entry(store, "전 여자친구 이름은 지수다", triggers=("지수",))
+    body_only = entry(store, "병원에 다니고 있다")
+    latin = entry(store, "MuseTalk in the pipeline")
+    plain = entry(store, "김치찌개를 좋아한다")
+    for fact in (hushed, body_only, latin):
+        store.set_entry_no_mention(fact, True)
+    recall = MemoryRecall(store, None, now=NOW)
+
+    async def ids(query: str) -> set[int]:
+        return {item.entry_id for item in await recall.search(query) if item.entry_id}
+
+    assert await ids("오늘 뭐 먹지") == {plain}
+    assert await ids("지수는 잘 지낼까") == {plain, hushed}
+    assert await ids("병원 예약해야 해") == {plain, body_only}
+    assert await ids("MuseTalk을 켜 줘") == {plain, latin}
+    # A short English word is not a way in, nor is one inside another word.
+    assert await ids("what is in a fridge, insurance") == {plain}
+    named = [item for item in await recall.search("지수 얘기") if item.entry_id == hushed]
+    assert named[0].no_mention is True
+
+
+async def test_a_named_no_mention_fact_is_not_cut_by_the_budget(store: Store) -> None:
+    for number in range(MAX_INJECTED):
+        entry(store, f"사실 {number}", importance=9)
+    hushed = entry(store, "병원에 다닌다", importance=1)
+    store.set_entry_no_mention(hushed, True)
+
+    items = await MemoryRecall(store, None, now=NOW).search("병원 얘기")
+
+    assert hushed in {item.entry_id for item in items}
+
+
+def test_standing_facts_leave_out_a_no_mention_fact(store: Store) -> None:
+    hushed = entry(store, "병원에 다닌다")
+    plain = entry(store, "김치찌개를 좋아한다")
+    store.set_entry_no_mention(hushed, True)
+
+    assert [item.entry_id for item in StandingReader(store).facts()] == [plain]
+
+
+async def test_owner_recall_still_finds_a_no_mention_fact(store: Store) -> None:
+    hushed = entry(store, "병원에 다니고 있다", origin="owner")
+    store.set_entry_no_mention(hushed, True)
+
+    hits = await MemoryRecall(store, None, now=NOW).lookup("병원에", trusted_only=True)
+
+    assert "병원에 다니고 있다" in [hit.text for hit in hits]

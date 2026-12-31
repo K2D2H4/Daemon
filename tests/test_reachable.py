@@ -111,7 +111,6 @@ PENDING_WIRING = {
     # `CuratedMemory.promote` is unreachable too, until the session pass (Task 9) calls
     # it, and is not listed for the reason `session_rows` is not: "promote" is a
     # substring of `promote_entry` and a word three other modules already write.
-    "set_no_mention": (f"{V12} - Task 10 (admin: don't bring up)", {"curated.py"}),
     # Task 6 closed five: `MemoryRecall.lookup` (`daemon/memory/recall.py`) calls
     # `search_actions_fts`, `search_entries_fts`, `session_has_outside`,
     # `actions_between` and `actions_for_session`. It reads action rows straight from

@@ -17,6 +17,7 @@ Endpoints (docs/design/2026-08-07-m5-admin-web-design.md, "JSON API"):
     GET   /admin/api/memory       USER.md, the last weekly tidy-up, curated facts,
                                   entity notes, the reflection history
     POST  /admin/api/memory/{id}/status  {status} -> {id, status, changed}; 409 on a held key
+    POST  /admin/api/memory/{id}/mention  {no_mention} -> {id, no_mention, changed}
     GET   /admin/api/persona      the anchor, learned rules with evidence, diaries
     GET   /admin/api/persona/seed the seed for editing, unbudgeted; 409 if undecodable
     PUT   /admin/api/persona/seed {text, sha256} -> {saved, sha256, lines, backup}
@@ -674,6 +675,50 @@ async def memory_fact_status(request: Request, fact_id: int) -> JSONResponse:
             ) from None
     # False only means the fact was already in that status.
     return JSONResponse({"id": fact_id, "status": status, "by": "owner", "changed": changed})
+
+
+@router.post("/api/memory/{fact_id}/mention")
+async def memory_fact_mention(request: Request, fact_id: int) -> JSONResponse:
+    """The owner's "Don't bring up" on one memory, and taking it back.
+
+    Not a status: the memory stays in force and answers a question; what changes
+    is whether it is brought up unasked (docs/adr/0027). Same lock and same bound
+    as the status route, because it rewrites `core.md` the same way.
+    """
+    try:
+        body = await request.json()
+    except (json.JSONDecodeError, ValueError):
+        return JSONResponse({"detail": "body must be valid JSON"}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"detail": "body must be an object"}, status_code=400)
+    flag = body.get("no_mention")
+    if not isinstance(flag, bool):
+        raise HTTPException(status_code=400, detail="no_mention must be true or false")
+
+    settings = request.app.state.settings
+    with open_store(settings) as store:
+        if store.entry_by_id(fact_id) is None:
+            raise HTTPException(status_code=404, detail=f"no fact with id {fact_id}")
+        lock = request.app.state.catchup_lock
+        try:
+            await asyncio.wait_for(lock.acquire(), FACT_LOCK_WAIT_SECONDS)
+        except TimeoutError:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "Memory is busy: a reflection or tidy-up pass is writing it "
+                    f"right now. Fact {fact_id} was not changed - try again in a "
+                    "few minutes."
+                ),
+            ) from None
+        try:
+            changed = await CuratedMemory(settings.data_dir, store).set_no_mention(
+                fact_id, flag, now=clock.now()
+            )
+        finally:
+            lock.release()
+    # False only means the flag already had that value.
+    return JSONResponse({"id": fact_id, "no_mention": flag, "changed": changed})
 
 
 def _key_holder(store: Any, fact_id: int) -> int | None:

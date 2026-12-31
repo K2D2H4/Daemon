@@ -1352,3 +1352,87 @@ def test_a_fact_shows_its_kind_its_dates_and_the_words_it_rests_on(
     assert (listed[bare]["kind"], listed[bare]["last_confirmed_at"], listed[bare]["evidence"]) == (
         None, None, [],
     )
+
+
+# --- where each memory came from (docs/adr/0027) ------------------------------
+
+
+def _memory(store: Store, body: str, **more) -> int:
+    fields = {"importance": 5, "trigger_phrases": [], "origin": "owner", **more}
+    return store.insert_entry(
+        body=body, session_kind="interactive", modality="text", now=_dt(3), **fields
+    )
+
+
+def _ran(store: Store, tool: str, arguments: str) -> int:
+    return store.insert_action(
+        ts=_dt(3), tool=tool, arguments=arguments, result="비밀 결과", ok=True,
+        outside=False, session_id="t20260803T120000Z", session_kind="interactive",
+        modality="text", channel="telegram", log_file="memory/log/2026-08-03.md",
+    )
+
+
+def test_payload_lists_instructions_with_quote_and_route(tmp_path: Path, store: Store) -> None:
+    rule = _memory(
+        store, "해요체로 말한다", kind="instruction", quote="앞으로 해요체로 해 줘",
+        route="remember", session_id="t20260803T120000Z",
+    )
+    waiting = _memory(store, "치과를 옮겼다", status="pending", route="remember")
+    fact = _memory(store, "립싱크를 만들고 있다", route="session")
+
+    payload = memory_payload(store, tmp_path)
+
+    (listed,) = payload["instructions"]
+    assert {k: listed[k] for k in ("id", "body", "quote", "route", "session_id", "evidence")} == {
+        "id": rule, "body": "해요체로 말한다", "quote": "앞으로 해요체로 해 줘",
+        "route": "remember", "session_id": "t20260803T120000Z", "evidence": [],
+    }
+    assert listed["created_at"] == "2026-08-03T12:00:00Z"
+    assert [row["id"] for row in payload["pending"]] == [waiting]
+    # No row is shown twice, and the count is of facts.
+    assert [row["id"] for row in payload["facts"]] == [fact]
+    assert payload["facts_active"] == 1
+    assert payload["facts_list_truncated"] is False
+
+
+def test_payload_shows_the_action_arguments_a_fact_rests_on(
+    tmp_path: Path, store: Store
+) -> None:
+    action = _ran(store, "run_command", '{"argv": ["open", "~/Guitar/start.command"]}')
+    fact = _memory(
+        store, "기타 연습 페이지는 start.command", route="remember",
+        quote="이거 기억해 줘", evidence_actions=[action, action + 999],
+    )
+
+    (listed,) = memory_payload(store, tmp_path)["facts"]
+
+    assert listed["id"] == fact
+    assert listed["actions"] == [
+        {"id": action, "tool": "run_command",
+         "arguments": {"argv": ["open", "~/Guitar/start.command"]}},
+    ]
+    assert (listed["route"], listed["quote"], listed["no_mention"]) == (
+        "remember", "이거 기억해 줘", False,
+    )
+    assert "비밀 결과" not in str(listed)
+
+
+def test_withdrawn_in_conversation_save_is_in_history_with_its_reason(
+    tmp_path: Path, store: Store
+) -> None:
+    fact = _memory(store, "매운 걸 못 먹는다", route="remember")
+    store.set_entry_status(
+        fact, "retired", reason="unverified: not_supported", by="session", when=_dt(4)
+    )
+    # An instruction that ended is history too, so it can be restored.
+    rule = _memory(store, "반말로 한다", kind="instruction")
+    store.set_entry_status(rule, "retired", reason="owner_correction", by="owner", when=_dt(4))
+
+    payload = memory_payload(store, tmp_path)
+
+    listed = {row["id"]: row for row in payload["facts"]}
+    assert set(listed) == {fact, rule}
+    assert payload["instructions"] == []
+    assert (listed[fact]["status"], listed[fact]["status_by"], listed[fact]["status_reason"]) == (
+        "retired", "session", "unverified: not_supported",
+    )

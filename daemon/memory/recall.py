@@ -765,6 +765,10 @@ class MemoryRecall:
 
         `Store.active_entries` orders by importance DESC precisely so truncation
         drops the least important fact rather than the oldest one.
+
+        A `no_mention` fact (docs/adr/0027) is not injected unconditionally: only a
+        query that names it, by a trigger phrase or a word of its body, brings it
+        in, and then as a triggered one.
         """
         rows = self._store.active_entries(TRIGGER_SCAN)
         if not rows:
@@ -774,7 +778,11 @@ class MemoryRecall:
         rest: list[RecalledItem] = []
         for row in rows:
             hit = _trigger_hit(row, lowered)
-            (triggered if hit else rest).append(_curated_item(row, triggered=hit))
+            if row["no_mention"]:
+                hit = hit or _body_hit(row, lowered)
+                if not hit:
+                    continue
+            (triggered if hit else rest).append(curated_item(row, triggered=hit))
         # Triggered first, so the budget cannot truncate away a fact the query
         # literally named. Both partitions keep the importance order they arrived
         # in, because appending in row order is stable.
@@ -1332,7 +1340,33 @@ def _trigger_hit(row: sqlite3.Row, query_casefolded: str) -> bool:
     )
 
 
-def _curated_item(row: sqlite3.Row, *, triggered: bool) -> RecalledItem:
+def _body_hit(row: sqlite3.Row, query_casefolded: str) -> bool:
+    """Does the query use a word of this entry's body?
+
+    A Korean word carries its particle on it, on either side ("병원에" in the fact,
+    "병원" in the question, or the reverse), so one being the start of the other
+    counts, from two characters. An English word has to be whole, three letters or
+    more, with at most a particle after it ("MuseTalk을"): "in" is not a way into
+    a fact because the question says "insurance".
+    """
+    said = _TOKEN_RE.findall(query_casefolded)
+    for word in _TOKEN_RE.findall(row["body"].casefold()):
+        if word.isascii():
+            if len(word) >= 3 and any(
+                token == word
+                or (token.startswith(word) and not token[len(word) :][0].isascii())
+                for token in said
+            ):
+                return True
+        elif len(word) >= 2 and any(
+            len(token) >= 2 and (token.startswith(word) or word.startswith(token))
+            for token in said
+        ):
+            return True
+    return False
+
+
+def curated_item(row: sqlite3.Row, *, triggered: bool) -> RecalledItem:
     """One always-injected fact as a `RecalledItem`."""
     return RecalledItem(
         content=row["body"],
@@ -1358,6 +1392,7 @@ def _curated_item(row: sqlite3.Row, *, triggered: bool) -> RecalledItem:
         last_confirmed_at=(
             from_iso(row["last_confirmed_at"]) if row["last_confirmed_at"] else None
         ),
+        no_mention=bool(row["no_mention"]),
     )
 
 

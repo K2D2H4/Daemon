@@ -21,7 +21,7 @@ from __future__ import annotations
 import logging
 
 from daemon.memory.base import RecalledItem
-from daemon.memory.recall import _curated_item
+from daemon.memory.recall import curated_item
 from daemon.memory.store import Store
 
 logger = logging.getLogger(__name__)
@@ -58,12 +58,17 @@ class StandingReader:
                     row["id"],
                 )
                 continue
-            items.append(_curated_item(row, triggered=False))
+            items.append(curated_item(row, triggered=False))
         return items
 
     def facts(self, limit: int = STANDING_ROWS) -> list[RecalledItem]:
         """The facts, most important first, with no query to rank them by. The same
-        rows the search's curated tier injects, less the trigger ordering."""
+        rows the search's curated tier injects, less the trigger ordering.
+
+        A `no_mention` fact is left out: there is no query here that could have
+        named it."""
         return [
-            _curated_item(row, triggered=False) for row in self._store.active_entries(limit)
+            curated_item(row, triggered=False)
+            for row in self._store.active_entries(limit)
+            if not row["no_mention"]
         ]
