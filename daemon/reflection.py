@@ -3178,9 +3178,14 @@ class Reflection:
             # When the owner said it - the earliest cited message that survived -
             # not when this pass ran. A catch-up over a month of history would
             # otherwise stamp every fact as observed tonight, and the age shown
-            # at injection would start wrong.
-            observed = min((log.from_iso(row["ts"]) for row in cited), default=None)
+            # at injection would start wrong. An instruction is dated by the
+            # latest: the list is ordered by when it was last asked for, and an
+            # instruction said again is asked for over the ones said in between
+            # (review round 1).
             is_rule = fact.kind == "instruction"
+            observed = (max if is_rule else min)(
+                (log.from_iso(row["ts"]) for row in cited), default=None
+            )
             body = fact.body
             if not is_rule and observed is not None:
                 # "내일" in a fact meant one day, and the prompt asks for it to be

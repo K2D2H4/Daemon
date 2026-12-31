@@ -27,7 +27,7 @@ from daemon.memory.base import RecalledItem
 from daemon.memory.consolidation import PROFILE_FILE
 from daemon.memory.entities import proactive_eligible
 from daemon.memory.log import from_iso, local_date, utc_iso
-from daemon.memory.store import Store
+from daemon.memory.store import Store, instruction_said
 from daemon.proactivity import agenda, candidates, rails, topics
 from daemon.proactivity.base import Reading
 from daemon.proactivity.journal import Journal, Quiet, end_of_local_day
@@ -358,9 +358,9 @@ def _instructions_block(now: datetime, store: Store) -> str:
             )
             if row["created_at"] <= latest
         ),
-        # When the owner said it, never `updated_at`, which a restore or a promote
-        # moves (docs/adr/0028, corrections of 2027-01-01, R4).
-        key=lambda row: (row["observed_at"] or row["created_at"], row["id"]),
+        # When the owner said it, or last said it again, never `updated_at`, which a
+        # restore or a promote moves (docs/adr/0028, corrections of 2027-01-01, R4).
+        key=lambda row: (instruction_said(row), row["id"]),
         reverse=True,
     )
     lines = []

@@ -51,6 +51,14 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 """
 
 
+def instruction_said(row: sqlite3.Row) -> str:
+    """When the owner last asked for an instruction: the later of when it was said
+    and when it was last said again, or when it was stored. What the list of them is
+    ordered by, everywhere it is shown (`Store.active_instructions`)."""
+    stamps = [stamp for stamp in (row["observed_at"], row["last_confirmed_at"]) if stamp]
+    return max(stamps) if stamps else str(row["created_at"])
+
+
 class Store:
     """Owns one sqlite connection.
 
@@ -1937,12 +1945,16 @@ class Store:
         none), never `updated_at`: a promote, a restore and a rebuild all move
         that, and the prompt reads the upper line as the one that wins - an older
         instruction put back would overrule the one that corrected it
-        (docs/adr/0028, corrections of 2027-01-01).
+        (docs/adr/0028, corrections of 2027-01-01). Or when it was last said again
+        (`last_confirmed_at`), if that is later (`instruction_said`): the owner
+        repeating an older instruction is asking for it over the ones since
+        (review round 1).
         """
         return self.conn.execute(
             "SELECT * FROM memory_entries WHERE status = 'active' AND kind = 'instruction' "
             "AND (valid_until IS NULL OR valid_until >= ?) "
-            "ORDER BY COALESCE(observed_at, created_at) DESC, id DESC LIMIT ?",
+            "ORDER BY COALESCE(MAX(observed_at, last_confirmed_at), observed_at, "
+            "last_confirmed_at, created_at) DESC, id DESC LIMIT ?",
             (local_date(clock.now()), limit),
         ).fetchall()
 

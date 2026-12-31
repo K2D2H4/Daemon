@@ -118,7 +118,7 @@ from daemon.clock import parse_iso
 from daemon.fs import write_private_replace
 from daemon.fs import write_private_replace as _write_record
 from daemon.memory.log import from_iso, local_date
-from daemon.memory.store import Store
+from daemon.memory.store import Store, instruction_said
 
 logger = logging.getLogger(__name__)
 
@@ -672,7 +672,7 @@ class CuratedMemory:
         old_id: int,
         new_id: int,
         *,
-        by: Literal["session", "nightly"],
+        by: Literal["session", "nightly", "correction"],
         now: datetime,
     ) -> bool:
         """Retire `old` because `new`, which is already stored, says it is no
@@ -949,7 +949,7 @@ def _render_from(store: Store, moment: datetime) -> str:
     # said last first.
     instructions = sorted(
         store.active_entries(ALL_ACTIVE, today=today, kinds="instructions"),
-        key=lambda row: (row["observed_at"] or row["created_at"], row["id"]),
+        key=lambda row: (instruction_said(row), row["id"]),
         reverse=True,
     )
     return render(
@@ -1204,7 +1204,7 @@ def rebuild(data_dir: Path, store: Store, *, owner_edits: bool = False) -> int:
 def _said(row: sqlite3.Row) -> datetime:
     """When the owner said an instruction: what orders the list
     (`Store.active_instructions`)."""
-    return parse_iso(row["observed_at"] or row["created_at"])
+    return parse_iso(instruction_said(row))
 
 
 def _until_of(parsed: ParsedCore, heading: str, body: str) -> str | None:

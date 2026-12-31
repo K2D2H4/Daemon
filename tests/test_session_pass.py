@@ -21,6 +21,7 @@ from daemon.config import Route
 from daemon.llm.gateway import LLMGateway
 from daemon.memory import curated
 from daemon.memory.base import LoggedMessage
+from daemon.memory.log import utc_iso
 from daemon.memory.store import Store
 from daemon.reflection import (
     SYSTEM,
@@ -1077,3 +1078,28 @@ async def test_settling_freezes_the_call_an_instruction_is_bound_to(
 
     assert entry(store, saved)["status"] == "active"
     assert json.loads(entry(store, saved)["evidence_actions"]) == [ran]
+
+
+async def test_an_instruction_a_pass_concludes_is_dated_by_the_last_word_it_rests_on(
+    data_dir: Path, store: Store
+) -> None:
+    """Said once, then said again ten minutes later in the same words: the second
+    time is when it was last asked for, and the order of the list is by that
+    (review round 1, minor 3). A fact keeps the first."""
+    early = say(store, "앞으로 요체로 말해")
+    late = say(store, "요체로 말하라니까", minutes=10)
+    night, _model = session_pass(
+        data_dir,
+        store,
+        reply(
+            instructions=[instruction("요체로 말한다", [early, late])],
+            facts=[fact("말투에 예민하다", [early, late], kind="trait")],
+        ),
+    )
+
+    await night.run_session(SID, force=True)
+
+    dated = {row["body"]: row["observed_at"] for row in store.conn.execute(
+        "SELECT body, observed_at FROM memory_entries")}
+    assert dated["요체로 말한다"] == utc_iso(NOW + timedelta(minutes=10))
+    assert dated["말투에 예민하다"] == utc_iso(NOW)

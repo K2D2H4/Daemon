@@ -410,18 +410,6 @@ class Remember:
             body = absolutize_scoped(body, today)
 
         now = clock.now()
-        same = self._same_body(body, session)
-        if same is not None:
-            entry_id = int(same["id"])
-            if same["status"] == "pending":
-                return _pending_reply(entry_id)
-            # Said again: the message that said so confirms it.
-            confirmed_by = [] if voice else evidence[-1:]
-            await self._write(self._curated.confirm(entry_id, confirmed_by, now, now=now))
-            self._wait_for_the_utterance(entry_id, session, repeat=True)
-            logger.info("remember: fact %d said again, confirmed", entry_id)
-            return f"already remembered as #{entry_id}"
-
         if replaces is not None:
             old = self._store.entry_by_id(replaces)
             if old is None or old["status"] != "active":
@@ -442,6 +430,24 @@ class Remember:
                     else f"#{replaces} is a fact, which a standing instruction cannot "
                     f"replace; {_NOT_SAVED}. Leave `replaces` out to save this beside it"
                 )
+
+        same = self._same_body(body, session)
+        if same is not None:
+            entry_id = int(same["id"])
+            if same["status"] == "pending":
+                return _pending_reply(entry_id)
+            # Said again: the message that said so confirms it.
+            confirmed_by = [] if voice else evidence[-1:]
+            await self._write(self._curated.confirm(entry_id, confirmed_by, now, now=now))
+            if replaces is not None and replaces != entry_id:
+                # An older instruction said again over the one that replaced it
+                # (review round 1): that one ends, as it would for a new save.
+                await self._write(
+                    self._curated.supersede(replaces, entry_id, by="correction", now=now)
+                )
+            self._wait_for_the_utterance(entry_id, session, repeat=True)
+            logger.info("remember: fact %d said again, confirmed", entry_id)
+            return f"already remembered as #{entry_id}"
 
         pending = self._store.session_has_outside(session) or self._shown_outside(session, now)
         if not pending and replaces is None:

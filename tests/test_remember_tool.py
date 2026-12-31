@@ -604,6 +604,50 @@ async def test_same_body_twice_confirms_instead_of_duplicating(
     assert curated.read_core(data_dir).active == ["연희동에 산다"]
 
 
+async def test_an_older_instruction_said_again_ends_the_one_it_replaces_and_moves_up(
+    tool: Remember, store: Store, sessions: SessionTracker, data_dir: Path
+) -> None:
+    """"반말로 하라고 했다가 다시 존댓말로": the repeat of the older instruction comes
+    with `replaces`, and is honoured - not answered "already remembered" and dropped
+    (review round 1, minor 3)."""
+    _say(store, sessions, "앞으로 존댓말로 해 줘")
+    polite = _saved_id(await tool.run({"what": "존댓말로 말한다", "kind": "instruction"}))
+    _say(store, sessions, "아니 앞으로 반말로 해 줘")
+    casual = _saved_id(await tool.run({"what": "반말로 말한다", "kind": "instruction"}))
+    _say(store, sessions, "역시 앞으로 존댓말로 해 줘")
+
+    reply = await tool.run(
+        {"what": "존댓말로 말한다", "kind": "instruction", "replaces": casual}
+    )
+
+    assert reply == f"already remembered as #{polite}"
+    ended = _entry(store, casual)
+    assert (ended["status"], ended["superseded_by"]) == ("retired", polite)
+    assert [int(row["id"]) for row in store.active_instructions()] == [polite]
+    assert curated.read_core(data_dir).instructions == ["존댓말로 말한다"]
+
+
+async def test_an_instruction_said_again_goes_above_one_said_after_it(
+    tool: Remember, store: Store, sessions: SessionTracker, data_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    minutes = iter(range(100))
+    monkeypatch.setattr(clock, "now", lambda: SAID + timedelta(minutes=next(minutes)))
+    _say(store, sessions, "앞으로 요체로 말해 줘")
+    first = _saved_id(await tool.run({"what": "요체로 말한다", "kind": "instruction"}))
+    _say(store, sessions, "앞으로 나를 대현 님이라고 불러 줘")
+    second = _saved_id(
+        await tool.run({"what": "사용자를 대현 님이라고 부른다", "kind": "instruction"})
+    )
+    _say(store, sessions, "요체로 말하라니까, 기억해 줘")
+
+    await tool.run({"what": "요체로 말한다", "kind": "instruction"})
+
+    assert [int(row["id"]) for row in store.active_instructions()] == [first, second]
+    assert curated.read_core(data_dir).instructions == [
+        "요체로 말한다", "사용자를 대현 님이라고 부른다"]
+
+
 async def test_the_same_body_waiting_to_be_checked_is_not_stored_twice(
     tool: Remember, store: Store, sessions: SessionTracker
 ) -> None:

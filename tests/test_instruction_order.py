@@ -75,6 +75,24 @@ async def test_a_restored_instruction_does_not_outrank_one_said_after_it(
     ]
 
 
+async def test_an_instruction_confirmed_since_goes_above_one_said_before_that(
+    data_dir: Path, store: Store, tier: curated.CuratedMemory
+) -> None:
+    """Ordered by the later of when it was said and when it was last said again
+    (review round 1, minor 3): in the prompt, in core.md and in the wake block."""
+    from daemon.proactivity.wake_context import _instructions_block
+
+    older = await said(tier, "요체로 말한다.", T0)
+    newer = await said(tier, "사용자를 대현 님이라고 부른다.", T0 + timedelta(minutes=1))
+    await tier.confirm(older, [1], T0 + timedelta(minutes=5), now=T0 + timedelta(minutes=5))
+
+    assert injected(store) == [older, newer]
+    assert curated.read_core(data_dir).instructions == [
+        "요체로 말한다.", "사용자를 대현 님이라고 부른다."]
+    block = _instructions_block(T0 + timedelta(hours=1), store)
+    assert block.index("요체로 말한다.") < block.index("대현 님")
+
+
 async def test_a_promoted_older_instruction_stays_below_the_newer_one(
     store: Store, tier: curated.CuratedMemory
 ) -> None:
