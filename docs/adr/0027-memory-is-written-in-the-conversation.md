@@ -1,7 +1,8 @@
 # 0027 — Memory is written in the conversation; what was done is on the record
 
 **Status:** accepted · 2026-12-31 · measured (the migration) · changes the frozen
-`daemon/memory/schema.sql` (v12) and the protocol file `daemon/memory/base.py` ·
+`daemon/memory/schema.sql` (v12) and the protocol files `daemon/memory/base.py`,
+`daemon/llm/base.py` and `daemon/tools/base.py` ·
 overrides [0022](0022-facts-carry-age-and-evidence.md) §2 in part and names one exception to
 its §3 · changes the log format
 
@@ -193,6 +194,17 @@ by reading the state again just before writing, not by having kept everyone else
 `daemon/memory/base.py`, a protocol file, gains two fields, both optional with a default so
 no constructor changes: `LoggedMessage.session_id: str | None = None` and
 `RecalledItem.no_mention: bool = False`.
+
+Two more frozen files changed during the work, also additively (`git diff 8f1cb18 c7abfdd`):
+
+* `daemon/llm/base.py` gains `EmbedderRefused(ProviderError)`, raised by the Ollama
+  embedder on HTTP 400/413, so recall's backfill can skip a refused row (and retry it
+  shorter) instead of stopping as it does for an outage.
+* `daemon/tools/base.py` gains `ToolResult.ran: bool = False` (only a call that was
+  started leaves an action record), and `ToolResult.brings_outside_content` is now filled
+  by the runner from the result or the tool's declaration.
+
+`daemon/tasks.py` did not change.
 
 ## Consequences
 

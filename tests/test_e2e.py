@@ -35,6 +35,7 @@ import pytest
 from daemon import clock
 from daemon.app import DB_FILENAME, create_app
 from daemon.channels.telegram import TelegramChannel as PRISTINE_CHANNEL
+from daemon.companion import STANDING_HEADER
 from daemon.config import Settings
 from daemon.llm.base import Completion, Message, ToolCall
 from daemon.memory.base import LoggedMessage
@@ -1446,3 +1447,117 @@ async def test_wake_mode_sends_a_grounded_message_to_telegram(
     [journal] = (tmp_path / "memory" / "proactive").glob("*.md")
     block = journal.read_text(encoding="utf-8")
     assert "· boot" in block and "- sent " in block and f"f:{fact}" in block
+
+
+# --- living memory: what the owner asked for outlives the turn and the process ---
+
+INSTRUCTION = "해요체로 말한다"
+ASK = "앞으로 요체로 말해 줘. 기억해 줘"
+REMEMBER_IT = ToolCall(
+    id="m1", name="remember", arguments={"what": INSTRUCTION, "kind": "instruction"}
+)
+
+
+def instruction_in_the_system_prompt(prompt: list[Message]) -> bool:
+    """In a system block of its own, not merely quoted back by recall."""
+    return any(
+        m.role == "system"
+        and STANDING_HEADER in m.content
+        and INSTRUCTION in m.content
+        for m in prompt
+    )
+
+
+def action_lines(prompt: list[Message]) -> list[str]:
+    return [
+        m.content
+        for m in prompt
+        if m.role == "system" and m.content.startswith("[실행 기록")
+    ]
+
+
+def mirror(tmp_path: Path, sql: str) -> list[dict[str, Any]]:
+    store = Store.open(tmp_path / DB_FILENAME)
+    try:
+        return [dict(row) for row in store.conn.execute(sql)]
+    finally:
+        store.close()
+
+
+async def test_restart_keeps_the_instruction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api = FakeTelegram()
+    app = boot(
+        monkeypatch,
+        settings_for(tmp_path),
+        ScriptedModel({"기억해": [REMEMBER_IT]}),
+        api,
+    )
+    async with app.router.lifespan_context(app):
+        api.send(1, ASK)
+        await api.wait_for_reply(1)
+
+    api = FakeTelegram()
+    model = ScriptedModel({})
+    app = boot(monkeypatch, settings_for(tmp_path), model, api)
+    async with app.router.lifespan_context(app):
+        api.send(2, "오늘 뭐 하지")
+        await api.wait_for_reply(1)
+
+    assert instruction_in_the_system_prompt(model.prompts[-1])
+
+
+async def test_deleting_sqlite_keeps_instructions_and_action_records(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The markdown is the source of truth: boot alone rebuilds the mirror from
+    it, so a save made afterwards does not rewrite core.md without the old ones."""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir(exist_ok=True)
+    notes = workspace / "notes.md"
+    notes.write_text("발표는 목요일", encoding="utf-8")
+    api = FakeTelegram()
+    model = ScriptedModel(
+        {
+            "기억해": [REMEMBER_IT],
+            "메모": [ToolCall(id="r1", name="read_file", arguments={"path": str(notes)})],
+        }
+    )
+    app = boot(monkeypatch, settings_for(tmp_path), model, api)
+    async with app.router.lifespan_context(app):
+        api.send(1, ASK)
+        await api.wait_for_reply(1)
+        api.send(2, "메모 읽어 줘")
+        await api.wait_for_reply(2)
+
+    for name in (DB_FILENAME, f"{DB_FILENAME}-wal", f"{DB_FILENAME}-shm"):
+        (tmp_path / name).unlink(missing_ok=True)
+
+    api = FakeTelegram()
+    other = ToolCall(
+        id="m2", name="remember", arguments={"what": "커피는 안 마신다", "kind": "fact"}
+    )
+    model = ScriptedModel({"커피": [other]})
+    app = boot(monkeypatch, settings_for(tmp_path), model, api)
+    async with app.router.lifespan_context(app):
+        api.send(3, "오늘 뭐 하지")
+        await api.wait_for_reply(1)
+        assert instruction_in_the_system_prompt(model.prompts[-1])
+        assert any("read_file" in line for line in action_lines(model.prompts[-1]))
+        api.send(4, "나 커피 안 마셔")
+        await api.wait_for_reply(2)
+
+    core = (tmp_path / "memory" / "core.md").read_text(encoding="utf-8")
+    assert INSTRUCTION in core.split("## 상시 지시")[1].split("\n## ")[0]
+    assert "커피는 안 마신다" in core
+
+    assert [
+        (row["kind"], row["status"], row["body"])
+        for row in mirror(tmp_path, "SELECT * FROM memory_entries ORDER BY id")
+    ] == [
+        ("instruction", "active", INSTRUCTION),
+        ("trait", "active", "커피는 안 마신다"),
+    ]
+    tools = [r["tool"] for r in mirror(tmp_path, "SELECT * FROM actions ORDER BY ts, id")]
+    assert tools == ["remember", "read_file", "remember"]
