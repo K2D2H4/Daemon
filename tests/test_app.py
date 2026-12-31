@@ -1092,7 +1092,10 @@ def test_a_closed_session_runs_its_pass_through_the_real_scheduler(
     ran: list[tuple[str, object, object]] = []
     done = threading.Event()
 
-    async def fake_pass(_settings: Settings, session_id: str, lock: object, write: object) -> None:
+    async def fake_pass(
+        _settings: Settings, session_id: str, lock: object, write: object, open_voice: object
+    ) -> None:
+        assert open_voice is app.state.open_voice
         ran.append((session_id, lock, write))
         done.set()
 
@@ -1219,3 +1222,92 @@ def test_boot_books_again_the_session_a_restart_cut_short(tmp_path: Path) -> Non
         job = app.state.scheduler.get_job(f"session-{sid}")
         assert job is not None
         assert job.trigger.run_date == last + timedelta(minutes=20, seconds=5)
+
+
+# --- fix round 1 -------------------------------------------------------------
+
+_MEETING = [
+    "네, 그러면 호반건설 킥오프 미팅 시작하도록 하겠습니다.",
+    "오늘 안건은 크게 세 가지고요, 일정하고 범위하고 그다음에 담당자 지정입니다.",
+    "저희 쪽에서는 지난주에 보내드린 제안서 기준으로 일단 범위를 잡아 봤는데요, "
+    "현장 검증까지 포함해서 대략 석 달 정도로 보고 있습니다.",
+    "네, 맞습니다.",
+    "그 부분은 실무 쪽에서 한 번 더 확인하고 말씀드리는 게 맞을 것 같아요.",
+    "혹시 도면 데이터는 어떤 형식으로 받을 수 있을까요? 저희가 지금 준비한 파이프라인은 "
+    "PDF 기준이라서 원본 캐드 파일이 있으면 정확도가 훨씬 올라가거든요.",
+    "아, 그렇군요. 그러면 다음 주까지 샘플 몇 개만 먼저 공유 부탁드리겠습니다.",
+    "보안 검토는 저희가 따로 문서 드릴게요.",
+    "일정은 12월 둘째 주 착수로 하고, 중간 보고는 1월 말에 한 번 하는 걸로 정리하겠습니다. "
+    "혹시 이견 있으시면 지금 말씀해 주세요.",
+    "네, 알겠습니다.",
+    "담당자는 저희 쪽은 제가 하고요, 호반 쪽은 박 차장님이 맡아 주시는 걸로 알고 있습니다.",
+]
+
+
+def _voiced(settings: Settings, sid: str, start: datetime, lines: list[str]) -> None:
+    with open_store(settings) as store:
+        for index, text in enumerate(lines):
+            for offset, role, content in ((0, "user", text), (1, "assistant", "네, 그렇군요.")):
+                ts = start + timedelta(seconds=10 * index + offset)
+                store.insert_message(
+                    replace(
+                        _typed(sid, ts, content),
+                        role=role,
+                        origin="owner" if role == "user" else "agent",
+                        session_kind="voice",
+                        modality="voice",
+                    ),
+                    log_file=f"memory/log/{ts.astimezone():%Y-%m-%d}.md",
+                )
+
+
+async def test_the_sweep_leaves_an_open_voice_session_and_judges_an_orphaned_one(
+    tmp_path: Path,
+) -> None:
+    """Two voice sessions with no marker. One is being spoken in right now and is
+    not touched. The other belonged to a process that died before the door could
+    judge it: it is judged first, so an overheard meeting is not handed to the
+    pass as the owner's words."""
+    from daemon.reflection import Result
+
+    settings = _settings(tmp_path)
+    start = datetime.now(UTC) - timedelta(hours=2)
+    live, orphan = "v20261231T050000Z", "v20261231T030000Z"
+    _voiced(settings, orphan, start, _MEETING)
+    _voiced(settings, live, start + timedelta(hours=1), ["벨라, 나 연희동으로 이사했어"])
+    asked: list[tuple[str, int]] = []
+
+    class Night:
+        async def run_session(self, session_id: str, *, force: bool = False) -> Result:
+            with open_store(settings) as store:
+                usable = [r for r in store.session_rows(session_id) if r["quality"] == "ok"]
+            asked.append((session_id, len(usable)))
+            return Result(date=session_id, status="empty")
+
+    await app_module._settle_unsettled(
+        settings, Night(), asyncio.Lock(), lambda: {live}  # type: ignore[arg-type]
+    )
+
+    # Listed before it was judged, so the pass is still asked - and finds nothing
+    # in it that it may read.
+    assert asked == [(orphan, 0)]
+    with open_store(settings) as store:
+        assert {row["quality"] for row in store.session_rows(orphan)} == {"ambient"}
+        assert {row["quality"] for row in store.session_rows(live)} == {"ok"}
+
+
+def test_every_caller_of_the_night_is_told_which_voice_session_is_open(
+    tmp_path: Path,
+) -> None:
+    """`app.state.open_voice` is what the cron, the boot catch-up and the admin's
+    button hand on. It follows the voice runtime's tracker."""
+    from types import SimpleNamespace
+
+    app = create_app(_settings(tmp_path, tools_enabled=False))
+    assert app.state.open_voice() == set()
+
+    tracker = SimpleNamespace(current="v20261231T050000Z")
+    app.state.voice_runtime = SimpleNamespace(sessions=tracker)
+    assert app.state.open_voice() == {"v20261231T050000Z"}
+    tracker.current = None
+    assert app.state.open_voice() == set()

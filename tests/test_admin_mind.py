@@ -1098,7 +1098,7 @@ def test_admin_run_now_takes_both_locks(
 
     seen: list[object] = []
 
-    async def fake_reflect(settings, lock, write_lock=None):
+    async def fake_reflect(settings, lock, write_lock=None, open_voice=None):
         seen.append((lock, write_lock))
         return []
 
@@ -1134,7 +1134,7 @@ def test_reflect_reports_the_pass_it_ran(
         messages_read, facts, entities, observations = 41, 2, 1, 1
         problems: list[str] = []
 
-    async def fake_reflect(settings, lock, write_lock=None):
+    async def fake_reflect(settings, lock, write_lock=None, open_voice=None):
         return [Result()]
 
     monkeypatch.setattr(routes_mod, "run_reflection_now", fake_reflect)
@@ -1156,7 +1156,7 @@ def test_a_failed_pass_is_a_502_not_a_silent_ok(
 ) -> None:
     from daemon.admin import routes as routes_mod
 
-    async def boom(settings, lock, write_lock=None):
+    async def boom(settings, lock, write_lock=None, open_voice=None):
         raise RuntimeError("provider unreachable")
 
     monkeypatch.setattr(routes_mod, "run_reflection_now", boom)
@@ -1287,7 +1287,7 @@ def test_the_run_now_routes_serialise_every_field_of_the_real_dataclasses(
         retired=1, skipped="", problems=("증거 부족",),
     )
 
-    async def fake_reflect(settings, lock, write_lock=None):
+    async def fake_reflect(settings, lock, write_lock=None, open_voice=None):
         return [real_result]
 
     async def fake_evolve(settings, lock, write_lock=None, *, force=False):

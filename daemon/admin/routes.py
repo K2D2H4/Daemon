@@ -836,7 +836,9 @@ async def reflect_now(request: Request) -> JSONResponse:
     settings = request.app.state.settings
     state = request.app.state
     try:
-        results = await run_reflection_now(settings, state.pass_lock, state.catchup_lock)
+        results = await run_reflection_now(
+            settings, state.pass_lock, state.catchup_lock, state.open_voice
+        )
     except Exception as exc:  # noqa: BLE001 - a person is waiting for the answer
         raise HTTPException(status_code=502, detail=str(exc)) from None
     return JSONResponse(

@@ -806,3 +806,53 @@ def test_old_and_rebuilt_sessions_are_not_gone_over_at_boot(
     say(store, "먼저 건 말", sid=None, role="assistant", kind="proactive")
 
     assert unsettled_sessions(data_dir, store, now=NOW + timedelta(hours=1), quiet=QUIET) == []
+
+
+# --- fix round 1 -------------------------------------------------------------
+
+
+def test_an_open_voice_session_is_not_one_left_unsettled(data_dir: Path, store: Store) -> None:
+    """The cron, the admin's button and a boot can all arrive mid-sentence. A
+    voice session is over when it is closed, not when somebody looks."""
+    say(store, "지금 말하는 중이야", sid=VOICE, kind="voice", modality="voice")
+    now = NOW + timedelta(minutes=1)
+
+    assert unsettled_sessions(data_dir, store, now=now, quiet=QUIET, open_voice={VOICE}) == []
+    assert unsettled_sessions(data_dir, store, now=now, quiet=QUIET) == [VOICE]
+
+
+async def test_no_pass_reads_a_voice_session_that_is_still_open(
+    data_dir: Path, store: Store
+) -> None:
+    said = say(store, "나 연희동으로 이사했어", sid=VOICE, kind="voice", modality="voice")
+    say(store, "세션이 없던 때의 말", sid=None, minutes=5)
+    open_now: set[str] = {VOICE}
+    model = DoubtingModel(
+        "{}",
+        replies=[reply(facts=[]), reply(facts=[fact("연희동에 산다", [said])])],
+    )
+    night = Reflection(data_dir, store, gateway_for(model), open_voice=lambda: open_now)
+
+    assert (await night.run_session(VOICE)).status == "empty"
+    assert (await night.run(DAY)).status == "written"
+
+    assert "연희동으로 이사했어" not in everything_sent(model)
+    assert settled_sessions(data_dir) == set()
+    # Closed, it is read like any other.
+    open_now.clear()
+    assert (await night.run_session(VOICE)).status == "written"
+    assert [row["body"] for row in entries(store)] == ["연희동에 산다"]
+
+
+def test_a_voice_session_with_only_the_daemons_line_books_nothing() -> None:
+    """A wake round in which she spoke and nobody answered has a row, and nothing
+    of the owner's to go over."""
+    from dataclasses import replace
+
+    booked = Booked()
+    schedule = booked.build()
+
+    schedule.touched(1, replace(row(VOICE, modality="voice"), role="assistant", origin="agent"))
+    schedule.closed(VOICE)
+
+    assert booked.jobs == {}

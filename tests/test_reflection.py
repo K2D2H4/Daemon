@@ -2804,3 +2804,195 @@ async def test_an_instruction_from_an_older_conversation_does_not_replace_a_newe
     assert store.entry_by_id(later)["status"] == "active"
     assert [row["body"] for row in store.active_instructions()] == ["반말로 말한다"]
     assert any("said later" in problem for problem in result.problems)
+
+
+# --- fix round 1 -------------------------------------------------------------
+
+
+def tool_at(store: Store, excerpt: str, ts: datetime) -> None:
+    store.record_tool_call(
+        tool="read_page",
+        arguments="{}",
+        preview="read_page ...",
+        verdict="allow",
+        mode="full",
+        reason="",
+        origin="owner",
+        channel="telegram",
+        sender_id="42",
+        ran=True,
+        ok=True,
+        output_excerpt=excerpt,
+        now=ts,
+    )
+
+
+async def test_nightly_does_not_digest_tool_output_a_settled_session_already_read(
+    data_dir: Path, store: Store
+) -> None:
+    """`tool_calls` has no session, only a time. A page a settled conversation
+    read was digested by that conversation's pass; sent again at night it would
+    be digested, and stored, twice."""
+    spoken(store, "공지 좀 읽어줘", sid=A_SESSION)
+    tool_at(store, "사내 공지: 발표는 목요일이다", NOW + timedelta(minutes=1))
+    spoken(store, "읽었어요", sid=A_SESSION, ts=NOW + timedelta(minutes=2), role="assistant")
+    later = NOW + timedelta(hours=2)
+    spoken(store, "메일도 읽어줘", sid=B_SESSION, ts=later)
+    tool_at(store, "메일: 회식은 금요일이다", later + timedelta(minutes=1))
+    spoken(store, "읽었어요", sid=B_SESSION, ts=later + timedelta(minutes=2), role="assistant")
+    night, model = doubting_pass(
+        data_dir, store, NO_FACTS, NOTHING_REPLY, NO_FACTS, NOTHING_REPLY
+    )
+    assert (await night.run_session(A_SESSION)).status == "written"
+
+    assert (await night.run(DAY)).status == "written"
+
+    [by_session, by_night] = [call[-1].content for call in calls_with(model, TOOL_SYSTEM)]
+    assert "발표는 목요일이다" in by_session and "회식은 금요일이다" not in by_session
+    assert "회식은 금요일이다" in by_night and "발표는 목요일이다" not in by_night
+    # The usage summary in the conversation call counts one read, not two.
+    assert calls_with(model, SYSTEM)[1][-1].content.count("read_page") == 1
+
+
+async def test_a_night_whose_verdicts_cannot_be_read_takes_nothing_back(
+    data_dir: Path, store: Store
+) -> None:
+    """A reply in the wrong shape is not a ruling. What the owner asked to be
+    remembered stays as it is - waiting or in force - and is asked about again."""
+    from conftest import DoubtingModel
+
+    memory = curated.CuratedMemory(data_dir, store)
+    words = spoken(store, "나 채식해, 기억해 줘", sid=B_SESSION)
+    common: dict[str, Any] = {
+        "kind": "trait",
+        "origin": "owner",
+        "route": "remember",
+        "session_id": B_SESSION,
+        "evidence": [words],
+        "now": NOW,
+    }
+    waiting = await memory.add("채식주의자다", status="pending", **common)
+    in_force = await memory.add("고기를 먹지 않는다", **common)
+    model = DoubtingModel("{}", replies=[NO_FACTS], verify_text="판정이 아니다")
+    night = Reflection(data_dir, store, gateway_for(model))
+
+    result = await night.run(DAY)
+
+    assert result.status == "written"
+    assert store.entry_by_id(waiting)["status"] == "pending"
+    assert store.entry_by_id(in_force)["status"] == "active"
+    assert any("could not be checked" in problem for problem in result.problems)
+    # And the next night does ask again, and now can read the answer.
+    again = DoubtingModel("{}", replies=[NO_FACTS], verdict=lambda _item: "supported")
+    spoken(
+        store, "다음 날 한 말", sid=None, ts=NOW + timedelta(days=1), day="2026-08-04"
+    )
+    await Reflection(data_dir, store, gateway_for(again)).run("2026-08-04")
+    assert store.entry_by_id(waiting)["status"] == "active"
+
+
+async def test_tidying_never_loses_a_dont_bring_up(
+    data_dir: Path, store: Store, seoul: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ending a row because another says the same thing, or because its date was
+    written out, must not end what was attached to it."""
+    import daemon.reflection as reflection_module
+
+    monkeypatch.setattr(reflection_module, "clock_now", lambda: NOW + timedelta(hours=20))
+    memory = curated.CuratedMemory(data_dir, store)
+    first = record(store, "병원 얘기는 먼저 꺼내지 마")
+    second = record(store, "병원 다닌다고 했잖아", ts=NOW + timedelta(minutes=1))
+    hushed = await memory.add(
+        "병원에 다닌다",
+        kind="trait",
+        origin="owner",
+        evidence=[first],
+        evidence_actions=[3],
+        supersession_key="hospital",
+        quote="병원 얘기는 먼저 꺼내지 마",
+        now=NOW - timedelta(days=2),
+    )
+    store.set_entry_no_mention(hushed, True)
+    store.confirm_entry(hushed, first, NOW - timedelta(days=1))
+    twin = await memory.add(
+        "병원에  다닌다", kind="trait", origin="owner", evidence=[second], route="session", now=NOW
+    )
+    dated = await memory.add(
+        "내일 병원 검사가 있다",
+        kind="state",
+        origin="owner",
+        route="remember",
+        evidence=[second],
+        observed_at=NOW,
+        now=NOW,
+    )
+    store.set_entry_no_mention(dated, True)
+    store.confirm_entry(dated, first, NOW)
+
+    await pass_for(data_dir, store, NO_FACTS).run(DAY)
+
+    assert store.entry_by_id(hushed)["status_reason"] == "duplicate"
+    kept = store.entry_by_id(twin)
+    assert (kept["status"], kept["no_mention"]) == ("active", 1)
+    assert json.loads(kept["evidence"]) == [second, first]
+    assert json.loads(kept["evidence_actions"]) == [3]
+    assert kept["supersession_key"] == "hospital"
+    assert kept["quote"] == "병원 얘기는 먼저 꺼내지 마"
+    assert kept["last_confirmed_at"] == store.entry_by_id(hushed)["last_confirmed_at"]
+
+    old = store.entry_by_id(dated)
+    new = store.entry_by_id(old["superseded_by"])
+    assert new["body"] == "8월 4일 병원 검사가 있다"
+    assert (new["status"], new["no_mention"]) == ("active", 1)
+    assert json.loads(new["evidence"]) == [second, first]
+    assert new["last_confirmed_at"] == old["last_confirmed_at"]
+
+
+async def test_a_tool_fact_does_not_lend_its_evidence_to_the_owners(
+    data_dir: Path, store: Store
+) -> None:
+    """The one thing not carried over: what stands behind a row read off a
+    tool's output never ends up behind one the owner's words stand behind."""
+    memory = curated.CuratedMemory(data_dir, store)
+    mine = await memory.add("발표는 목요일이다", kind="state", origin="owner", now=NOW)
+    read = await memory.add(
+        "발표는 목요일이다", origin="untrusted", evidence=[99], quote="공지", now=NOW
+    )
+    store.set_entry_no_mention(read, True)
+    record(store, "오늘 좀 피곤하네")
+
+    await pass_for(data_dir, store, NO_FACTS).run(DAY)
+
+    assert store.entry_by_id(read)["status"] == "retired"
+    kept = store.entry_by_id(mine)
+    assert (kept["no_mention"], json.loads(kept["evidence"]), kept["quote"]) == (1, [], None)
+
+
+async def test_a_forced_night_reads_again_the_sessions_it_settled_itself(
+    data_dir: Path, store: Store
+) -> None:
+    """`--force` rewrites the night's file. The sessions that night read have a
+    marker by now - its own - and must not be mistaken for ones settled by their
+    own pass, or the rewritten file would be missing them."""
+    settled = spoken(store, "보리는 우리 집 강아지야", sid=A_SESSION)
+    missed = spoken(store, "나 연희동으로 이사했어", sid=B_SESSION, ts=NOW + timedelta(hours=2))
+    moved = facts_reply({"body": "연희동에 산다", "importance": 8, "evidence": [missed]})
+    night, model = doubting_pass(
+        data_dir,
+        store,
+        facts_reply({"body": "강아지 보리를 키운다", "importance": 6, "evidence": [settled]}),
+        moved,
+        moved,
+    )
+    await night.run_session(A_SESSION)
+    await night.run(DAY)
+    assert "연희동에 산다" in artifact(data_dir)
+
+    result = await night.run(DAY, force=True)
+
+    assert result.status == "written" and result.messages_read == 1
+    forced = calls_with(model, SYSTEM)[-1][-1].content
+    assert "연희동으로 이사했어" in forced
+    # The one its own pass settled is still not the night's.
+    assert "보리는 우리 집 강아지야" not in forced
+    assert "연희동에 산다" in artifact(data_dir)

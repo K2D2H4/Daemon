@@ -52,7 +52,7 @@ import json
 import logging
 import re
 import sqlite3
-from collections.abc import Awaitable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
@@ -915,7 +915,7 @@ def _usable(row: sqlite3.Row) -> bool:
     return row["role"] == "user" and row["origin"] == "owner" and row["quality"] == "ok"
 
 
-def _eligible(row: sqlite3.Row) -> bool:
+def eligible(row: sqlite3.Row) -> bool:
     """May this row be read by a pass at all. `Store.messages_for_day`'s filter,
     for rows that were fetched by session instead of by day - its docstring has
     the reason for each clause."""
@@ -1335,6 +1335,7 @@ class Reflection:
         notes: EntityNotes | None = None,
         write_lock: asyncio.Lock | None = None,
         quiet: timedelta = SESSION_QUIET,
+        open_voice: Callable[[], Collection[str]] | None = None,
     ) -> None:
         """`write_lock` is `app.state.catchup_lock`, the lock every `core.md`
         write takes. It is held only from the last look at the tier to the last
@@ -1343,7 +1344,10 @@ class Reflection:
         (`_drop_changed`). None only where no other writer shares this process.
 
         `quiet` is how long a typed conversation has to have been silent before
-        it counts as over (`daemon/memory/sessions.py`)."""
+        it counts as over (`daemon/memory/sessions.py`). `open_voice` answers
+        with the voice sessions open right now; None where no voice surface
+        shares the process (`daemon reflect`), which reads every voice session
+        it finds as over."""
         self._data_dir = data_dir
         self._store = store
         self._gateway = gateway
@@ -1351,6 +1355,7 @@ class Reflection:
         self._notes = notes or EntityNotes(data_dir, store)
         self._write_lock = write_lock
         self._quiet = quiet
+        self._open_voice = open_voice
 
     async def run(self, date: str, *, force: bool = False) -> Result:
         """Reflect on one local day, and record that it ran.
@@ -1448,7 +1453,7 @@ class Reflection:
             # A wake nobody answered, or an id that names nothing. Unmarked: it
             # costs two reads to say so again.
             return Result(date=session_id, status="empty", detail="nothing was said in it")
-        if every and not force and self._still_going(every):
+        if every and not force and self._still_going(session_id, every):
             return Result(
                 date=session_id,
                 status="empty",
@@ -1456,7 +1461,7 @@ class Reflection:
                 detail="the conversation is not over yet",
             )
 
-        rows = [row for row in every if _eligible(row)]
+        rows = [row for row in every if eligible(row)]
         first = log.from_iso(every[0]["ts"]) if every else clock_now()
         last = log.from_iso(every[-1]["ts"]) if every else first
         scope = Scope(
@@ -1471,10 +1476,14 @@ class Reflection:
         )
         return await self._conclude(scope, remembered)
 
-    def _still_going(self, every: Sequence[sqlite3.Row]) -> bool:
-        """Is a session's last row younger than `quiet`. Never, for a voice
-        session: that one has an end somebody announced, and by the time anyone
-        asks about it here it has been closed or its process is gone."""
+    def _still_going(self, session_id: str, every: Sequence[sqlite3.Row]) -> bool:
+        """Is this conversation not over yet. A typed one, while its last row is
+        younger than `quiet`. A voice one, while it is open - which only the
+        voice surface can say (`open_voice`): it has an end somebody announces,
+        not a gap, and one found in the mirror that is not open has been closed
+        or its process is gone."""
+        if self._open_voice is not None and session_id in self._open_voice():
+            return True
         if every[-1]["session_kind"] == "voice":
             return False
         return clock_now() - log.from_iso(every[-1]["ts"]) < self._quiet
@@ -1490,7 +1499,16 @@ class Reflection:
         # read whole, its rows in the next day's file included, and marked below:
         # so one that crossed midnight is extracted by the first night that meets
         # it and by no other (docs/adr/0027, review focus 4).
+        #
+        # A forced re-run rewrites the night's file, so it has to read again what
+        # that night read: a session whose marker says *this* night settled it is
+        # not settled elsewhere, and leaving it out would rewrite the artifact
+        # without it.
         settled = settled_sessions(self._data_dir)
+        if force:
+            settled -= {
+                session_id for session_id in settled if self._read_by_night(session_id, date)
+            }
         rows: dict[int, sqlite3.Row] = {}
         picked: dict[str, bool] = {}
         for row in self._store.messages_for_day(date):
@@ -1499,10 +1517,10 @@ class Reflection:
                 rows[int(row["id"])] = row
             elif session_id not in settled and session_id not in picked:
                 every = self._store.session_rows(session_id)
-                # One still being typed is its own pass's, when it goes quiet.
-                picked[session_id] = not self._still_going(every)
+                # One still going is its own pass's, when it ends.
+                picked[session_id] = not self._still_going(session_id, every)
                 if picked[session_id]:
-                    rows.update({int(r["id"]): r for r in every if _eligible(r)})
+                    rows.update({int(r["id"]): r for r in every if eligible(r)})
         sessions = tuple(session_id for session_id, read in picked.items() if read)
         read = sorted(rows.values(), key=lambda row: (row["ts"], int(row["id"])))
 
@@ -1523,7 +1541,7 @@ class Reflection:
                 # Read once, used twice and differently: the usage summary rides
                 # into the conversation call, the content digest is the second
                 # call's entire input.
-                tool_rows=self._store.tool_calls_for_day(date) if read else [],
+                tool_rows=self._tool_rows_left(date, settled) if read else [],
                 artifact=path,
                 route="nightly",
                 sessions=sessions,
@@ -1535,6 +1553,40 @@ class Reflection:
         if result.status in ("written", "nothing"):
             await self._tidy(path, result.problems)
         return result
+
+    def _read_by_night(self, session_id: str, date: str) -> bool:
+        """Does a session's marker say the night of `date` is what read it."""
+        try:
+            text = session_artifact_path(self._data_dir, session_id).read_text(encoding="utf-8")
+        except (OSError, ValueError):
+            return False
+        return _night_marker(session_id, date, "") in text
+
+    def _tool_rows_left(self, date: str, settled: Collection[str]) -> list[sqlite3.Row]:
+        """The day's tool calls that no conversation's own pass has read.
+
+        `tool_calls` has no session column, only a time. A session's pass takes
+        the calls between its first row and its last (`tool_calls_between`), so
+        those are what a settled session has already counted and digested, and
+        they are taken out here by the same window. Sent again, the same page
+        would be digested twice and its facts stored twice.
+        """
+        rows = self._store.tool_calls_for_day(date)
+        if not rows or not settled:
+            return rows
+        day = timedelta(days=1)
+        spans = [
+            (log.from_iso(session["first_ts"]), log.from_iso(session["last_ts"]))
+            for session in self._store.sessions_between(
+                log.from_iso(rows[0]["ts"]) - day, log.from_iso(rows[-1]["ts"]) + day
+            )
+            if session["session_id"] in settled
+        ]
+        return [
+            row
+            for row in rows
+            if not any(first <= log.from_iso(row["ts"]) <= last for first, last in spans)
+        ]
 
     def _remembered(self, session_id: str) -> list[sqlite3.Row]:
         """What a conversation stored itself and has not been ruled on."""
@@ -1700,15 +1752,19 @@ class Reflection:
                     problems=problems,
                     detail="the verifier's reply could not be read",
                 )
-            # A night has nobody after it. It fails closed: no fact is kept, and
-            # a memory that could not be checked does not stay in force.
+            # A night's facts fail closed: none is kept. What the owner asked to
+            # be remembered is not a proposal, though, and a reply in the wrong
+            # shape is not a ruling on it: it is left exactly as it is - waiting
+            # if it was waiting, in force if it was - and the next night that
+            # finds it asks again.
             verified = ()
-            held = [
-                replace(item, ruling="retire", reason="unverified: unreadable verdicts")
-                if item.ruling == "ask"
-                else item
+            problems.extend(
+                f"memory #{item.row['id']} could not be checked and was left as it is: "
+                f"{item.row['body']}"
                 for item in held
-            ]
+                if item.ruling == "ask"
+            )
+            held = [item for item in held if item.ruling != "ask"]
         conclusion = replace(
             conclusion, facts=tuple(_one_per_key(list(verified), problems))
         )
@@ -1753,8 +1809,7 @@ class Reflection:
                 for session_id in scope.sessions:
                     _write_artifact(
                         session_artifact_path(self._data_dir, session_id),
-                        f"# {session_id} 성찰\n\n"
-                        f"{label} 밤 정리가 읽었다. 내용은 `{scope.artifact.name}` 에 있다.\n",
+                        _night_marker(session_id, label, scope.artifact.name),
                     )
 
             applied = await self._apply(conclusion, scope, problems)
@@ -1808,7 +1863,7 @@ class Reflection:
             words = [
                 messages[item]["content"]
                 for item in cited
-                if item in messages and _usable(messages[item]) and _eligible(messages[item])
+                if item in messages and _usable(messages[item]) and eligible(messages[item])
             ]
             if not words:
                 out.append(_Held(row, ruling="retire", reason="no owner words behind it"))
@@ -2466,7 +2521,8 @@ class Reflection:
           2. **A remembered "내일".** `remember` stores the sentence in the turn,
              as it was said. A fact it stored in the last two days whose body
              `absolutize` changes - read on the day it was said - is replaced by
-             the rewritten one, which carries everything the old row rested on.
+             the rewritten one, which carries everything the old row had
+             (`CuratedMemory.reword`).
           3. **What is past its date** (`curated.expire_due`).
 
         Merging facts that only *mean* the same, and ending a state that has
@@ -2522,36 +2578,19 @@ class Reflection:
                     problems.append(f"could not write the tidy-up down, so it was not done: {exc}")
                     return
 
-            for row, _keep in duplicates:
+            # Both through one write each that also carries over what the ended
+            # row held and its sentence does not say - a "don't bring this up"
+            # above all (`Store.absorb_entry`).
+            for row, keep in duplicates:
                 try:
-                    await self._curated.set_status(
-                        int(row["id"]), "retired", reason="duplicate", by="nightly", now=now
+                    await self._curated.absorb(
+                        int(keep["id"]), int(row["id"]), reason="duplicate", by="nightly", now=now
                     )
                 except (OSError, sqlite3.Error) as exc:
                     problems.append(f"could not retire duplicate #{row['id']}: {exc}")
             for row, body in dated:
                 try:
-                    await self._curated.add(
-                        body,
-                        importance=int(row["importance"]),
-                        trigger_phrases=tuple(json.loads(row["trigger_phrases"])),
-                        supersession_key=row["supersession_key"],
-                        supersedes=int(row["id"]),
-                        origin=row["origin"],
-                        session_kind=row["session_kind"],
-                        modality=row["modality"],
-                        kind=row["kind"],
-                        observed_at=(
-                            log.from_iso(row["observed_at"]) if row["observed_at"] else None
-                        ),
-                        evidence=json.loads(row["evidence"]),
-                        valid_until=row["valid_until"],
-                        route=row["route"],
-                        session_id=row["session_id"],
-                        evidence_actions=json.loads(row["evidence_actions"]),
-                        quote=row["quote"],
-                        now=now,
-                    )
+                    await self._curated.reword(int(row["id"]), body, now=now)
                 except (OSError, sqlite3.Error, ValueError) as exc:
                     problems.append(f"could not write the date out in #{row['id']}: {exc}")
             try:
@@ -2577,6 +2616,13 @@ class Reflection:
     def pending_days(self) -> list[str]:
         """Days with a log file and no reflection artifact, oldest first."""
         return pending_days(self._data_dir)
+
+
+def _night_marker(session_id: str, date: str, artifact: str) -> str:
+    """The marker the night leaves for a session it read. With `artifact` empty,
+    the leading part that says which night: what `_read_by_night` looks for."""
+    head = f"# {session_id} 성찰\n\n{date} 밤 정리가 읽었다."
+    return f"{head} 내용은 `{artifact}` 에 있다.\n" if artifact else head
 
 
 def _is_rule(row: sqlite3.Row) -> bool:

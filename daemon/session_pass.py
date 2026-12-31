@@ -21,7 +21,7 @@ settle now, and the ones to book again.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from datetime import datetime, timedelta
 from functools import partial
 from pathlib import Path
@@ -30,7 +30,7 @@ from daemon.clock import now as clock_now
 from daemon.memory.base import LoggedMessage
 from daemon.memory.log import from_iso
 from daemon.memory.store import Store
-from daemon.reflection import _eligible, settled_sessions
+from daemon.reflection import eligible, settled_sessions
 
 MARGIN = timedelta(seconds=5)
 """Past the quiet gap by this much, so the pass does not arrive in the very second
@@ -57,9 +57,10 @@ class SessionSchedule:
         self._quiet = quiet
         self._schedule = schedule
         self._run = run
-        # The voice sessions something was said in. A session that opened on a
-        # false wake and closed with no row has nothing to settle, and is told
-        # from a real one here because this object has no store to ask.
+        # The voice sessions the owner said something in. One that opened on a
+        # false wake and closed with no row, or with only the daemon's own
+        # line in it, has nothing to settle, and is told from a real one here
+        # because this object has no store to ask.
         self._spoken: set[str] = set()
 
     def touched(self, message_id: int | None, message: LoggedMessage) -> None:
@@ -70,7 +71,8 @@ class SessionSchedule:
         if session_id is None:
             return
         if message.modality != "text":
-            self._spoken.add(session_id)
+            if message.role == "user":
+                self._spoken.add(session_id)
             return
         self.resumed(session_id, message.ts)
 
@@ -80,9 +82,9 @@ class SessionSchedule:
         self._book(session_id, last + self._quiet + MARGIN)
 
     def closed(self, session_id: str) -> None:
-        """A voice session ended: its pass runs now. Unless nothing was said in
-        it. A reconnect is a new session with a new id, and gets a pass of its
-        own if anything was said in *it*."""
+        """A voice session ended: its pass runs now. Unless the owner said
+        nothing in it. A reconnect is a new session with a new id, and gets a
+        pass of its own if anything was said in *it*."""
         if session_id not in self._spoken:
             return
         self._spoken.discard(session_id)
@@ -112,26 +114,34 @@ def _unmarked(
         if session_id in settled:
             continue
         rows = store.session_rows(session_id)
-        if not any(_eligible(row) for row in rows):
+        if not any(eligible(row) for row in rows):
             continue
         out.append((session_id, from_iso(session["last_ts"]), rows[-1]["session_kind"] == "voice"))
     return out
 
 
 def unsettled_sessions(
-    data_dir: Path, store: Store, *, now: datetime, quiet: timedelta, days: int = 2
+    data_dir: Path,
+    store: Store,
+    *,
+    now: datetime,
+    quiet: timedelta,
+    days: int = 2,
+    open_voice: Collection[str] = (),
 ) -> list[str]:
     """The sessions that are over and that no pass has settled, earliest first.
 
-    Over means quiet for `quiet`; a voice session found here is over whatever its
-    age, because the process that held it open is gone or has closed it. Older
-    than `days` is not this function's: the nightly pass reads those with their
-    day (`Reflection.run`).
+    Over means quiet for `quiet`, for a typed one. A voice session has an end
+    somebody announces instead: it is over unless it is in `open_voice`, the
+    sessions the voice surface has open right now - one found in the mirror and
+    not open has been closed, or the process that held it is gone. Older than
+    `days` is not this function's: the nightly pass reads those with their day
+    (`Reflection.run`).
     """
     return [
         session_id
         for session_id, last, voice in _unmarked(data_dir, store, now=now, days=days)
-        if voice or now - last >= quiet
+        if session_id not in open_voice and (voice or now - last >= quiet)
     ]
 
 
