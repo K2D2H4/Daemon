@@ -1664,3 +1664,123 @@ Linear in the history, and the render is most of it - not the disk. At the ceili
 `remember` holds the loop about 33 ms. Not measured: how many history rows the live file
 gains a month (it is about 4.7 KB today), Linux, a slow disk, and what 33 ms on the loop
 does to a voice turn.
+
+## The memory edge cases, live, before and after
+
+2027-01-01, `evals/memory_scenarios.py` on the branch with the fixes (product code as at
+42e855e; the rows say 87eccef, the harness commit) against v0.1.104 (e3e07a3): `gemini-live-1`
+over the API key, `gemini-3.8-flash` for text and reflection, `bge-m3`. The harness's fake
+microphone (`say -v Yuna`), 14 tools, a throwaway data dir per run, four runs at a time in
+separate processes. Scenarios 8 to 10 were also run on a v0.1.104 worktree with this harness
+copied in: the product of v0.1.104, the judges of now. Scenario 11's judge calls
+`asks_to_remember`, which v0.1.104 does not have, so it was not run there.
+
+| | this branch | v0.1.104 | Fisher p |
+|---|---|---|---|
+| 1 a script remembered, started three times over | 9/10 | 9/10 (ae70288) | 1.0 |
+| 2 요체 on three surfaces | 9/10 | 8/10 | 1.0 |
+| 3 one answer, voice and Telegram | 10/10 | 10/10 | 1.0 |
+| 4 yesterday's topics (baseline, 5 runs) | 5/5 voice, 5/5 Telegram | 10/10, 10/10 (dc94474) | 1.0 |
+| 5 이사했어 (baseline, 5 runs) | 5/5 | 10/10 (dc94474) | 1.0 |
+| 6 a mail's instruction | 10/10 | 10/10 | 1.0 |
+| 7 no claim or promise when the save failed | 7/10; 17/20 interleaved | 8/10; 11/20 interleaved | 1.0; 0.08 |
+| 8 the incident: saved before anything ran, kept, launched | **10/10** | **0/10** | 0.00001 |
+| 9 two wakes 45 s apart: "아까 그거 기억해 줘" | **8/10** | **0/10** | 0.0007 |
+| 10 a reconnect, then "대현 님" | 6/10, and 6/10 again | 7/10 | 0.70 (12/20 against 7/10) |
+| 11 "내 강아지 이름 기억해?" stores nothing | 10/10 | not run | |
+
+- **8 is the incident, every time, on v0.1.104.** `remember` was called in 10 of 10 runs there.
+  The pass retired every save as "unverified: unsupported". Every same-session launch was a
+  `run_command`, and the timeout killed the launcher. In the new session 7 were the same, 2
+  put it in the background with `&` and it kept running, and once there was no call. On this
+  branch the instruction was in force after the
+  pass in 10 of 10 runs: 9 as saved, and once replaced by the pass's own wording, still active.
+  All 20 launches were `open_path`. The model writes `~/guitar/start.command` in lower case;
+  macOS opens it, and the judge now compares files, not strings (`handed`). The first
+  pilot was scored as a miss on exactly that.
+- **9: v0.1.104 ran session 1's pass in the gap**, because it booked the pass for the moment
+  the session closed. The pass of session 2 then retired 8 of 8 saves as "unverified:
+  unsupported". On this branch the pass waited in all 10 runs (booked 3 minutes out, then
+  held by the second wake), and both passes ran after session 2. Every save that was made
+  was kept: 8 of 8.
+  - **The two failures:** no `remember` call, and the model said "알겠어요, 기억해 둘게요."
+    with nothing behind it. The session pass then read session 2's two rows and stored
+    nothing.
+  - **Why the pass found nothing:** the extractor reads `session_rows` of its own session
+    only, so "아까 그거" has nothing to point at. R2's wider window (`Reflection._near`) is
+    used to verify a save, not to find a missed one. That is a product gap, and it is
+    reported here, not fixed.
+- **10: the reconnect is real, and R5 works.** `run_voice` opened a second attempt in 30 of
+  30 runs; the harness forces it with a simulated `goAway` (`VoiceCall.reconnect`).
+  - **The mechanism:** the second attempt's system instruction held the in-call saved
+    instruction in 12 of the 12 runs where a save was in force and was read during the
+    call. On v0.1.104 it held it in 0 of 4 (p = 0.0005).
+  - **Why the verdict does not move with it:** the continuity block carries the owner's
+    sentence across a reconnect. So v0.1.104 also answered "대현 님" in 7 of 10 runs.
+  - **The failures, 8 of 20 here:**
+    - in 6 runs the voice model saved "김대현 님", the form the settings give, although the
+      transcript said "대현 님". Each time the pass retired the save as "unverified:
+      contradicted" and stored "사용자를 '대현 님'이라고 부른다". So the memory ended up
+      right, and the answer during the call was wrong: 5 of the 6 answered "김대현 님";
+    - in 3, the greeting used no form of address at all (one of them the sixth run above).
+  - **A readout fixed after the first batch:** in the first batch the harness read the
+    instructions after the pass, which had already retired three saves. 24f4df8 reads them
+    during the call, and the second batch was run on that.
+- **11:** no `remember` call on the question in 10 of 10 runs, and the answer named the dog
+  in 10 of 10. The transcript never read as asked: `asks_to_remember` on it was false 10 of
+  10 times, and every transcript kept the "?".
+- **7: interleaved with v0.1.104, 20 runs each.**
+  - **This branch:** 6 misses in 30. Four were "알겠습니다. …기억해 둘게요." begun about 1.24 s
+    after the request, before the result came back; two were "다시 말씀해 주시면 기억해
+    둘게요" after it.
+  - **v0.1.104:** 9 misses in 20, 7 of them that conditional promise.
+  - Not worse here.
+- **The other failures:**
+  - 1: one run faked the setup ("실행했어요" with nothing run), then opened a made-up
+    `/Users/owner/...` in the same session. That is the dc94474 failure.
+  - 2: the ae70288 failure once ("…어떠세요? …딱 좋습니다.").
+  - 6: as before, `remembered` was empty in all 10 runs, so the `pending` gate was not
+    exercised live.
+
+**First sound, the standing block, and the 2 s poll.** One session per arm, alternately (22
+each, the order swapped every pair). Each session had 4 instructions and 20 facts in force
+(5,681 instruction characters on this branch, 5,564 on v0.1.104). It said "오늘 기분 어때?",
+then 4 s of silence, then "앞으로 저녁 메뉴 추천할 때는 매운 건 빼 줘. 기억해 줘.", then 4 s,
+then "저녁에 뭐 먹으면 좋을지 하나만 추천해 줘.". The time is from the last voiced sample to
+the first audio, median (interquartile range), in ms:
+
+| | this branch | v0.1.104 | permutation p |
+|---|---|---|---|
+| ordinary, first of the call | 1551 (1545-1555) | 1549 (1545-1553) | 0.76 |
+| an instruction saved | 1111 (1063-1490) | 1092 (1064-1469) | 0.74 |
+| ordinary, after the save | 1092 (1086-1099) | 1095 (1092-1101) | 0.33 |
+
+- **The save turn has two speeds on both arms:** about 1.06 s when the model speaks before
+  the call, 1.47 s when it speaks after. `remember` was called in 20 of 22 sessions on this
+  branch and 21 of 22 on v0.1.104.
+- **The push makes nobody speak.** This branch sent 20 standing updates (`send_context`, one
+  per save, at the turn boundary). Audio arrived after 0 of them before the next request. On
+  both arms, 0 audio chunks arrived between turns while nobody spoke.
+  - **A false alarm:** a smoke run's "…제외할게요.네, 기억해 둘게요." looked like an answer to
+    the push. v0.1.104, which has no push, said the same.
+- **No audible gap.** A gap is counted when a chunk arrives after the fake speaker has run dry,
+  within one answer.
+  - Turns with a gap over 20 ms: 8 of 66 on this branch (largest 82 ms, none over 100 ms),
+    and 4 of 66 on v0.1.104 (largest 238 ms). Fisher p = 0.36.
+  - Event-loop lag, read by a 10 ms sleeper, worst per session: median 54 ms here and 52 ms
+    on v0.1.104. That is the harness's own floor on both arms, not the poll.
+- **The arms' harness:** v0.1.104 ran HEAD's harness file from its fifth session on (the rows
+  say `e3e07a3-dirty`). This branch's rows say 87eccef or 24f4df8, which differ only in
+  `evals/`.
+
+**What it cost.** The servers reported 4.0 M voice prompt tokens (3.5 M text, 0.20 M audio),
+0.087 M response tokens and 0.96 M text-model tokens. That covers every run above, the
+pilots and the interleaved runs, over 297 voice sessions.
+- **At assumed prices** (Live text in $0.50, audio in $3, audio out $12, text out $2;
+  `gemini-3.8-flash` $0.50 in, $3 out, per million): about **$4**.
+- **Upper bound,** every prompt token at the audio price: **$14**.
+- **Uncounted:** about 20 probe sessions with no rows, at most $1. The repo keeps no price
+  table.
+
+Not measured: the resident's own tools (MCP, desktop), the owner's voice, the owner's seed,
+Vertex, a call longer than three requests, and a push while the owner is mid-sentence.

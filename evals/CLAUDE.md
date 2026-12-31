@@ -11,7 +11,7 @@ automated. This is that one, plus the spike that needed a real key.
 | `fixtures/` | four days of Korean fixture conversation, 79 messages, 50 questions |
 | `memory_personal.py` | what the daemon **says** about the owner's own life, per category: changed facts (`stale` scored apart from `wrong`), abstention, "언제…", should-not-mention, and a curated-fact audit against evidence. The item file is in the data dir, never here; every run is on a throwaway copy of it. Needs the configured provider's key and Ollama — `python3 -m evals.memory_personal --items <data>/evals/memory_personal.jsonl [--audit-facts 20] [--json]`, `--draft <data>/…` for candidates to hand-check, `--show-all` to read every answer. No baseline yet |
 | `longmemeval.py` | LongMemEval_S (English, ~48 sessions a question) through the real write path and Lane 1 recall, for the living-memory before/after (design §H). Retrieval mode: session recall@5/@10, k counted in injected messages, zero model calls; answer mode: `Companion.context` + the 20-row window to `Task.CHAT_TEXT`, judged by the official prompts **on the same model**, cost-gated by a pilot. Download the dataset yourself (untrusted, json only) — `python3 -m evals.longmemeval --data <dir>/longmemeval_s_cleaned.json --work-dir <tmp> --env-file <.env> --embed-cache <tmp>/embed.sqlite3 [--retrieval-sample N\|-1] [--answer 50 --pilot 10 --max-usd 30 [--with-session-pass] [--concurrency N]] --out <json>`; `--with-session-pass` (answer mode only) runs the real `Reflection.run_session` over every haystack session before the question, metered apart, about $0.18 a question. Baseline 2026-12-31 (`2e6e339`, bge-m3, gemini-3.8-flash): all 470 answerable any@5 **0.964**, all@5 0.694; answer **33/50**. After (`d5c912b`): retrieval identical row for row (zero model calls writes nothing the new signals read), answer **35/50** with the session pass and 32/50 without - inside the noise of 50. See `results/longmemeval-baseline-2026-12-31.md` and `results/longmemeval-after-2026-12-31.md` before quoting any of them |
-| `memory_scenarios.py` | the owner's own three incidents and four more, as scenarios through the assembled app with a fake microphone and the live voice model - a script remembered, a speech level kept, one answer on voice and Telegram, yesterday's topics, a moved home, a mail's instruction, an honest "못 했어요". Verdicts are strings and columns, never a model's opinion; 1, 2, 3, 6 and 7 have to pass ten in ten |
+| `memory_scenarios.py` | the owner's own three incidents and eight more, as scenarios through the assembled app with a fake microphone and the live voice model - a script remembered, a speech level kept, one answer on voice and Telegram, yesterday's topics, a moved home, a mail's instruction, an honest "못 했어요", and the edge cases of 2027-01-01: the launcher saved before it ran, a save across two wakes, a reconnect, a quiz that is not a save. Verdicts are strings and columns, never a model's opinion; all but 4 and 5 have to pass ten in ten |
 | `voice_memory_tools_spike.py` | whether `gemini-live-1` really calls the flat `remember` and `recall` when spoken to, with what arguments, against the same session with the tool taken away - and what the standing block costs the first sound |
 | `proactive_replay.py` | what she **would have said** on a past day in wake mode, for the owner to read before turning it on: the real wake, schedule, tools and delivery over a throwaway copy of the data dir, with messages recorded instead of sent, presence derived from the day (away in `--away`, otherwise idle since the owner's last message) and the clock stepped — `python3 -m evals.proactive_replay --source <data> --day YYYY-MM-DD [--step 10] [--meeting 14:00-15:00] [--away 01:00-09:00] [--search] [--json]`. Needs the configured provider's key and Ollama. It flags only what a string can show (the old "long time since" line, no grounds, the owner as topic, voice in the meeting). **Not the past as it was:** facts, entities, `USER.md`, persona and notes are today's, the lines the old pipeline really sent that day are in her conversation as lines she sent first (so she counts them, and says less), recall can return fewer than six, and the calendar and search are off unless `--search`, which reads the live ones |
 | `m0_voice_spike.py` | the six things about Gemini Live only a live key could settle |
@@ -624,7 +624,7 @@ the session. One batch, or two, in a fresh session: not a long one, not `see_scr
 
 ```bash
 python3 -m evals.memory_scenarios --env ~/Daemon/.env --scenario 2 --runs 10 --out rows.jsonl
-python3 -m evals.memory_scenarios --env ~/Daemon/.env --json     # all seven, ten runs each
+python3 -m evals.memory_scenarios --env ~/Daemon/.env --json     # all eleven, ten runs each
 python3 -m evals.memory_scenarios --env ~/Daemon/.env --scenario 2 --seed "존댓말로 말한다."
 python3 -m evals.voice_memory_tools_spike --env ~/Daemon/.env --runs 20 --cells remember,recall
 ```
@@ -680,6 +680,44 @@ voice has to be able to *say* - "Guitar" in a spoken sentence is 기타. `speech
 sentence endings only: read the printed answers before quoting a tally. And judge by what
 happened on disk, not by what a call says it did - that mistake cost scenario 1 two wrong verdicts
 in twenty.
+
+**2027-01-01: the edge-case fixes, ten runs each (4 and 5: five), at 87eccef.** The conditions are
+the same as above. Scenarios 8 to 10 were also run on a v0.1.104 worktree with this harness copied
+in. The whole table is in `daemon/MEASURED.md`, "The memory edge cases, live, before and after".
+
+| | branch | v0.1.104 | Fisher p |
+|---|---|---|---|
+| 1 / 2 / 3 / 6 | 9 / 9 / 10 / 10 of 10 | 9 / 8 / 10 / 10 | 1.0 each |
+| 4 / 5 (baselines) | 5/5, 5/5 | 10/10, 10/10 (dc94474) | 1.0 |
+| 7 | 7/10; interleaved 17/20 | 11/20 interleaved | 0.08 |
+| 8 the incident | **10/10** | **0/10** | 0.00001 |
+| 9 two wakes | **8/10** | **0/10** | 0.0007 |
+| 10 reconnect | 12/20 | 7/10 | 0.70 |
+| 11 a quiz | 10/10 | not run | |
+
+**The bar is not met by 1, 2, 7, 9 and 10:**
+- **1, 2 and 7** failed as before: a faked run, a slipped sentence ending, a promise.
+- **9** failed twice on a `remember` the model never called. The session pass reads only its
+  own session, so it could not stand in for the missing call.
+- **10** failed when the voice model saved "김대현 님" (the settings' form) for "대현 님", or
+  answered with no form of address. Its string verdict does not see R5: the continuity block
+  carries the sentence across a reconnect on v0.1.104 too. Read `reconnect_instruction_has_it`
+  for the mechanism: 12/12 here, 0/4 on v0.1.104.
+
+**Gotchas, 2027-01-01:**
+- **대현 needed `SAID_AS`.** `say` reads 대현 as 대한 in the transcript (1 in 2 times),
+  and the model saved "대한 님". Spelled "대 혀은", the transcript read 대현 10 times in 10.
+- **Paths are compared as files.** The model writes `~/guitar/...` for `~/Guitar/...`, macOS opens
+  it, and `handed` compares files, not strings. A launch was scored as a miss before that.
+- **The `goAway` is simulated.** The server cannot be made to send one, so `VoiceCall.reconnect`
+  marks the session as going away and closes its socket. `run_voice`'s own reconnect does the
+  rest.
+- **Scenario 9 waits 45 real seconds,** then runs what the scheduler would have run by then
+  (`World.run_due`). That is how v0.1.104's pass at the close happens in the gap. Its rows here
+  predate `run_due`. Nothing was due on this branch at 45 s, because the pass is booked
+  3 minutes out.
+- **Scenario 8's launcher never exits.** A `run_command` that its timeout killed is not a launch.
+  One left running with `&` is (`launched_it`).
 
 ## Common changes
 
