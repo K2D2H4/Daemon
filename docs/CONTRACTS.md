@@ -268,6 +268,14 @@ session costs coordinates their aim, and a second feed only adds more of them.
     gate opening after the line's first audio, or a user transcript being recorded,
     whichever comes first (`daemon/voice/conversation.py`). Sessions the owner
     starts are `owner` from the first moment, as before.
+    **And so is the result of a delegated task, said in the session that queued it**
+    (2026-12-31, `daemon/voice_reports.py`): the text agent's reply is put to the live
+    voice model as a prompt of the daemon's own, never recorded as a message of the
+    owner's, and from then until the owner speaks - the speech gate opening, or with no
+    gate a user transcript being recorded - a tool call in that session goes to `decide`
+    as `origin='agent'` and is refused. The command gate is told that outside content was
+    read, and keeps that through the owner's first utterance after it, the first turn in
+    which a command can follow the result.
 
     **Extended 2026-09-01** ([ADR 0021](adr/0021-the-calendar-read-happens-before-the-gate.md)):
     a second kind, `calendar`, reads the owner's Google Calendar the same way -

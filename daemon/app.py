@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING, Any
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from fastapi import FastAPI
 
-from daemon import __version__, mic_floor
+from daemon import __version__, mic_floor, voice_reports
 from daemon.channels.base import Channel
 from daemon.clock import now_iso
 from daemon.companion import DESKTOP_CONTRACT, Companion, ResolveId, render_owner
@@ -584,6 +584,9 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
                     speaker=speaker,
                     channel=channel,
                     recipient_id=None,
+                    # Said in the voice session that queued it, while that is still live.
+                    task_id=task_row["id"],
+                    session=voice_reports,
                 )
 
             worker = DelegationWorker(
@@ -4338,11 +4341,17 @@ async def _build_tools(
         # that hands such work to the background worker in `daemon/delegation.py`.
         from daemon.tools.delegate import DelegateTask
 
+        def _enqueue_from_voice(request: str) -> int:
+            task_id = store.enqueue_task(
+                request=request, origin="owner", channel="voice", sender_id=None
+            )
+            # The session this call came from waits for it, and says what became of it.
+            voice_reports.queued(task_id)
+            return int(task_id)
+
         registry.register(
             DelegateTask(
-                enqueue=lambda request: store.enqueue_task(
-                    request=request, origin="owner", channel="voice", sender_id=None
-                ),
+                enqueue=_enqueue_from_voice,
                 notify=delegate_wake.set,
             )
         )
