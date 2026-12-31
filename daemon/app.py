@@ -2646,7 +2646,12 @@ def _judge_orphans(settings: Settings, store: Any, sessions: Sequence[str]) -> N
     One that cannot be judged is logged and left `ok`, the direction the door
     errs in everywhere.
     """
-    from daemon.memory.quality import QualityDoor, QualitySidecar, classify_session
+    from daemon.memory.quality import (
+        QualityDoor,
+        QualitySidecar,
+        classify_session,
+        session_acted,
+    )
 
     door = QualityDoor(
         store, QualitySidecar(settings.data_dir), wake_aliases=settings.wake_aliases
@@ -2657,6 +2662,7 @@ def _judge_orphans(settings: Settings, store: Any, sessions: Sequence[str]) -> N
             found = classify_session(
                 [(int(row["id"]), row["role"], row["content"]) for row in rows],
                 wake_aliases=settings.wake_aliases,
+                acted=session_acted(store, rows),
             )
             for row in rows:
                 label = found.get(int(row["id"]))

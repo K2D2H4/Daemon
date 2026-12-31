@@ -136,6 +136,8 @@ _HANGUL = re.compile(r"[\u1100-\u11FF\u3130-\u318F\uAC00-\uD7A3]")
 """Syllables and both jamo blocks. Jamo count because the door errs toward
 keeping: a transcript of "ㅇㅇ" is odd, and it is still Korean."""
 
+_CODE = re.compile(r"(?=[A-Za-z0-9\-.:/]*[0-9])[A-Za-z0-9]+(?:[\-.:/][A-Za-z0-9]+)*")
+_DIGIT_RUN = re.compile(r"[0-9]{2,}")
 _SYLLABLE = re.compile(r"[\uAC00-\uD7A3]")
 _WORD = re.compile(r"[0-9A-Za-z\u3130-\u318F\uAC00-\uD7A3]+")
 _LATIN_WORD = re.compile(r"[A-Za-z]+")
@@ -196,9 +198,26 @@ def classify_utterance(text: str) -> tuple[Quality, str | None]:
         ):
             return "ok", None
         return "noise", "no_hangul"
-    if _could_be_english(text):
+    if _could_be_english(text) or _is_number_or_code(text):
         return "ok", None
     return "noise", "too_short"
+
+
+def _is_number_or_code(text: str) -> bool:
+    """The whole utterance is a number or a code: "4417" after "번호가 몇
+    번이에요?", "010-1234-5678", a port, "K2D2H4", "M4".
+
+    Labelled `too_short` it was no evidence, and the memory it was the whole
+    value of was withdrawn (docs/adr/0028, Corrections R7). One token holding a
+    digit, or several that are each a run of digits ("010 1234 5678"). Not
+    scraps that merely have a digit among them: "2 3 4" and "k x ^ 6Y" are what
+    the transcriber writes for a noise, and stay noise.
+    """
+    tokens = [token.strip(".,!?~") for token in text.split()]
+    tokens = [token for token in tokens if token]
+    if len(tokens) == 1:
+        return _CODE.fullmatch(tokens[0]) is not None
+    return len(tokens) > 1 and all(_DIGIT_RUN.fullmatch(token) for token in tokens)
 
 
 def _could_be_english(text: str) -> bool:
@@ -255,9 +274,19 @@ _VOCATIVE = ("", "야", "아")
 
 
 def classify_session(
-    turns: Sequence[tuple[int, str, str]], *, wake_aliases: Sequence[str] = ()
+    turns: Sequence[tuple[int, str, str]],
+    *,
+    wake_aliases: Sequence[str] = (),
+    acted: bool = False,
 ) -> dict[int, tuple[Quality, str]]:
     """Rows of one voice session to relabel `ambient`, or `{}`.
+
+    `acted`: something was done on the owner's request in this session - there
+    is an action record of it. Then it was a conversation with the daemon,
+    whatever its sentences look like, and nothing is relabelled: "그리고 이것도
+    벨라 기억해 줄래요?" is polite, has the name mid-sentence, and is the owner
+    asking for a memory. Set aside as `wake_mismatch`, the save made in it was
+    withdrawn for having no owner words behind it (docs/adr/0028, Corrections R7).
 
     `turns` is `(message_id, role, content)` in order. A session is one thing: it
     was either a conversation with the daemon or one the daemon overheard, so the
@@ -269,7 +298,7 @@ def classify_session(
     `wake_mismatch` rule is off.
     """
     users = [content for _, role, content in turns if role == "user"]
-    if not users:
+    if not users or acted:
         return {}
     aliases = tuple(alias for alias in (a.strip() for a in wake_aliases) if alias)
     if any(_addresses_daemon(text, aliases) for text in users):
@@ -497,7 +526,11 @@ class QualityDoor:
         revisit.
         """
         rows = self._store.voice_session_rows(since)
-        labels = classify_session(_turns(rows), wake_aliases=self._wake_aliases)
+        labels = classify_session(
+            _turns(rows),
+            wake_aliases=self._wake_aliases,
+            acted=session_acted(self._store, rows),
+        )
         changed = 0
         for row in rows:
             found = labels.get(int(row["id"]))
@@ -505,6 +538,18 @@ class QualityDoor:
                 continue
             changed += self.label(int(row["id"]), found[0], found[1])
         return changed
+
+
+def session_acted(store: Store, rows: Sequence[sqlite3.Row]) -> bool:
+    """Was anything done on the owner's request in the session these rows belong
+    to: an action record written live (`reindexed = 0`) under its id. Only an
+    owner's turn leaves one (`Companion.run_tools`)."""
+    sessions = {row["session_id"] for row in rows if row["session_id"] is not None}
+    return any(
+        not action["reindexed"]
+        for session_id in sessions
+        for action in store.actions_for_session(session_id)
+    )
 
 
 def _turns(rows: Sequence[sqlite3.Row]) -> list[tuple[int, str, str]]:
