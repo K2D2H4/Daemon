@@ -48,6 +48,7 @@ from daemon.llm.base import ToolCall, ToolSpec, decode_tool_arguments, synthesis
 from daemon.llm.gemini_schema import gemini_schema
 from daemon.tools.base import ToolResult
 from daemon.voice.base import Interrupted, Transcript
+from daemon.voice.usage import Usage
 
 logger = logging.getLogger(__name__)
 
@@ -512,6 +513,9 @@ class GeminiLiveSession:
         self._generating = False
         self.going_away = False
         """The server announced it is about to cut the session (`goAway`)."""
+        self.usage = Usage()
+        """What the server has said it counted (`usageMetadata`), summed. Not in the
+        protocol: a caller asks for it as it does for `ended`."""
         self.ended: str | None = None
         """Why `receive()` finished, set as it finishes. Without it a session
         ending looks exactly like a turn ending, and the caller keeps talking into
@@ -1123,6 +1127,8 @@ class GeminiLiveSession:
         message = self._parse(raw)
         if message is None:
             return
+        # Beside whatever else the message is: "may have a usageMetadata field".
+        self.usage.add_gemini(message.get("usageMetadata"))
         if "goAway" in message:
             # The session is about to be cut. Sessions are short by design, so
             # there is nothing to do about it - but it has to be *distinguishable*

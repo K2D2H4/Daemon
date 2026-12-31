@@ -32,6 +32,7 @@ from websockets.exceptions import (
 from daemon.llm.base import ToolCall, ToolSpec, decode_tool_arguments, synthesise_call_id
 from daemon.tools.base import ToolResult
 from daemon.voice.base import Interrupted, Transcript
+from daemon.voice.usage import Usage
 
 logger = logging.getLogger(__name__)
 
@@ -306,6 +307,9 @@ class OpenAIRealtimeSession:
         # Whether the model is mid-generation. `interrupt()` is only allowed to
         # abandon a turn that exists.
         self._generating = False
+        self.usage = Usage()
+        """What the server has said it counted (`response.done`'s `usage`), summed. Not in
+        the protocol: a caller asks for it as it does for `ended`."""
         self.ended: str | None = None
         """Why `receive()` finished, set as it finishes. Without it a session
         ending looks exactly like a turn ending, and the caller keeps talking into
@@ -907,6 +911,9 @@ class OpenAIRealtimeSession:
             logger.warning("openai-realtime: server error %s", msg.get("error"))
             return
         if t == _RESPONSE_DONE:
+            response = msg.get("response")
+            if isinstance(response, dict):
+                self.usage.add_openai(response.get("usage"))
             self._dropping = False
             self._generating = False
             # No flush here - see `receive()`. Whether a user transcript is

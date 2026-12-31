@@ -3490,6 +3490,12 @@ async def _voice_attempts(
                 f" (attempt {attempt})" if attempt > 1 else "",
                 conversation.stats.describe(),
             )
+            # What it cost, as far as the server says: nothing else in the log does.
+            logger.info(
+                "voice usage%s: %s",
+                f" (attempt {attempt})" if attempt > 1 else "",
+                conversation.describe_usage(),
+            )
         if conversation.ended:
             logger.info("voice session ended: %s", conversation.ended)
         if conversation.stats.played_seconds > 0:

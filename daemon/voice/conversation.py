@@ -91,6 +91,7 @@ from daemon.voice.preopen import PreOpenedSession
 from daemon.voice.screen_share import ScreenShareController, ScreenSharePump
 from daemon.voice.speech_gate import SpeechGate
 from daemon.voice.timing import VoiceTimeline
+from daemon.voice.usage import Usage
 
 if TYPE_CHECKING:
     from daemon.desktop.look import Look
@@ -683,6 +684,12 @@ class VoiceConversation:
         self._started_at: float | None = None
         self._first_audio_at: float | None = None
         self._played_bytes = 0
+        self._usage: Usage | None = None
+        """The session's count of what the server reported, once it is open."""
+        self._looks_sent = 0
+        self._pictures_sent = 0
+        """Looks at the screens handed to the model, and pictures of any kind: each is
+        image tokens, and the largest part of what a session with the desktop costs."""
         self._budget: Any = None
         """The live idle-budget handle while `_receive` is running, so the owner
         talking can extend it (`_note_owner_speaking`). None outside that."""
@@ -844,6 +851,16 @@ class VoiceConversation:
             played_seconds=self._played_bytes * seconds_per_byte,
         )
 
+    def describe_usage(self) -> str:
+        """One line for the end of a session, beside `stats`: what was sent that costs
+        the most, and what the server said it counted. Numbers only. Safe to read at
+        any time, as `stats` is."""
+        usage = self._usage.describe() if self._usage is not None else "no usage is kept"
+        return (
+            f"{self.turns} turn(s), {self._looks_sent} look(s) and "
+            f"{self._pictures_sent} picture(s) sent, {usage}"
+        )
+
     async def run(self) -> None:
         """Hold one conversation, then close the session.
 
@@ -873,6 +890,7 @@ class VoiceConversation:
         opened_at = clock.now()
         try:
             async with self._session as session:
+                self._usage = getattr(session, "usage", None)
                 if not preopened:
                     self._timeline.mark("setup complete")
                 # As soon as the session is live and before the turn loop starts:
@@ -2176,6 +2194,10 @@ class VoiceConversation:
             await self._deliver_images(
                 session, results, turn_complete=not self._spoke_over
             )
+        for result in results:
+            self._pictures_sent += len(result.images)
+            if result.images and result.name in (DESKTOP_TOOL_NAME, OPEN_PATH_TOOL_NAME):
+                self._looks_sent += 1
         if any(result.images for result in results):
             self._unsent_look = None  # these are newer
             if not inside and not self._spoke_over:
@@ -2337,6 +2359,8 @@ class VoiceConversation:
         try:
             await session.send_images(look.pictures, look.note, turn_complete=False)
             self._desktop.look_given(look)
+            self._looks_sent += 1
+            self._pictures_sent += len(look.pictures)
         except Exception:
             logger.exception("voice: could not hand over a look at the screens")
 

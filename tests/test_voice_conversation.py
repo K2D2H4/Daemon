@@ -1960,6 +1960,35 @@ async def test_what_each_attempt_did_is_reported(
     assert "voice session (attempt 2):" in caplog.text
 
 
+async def test_what_each_attempt_cost_is_reported_beside_it(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A look is about 13,000 image tokens and no line of the log said how many a session
+    was billed for. One line an attempt, of numbers: no word of what was said."""
+    from daemon import app as app_module
+    from daemon.voice.usage import Usage
+
+    monkeypatch.setattr(app_module, "VOICE_RECONNECT_BACKOFF_SECONDS", 0.0)
+    cut = FakeSession(Cut("connection closed 1011: internal error"))
+    held = FakeSession(Says("user", "비밀번호는 4827"), b"\x01", Turn())
+    held.usage = Usage()
+    held.usage.add_gemini({
+        "promptTokenCount": 19936, "responseTokenCount": 120,
+        "promptTokensDetails": [{"modality": "IMAGE", "tokenCount": 13256},
+                                {"modality": "TEXT", "tokenCount": 6680}]})
+    with caplog.at_level("INFO"):
+        await _drive(cut, held)
+
+    lines = [record.getMessage() for record in caplog.records if "voice usage" in record.msg]
+    assert lines == [
+        "voice usage: 0 turn(s), 0 look(s) and 0 picture(s) sent, no usage is kept",
+        "voice usage (attempt 2): 1 turn(s), 0 look(s) and 0 picture(s) sent, "
+        "prompt 19936 tokens (image 13256, text 6680), response 120, "
+        "largest prompt in one of 1 report(s) 19936",
+    ]
+    assert "4827" not in "".join(lines)
+
+
 # --- recall must not interrupt the answer it was fetched for -------------------
 # The Live API: "a message here will interrupt any current model generation."
 # Measured against it - `interrupted` arrived 90 ms after the recall block went out,
@@ -4664,6 +4693,37 @@ async def test_the_owner_starting_to_speak_sends_one_look(db: Any) -> None:
         await _hear(it.audio, *_HANGOVER, *_TALK)
         assert len(it.session.images) == 2
         assert it.desktop.calls == ["new_request", "look"] * 2
+
+
+async def test_the_looks_and_the_pictures_that_went_out_are_counted(db: Any) -> None:
+    """For the line at the end of the session: a look when the owner speaks, the pictures in
+    a batch's result, and those of a tool that is not a look."""
+    it = _room(db)
+    it.session.images_in_tool_result = True
+    it.desktop.looks = [Look((b"one", b"two", b"three"), "D")]
+    async with _talking(it.conv):
+        assert it.conv.describe_usage().startswith("0 turn(s), 0 look(s) and 0 picture(s) sent")
+        await _hear(it.audio, _ROOM, *_TALK, *[_SPEECH_FRAME] * 20)
+        assert it.conv.describe_usage().startswith("0 turn(s), 1 look(s) and 3 picture(s) sent")
+        await it.session.say(_batch(), it.session.END)
+        assert it.conv.describe_usage().startswith("1 turn(s), 2 look(s) and 4 picture(s) sent")
+        it.desktop.output = ToolOutput("Not sent: another batch is still running.")
+        await it.session.say(_batch("d2"), it.session.END)
+        assert it.conv.describe_usage().startswith("2 turn(s), 2 look(s) and 4 picture(s) sent")
+    assert it.conv.describe_usage().endswith("no usage is kept"), "this fake keeps none"
+
+
+async def test_a_look_that_could_not_be_sent_is_not_counted(db: Any) -> None:
+    it = _room(db)
+    it.desktop.looks = [Look((b"one",), "D")]
+
+    async def fails(*_: Any, **__: Any) -> None:
+        raise RuntimeError("socket gone")
+
+    it.session.send_images = fails
+    async with _talking(it.conv):
+        await _hear(it.audio, _ROOM, *_TALK, *[_SPEECH_FRAME] * 20)
+    assert it.conv.describe_usage().startswith("0 turn(s), 0 look(s) and 0 picture(s) sent")
 
 
 async def test_a_look_with_nothing_new_sends_nothing(db: Any) -> None:
