@@ -36,7 +36,8 @@ the wake round takes it.
   the wake word and compared; an edited persona, a changed tool list, or an instruction or
   a fact that was given, changed or ended while it waited opens a fresh one. The facts sit
   between markers with a nonce drawn per read, so what is compared is the instruction with
-  the nonce left out (`Companion.standing_opening`).
+  the nonce left out (`Companion.standing_opening`). The same comparison is made each
+  minute it waits, so a memory saved meanwhile replaces it before the wake word.
 - **It is not a conversation.** It has no session id, nothing is recorded or settled on
   its account, and `open_voice` does not name it: all of that begins when a conversation
   takes it.

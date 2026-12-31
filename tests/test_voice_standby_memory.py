@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import pathlib
+import re
 from datetime import UTC, datetime
 from typing import Any
 
@@ -23,7 +24,9 @@ from daemon.companion import Companion
 from daemon.llm.base import ToolCall
 from daemon.memory.standing import StandingReader
 from daemon.memory.store import Store
+from daemon.voice import standby as standby_module
 from daemon.voice.conversation import CALLED_BY_NAME
+from daemon.voice.standby import KEEPALIVE_SECONDS, VoiceStandby
 from tests.test_standing import NoMemory, fact, instruct
 from tests.test_voice_conversation import Calls, FakeAudio, Says, Turn, _voice_settings
 from tests.test_voice_standby import LIMIT, Held, _runtime, settle
@@ -93,6 +96,14 @@ async def rig(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> Any:
 # --- what the session that waited was opened knowing ----------------------------
 
 
+def _carries_a_real_nonce(instruction: str) -> None:
+    """What is sent has the facts between markers with a nonce drawn for it; the form
+    two setups are compared by, which has none, never reaches a session."""
+    assert re.search(r"\[known-about-user:[0-9a-f]{8}\]", instruction)
+    assert re.search(r"\[end-known-about-user:[0-9a-f]{8}\]", instruction)
+    assert "known-about-user:]" not in instruction
+
+
 def test_two_readings_of_an_unchanged_memory_compare_equal(
     tmp_path: pathlib.Path, db: Any
 ) -> None:
@@ -128,6 +139,7 @@ async def test_the_session_that_waited_is_taken_by_an_owner_with_memory(rig: Rig
     assert rig.built[0].texts == [CALLED_BY_NAME]
     assert "해요체로 말한다" in rig.opened_with[0]
     assert "서울에 산다" in rig.opened_with[0]
+    _carries_a_real_nonce(rig.opened_with[0])
 
 
 @pytest.mark.parametrize(
@@ -159,6 +171,8 @@ async def test_what_the_owner_changed_while_a_session_waited_is_in_the_one_that_
     assert rig.built[0].texts == [] and rig.built[0].closed
     assert rig.built[1].texts == [CALLED_BY_NAME]
     answered = rig.opened_with[1]
+    if change != "fact ended":  # the only fact: there is no block left to mark
+        _carries_a_real_nonce(answered)
     assert ("해요체로 말한다" in answered) == (change == "instruction given")
     assert ("설정은 관리 화면에서 바꾼다" in answered) == (change != "instruction withdrawn")
     assert ("서울에 산다" in answered) == (change == "fact learned")
@@ -271,3 +285,136 @@ async def test_what_is_said_and_done_belongs_to_the_conversation_that_took_it(
     ]
     assert seen_open == [row["session_id"] for row in said]
     assert rig.shared.sessions.current is None
+
+
+# --- a session that waits is replaced when the memory changes, not at the wake word ---
+
+
+class Waiting:
+    """A `VoiceStandby` over fakes, with a setup that can change while it holds one."""
+
+    def __init__(self, *, asks: bool = True) -> None:
+        from tests.test_voice_standby import Clock
+
+        self.clock = Clock()
+        self.setup: Any = "as it was"
+        self.fails = False
+        self.asked = 0
+        self.built: list[Held] = []
+        self.standby = VoiceStandby(
+            self.build,
+            current=self.current if asks else None,
+            wall=self.clock.wall,
+            monotonic=self.clock.monotonic,
+        )
+
+    async def build(self) -> tuple[Any, Any]:
+        self.built.append(Held())
+        return self.setup, self.built[-1]
+
+    async def current(self) -> Any:
+        self.asked += 1
+        if self.fails:
+            raise RuntimeError("the mirror could not be read")
+        return self.setup
+
+
+async def test_a_waiting_session_is_replaced_once_the_setup_is_no_longer_its_own() -> None:
+    it = Waiting()
+    await it.standby.tick()
+    it.clock.mono += KEEPALIVE_SECONDS
+    await it.standby.tick()
+    assert len(it.built) == 1 and it.built[0].kept == 1, "an unchanged one was replaced"
+
+    it.setup = "an instruction was given"
+    it.clock.mono += KEEPALIVE_SECONDS
+    await it.standby.tick()
+    await settle()
+
+    assert len(it.built) == 2
+    assert it.built[0].closed and it.built[0].kept == 1, "kept alive though it is stale"
+    assert await it.standby.take("an instruction was given") is it.built[1]
+
+
+async def test_the_setup_is_asked_for_no_more_often_than_the_keepalive() -> None:
+    it = Waiting()
+    await it.standby.tick()
+    for _ in range(11):
+        it.clock.mono += KEEPALIVE_SECONDS / 12
+        await it.standby.tick()
+    assert it.asked == 0
+    it.clock.mono += KEEPALIVE_SECONDS / 12
+    await it.standby.tick()
+    assert it.asked == 1
+
+
+async def test_a_setup_that_cannot_be_read_leaves_the_session_to_the_wake_word() -> None:
+    """Doubt here is not a reason to open another: `take` compares again and dials."""
+    it = Waiting()
+    await it.standby.tick()
+    it.fails = True
+    it.clock.mono += KEEPALIVE_SECONDS
+    await it.standby.tick()
+    assert len(it.built) == 1 and it.built[0].kept == 1 and not it.built[0].closed
+
+
+async def test_a_session_taken_while_the_setup_was_read_is_left_to_its_conversation() -> None:
+    it = Waiting()
+    await it.standby.tick()
+    taken: list[Any] = []
+
+    async def current() -> Any:
+        taken.append(await it.standby.take("as it was"))
+        return "changed"
+
+    it.standby._current = current
+    it.clock.mono += KEEPALIVE_SECONDS
+    await it.standby.tick()
+    await settle()
+
+    assert taken == [it.built[0]]
+    assert len(it.built) == 1 and not it.built[0].closed and it.built[0].kept == 0
+
+
+async def test_without_a_way_to_ask_it_only_keeps_the_session_alive() -> None:
+    it = Waiting(asks=False)
+    await it.standby.tick()
+    it.setup = "changed"
+    it.clock.mono += KEEPALIVE_SECONDS
+    await it.standby.tick()
+    assert len(it.built) == 1 and it.built[0].kept == 1
+
+
+async def test_a_memory_saved_by_text_does_not_cost_the_next_wake_word_its_session(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Through the real `_build_voice_standby`: the instruction is given while a session
+    waits, the next look replaces it, and the wake word finds one that already has it."""
+    monkeypatch.setattr(standby_module, "KEEPALIVE_SECONDS", 0.0)
+    store = await rig.start()
+    fact(store, "서울에 산다")
+    await rig.standby.tick()
+    await rig.standby.tick()
+    assert len(rig.built) == 1, "an unchanged memory replaced the session"
+
+    instruct(store, "해요체로 말한다")
+    await rig.standby.tick()
+    await settle()
+    assert len(rig.built) == 2 and rig.built[0].closed
+
+    assert await rig.wake() == 0
+
+    assert len(rig.built) == 2, "the wake word dialled"
+    assert rig.built[1].texts == [CALLED_BY_NAME]
+    assert "해요체로 말한다" in rig.opened_with[1]
+
+
+async def test_a_session_not_taken_says_the_setup_changed(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Not "the persona or the tools": it may as well be an instruction or a fact."""
+    it = Waiting()
+    await it.standby.tick()
+    with caplog.at_level("INFO", logger="daemon.voice.standby"):
+        assert await it.standby.take("something else") is None
+    assert "voice standby: not used, the setup changed" in caplog.text

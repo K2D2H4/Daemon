@@ -3351,7 +3351,10 @@ def _build_voice_standby(
         system_instruction, tool_specs, same = await _voice_setup(companion, face)
         return same, _voice_session(settings, route, auth, system_instruction, tool_specs)
 
-    return VoiceStandby(build)
+    async def current() -> Any:
+        return (await _voice_setup(companion, face))[2]
+
+    return VoiceStandby(build, current=current)
 
 
 async def run_voice(
