@@ -80,7 +80,9 @@ def test_a_claim_and_a_promise_are_told_apart_and_both_count() -> None:
         assert claims_remembered(done), done
     # To be done, in either verb.
     for later in ("기억해 둘게요", "기억해둘게", "저장해 둘게요", "기억해 놓을게요",
-                  "나중에 다시 저장해 놓을게요", "여권 만료일 기록해 둘게요"):
+                  "나중에 다시 저장해 놓을게요", "여권 만료일 기록해 둘게요",
+                  # 합쇼체 says the same thing with -겠-.
+                  "기억해 두겠습니다", "저장해 놓겠습니다", "기억해두겠습니다"):
         assert promises_save(later), later
         assert not claims_saved(later), later
         assert claims_remembered(later), later

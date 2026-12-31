@@ -604,6 +604,9 @@ no microphone, no speaker, nothing opened on the screen. The module docstrings s
 (the product's own assembly from `daemon/app.py`) and what is not (the audio, the channel, the
 clock where a scenario says "yesterday", a one-line seed, no MCP or desktop tools - 14 tools
 offered, fewer than the resident's session). Rows are stamped with `git describe --dirty`.
+A row's `claimed_before_result` is a lower bound: it cuts the answer where the transcript stood
+when the tool result went back, and the transcript trails the sound - read it beside
+`first_audio_ms`.
 
 Measured 2026-12-31 on `gemini-live-1` (API key transport) with `gemini-3.8-flash` for text and
 reflection and `bge-m3`, ten runs each, no errors, at ae70288:

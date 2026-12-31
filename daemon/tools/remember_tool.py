@@ -257,9 +257,11 @@ class Remember:
                 # promise with nothing behind it (evals/memory_scenarios.py, 7).
                 raise ToolError(
                     "your memory is being tidied right now, so this was not saved. "
-                    "Tell the owner plainly that it was not saved, and that they "
-                    "can say it again in a moment. Do not promise to save or "
-                    "remember it later: nothing here does that for you"
+                    "If the owner asked you to remember it, tell them plainly that "
+                    "it was not saved, and that they can say it again in a moment. "
+                    "If you were saving it on your own, say nothing about it. Either "
+                    "way, do not promise to save or remember it later: nothing here "
+                    "does that for you"
                 ) from None
         try:
             # Everything that reads the tier is inside the lock too: the memory

@@ -674,6 +674,10 @@ async def test_lock_held_past_the_wait_is_a_tool_error_and_nothing_is_saved(
     # (evals/memory_scenarios.py, scenario 7).
     told = str(failed.value)
     assert "do not promise" in told.lower()
+    # Only when the owner asked for it to be remembered. A save the model chose to
+    # make on its own was never announced, and its failure is not either.
+    assert "if the owner asked you to remember" in told.lower()
+    assert "say nothing about it" in told.lower()
     assert "try again" not in told.lower()
     assert _entries(store) == []
     assert _core(data_dir) == ""
