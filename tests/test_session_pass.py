@@ -1685,3 +1685,98 @@ async def test_a_value_the_spoken_reading_would_rewrite_is_still_found(
     await night.run_session(SID, force=True)
 
     assert any("open dash 2" in said for shown in seen for said in shown), seen
+
+
+# --- Task B review round 6 ------------------------------------------------------
+
+GUITAR_SAVE = "기타 사이트 띄워 달라 하면 Guitar 폴더의 start.command 를 연다."
+GUITAR_ASKED = "기타 사이트 띄워 달라 하면 Guitar 폴더의 start.command 를 열어 줘, 기억해 줘"
+
+
+@pytest.mark.parametrize(
+    ("saved_body", "proposed"),
+    [
+        ("호칭은 대현 님", "호칭은 대현님"),
+        ("사장님을 대현 님이라고 부른다", "사장님을 대현님이라고 부른다"),
+        (
+            "기타 사이트 띄워 달라 하면 Guitar 폴더를 연다",
+            "기타 사이트 띄워달라 하면 Guitar 폴더를 연다",
+        ),
+        (
+            "기타 사이트 띄워 달라 하면 Guitar 폴더를 연다",
+            "기타사이트 띄워 달라 하면 Guitar 폴더를 연다",
+        ),
+        ("요체로 말해 준다", "요체로 말해준다"),
+        ("Guitar 폴더의 start.command 를 연다", "Guitar 폴더의 start.command를 연다"),
+        ("매일 세 시에 깨운다", "매일 세시에 깨운다"),
+    ],
+)
+def test_a_change_of_spacing_is_not_a_correction(saved_body: str, proposed: str) -> None:
+    """Round 6, 2: words written together or apart are the same words."""
+    from daemon.reflection import _corrects
+
+    assert not _corrects(proposed, saved_body)
+    assert not _corrects(saved_body, proposed)
+
+
+def test_a_name_with_more_to_it_is_still_another_name() -> None:
+    from daemon.reflection import _corrects
+
+    assert _corrects("사장님을 대현님이라고 부른다", "사장님을 김대현 님이라고 부른다")
+    assert _corrects("사장님을 김대현님이라고 부른다", "사장님을 대현 님이라고 부른다")
+
+
+@pytest.mark.parametrize("named", [False, True])
+async def test_an_unverified_save_is_kept_against_a_respaced_sentence_that_says_less(
+    data_dir: Path, store: Store, named: bool
+) -> None:
+    words, saved = await asked_save(data_dir, store, GUITAR_SAVE, GUITAR_ASKED)
+    night, _model = session_pass(
+        data_dir, store,
+        reply(instructions=[instruction(
+            "기타 사이트 띄워달라 하면 Guitar 폴더를 연다", [words],
+            **({"updates": saved} if named else {}),
+        )]),
+        verdict=refusing("start.command"),
+    )
+
+    await night.run_session(SID, force=True)
+
+    assert entry(store, saved)["status"] == "active"
+    assert curated.read_core(data_dir).instructions == [GUITAR_SAVE]
+
+
+@pytest.mark.parametrize(
+    ("later_line", "across"),
+    [
+        ("음 그리고", False),
+        ("고마워", False),
+        ("고마워", True),
+        ("오늘 날씨 진짜 좋다", False),
+        ("오늘 날씨 진짜 좋다", True),
+    ],
+)
+@pytest.mark.parametrize("verified", [True, False])
+@pytest.mark.parametrize("named", [False, True])
+async def test_a_later_line_that_changes_nothing_does_not_end_the_save(
+    data_dir: Path, store: Store, later_line: str, across: bool, verified: bool, named: bool
+) -> None:
+    """Round 6, 1: what the owner said after the save counts only when it says
+    something the new sentence changes - "고마워" cited beside the save's words is
+    not a correction, so the save stays and the sentence is already saved."""
+    words, saved = await asked_save(data_dir, store, GUITAR_SAVE, GUITAR_ASKED)
+    sid = S2 if across else SID
+    later = say(store, later_line, sid=sid, minutes=6 if across else 2)
+    night, _model = session_pass(
+        data_dir, store,
+        reply(instructions=[instruction(
+            "기타 사이트 띄워 달라 하면 Guitar 폴더를 연다", [words, later],
+            **({"updates": saved} if named else {}),
+        )]),
+        verdict=None if verified else refusing("start.command"),
+    )
+
+    await night.run_session(sid, force=True)
+
+    assert entry(store, saved)["status"] == "active"
+    assert curated.read_core(data_dir).instructions == [GUITAR_SAVE]

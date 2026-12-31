@@ -99,6 +99,7 @@ from daemon.memory.standing import asked_for
 from daemon.memory.store import Store
 from daemon.reflection import (
     MAX_EVIDENCE,
+    _moves,
     _stated_at,
     _usable,
     _verified,
@@ -1186,8 +1187,13 @@ class Consolidation:
                 and saved["route"] == "remember"
                 and asked_for(self._store, saved)
                 and _verified(saved)
-                and all(
-                    parse_iso(shown[cited]["ts"]) <= _stated_at(saved)
+                and not any(
+                    parse_iso(shown[cited]["ts"]) > _stated_at(saved)
+                    and _moves(
+                        str(shown[cited]["content"]),
+                        str(self._store.entry_by_id(proposal.target_id)["body"]),
+                        str(saved["body"]),
+                    )
                     for cited in set(proposal.evidence)
                     - {int(item) for item in json.loads(saved["evidence"])}
                     if cited in shown

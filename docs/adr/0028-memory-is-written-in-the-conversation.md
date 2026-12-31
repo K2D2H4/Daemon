@@ -583,7 +583,12 @@ is never a sound-alike, and a word counts as the same word with another ending o
 differs is a particle or a verb ending (`_ENDINGS`): 민수/민지, 님/씨 and 1/2 are changes (round
 5). None of this holds back a proposal that also cites something the owner said after the save:
 with or without `updates`, verified or not, that is a correction and retires the save it is
-about (`_alike`) rather than standing beside it. Of two rows that read the same the night keeps
+about (`_alike`) rather than standing beside it. A later line counts as "said after" only when it bears on what
+the sentence changes (`_moves`, round 6): not filler, and holding a word or value new in the
+sentence ("반말로", "네", run.command) or a value it drops from the save (start.command).
+"고마워" or "오늘 날씨 진짜 좋다" cited beside the save's words leaves it as it is. Words are
+compared with spacing set aside (`_missing`: "대현님" is "대현 님", "띄워달라" is "띄워 달라"),
+never by a substring of the text with its spaces taken out - "김대현" is still not "대현". Of two rows that read the same the night keeps
 the owner's save, and of two saves the one that cites what was run. The verifier is shown,
 for the save itself, the assistant sentence across the wake that its request points at - the
 same one a pass's own proposal is shown (`Reflection._answered`), which is read off the rows

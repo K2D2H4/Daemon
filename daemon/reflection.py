@@ -445,17 +445,55 @@ def _corrects(proposed: str, saved: str) -> bool:
     sound-alike of the save's own word - "배현" for "대현" is the transcript
     mishearing it (R1; review round 4). Only a correction takes the place of a save
     the verifier refused."""
-    said = saved.lower()
     theirs_values = concrete_tokens(saved)
     if any(
-        token not in said and not any(_sounds_alike(token, value) for value in theirs_values)
-        for token in concrete_tokens(proposed)
+        not any(_sounds_alike(token, value) for value in theirs_values)
+        for token in _new_values(proposed, saved)
     ):
         return True
-    mine, theirs = _WORD_RE.findall(proposed.lower()), _WORD_RE.findall(said)
-    new = [word for word in mine if not any(_one_word(word, other) for other in theirs)]
-    gone = [word for word in theirs if not any(_one_word(word, other) for other in mine)]
+    mine, theirs = _WORD_RE.findall(proposed.lower()), _WORD_RE.findall(saved.lower())
+    new, gone = _missing(mine, theirs), _missing(theirs, mine)
     return any(not any(_sounds_alike(word, other) for other in gone) for word in new)
+
+
+def _new_values(proposed: str, saved: str) -> list[str]:
+    """The values of `proposed` that `saved` does not hold, spacing aside
+    ("start.command를" is "start.command 를")."""
+    held = "".join(saved.lower().split())
+    return [token for token in concrete_tokens(proposed) if "".join(token.split()) not in held]
+
+
+def _missing(words: Sequence[str], other: Sequence[str]) -> list[str]:
+    """The words of one sentence the other does not have, spacing aside: a word -
+    or two or three of them written together - is had when it is a word of the
+    other, or two or three of its words written together, give or take an ending
+    (`_one_word`). "대현님" has "대현 님" and "띄워 달라" has "띄워달라"; "김대현" does
+    not have "대현" (review round 6)."""
+    units = ["".join(other[i:j]) for i in range(len(other)) for j in range(i + 1, i + 4)]
+    had: set[int] = set()
+    for i in range(len(words)):
+        for j in range(i + 1, min(i + 4, len(words) + 1)):
+            joined = "".join(words[i:j])
+            if any(_one_word(joined, unit) for unit in units):
+                had.update(range(i, j))
+    return [word for n, word in enumerate(words) if n not in had]
+
+
+def _moves(line: str, proposed: str, saved: str, names: Sequence[str] = ()) -> bool:
+    """Whether a line the owner said after a save bears on what `proposed` changes
+    in it: not a line that says nothing (`is_filler`), and one that holds a word
+    or a value new in `proposed` ("반말로", "네", run.command) or a value it drops
+    from the save (start.command). "고마워" or "오늘 날씨 진짜 좋다", cited beside
+    the save's words, does not (review round 6)."""
+    if is_filler(line, names):
+        return False
+    lowered = line.lower()
+    dropped = _new_values(saved, proposed)
+    if any(token in lowered for token in [*_new_values(proposed, saved), *dropped]):
+        return True
+    new = _missing(_WORD_RE.findall(proposed.lower()), _WORD_RE.findall(saved.lower()))
+    said = _WORD_RE.findall(lowered)
+    return any(_one_word(word, other) for word in new for other in said)
 
 
 _ENDINGS = frozenset(
@@ -3339,13 +3377,21 @@ class Reflection:
             # S10's "김대현 님" for "대현 님" (I2).
             cited = set(fact.evidence)
 
-            def rests_on_it(save: sqlite3.Row, cited: set[int] = cited) -> bool:
+            def rests_on_it(
+                save: sqlite3.Row, cited: set[int] = cited, body: str = fact.body
+            ) -> bool:
                 # The save's own words are never "after" it - a spoken save's
                 # utterance is attached after the call - and citing them does
                 # not excuse a later line cited beside them (review round 4).
+                # And a later line counts only when it bears on what this sentence
+                # changes in the save (`_moves`, review round 6).
                 asked_in = {int(item) for item in json.loads(save["evidence"])}
-                return all(
-                    said_at[item] <= _stated_at(save)
+                return not any(
+                    said_at[item] > _stated_at(save)
+                    and _moves(
+                        str((rows_by_id or {})[item]["content"]), body, str(save["body"]),
+                        self._wake_names,
+                    )
                     for item in cited - asked_in
                     if item in said_at
                 )
