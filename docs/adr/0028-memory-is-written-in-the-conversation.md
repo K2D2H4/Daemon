@@ -590,3 +590,11 @@ question follows), as it already read "기억해!", "기억해." and "기억해~
 
 **Not ruled out.** The night still writes a remembered "내일" out as a date
 (`CuratedMemory.reword`): code, not a model's wording, and it changes no other value.
+
+**Accepted, not fixed (review round 3, M4).** Voice continuity carries up to 120 minutes of
+earlier rows into a session, but the window `_answered`, `_read_beside` and the outside cut
+look back over is `NEAR_SESSION`, 15 minutes. A session 15-120 minutes back that read outside
+text reaches the current session's model through continuity and falls outside both cuts, so a
+value typed from it into a later call of the owner's is not seen as after an outside read.
+Cost if wrong: an outside-derived argument could ground an instruction when the owner reuses
+it 15-120 minutes later. The fix would be to compute the cut over the continuity window.
