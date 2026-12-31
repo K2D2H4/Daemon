@@ -843,6 +843,12 @@ class Settings(BaseSettings):
     DAEMON_SCREEN_ENABLED is one: acting on the screen is a further decision than
     seeing it."""
 
+    desktop_look_px: int | None = Field(default=None, ge=256, alias="DAEMON_DESKTOP_LOOK_PX")
+    """Long edge, in pixels, of the stills `desktop` shows the model of every display. Unset,
+    DAEMON_SCREEN_MAX_PX's value: a setting of its own because `see_screen` shares that one, and
+    whether a sharper still is read and aimed on better is measured for this tool alone
+    (`evals/desktop_field_aim_spike.py`)."""
+
     face_lipsync_enabled: bool = Field(default=False, alias="DAEMON_FACE_LIPSYNC_ENABLED")
     """Whether the face's mouth is rendered from the audio it is speaking.
 

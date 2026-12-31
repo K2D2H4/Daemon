@@ -955,8 +955,8 @@ class MacDesktopDriver:
 
     def displays(self) -> tuple[Display, ...]:
         return tuple(
-            Display(index, *map(round, frame))
-            for index, frame in enumerate(self._displays(), start=1)
+            Display(index, *map(round, frame), builtin=bool(self._cg.CGDisplayIsBuiltin(display)))
+            for index, (display, frame) in enumerate(self._screens(), start=1)
         )
 
     def capture(self, long_edge: int) -> tuple[bytes, ...]:

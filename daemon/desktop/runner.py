@@ -61,6 +61,9 @@ _THIS_STEP = frozenset({"not_sent", "misaimed", "picture_changed", "repeated"})
 _SAME_PLACE = 8  # points between a click that waited and the one sent for it
 _SAME_CLICK = 1.5  # of the 1000 across or down a picture: one off at most is the same click
 _SAME_FRAME = 4  # points that a control's frame may differ by between two looks and be the same
+_FIELD_NEAR = 60  # points from a click that typing follows to the field it is then for
+_FIELD_APART = 15  # points that one field has to be nearer than another to be the one
+_INSIDE = 6  # points from a field's edge that such a click is put, where the field is that large
 _LIST_SECONDS = 0.35  # for the controls read again before a click, as a look takes
 _MISSED = ": no control there on the pictures"
 _NOTHING = "no visible change on that display — do not assume it worked"
@@ -214,6 +217,25 @@ class BatchRunner:
             return _judged_at(step, self.seen()) if step.action in _CLICKS else None
 
         return tuple(map(name, steps))
+
+    def for_typing(
+        self, steps: Sequence[Step], front: tuple[int, int] | None = None
+    ) -> tuple[Step, ...]:
+        """The same steps, each click that typing follows at a point in the field it is for
+        (`_to_the_field`), by the newest look. `front`: the (pid, window) in front; without it,
+        the window the click's own point is in stands for it."""
+        seen = self.seen()
+        return tuple(
+            _to_the_field(step, seen, front) if _typing_follows(steps, index) else step
+            for index, step in enumerate(steps)
+        )
+
+    async def aimed_for_typing(self, steps: Sequence[Step]) -> tuple[Step, ...]:
+        """As `for_typing`, by the window that is in front: asked for only when a click would
+        go somewhere else than the model put it."""
+        if self.for_typing(steps) == tuple(steps):
+            return tuple(steps)
+        return self.for_typing(steps, await self.front())
 
     def not_on_theirs(self, steps: Sequence[Step], changes: int) -> str:
         """Why a click on a point among these is not to be asked about, or "": the newest look is
@@ -672,7 +694,8 @@ class BatchRunner:
         # So that the model can tell a miss without another look.
         there = _on(point, self.seen())
         on = "" if there is None else f" on '{_shown(there.name)}' ({there.role})"
-        return "pointer", act_on, f"{done} at {where}{on}{still}{missed}"
+        moved = f"; {step.moved}" if step.moved else ""
+        return "pointer", act_on, f"{done} at {where}{on}{still}{missed}{moved}"
 
     def _by_its_name(self, step: Step, controls: Sequence[Control]) -> Control | str:
         """The one control in front that a click's name is of, or why there is no telling."""
@@ -1292,6 +1315,72 @@ def _holding(point: tuple[int, int], seen: Seen) -> Control | None:
         if each.role not in ("text", "image") and _shows_at(each, point)
     ]
     return min(around, key=_area, default=None)
+
+
+def _typing_follows(steps: Sequence[Step], index: int) -> bool:
+    """Whether the step is a plain click with a `type` after it and nothing but keys and waits
+    between them: then it is for a place that text can go."""
+    if steps[index].action != "click":
+        return False
+    for later in steps[index + 1 :]:
+        if later.action == "type":
+            return True
+        if later.action not in ("press", "wait"):
+            return False
+    return False
+
+
+def _to_the_field(step: Step, seen: Seen, front: tuple[int, int] | None) -> Step:
+    """A click that typing follows, where the text can go. The model's aim is coarser than the
+    rows of a dense window: of five such clicks in real use two pressed the button under the
+    field and two were on no control, and the text went wherever the keyboard was. So a point that
+    is not on a field goes into the one field within `_FIELD_NEAR` of it, as near the model's
+    point as that field reaches, and the step says so. As it was sent: on a field already;
+    labelled `pay` or `delete` by the model; with no field that near on its display and, where
+    windows are known, in the window in front; or with two that near and neither nearer by
+    `_FIELD_APART`. What takes text is told by its role alone."""
+    point = _point_of(step, seen)
+    if point is None or step.effect in ("pay", "delete"):
+        return step
+    on = _holding(point, seen)
+    if on is not None and on.role in _TYPED_IN:
+        return step
+    here = front or _window_at(point, _lands_on(point, seen), seen)
+    fields = [
+        each
+        for each in seen.controls
+        if each.role in _TYPED_IN
+        and _away(each, point) <= _FIELD_NEAR
+        and (not each.window or here is None or (each.pid, each.window) == here)
+    ]
+    # A combobox and the field in it are one place.
+    groups = sorted(_apart(fields), key=lambda group: min(_away(each, point) for each in group))
+    away = [min(_away(each, point) for each in group) for group in groups]
+    if not groups or (len(away) > 1 and away[1] - away[0] < _FIELD_APART):
+        return step
+    field = _the_one(groups[0])
+    assert field is not None
+    display = seen.displays[(step.display or 1) - 1]
+    inside = [
+        min(max(at, edge + inset), edge + size - 1 - inset)
+        for at, edge, size in zip(point, (field.x, field.y), (field.w, field.h), strict=True)
+        for inset in [min(_INSIDE, (size - 1) // 2)]
+    ]
+    across = round((inside[0] - display.x) * GRID / display.w)
+    down = round((inside[1] - display.y) * GRID / display.h)
+    if not (0 <= across <= GRID and 0 <= down <= GRID):
+        return step  # the field is on another display
+    there = _on_display(across, down, display)
+    takes = _holding(there, seen)
+    if not _shows_at(field, there) or takes is None or takes.role not in _TYPED_IN:
+        return step  # covered there, or something in the field would get the click
+    name = _shown(field.name)
+    what = f"the text field '{name}'" if name else "a text field"
+    moved = (
+        f"from {_where(step)} it went to {what} {round(_away(field, point))} pt away, since "
+        "typing follows"
+    )
+    return replace(step, x=across, y=down, moved=moved)
 
 
 def _window_at(

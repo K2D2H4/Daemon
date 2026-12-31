@@ -23,6 +23,7 @@ class Display:
     y: int
     w: int
     h: int
+    builtin: bool = False  # the laptop's own panel; the main one is whichever has the menu bar
 
 
 @dataclass(frozen=True, slots=True)

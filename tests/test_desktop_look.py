@@ -8,6 +8,7 @@ import io
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -100,7 +101,49 @@ async def test_a_look_has_one_picture_per_display_and_a_note_in_order():
     look = await looker(FakeDriver()).look()
     assert isinstance(look, Look)
     assert [pixels(jpeg).size for jpeg in look.pictures] == [(1024, 576), (1024, 662), (1024, 576)]
-    assert look.note == "Display 1 of 3 (main), display 2 of 3, display 3 of 3, in that order."
+    assert look.note == (
+        "Display 1 of 3 (main, in the middle), display 2 of 3 (on the left), display 3 of 3 "
+        "(on the right), in that order."
+    )
+
+
+async def note_of(*screens: Display) -> str:
+    driver = FakeDriver()
+    driver.screens = screens
+    driver.found = []
+    look = await looker(driver).look()
+    assert look is not None
+    return look.note
+
+
+async def test_the_note_says_which_display_is_the_laptops_own_and_where_each_stands():
+    """The owner's three: the main one is an external in the middle, the laptop is left of it."""
+    assert await note_of(MAIN, replace(LEFT, builtin=True), RIGHT) == (
+        "Display 1 of 3 (main, in the middle), display 2 of 3 (the laptop's built-in screen, on "
+        "the left), display 3 of 3 (on the right), in that order."
+    )
+
+
+async def test_the_note_of_two_displays_beside_or_over_each_other():
+    assert await note_of(replace(MAIN, builtin=True), Display(2, 2560, 0, 1920, 1080)) == (
+        "Display 1 of 2 (main, the laptop's built-in screen, on the left), display 2 of 2 (on "
+        "the right), in that order."
+    )
+    assert await note_of(MAIN, Display(2, 300, -1080, 1920, 1080)) == (
+        "Display 1 of 2 (main, below), display 2 of 2 (above), in that order."
+    )
+
+
+async def test_the_note_of_one_display_says_nothing_more():
+    assert await note_of(replace(MAIN, builtin=True)) == "Display 1 of 1 (main), in that order."
+
+
+async def test_a_display_that_is_neither_beside_nor_between_the_others_gets_no_place():
+    # Two side by side and one over both of them.
+    over = Display(3, 1000, -1080, 1920, 1080)
+    assert await note_of(MAIN, Display(2, 2560, 0, 1920, 1080), over) == (
+        "Display 1 of 3 (main), display 2 of 3, display 3 of 3 (above), in that order."
+    )
 
 
 async def test_no_number_is_drawn_on_what_can_be_pressed():

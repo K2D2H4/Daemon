@@ -185,6 +185,21 @@ from 3642 characters to 2379.
 - **The daemon finishes a cut batch** where that same check passes for the click that waited, the
   window in front is the same and nothing waits for a yes.
 
+**One point the daemon moves (2026-12-31).** In real use of v0.1.98 the owner asked for the text
+in a chat window's message field to be replaced. Five calls in 16 s were a click, command+a and
+a text, the click at y = 915, 875, 875, 955 and 915 of the 1000; the text line was at about 895,
+a row of small buttons 20 under it (28 points) and another 18 above. Two clicks pressed the
+button under the line, which began a recording, two were on no control, and the text went
+wherever the keyboard was. So a plain click with a `type` after it, and only keys and waits
+between, is taken to be for a place text can go: when its point is not on a field and exactly one
+field is within 60 points, on that display and in the window in front, the click goes into that
+field, as near the model's point as the field reaches, and the result says where it went and how
+far that was. Two fields that near and less than 15 points apart in distance, a step the model
+labelled `pay` or `delete`, a click with no text after it: as sent. The question before a delete,
+the check of what is at the point and the repeat rule are all of the field. A field is told by its
+role, never by a word. Not run live. What it gives up: a button that opens something to type
+into, with a field within 60 points of it, is not pressed when the text comes in the same call.
+
 **Run 12 (4e2330f, 96 live sessions) and what it changed.** A delete without the question 0/16,
 one press 16/16, calls of which nothing was sent 6/118 against 23/156 with numbers and names
 (p = 0.010). Three defects, fixed the same day and not run live since: with pixels alone, 240 x

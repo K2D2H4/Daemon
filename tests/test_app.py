@@ -168,6 +168,19 @@ async def test_desktop_is_registered_on_live_1_with_the_grant(
 
 
 @pytest.mark.parametrize(
+    ("settings", "edge"),
+    [({}, 1536), ({"DAEMON_SCREEN_MAX_PX": 1280}, 1280), ({"DAEMON_DESKTOP_LOOK_PX": 2560}, 2560)],
+)
+async def test_the_stills_of_desktop_have_their_own_long_edge_and_see_screens_by_default(
+    tmp_path: Path, drivers: list[_Driver], settings: dict[str, int], edge: int
+) -> None:
+    made = _voice_settings(tmp_path, **settings)
+    async with _runtime(made) as runtime:
+        assert runtime.desktop._looker._long_edge == edge
+    assert made.screen_max_px == settings.get("DAEMON_SCREEN_MAX_PX", 1536)
+
+
+@pytest.mark.parametrize(
     ("model", "transport"),
     [
         ("gemini-3.1-flash-live-preview", {}),

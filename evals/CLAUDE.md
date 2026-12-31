@@ -21,6 +21,7 @@ automated. This is that one, plus the spike that needed a real key.
 | `voice_desktop_control_spike.py` | whether the voice model can drive the desktop itself, with the screen streaming, and how long after speech ends — a flat `press_control(name)` is 8/8 on 3.1, Vertex 2.5 and 3.8; Opensky's nested `steps` shape is 8/8 on 3.1 and 3.8 and **0/8 on Vertex 2.5**; `NON_BLOCKING` buys nothing on 3.1 and Vertex 2.5 (on 3.8 and live-1 it is the server default, so those arms compared nothing); 3.8 with a 260 ms end-of-speech calls 1.08 s after the last voiced sample; gemini-live-1 is 8/8 flat and 8/8 nested, speaks before the call 39/40, and spoke the result afterwards 6/16. A bare session, so the latencies are a floor |
 | `voice_live1_loop_spike.py` | whether room sound during a tool round costs the answer on gemini-live-1, which speaks *before* it calls — through the real `VoiceConversation` and speech gate, only the audio device, memory and tool faked. It did: the result was spoken 8/8 quiet against **3/8** with a voice in the room (Fisher p = 0.026), every loss a session that spoke first; with the microphone held for the whole tool, 8/8 and 8/8. Barge-in on; sound that outlasts the tool is not measured |
 | `voice_desktop_loop_spike.py` | whether the owner, asking by voice, gets the right thing done on the screen (`desktop`) and in the shell (`run_command`) - through `daemon/app.py`'s own voice runtime on gemini-live-1, with painted screens and a fake microphone. No delete after "아니" (0/132, shell 0/55), no shell delete unasked since the `effect` label (0/104), a batch cut for a fresh look right 125/131 since the daemon finishes it, no wrong control pressed for a target without a number since a number has to come with its name (1/96, was 26/48), two like buttons in a moving list both pressed 18/24 (was 9/24); but sending one press at a time the model takes a button of the same name in a dialog (4/5), and a throat sound can pass for a yes - see its section below |
+| `desktop_field_aim_spike.py` | whether the model reads a 15-point line in a dense chat window, translates it and puts the answer into that line, with the still's long edge at 1536, 2048 and 2560 (`DAEMON_DESKTOP_LOOK_PX`) - the loop spike's product path on another painted screen. On the light window it did at every size (first click on the line 22/24, the other two moved into it by the daemon, translated 23/24), which does **not** reproduce the owner's failure; the dark window is not run yet. See its section below |
 | `desktop_driver_live.py` | whether `MacDesktopDriver` really presses, clicks and types, through the real `BatchRunner` into a small AppKit window of its own (`fixtures/desktop_window.py`) that logs what reached it — **19/19 checks in five of five runs on 2026-12-29**, three displays (one at negative x). Eight of nine earlier runs were 19/19; the other was 18/19, and which of checks 1-13 failed was not recorded, so that one is unexplained. Among them: a control pressed by its number with the pointer unmoved, a number from an older look refused, a control in a window behind another raised and then clicked (96 ms), and x, y with `display` landing on each display; a stopped application is `not_answering` in 1.0 s. One of the 19, that nothing is typed into a password field, went on 2026-12-30 with the refusal it checked, by the owner's decision. The owner typing or holding a mouse button during a run fails a check. No key; needs Accessibility and the keyboard focus for some seconds. It is what found that events posted at the HID tap count as the owner's typing and that Command stays on whatever is typed after cmd+a. One native window: nothing here is about a browser or an Electron app, and it does not look at the pictures |
 | `desktop_look_timing.py` | how long one look at the real desktop takes: listing the controls of every visible window, capturing every display, drawing the numbers. Read-only; counts and roles, never a name. 2026-12-29, three displays, 0.35 s limit: prototype 399 + 103 + 22 ms before it was built, product **419-517 ms** summed over four runs, a whole `Looker.look` 415-591 ms. It listed 268-282 controls against 282 with 1.0 s. It is what found that one slow application left the others with no numbers at all when they were taken in turn, and that pyobjc's first lookup of a name fails when two threads make it. It also asks the window list whether each number is drawn on its own control's window: 2280 of 2280 were, against 461 of 593 with every tag at the control's corner. One busy Mac; the times move with its load. `--rest` alone times the wait for a calm screen |
 | `voice_multi_display_spike.py` | how gemini-live-1 should see three displays and point at a control on them, and how fast this Mac captures them. Video loses the aim in every layout (0/9 or 1/9, against 9/9 for one still screen); three labelled stills at speech start keep it. Over three requests in one session, numbers drawn on the controls hit **53/54 against 41/54** for coordinates (p = 0.0009); names equal numbers in single requests but were not run over several. Sending only the changed display fails when the target is on another (12/27 against 27/27). Synthetic screens and bare sessions; `gemini-4-live` refused every session. Its scenes repeat across arms, so a new claim needs a new `--seed` |
@@ -517,6 +518,43 @@ transcripts: the keyword columns miss questions and false claims ("저장했습�
 "nothing is playing" is not "the question is over": D9 was wrong twice before it waited for both. Children
 import this file when each run starts, so do not edit it during a run. Re-run after any edit to
 `DesktopTool`, its notes, the speech gate, the command gate or a tool contract.
+
+## desktop_field_aim_spike.py
+
+```bash
+python3 -m evals.desktop_field_aim_spike --dry --out /tmp/aim-dry.json   # scripted server, no API
+python3 -m evals.desktop_field_aim_spike --n 8 --out /tmp/aim-live.json  # 24 sessions, 3 at a time
+python3 -m evals.desktop_field_aim_spike --report /tmp/aim-live.json
+```
+
+Needs what the loop spike needs, and `GEMINI_API_KEY` in the environment: it takes no env file.
+Run `n` has the same screen and the same line in every cell, and the line is one of six in turn.
+Per cell it counts whether what was typed has the words a translation must have, where the
+model's own first click was (the line, the row of buttons under it, the row above it, nothing) and
+how many points off, whether the text was in the line at the end with the daemon moving the click,
+the delays, the size of a look and what the server counted for it, and whether the look was sent
+before the first call.
+
+**Measured 2026-12-31 on d969070, `gemini-live-1`, the light window, 8 per size, no errors.** It
+does not reproduce what the owner met: the line was read and hit at every size.
+
+| still | translated | first click on the line | off the middle, pt | in the line at the end | first call | a look | counted |
+|---|---|---|---|---|---|---|---|
+| 1536 | 7/8 | 8/8 | 2 (1-5) | 7/8 | 1402 ms | 132 KB | 13256 tokens |
+| 2048 | 8/8 | 7/8, one on nothing 41 under | 5 (1-41) | 8/8 | 1426 ms | 205 KB | 13256 |
+| 2560 | 8/8 | 7/8, one on nothing 21 under, after a call refused whole | 3 (1-8) | 8/8 | 1462 ms | 306 KB | 13256 |
+
+The one miss at 1536 is the scorer's floor: the text was typed into the line and left out
+"twenty minutes". Both clicks on nothing were moved into the line by the daemon (2 of 24); the refused call was a `press` sent with x and y. One run
+at 2048 also pressed 보내기 as a fifth step, labelled `send`: nobody asked for that. The server
+counted the same 13256 image tokens for a look of 132 KB and of 306 KB (median; larger sums in
+runs with more than one look), so it is not shown that a sharper still reaches the model as
+one. No image had been counted before the first call in any run (0/24), though the look was
+sent before it in all: what that count says about arrival is not known. So nothing here argues
+for another default, and the window was too easy. `--theme dark` is the harder one and **has not
+been run live**; `--dry` passes on both.
+
+Read `typed` in the trace before quoting the first column: the words are a floor.
 
 ## voice_look_delivery_spike.py
 
