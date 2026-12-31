@@ -253,17 +253,26 @@ class StandingReader:
         return asked_for(self._store, row)
 
     def _candidates(self, row: sqlite3.Row) -> tuple[list[sqlite3.Row], list[sqlite3.Row]]:
-        """The calls the save cites, and the other calls of its conversation."""
+        """The calls the save cites, and the other calls of its conversation.
+
+        Never one made at or after the first outside text of its conversation or
+        of the near one before it - the cut `Reflection._grounds` makes for a
+        pass reading both (review round 4): a page read there and an address
+        opened here is the page's address, whatever road the instruction took."""
         cited_ids = [int(i) for i in json.loads(row["evidence_actions"] or "[]")]
         cited = self._store.actions_by_ids(cited_ids)
         session = self._store.actions_for_session(row["session_id"])
         rest = [a for a in session if int(a["id"]) not in cited]
+        cut = _outside_from(self._store, row["session_id"])
 
         def usable(actions: Any) -> list[sqlite3.Row]:
             return [
                 a
                 for a in actions
-                if a["tool"] in BINDABLE_TOOLS and not a["outside"] and not a["reindexed"]
+                if a["tool"] in BINDABLE_TOOLS
+                and not a["outside"]
+                and not a["reindexed"]
+                and (cut is None or (a["ts"], int(a["id"])) < cut)
             ]
 
         return usable(cited.values()), usable(rest)
@@ -279,6 +288,38 @@ class StandingReader:
             for row in self._store.active_entries(limit)
             if not row["no_mention"]
         ]
+
+
+def _outside_from(store: Store, session_id: str) -> tuple[str, int] | None:
+    """Where outside text first came in: the first `outside` call or untrusted row
+    of this conversation or of the one that ended `NEAR_SESSION` or less before
+    it began, as `(ts, action id)` (0 for a row); None when none did."""
+    # Here and not at the top: `daemon.reflection` imports this module.
+    from daemon.reflection import NEAR_SESSION, _session_start
+
+    rows = store.session_rows(session_id)
+    starts = [parse_iso(r["ts"]) for r in rows[:1]]
+    opened = _session_start(session_id)
+    if opened is not None:
+        starts.append(opened)
+    read = [session_id]
+    if starts:
+        first = min(starts)
+        before = [
+            other
+            for other in store.sessions_between(first - NEAR_SESSION, first)
+            if other["session_id"] != session_id and parse_iso(other["last_ts"]) <= first
+        ]
+        if before:
+            read.append(max(before, key=lambda other: other["last_ts"])["session_id"])
+    firsts = [
+        (a["ts"], int(a["id"])) for sid in read for a in store.actions_for_session(sid)
+        if a["outside"]
+    ]
+    firsts += [
+        (r["ts"], 0) for sid in read for r in store.session_rows(sid) if r["origin"] == "untrusted"
+    ]
+    return min(firsts, default=None)
 
 
 def freeze_bindings(store: Store, session_id: str) -> dict[int, int]:

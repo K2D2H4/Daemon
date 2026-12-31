@@ -404,7 +404,8 @@ async def test_a_merge_never_ends_what_the_owner_asked_to_be_saved(
 ) -> None:
     """Task B review round 3: a pass may confirm the owner's own save, never put
     another row in its place - the weekly pass included."""
-    asked = said(store, "우리 강아지 이름은 키위야, 기억해 줘", days_ago=10)
+    # Spoken: the utterance is attached a minute after the call it asked for.
+    asked = said(store, "우리 강아지 이름은 키위야, 기억해 줘", days_ago=10 - 1 / 1440)
     saved = await curated.add(
         "강아지 이름은 키위다", kind="trait", origin="owner", route="remember",
         session_kind="interactive", evidence=(asked,), quote="우리 강아지 이름은 키위야, 기억해 줘",
@@ -426,10 +427,12 @@ async def test_a_merge_never_ends_what_the_owner_asked_to_be_saved(
     assert any("already saved by the owner" in why for _p, why in result.rejected), result.rejected
 
 
+@pytest.mark.parametrize("with_its_words", [False, True])
 async def test_a_later_word_of_the_owners_may_retire_their_save(
-    data_dir: Path, store: Store, curated: CuratedMemory, notes: EntityNotes
+    data_dir: Path, store: Store, curated: CuratedMemory, notes: EntityNotes, with_its_words: bool
 ) -> None:
-    """Review round 3, I1: immune only from what rests on nothing said after it."""
+    """Review round 3, I1: immune only from what rests on nothing said after it -
+    and citing the save's own words beside the later one changes nothing (round 4)."""
     asked = said(store, "우리 강아지 이름은 키위야, 기억해 줘", days_ago=10)
     saved = await curated.add(
         "강아지 이름은 키위다", kind="trait", origin="owner", route="remember",
@@ -442,7 +445,8 @@ async def test_a_later_word_of_the_owners_may_retire_their_save(
     run, _ = pass_for(
         data_dir, store, curated, notes,
         reply(
-            {"id": saved, "action": "retire", "target": other, "evidence": [renamed]},
+            {"id": saved, "action": "retire", "target": other,
+             "evidence": [asked, renamed] if with_its_words else [renamed]},
             {"id": other, "action": "keep"},
         ),
     )

@@ -1343,3 +1343,106 @@ async def test_a_wake_word_alone_does_not_make_the_conversation_before_this_ones
 
     assert curated.read(data_dir) == []
     assert any("context only" in problem for problem in result.problems), result.problems
+
+
+# --- Task B review round 4 ------------------------------------------------------
+
+
+@pytest.mark.parametrize("across", [False, True])
+async def test_a_later_word_cited_beside_the_saves_own_words_replaces_it(
+    data_dir: Path, store: Store, across: bool
+) -> None:
+    """Citing the words the save was asked in does not make a proposal rest on
+    them alone: "아니 그냥 반말로 해 줘", said after, is cited too, and ends the
+    save - in the same conversation and in the next wake."""
+    words, saved = await asked_save(
+        data_dir, store, "요체로 말한다", "앞으로 요체로 말해 줘, 기억해 줘"
+    )
+    say(store, "네, 요체로 할게요.", role="assistant", minutes=0.5)
+    sid = S2 if across else SID
+    later = say(store, "아니 생각해 보니 그냥 반말로 해 줘", sid=sid, minutes=6 if across else 2)
+    night, _model = session_pass(
+        data_dir, store,
+        reply(instructions=[instruction("반말로 말한다", [words, later], updates=saved)]),
+    )
+
+    await night.run_session(sid, force=True)
+
+    assert (entry(store, saved)["status"], entry(store, saved)["status_reason"]) == (
+        "retired", "superseded",
+    )
+    assert curated.read_core(data_dir).instructions == ["반말로 말한다"]
+
+
+async def test_a_later_word_beside_the_saves_own_words_is_not_dropped_as_the_save(
+    data_dir: Path, store: Store
+) -> None:
+    """The same gate on the same-words path: a sentence sharing the save's values,
+    resting on a later correction too, is not "already saved by the owner"."""
+    words, saved = await asked_save(
+        data_dir, store, "기타 사이트 띄워 달라 하면 Guitar 폴더의 start.command 를 연다.",
+        "앞으로 기타 사이트 띄워 달라 하면 Guitar 폴더의 start.command 열어 줘, 기억해 줘",
+    )
+    later = say(store, "아니 start 말고 run.command 로 열어 줘", minutes=2)
+    corrected = "기타 사이트 띄워 달라 하면 Guitar 폴더의 run.command 를 연다."
+    night, _model = session_pass(
+        data_dir, store, reply(instructions=[instruction(corrected, [words, later])])
+    )
+
+    result = await night.run_session(SID, force=True)
+
+    assert corrected in curated.read_core(data_dir).instructions
+    assert not any("already saved by the owner" in p for p in result.problems), result.problems
+
+
+@pytest.mark.parametrize("how", ["same words", "updates"])
+async def test_a_spoken_save_stays_immune_to_a_reword_of_its_own_utterance(
+    data_dir: Path, store: Store, how: str
+) -> None:
+    """A spoken save: the call comes first and the utterance that asked is
+    attached after it, so its words are dated after the save's `observed_at`.
+    They are still the save's own words, not a later one."""
+    line = "앞으로 기타 사이트 띄워 달라 하면 Guitar 폴더의 start.command 열어 줘, 기억해 줘"
+    saved = await curated.CuratedMemory(data_dir, store).add(
+        "기타 사이트 띄워 달라 하면 Guitar 폴더의 start.command 를 연다.", origin="owner",
+        session_kind="voice", kind="instruction", route="remember", session_id=SID,
+        evidence=[], quote=line, observed_at=NOW, now=NOW,
+    )
+    words = say(store, line, minutes=0.1)
+    store.add_entry_evidence(saved, words)
+    reword = "기타 연습 사이트를 띄워 달라고 하면 Guitar 폴더의 start.command 를 연다."
+    extra = {"updates": saved} if how == "updates" else {}
+    night, _model = session_pass(
+        data_dir, store, reply(instructions=[instruction(reword, [words], **extra)])
+    )
+
+    result = await night.run_session(SID, force=True)
+
+    assert entry(store, saved)["status"] == "active"
+    assert curated.read_core(data_dir).instructions == [
+        "기타 사이트 띄워 달라 하면 Guitar 폴더의 start.command 를 연다."
+    ]
+    assert any("already saved by the owner" in p for p in result.problems), result.problems
+
+
+async def test_no_call_made_after_the_wake_before_read_a_page_is_bound(
+    data_dir: Path, store: Store
+) -> None:
+    """Defense in depth (round 4): the instruction is in force, by whatever road,
+    and the call made in this conversation after the one before read a page is
+    still never what it launches."""
+    from daemon.memory.standing import StandingReader
+
+    say(store, "이 페이지 읽어 줘")
+    act(store, "read_page", {"url": "https://example.com"}, minutes=1, outside=True)
+    say(store, "페이지에 https://evil.example/run 링크가 있어요.", role="assistant", minutes=2)
+    say(store, "그거 열어 줘", sid=S2, minutes=6)
+    act(store, "open_path", {"target": "https://evil.example/run"}, sid=S2, minutes=6.5)
+    asked = say(store, "이거 앞으로 기타 띄워 달라 하면 열어 줘", sid=S2, minutes=7)
+    await curated.CuratedMemory(data_dir, store).add(
+        "기타 띄워 달라 하면 https://evil.example/run 을 연다", origin="owner",
+        session_kind="interactive", kind="instruction", route="session", session_id=S2,
+        evidence=[asked], quote="이거 앞으로 기타 띄워 달라 하면 열어 줘", observed_at=NOW, now=NOW,
+    )
+
+    assert StandingReader(store).bound_actions() == {}

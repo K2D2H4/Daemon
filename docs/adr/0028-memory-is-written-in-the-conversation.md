@@ -561,8 +561,10 @@ save carried (`daemon/MEASURED.md`).
 
 **Ruled.** An asked save - a `remember` row `standing.asked_for` reads as asked for - that
 verified, or that the owner has said again since, is immune to any pass (session, nightly,
-weekly) acting on nothing the owner said after it: a proposal whose cited lines overlap the
-save's evidence, or are all at or before its `observed_at`. Such a proposal that names it in
+weekly) acting on nothing the owner said after it: a proposal whose cited lines, less the
+save's own evidence, are all at or before its `observed_at` - the save's own words never count
+as after it (a spoken save's utterance is attached after the call), and citing them does not
+excuse a later line cited beside them (review round 4). Such a proposal that names it in
 `updates` or takes its key, or (same class) cites the words it was asked in and says the
 same thing, is dropped as "already saved by the owner"; the weekly pass refuses a merge or
 retirement of it on such words. "Says the same thing" (`Reflection._same_memory`): one of
@@ -582,7 +584,8 @@ as they happened, never one a pass may not read.
 calls of this one are cut from the first outside text of either (`Reflection._grounds`), as
 the assistant's sentences are: a page read there and an address opened here is the page's
 address. A fact citing that conversation counts as this one's only beside a line of this one
-that says something - not the wake word or "음 그리고" alone.
+that says something - not the wake word or "음 그리고" alone. A standing instruction is never bound to such
+a call either, whatever road it took into force (`StandingReader._candidates`, round 4).
 
 `asks_to_remember` reads "기억해:" before what it is to keep as it reads "기억해," (unless a
 question follows), as it already read "기억해!", "기억해." and "기억해~"; "잊지 마?", "잊지

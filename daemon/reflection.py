@@ -3272,8 +3272,14 @@ class Reflection:
             cited = set(fact.evidence)
 
             def rests_on_it(save: sqlite3.Row, cited: set[int] = cited) -> bool:
-                return bool(cited & set(json.loads(save["evidence"]))) or all(
-                    said_at[item] <= _stated_at(save) for item in cited if item in said_at
+                # The save's own words are never "after" it - a spoken save's
+                # utterance is attached after the call - and citing them does
+                # not excuse a later line cited beside them (review round 4).
+                asked_in = {int(item) for item in json.loads(save["evidence"])}
+                return all(
+                    said_at[item] <= _stated_at(save)
+                    for item in cited - asked_in
+                    if item in said_at
                 )
 
             targets = [by_id.get(fact.updates) if fact.updates is not None else None, holder]
@@ -3298,7 +3304,9 @@ class Reflection:
                     (
                         save
                         for save in same_words
-                        if _verified(save) and _same_memory(fact.body, str(save["body"]))
+                        if _verified(save)
+                        and rests_on_it(save)
+                        and _same_memory(fact.body, str(save["body"]))
                     ),
                     None,
                 )

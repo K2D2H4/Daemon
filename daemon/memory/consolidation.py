@@ -1186,13 +1186,11 @@ class Consolidation:
                 and saved["route"] == "remember"
                 and asked_for(self._store, saved)
                 and _verified(saved)
-                and (
-                    set(proposal.evidence) & set(json.loads(saved["evidence"]))
-                    or all(
-                        parse_iso(shown[cited]["ts"]) <= _stated_at(saved)
-                        for cited in proposal.evidence
-                        if cited in shown
-                    )
+                and all(
+                    parse_iso(shown[cited]["ts"]) <= _stated_at(saved)
+                    for cited in set(proposal.evidence)
+                    - {int(item) for item in json.loads(saved["evidence"])}
+                    if cited in shown
                 )
             ):
                 # What the owner asked to be saved is confirmed, never replaced by
