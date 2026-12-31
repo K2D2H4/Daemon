@@ -117,6 +117,11 @@ class DesktopControl(Protocol):
         """That one has been sent to the model: it may be held back for a while, or dropped."""
         ...
 
+    async def shown_after_open(self, content: str) -> ToolOutput | None:
+        """`open_path` has just opened something and said `content`: that with pictures of the
+        screens once they rest, which then count as given. None when there are none to give."""
+        ...
+
 
 class DesktopTool:
     """Implements `Tool` and `DesktopControl`."""
@@ -438,6 +443,18 @@ class DesktopTool:
 
     def look_given(self, look: Look) -> None:
         self._runner.given(look.seen, look.front)
+
+    async def shown_after_open(self, content: str) -> ToolOutput | None:
+        # Its result had no pictures, and two seconds later a click and cmd+v went out on those
+        # from before the application came forward. Settled as after this tool's own `open`.
+        if self._running or self.confirmation_pending():  # as `look_for_speech`
+            return None
+        await self._looker.settle(None, _REST_CEILING["open"], lambda: self._owner_spoke)
+        look = await self._looker.look(force=True)
+        if look is None:
+            return None
+        shown = self._shown(content, look)
+        return replace(shown, content=f"{shown.content}\n{_AFTER_BATCH}", images_in_result=True)
 
     async def aclose(self) -> None:
         """Ends the threads. `ToolRunner.aclose` calls it at shutdown."""

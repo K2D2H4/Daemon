@@ -192,6 +192,10 @@ from 3642 characters to 2379.
   passed, and the paste went into the wrong page. A batch that begins with `open` is as before,
   and so is everything when the Mac does not say what is in front; where either side has no
   window number, only the application is compared. A yes to a held batch keeps its own rule.
+  And so that the refusal is not what `open_path` costs each time: on voice with desktop control
+  on, a successful `open_path` result carries pictures of the screens at rest, as a batch's
+  does (`DesktopControl.shown_after_open`, settled for as long as this tool's own `open`), and
+  they count as given. Elsewhere `open_path` is as it was. Neither was run live.
 - **The daemon finishes a cut batch** where that same check passes for the click that waited, the
   window in front is the same and nothing waits for a yes.
 

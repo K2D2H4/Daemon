@@ -199,3 +199,42 @@ async def test_a_new_session_has_seen_no_window():
     it.tool.new_session()
     it.driver.window = NOTES
     assert "Sent: pressed the keys a" in (await it.tool.run(keys("a"))).content
+
+
+# --- after `open_path` (the voice conversation asks for it) ----------------------
+
+
+async def test_what_open_path_opened_is_shown_and_the_batch_after_it_goes_first_time():
+    it = await seeing("New page")
+    theirs = {"pid": NOTES.pid, "window": NOTES.window}
+    it.driver.window = NOTES  # `open_path` did that
+    it.driver.found = [replace(each, **theirs) for each in it.driver.found]
+    out = await it.tool.shown_after_open("opened Notes")
+    assert out is not None
+    assert out.content == (
+        f"opened Notes\n{NOTE}\n"
+        "These are the owner's screens now. If what the owner asked for is not done yet, send "
+        "the next step from these pictures; if it is done, say what happened and do nothing "
+        "more."
+    )
+    assert [image.data for image in out.images] == [b"one", b"two"] and out.images_in_result
+    # At rest first, for as long as this tool's own `open` gets, and of every display.
+    assert it.looker.settled == [(None, 2.0)] and it.looker.looks == [True]
+    out = await it.tool.run(paste("New page"))
+    assert "Sent: clicked" in out.content and "Sent: pressed the keys cmd+v" in out.content
+
+
+async def test_without_that_look_the_same_batch_is_refused():
+    it = await seeing("New page")
+    it.driver.window = NOTES
+    assert (await it.tool.run(paste("New page"))).content == REFUSED
+
+
+async def test_no_pictures_after_open_path_while_a_batch_waits_for_a_yes_or_none_can_be_taken():
+    it = await seeing()
+    await it.tool.run(keys("cmd+backspace"))
+    assert it.tool.confirmation_pending()
+    assert await it.tool.shown_after_open("opened Notes") is None and it.looker.looks == []
+    it = await seeing()
+    it.looker.answers = False
+    assert await it.tool.shown_after_open("opened Notes") is None
