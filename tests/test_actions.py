@@ -296,6 +296,76 @@ def test_what_is_not_a_secret_is_left_alone() -> None:
     assert actions.redact_arguments(plain) == plain
 
 
+@pytest.mark.parametrize(
+    "plain",
+    [
+        "open ~/Guitar/start.command",
+        "echo 기타 연습",
+        "git checkout -b feature/token-refresh-fix",
+        "git push -u origin fix/secret-key-rotation",
+        "sort -u ~/노트/할 일.txt",
+        # `sk-` in the middle of a word is not the start of a key.
+        "open ~/Documents/risk-assessment-final-2026-v2.pdf",
+        "git switch task-redaction-of-secrets-v2",
+        'git commit -m "fix: 토큰 갱신 순서"',
+        "curl http://localhost:8080/health",
+        "git clone git@github.com:someone/repo.git",
+        "curl https://someone@example.com/집",
+        "기타 Key: Am, 템포 12:30 에 맞춰서",
+        "ssh -p 2222 집서버",
+        "docker login --password-stdin registry.local",
+        "tool --token-file ~/집/token.txt run",
+    ],
+)
+def test_ordinary_commands_paths_and_korean_are_not_mangled(plain: str) -> None:
+    assert actions.redact_text(plain) == plain
+    assert actions.redact_arguments({"command": plain}) == {"command": plain}
+
+
+@pytest.mark.parametrize(
+    ("text", "kept"),
+    [
+        # A key is still a key at the start, after a space, a quote or an `=`.
+        (f"{SK} 로 로그인", "[redacted] 로 로그인"),
+        (f'key="{SK}"', 'key="[redacted]"'),
+        # Headers: a colon, and a value that may hold a space.
+        ('curl -H "X-API-Key: abc123" x.test', 'curl -H "X-API-Key: [redacted]" x.test'),
+        ("curl -H 'Authorization: token abc123' x", "curl -H 'Authorization: [redacted]' x"),
+        (
+            'curl -H "Authorization: Basic dXNlcjpwYXNz" x.test',
+            'curl -H "Authorization: [redacted]" x.test',
+        ),
+        ('-H "Ocp-Apim-Subscription-Key: 9f8e" x', '-H "Ocp-Apim-Subscription-Key: [redacted]" x'),
+        ("Cookie: sid=abc; theme=dark", "Cookie: [redacted]"),
+        ("password: hunter2", "password: [redacted]"),
+        # Flags.
+        ("mysql --password hunter2 -e 'select 1'", "mysql --password [redacted] -e 'select 1'"),
+        ("gh auth login --with-token abc123", "gh auth login --with-token [redacted]"),
+        ("tool --api-key=abc123 run", "tool --api-key=[redacted] run"),
+        ('tool --client-secret "abc def" run', "tool --client-secret [redacted] run"),
+        ("curl -u 대현:hunter2 https://x.test", "curl -u 대현:[redacted] https://x.test"),
+        ("curl --user 'me:hun ter2' x.test", "curl --user 'me:[redacted]' x.test"),
+        # A password inside a URL.
+        ("git clone https://me:hunter2@github.com/me/repo.git", "git clone https://me:[redacted]@github.com/me/repo.git"),
+        ("psql postgres://앱:p%40ss@db.local:5432/집", "psql postgres://앱:[redacted]@db.local:5432/집"),
+        # Assignments whose name only contains the word, and quoted values.
+        ("AWS_SECRET_ACCESS_KEY=abc/def+ghi aws ls", "AWS_SECRET_ACCESS_KEY=[redacted] aws ls"),
+        ('export API_KEY="abc def" && ./배포.sh', "export API_KEY=[redacted] && ./배포.sh"),
+        ("export DB_PASSWORD='hun ter2'", "export DB_PASSWORD=[redacted]"),
+        ("GITHUB_TOKEN=abc123 gh pr list", "GITHUB_TOKEN=[redacted] gh pr list"),
+        # A request body.
+        (
+            """curl -d '{"user": "대현", "password": "hun ter2", "n": 1}' x.test""",
+            """curl -d '{"user": "대현", "password": [redacted], "n": 1}' x.test""",
+        ),
+    ],
+)
+def test_the_forms_a_secret_takes_on_a_command_line_are_masked(text: str, kept: str) -> None:
+    """Review Focus 2: none of these is recognisable by the secret's own shape -
+    only by what stands in front of it."""
+    assert actions.redact_text(text) == kept
+
+
 def test_long_arguments_are_cut_and_the_short_ones_beside_them_survive() -> None:
     """`write_file`'s body sorts before its path. Cutting the JSON text at a
     length would lose the path - and leave something that is not JSON."""

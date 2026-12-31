@@ -1069,6 +1069,124 @@ async def test_a_spoken_tool_call_runs_and_its_result_goes_back(
     assert "발표는 목요일" in result.content
 
 
+class _Journal:
+    """An `ActionSink` that notes when it was written to, on a shared list."""
+
+    def __init__(self, order: list[str], *, broken: bool = False) -> None:
+        self.order = order
+        self.broken = broken
+        self.held: list[Any] = []
+
+    async def record(self, action: Any) -> int:
+        self.order.append("record")
+        if self.broken:
+            raise OSError("디스크가 가득 찼다")
+        self.held.append(action)
+        return len(self.held)
+
+    def between(self, since: Any, until: Any) -> list[Any]:
+        return []
+
+
+class _Ordered(FakeSession):
+    """Notes when the tool response went out, on the list the journal shares."""
+
+    def __init__(self, *script: Any) -> None:
+        super().__init__(*script)
+        self.order: list[str] = []
+
+    async def send_tool_response(self, results: Sequence[ToolResult]) -> None:
+        self.order.append("response")
+        await super().send_tool_response(results)
+
+
+def _journalled(
+    session: FakeSession, runner: ToolRunner, journal: _Journal, **kwargs: Any
+) -> VoiceConversation:
+    return VoiceConversation(
+        session,
+        FakeAudio(),
+        Companion(FakeMemory(), data_dir=NO_DATA_DIR, tools=runner, actions=journal),
+        **kwargs,
+    )
+
+
+async def test_the_tool_response_goes_out_before_the_action_record_is_written(
+    db: Any, tmp_path: pathlib.Path
+) -> None:
+    """The model generates nothing while a call is pending, so anything awaited
+    before `send_tool_response` is silence the owner sits through. The record is a
+    file append and a mirror insert, and neither is what the answer waits on."""
+    (tmp_path / "notes.md").write_text("발표는 목요일")
+    runner, _store = tool_runner(db, tmp_path)
+    session = _Ordered(
+        Calls(_read_file_call(tmp_path / "notes.md")),
+        b"\x01",
+        Says("assistant", "목요일이라고 적혀 있어"),
+        Turn(),
+    )
+    journal = _Journal(session.order)
+
+    await run(_journalled(session, runner, journal))
+
+    assert [step for step in session.order if step in ("response", "record")] == [
+        "response",
+        "record",
+    ]
+    (action,) = journal.held
+    assert (action.tool, action.modality, action.session_kind) == ("read_file", "voice", "voice")
+    assert json.loads(action.arguments) == {"path": str(tmp_path / "notes.md")}
+    assert action.outside and "발표는 목요일" not in action.result
+
+
+async def test_a_record_that_cannot_be_written_does_not_cost_the_spoken_answer(
+    db: Any, tmp_path: pathlib.Path
+) -> None:
+    (tmp_path / "notes.md").write_text("hi")
+    runner, _store = tool_runner(db, tmp_path)
+    session = _Ordered(
+        Calls(_read_file_call(tmp_path / "notes.md")),
+        b"\x01",
+        Says("assistant", "읽었어"),
+        Turn(),
+    )
+    journal = _Journal(session.order, broken=True)
+    audio = FakeAudio()
+
+    await run(
+        VoiceConversation(
+            session,
+            audio,
+            Companion(FakeMemory(), data_dir=NO_DATA_DIR, tools=runner, actions=journal),
+        )
+    )
+
+    assert "record" in session.order and len(session.tool_responses) == 1
+    assert audio.played == [b"\x01"]
+
+
+async def test_a_call_whose_response_could_not_be_sent_is_still_written_down(
+    db: Any, tmp_path: pathlib.Path
+) -> None:
+    """It ran. A socket that died under the response does not make that untrue, and
+    the session is about to close - there is no later to write it in."""
+    (tmp_path / "notes.md").write_text("hi")
+    runner, _store = tool_runner(db, tmp_path)
+
+    class Dead(FakeSession):
+        async def send_tool_response(self, results: Sequence[ToolResult]) -> None:
+            raise ConnectionError("연결이 끊겼다")
+
+    order: list[str] = []
+    journal = _Journal(order)
+    session = Dead(Calls(_read_file_call(tmp_path / "notes.md")), Turn())
+
+    with pytest.raises(ConnectionError):
+        await run(_journalled(session, runner, journal))
+
+    assert order == ["record"] and len(journal.held) == 1
+
+
 async def test_a_spoken_web_search_is_refused_and_pointed_at_delegation(
     db: Any, tmp_path: pathlib.Path
 ) -> None:

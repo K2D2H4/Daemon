@@ -336,6 +336,8 @@ class Companion:
         self._memory = memory
         self._sessions = sessions
         self._actions = actions
+        self._unwritten: list[ActionRecord] = []
+        """Spoken calls' records, made and not yet written (`write_actions`)."""
         self._owner = render_owner(owner_name, owner_address_form)
         self._labels = labels
         self._data_dir = Path(data_dir)
@@ -887,29 +889,54 @@ class Companion:
         **Never raises.** The call has run and its audit row is written; losing
         the record costs the next turn a line of context, and raising here would
         cost this one its answer.
+
+        **A spoken call is not written here.** A live model generates nothing while
+        a call is pending, so a file append and a mirror insert awaited before the
+        tool response would be silence the owner sits through. The record is made
+        now - stamped when the call ran, with the session it ran in - and kept until
+        the voice loop has sent the response and calls `write_actions`.
         """
         if self._actions is None or origin != "owner" or not result.ran:
             return
         spoken = surface == "voice"
         try:
-            await self._actions.record(
-                ActionRecord(
-                    ts=clock.now(),
-                    tool=result.name,
-                    arguments=arguments_json(arguments),
-                    result=summarize_result(
-                        result.content, outside=result.brings_outside_content
-                    ),
-                    ok=result.ok,
-                    outside=result.brings_outside_content,
-                    session_id=self.session_id,
-                    session_kind="voice" if spoken else "interactive",
-                    modality="voice" if spoken else "text",
-                    channel=channel,
-                )
+            action = ActionRecord(
+                ts=clock.now(),
+                tool=result.name,
+                arguments=arguments_json(arguments),
+                result=summarize_result(result.content, outside=result.brings_outside_content),
+                ok=result.ok,
+                outside=result.brings_outside_content,
+                session_id=self.session_id,
+                session_kind="voice" if spoken else "interactive",
+                modality="voice" if spoken else "text",
+                channel=channel,
             )
         except Exception:
-            logger.exception("could not write the action record for %s", result.name)
+            logger.exception("could not make the action record for %s", result.name)
+            return
+        if spoken:
+            self._unwritten.append(action)
+        else:
+            await self._write_action(action)
+
+    async def write_actions(self) -> None:
+        """Write the action records of spoken calls that `run_tools` held back.
+
+        For the voice loop, once the tool response is out - and whether or not it
+        got out, since the call ran either way and a session that is ending has no
+        later to write it in. Never raises, and a second call writes nothing.
+        """
+        waiting, self._unwritten = self._unwritten, []
+        for action in waiting:
+            await self._write_action(action)
+
+    async def _write_action(self, action: ActionRecord) -> None:
+        assert self._actions is not None  # a record is only ever made with a log wired
+        try:
+            await self._actions.record(action)
+        except Exception:
+            logger.exception("could not write the action record for %s", action.tool)
 
     def claim(self, command: Command, *, sender_id: str) -> Claimed | None:
         """Spend an approval code."""

@@ -144,7 +144,9 @@ _SECRET_KEY_RE = re.compile(
 """An argument whose name says it holds a secret. Its value goes whole."""
 
 _SECRET_VALUE_RES = (
-    re.compile(r"sk-[A-Za-z0-9_-]{20,}"),
+    # Not in the middle of a word: unanchored, this took `risk-assessment-final-…`
+    # and `task-redaction-of-…` for keys and ate the path.
+    re.compile(r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{20,}"),
     re.compile(r"AIza[0-9A-Za-z_-]{35}"),
     re.compile(r"gh[pousr]_[A-Za-z0-9]{36,}"),
     re.compile(r"xox[baprs]-[A-Za-z0-9-]{10,}"),
@@ -155,8 +157,45 @@ _SECRET_VALUE_RES = (
 )
 """Secrets recognisable by their own shape, wherever in a string they sit."""
 
-_SECRET_ASSIGNMENT_RE = re.compile(r"(?i)(password|passwd|token|secret|api_?key)=\S+")
-"""`API_KEY=… cmd`, `?token=…`: the name stays and the value goes."""
+_NAMED = r"(?:passw(?:or)?d|token|secret|api[_-]?key|credentials?|authorization|cookie)"
+"""The words that make a name the name of a secret, wherever it is written."""
+
+_VALUE = r"""(?:"[^"]*"|'[^']*'|\S+)"""
+"""One value on a command line: quoted whole, or up to the next space."""
+
+_NAMED_SECRETS: tuple[tuple[re.Pattern[str], str], ...] = (
+    # `scheme://user:password@host`. The user and the host say where; the password
+    # is the only secret in it.
+    (re.compile(r"(?i)([a-z][a-z0-9+.-]*://[^/\s:@]+):[^@\s/]+@"), rf"\1:{REDACTED}@"),
+    # `{"password": "…"}` inside a string - a request body handed to curl.
+    (
+        re.compile(rf"""(?i)(["'])([\w-]*{_NAMED}[\w-]*)\1(\s*:\s*)(?:"[^"]*"|'[^']*'|[^\s,}}]+)"""),
+        rf"\1\2\1\3{REDACTED}",
+    ),
+    # A header: `Authorization: Basic …`, `X-API-Key: …`. The value may hold a
+    # space, so it runs to the quote that closes the header or the end of the line.
+    # A bare `key` is a header name only behind a hyphen - `Key: Am` is a chord.
+    (
+        re.compile(
+            rf"""(?i)(?<![\w-])((?:[a-z0-9]+-)*{_NAMED}|(?:[a-z0-9]+-)+key)(\s*:\s*)[^"'\r\n]+"""
+        ),
+        rf"\1\2{REDACTED}",
+    ),
+    # `--password hunter2`, `--api-key=…`. Not `--password-stdin` or `--token-file`,
+    # whose value is not the secret.
+    (
+        re.compile(rf"(?i)(?<![\w-])(--[a-z0-9-]*{_NAMED})(\s+|=){_VALUE}"),
+        rf"\1\2{REDACTED}",
+    ),
+    # `-u user:password` (curl). Only with the colon: `git push -u origin main`
+    # and `sort -u` name no one.
+    (re.compile(r"""(?<!\S)(-u|--user)(\s+|=)(["'])([^\s:"']+):[^"']*"""), rf"\1\2\3\4:{REDACTED}"),
+    (re.compile(r"""(?<!\S)(-u|--user)(\s+|=)([^\s:"']+):\S+"""), rf"\1\2\3:{REDACTED}"),
+    # `API_KEY=… cmd`, `AWS_SECRET_ACCESS_KEY=…`, `?token=…`, `export X_TOKEN="a b"`.
+    (re.compile(rf"(?i)(\w*{_NAMED}\w*)={_VALUE}"), rf"\1={REDACTED}"),
+)
+"""Secrets recognisable only by what stands in front of them: the name stays and
+the value goes. In this order - a URL's password before anything reads its `:`."""
 
 _CUT = "…"
 _SHORTEST_CUT = 16
@@ -168,7 +207,8 @@ def redact_text(text: str) -> str:
     `[redacted]`."""
     for pattern in _SECRET_VALUE_RES:
         text = pattern.sub(REDACTED, text)
-    text = _SECRET_ASSIGNMENT_RE.sub(lambda found: f"{found[1]}={REDACTED}", text)
+    for pattern, kept in _NAMED_SECRETS:
+        text = pattern.sub(kept, text)
     # A file name that is not UTF-8 arrives as a lone surrogate, which neither the
     # log file nor sqlite takes.
     return text.encode("utf-8", "backslashreplace").decode()

@@ -1390,8 +1390,19 @@ async def test_a_spoken_call_is_recorded_as_spoken_and_a_failure_as_one(
     )
 
     assert not outcome.results[0].ok and outcome.results[0].ran
+    # Not yet: a spoken turn is waiting on the tool response, and the record is
+    # not what it waits for. The voice loop writes it once the response is out.
+    assert _actions(store) == [] and " action\n" not in _log_text(data_dir)
+    ran_at = clock.now()
+
+    await companion.write_actions()
+    await companion.write_actions()  # and only once
+
     assert "\nfailed: 그런 파일이 없다\n" in _log_text(data_dir)
     (row,) = _actions(store)
+    # Stamped when it ran, not when it was written.
+    assert clock.parse_iso(row["ts"]) <= ran_at
+    assert row["session_id"] == opened, "and with the session it ran in"
     assert (row["ok"], row["session_kind"], row["modality"], row["channel"], row["session_id"]) == (
         0,
         "voice",
