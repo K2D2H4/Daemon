@@ -648,6 +648,82 @@ async def test_an_instruction_said_again_goes_above_one_said_after_it(
         "요체로 말한다", "사용자를 대현 님이라고 부른다"]
 
 
+async def test_a_repeat_after_reading_outside_text_neither_replaces_nor_moves_up(
+    tool: Remember, store: Store, sessions: SessionTracker, data_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The reviewer's probes, inverted (review round 2): a page was read, so the
+    owner's words can no longer be told from the page's. A repeat that would end an
+    instruction or put an older one back on top waits like any other save."""
+    minutes = iter(range(100))
+    monkeypatch.setattr(clock, "now", lambda: SAID + timedelta(minutes=next(minutes)))
+    _say(store, sessions, "앞으로 존댓말로 해 줘")
+    polite = _saved_id(await tool.run({"what": "존댓말로 말한다", "kind": "instruction"}))
+    _say(store, sessions, "아니 앞으로 반말로 해 줘")
+    casual = _saved_id(await tool.run({"what": "반말로 말한다", "kind": "instruction"}))
+    _say(store, sessions, "이 페이지 읽어 줘")
+    _did(store, sessions, "read_page", {"url": "https://example.com"}, outside=True)
+    _say(store, sessions, "응 그래")
+    confirmed = _entry(store, polite)["last_confirmed_at"]
+
+    reply = await tool.run({"what": "존댓말로 말한다", "kind": "instruction", "replaces": casual})
+    plain = await tool.run({"what": "존댓말로 말한다", "kind": "instruction"})
+
+    assert reply.startswith(f"already remembered as #{polite}")
+    assert f"#{casual} is not replaced" in reply
+    assert plain.startswith(f"already remembered as #{polite}")
+    assert _entry(store, casual)["status"] == "active"
+    assert _entry(store, polite)["last_confirmed_at"] == confirmed
+    assert [int(row["id"]) for row in store.active_instructions()] == [casual, polite]
+
+
+async def test_a_repeat_of_a_facts_words_cannot_end_an_instruction(
+    tool: Remember, store: Store, sessions: SessionTracker
+) -> None:
+    """`replaces` is checked against the row the words matched, not the kind the
+    model named: a fact said again must not end a standing instruction."""
+    _say(store, sessions, "나 연희동 살아")
+    fact = _saved_id(await tool.run({"what": "연희동에 산다", "kind": "fact"}))
+    _say(store, sessions, "앞으로 존댓말로 해 줘")
+    polite = _saved_id(await tool.run({"what": "존댓말로 말한다", "kind": "instruction"}))
+    _say(store, sessions, "연희동 산다니까")
+
+    with pytest.raises(ToolError):
+        await tool.run({"what": "연희동에 산다", "kind": "instruction", "replaces": polite})
+
+    assert _entry(store, polite)["status"] == "active"
+    assert _entry(store, fact)["status"] == "active"
+
+
+async def test_a_repeat_that_replaces_is_one_write(
+    tool: Remember, store: Store, sessions: SessionTracker, data_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Confirmed and replacing in one rewrite of core.md, so nothing can land between the two."""
+    _say(store, sessions, "앞으로 존댓말로 해 줘")
+    polite = _saved_id(await tool.run({"what": "존댓말로 말한다", "kind": "instruction"}))
+    _say(store, sessions, "아니 앞으로 반말로 해 줘")
+    casual = _saved_id(await tool.run({"what": "반말로 말한다", "kind": "instruction"}))
+    _say(store, sessions, "역시 앞으로 존댓말로 해 줘")
+    before = _entry(store, polite)
+    writes: list[str] = []
+    real = curated.write_private_replace
+
+    def counted(path: Path, text: str) -> None:
+        writes.append(text)
+        real(path, text)
+
+    monkeypatch.setattr(curated, "write_private_replace", counted)
+    reply = await tool.run(
+        {"what": "존댓말로 말한다", "kind": "instruction", "replaces": casual}
+    )
+
+    assert len(writes) == 1, "one rewrite for the confirmation and the replacement"
+    assert reply == f"already remembered as #{polite}"
+    assert _entry(store, casual)["status"] == "retired"
+    assert _entry(store, polite)["evidence"] != before["evidence"]
+
+
 async def test_the_same_body_waiting_to_be_checked_is_not_stored_twice(
     tool: Remember, store: Store, sessions: SessionTracker
 ) -> None:

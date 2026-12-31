@@ -672,7 +672,7 @@ class CuratedMemory:
         old_id: int,
         new_id: int,
         *,
-        by: Literal["session", "nightly", "correction"],
+        by: Literal["session", "nightly"],
         now: datetime,
     ) -> bool:
         """Retire `old` because `new`, which is already stored, says it is no
@@ -867,7 +867,13 @@ class CuratedMemory:
         return restored
 
     async def confirm(
-        self, entry_id: int, message_ids: Sequence[int], when: datetime, *, now: datetime
+        self,
+        entry_id: int,
+        message_ids: Sequence[int],
+        when: datetime,
+        *,
+        now: datetime,
+        ends: int | None = None,
     ) -> None:
         """Record that the owner said a fact again: markdown first, then the
         mirror. `when` is when they said it, `now` the moment of the rewrite.
@@ -878,9 +884,18 @@ class CuratedMemory:
         "9/2 확인" about a fact the owner repeated yesterday. Same three steps as
         `set_status`; the caller - the weekly pass - has already checked that the
         ids are the owner's words.
+
+        With `ends`, the memory said again also takes the place of that one, if it
+        is still in force - `remember` when the owner repeats an older instruction
+        over the one that replaced it. One rewrite for both, so nothing can land
+        between the confirmation and the replacement (review round 2).
         """
         for message_id in message_ids:
             self._store.confirm_entry(entry_id, message_id, when, commit=False)
+        if ends is not None and self._store.set_entry_status(
+            ends, "retired", when=now, reason="superseded", by="correction", commit=False
+        ):
+            self._store.set_entry_successor(ends, entry_id, commit=False)
         await self._write_then_commit(now)
 
     async def set_kind(

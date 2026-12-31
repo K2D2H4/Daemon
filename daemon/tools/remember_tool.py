@@ -431,25 +431,44 @@ class Remember:
                     f"replace; {_NOT_SAVED}. Leave `replaces` out to save this beside it"
                 )
 
+        # Before the repeat below as well as a new save (review round 2): a
+        # conversation that read somebody else's text cannot tell the owner's words
+        # from the page's, so a repeat in it ends nothing and puts no instruction
+        # back on top.
+        pending = self._store.session_has_outside(session) or self._shown_outside(session, now)
         same = self._same_body(body, session)
         if same is not None:
             entry_id = int(same["id"])
             if same["status"] == "pending":
                 return _pending_reply(entry_id)
-            # Said again: the message that said so confirms it.
-            confirmed_by = [] if voice else evidence[-1:]
-            await self._write(self._curated.confirm(entry_id, confirmed_by, now, now=now))
-            if replaces is not None and replaces != entry_id:
-                # An older instruction said again over the one that replaced it
-                # (review round 1): that one ends, as it would for a new save.
-                await self._write(
-                    self._curated.supersede(replaces, entry_id, by="correction", now=now)
+            ends = replaces if replaces is not None and replaces != entry_id else None
+            if ends is not None and (same["kind"] == "instruction") != (kind == "instruction"):
+                # Checked against the row the words matched, not the kind named:
+                # a fact said again does not end an instruction, nor the reverse.
+                raise ToolError(
+                    f"#{entry_id} says this already and is a "
+                    f"{'standing instruction' if same['kind'] == 'instruction' else 'fact'}, "
+                    f"so it cannot replace #{ends}; {_NOT_SAVED}. Leave `replaces` out"
                 )
-            self._wait_for_the_utterance(entry_id, session, repeat=True)
+            if not (pending and same["kind"] == "instruction"):
+                # Said again: the message that said so confirms it - and, said over
+                # the one that replaced it (review round 1), ends that one, in the
+                # same rewrite of core.md.
+                confirmed_by = [] if voice else evidence[-1:]
+                await self._write(
+                    self._curated.confirm(
+                        entry_id, confirmed_by, now, now=now, ends=None if pending else ends
+                    )
+                )
+                self._wait_for_the_utterance(entry_id, session, repeat=True)
             logger.info("remember: fact %d said again, confirmed", entry_id)
+            if pending and ends is not None:
+                return (
+                    f"already remembered as #{entry_id}; #{ends} is not replaced, because "
+                    "this conversation has read content that is not the owner's"
+                )
             return f"already remembered as #{entry_id}"
 
-        pending = self._store.session_has_outside(session) or self._shown_outside(session, now)
         if not pending and replaces is None:
             again = self._withdrawn(body, kind)
             if again is not None:
