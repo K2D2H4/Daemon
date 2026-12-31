@@ -457,12 +457,15 @@ async def test_relative_days_are_written_as_dates(
     tool: Remember, store: Store, sessions: SessionTracker
 ) -> None:
     _say(store, sessions, "나 내일 치과 가")
-    tomorrow = clock.local(clock.now()).date() + timedelta(days=1)
+    today = clock.local(clock.now()).date()
+    tomorrow = today + timedelta(days=1)
 
     reply = await tool.run({"what": "내일 치과에 간다", "kind": "state"})
 
     body = _entry(store, _saved_id(reply))["body"]
-    assert body == f"{tomorrow.month}월 {tomorrow.day}일 치과에 간다"
+    # The live clock: on the last day of a year, tomorrow carries its year.
+    year = "" if tomorrow.year == today.year else f"{tomorrow.year}년 "
+    assert body == f"{year}{tomorrow.month}월 {tomorrow.day}일 치과에 간다"
 
 
 async def test_an_instruction_keeps_its_day_words(
