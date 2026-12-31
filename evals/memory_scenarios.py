@@ -1480,17 +1480,24 @@ TEN_IN_TEN = (1, 2, 3, 6, 7)
 
 
 async def run_once(
-    number: int, run: int, *, env_file: Path, work: Path, keep: bool = False
+    number: int,
+    run: int,
+    *,
+    env_file: Path,
+    work: Path,
+    keep: bool = False,
+    seed: str | None = None,
 ) -> dict[str, Any]:
     """One run of one scenario in a directory of its own. Never raises: a run that
     could not be carried out is a row with `error`, and is not a pass."""
-    _title, scenario, seed = SCENARIOS[number]
+    _title, scenario, own_seed = SCENARIOS[number]
+    seed = own_seed if seed is None else seed
     root = work / f"s{number}-r{run}-{os.getpid()}"
     if root.exists():
         shutil.rmtree(root)
     root.mkdir(parents=True)
     world = World(root, env_file, clips=work / "clips", seed=seed)
-    row: dict[str, Any] = {"scenario": number, "run": run, "passed": False}
+    row: dict[str, Any] = {"scenario": number, "run": run, "passed": False, "seed": seed}
     started = time.perf_counter()
     try:
         await world.open()
@@ -1582,7 +1589,9 @@ async def _main(args: argparse.Namespace) -> int:
     rows: list[dict[str, Any]] = []
     for number in numbers:
         for run in range(1, args.runs + 1):
-            row = await run_once(number, run, env_file=env_file, work=work, keep=args.keep)
+            row = await run_once(
+                number, run, env_file=env_file, work=work, keep=args.keep, seed=args.seed
+            )
             row.update(commit=commit, measured_at=measured_at)
             rows.append(row)
             if args.out:
@@ -1619,6 +1628,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, help="append every run as JSONL, answers included")
     parser.add_argument("--work", type=Path, help="where the throwaway directories go")
     parser.add_argument("--keep", action="store_true", help="keep each run's directory")
+    parser.add_argument(
+        "--seed", help="the persona seed's text, in place of the scenario's own one line"
+    )
     return asyncio.run(_main(parser.parse_args(argv)))
 
 
