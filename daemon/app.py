@@ -36,6 +36,7 @@ from daemon.clock import now_iso
 from daemon.companion import (
     DESKTOP_CONTRACT,
     MEMORY_HONESTY,
+    VOICE_MANNER,
     Companion,
     ResolveId,
     StandingMemory,
@@ -3369,6 +3370,9 @@ async def run_voice(
                 if any(spec.name == DESKTOP_TOOL_NAME for spec in tool_specs)
                 else "",
                 MOOD_VOICE_INSTRUCTION if mood_specs else "",
+                # Last, whatever else is here: it is about the sentence being spoken
+                # (daemon/companion.py, `VOICE_MANNER`).
+                VOICE_MANNER,
             )
             if block
         ]
