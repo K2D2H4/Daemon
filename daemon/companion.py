@@ -191,6 +191,11 @@ instructions changed (`Companion.standing_update`). The whole list and not the
 difference: "아래 목록만" is a rule a model can follow without having to work out
 what a withdrawn line used to say."""
 
+UNTOLD = "\x00untold"
+"""What `Companion` records as told when what the session holds is not known: no
+block of lines equals it - not the empty one either, which is every instruction
+withdrawn and has to be sent like any other (review round 1)."""
+
 STANDING_NONE = "(지금 유효한 상시 지시는 없다.)"
 """That list when every instruction has been withdrawn."""
 
@@ -683,7 +688,7 @@ class Companion:
         except Exception:
             # The read above has logged it. Unknown, so the next update is sent
             # rather than skipped as "nothing changed".
-            self._instructions_told = None
+            self._instructions_told = UNTOLD
         return text, same
 
     def standing_update(self) -> str | None:
@@ -719,7 +724,7 @@ class Companion:
     def standing_update_lost(self) -> None:
         """The update `standing_update` returned could not be sent: the session
         still has the list before it, so the next check sends again."""
-        self._instructions_told = ""
+        self._instructions_told = UNTOLD
 
     def _instructions_now(self) -> str:
         """The standing instructions in force as their block, no nonce in it."""

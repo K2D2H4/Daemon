@@ -13,6 +13,7 @@ No network, key, microphone or speaker: scripted sessions only.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import pathlib
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -33,6 +34,7 @@ from tests.test_voice_conversation import (
     FakeAudio,
     FakeMemory,
     FakeSession,
+    Hang,
     Says,
     Turn,
     _voice_settings,
@@ -166,6 +168,56 @@ async def test_every_instruction_withdrawn_is_said_too(
     pushed = [text for text in session.contexts if UPDATE in text]
     assert len(pushed) == 1 and "다나까체" not in pushed[0]
     assert "지금 유효한 상시 지시는 없다" in pushed[0]
+
+
+async def test_a_change_reaches_a_call_that_has_no_turn_boundary_after_it(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No `Turn()` follows the change, so only the poll can tell it (review round 1,
+    minor 7): the call is idle, the owner says nothing, and the update still goes."""
+    monkeypatch.setattr(conversation_module, "STANDING_POLL_SECONDS", 0.01)
+    instruct(store, "다나까체로 말한다.")
+    made = companion(store)
+    told = asyncio.Event()
+
+    class Told(FakeSession):
+        async def send_context(self, text: str) -> None:
+            await super().send_context(text)
+            if UPDATE in text:
+                told.set()
+
+    session = Told(Says("user", "안녕"), b"\x01" * 480, Turn(),
+                   Does(lambda: instruct(store, "요체로 말한다.", minutes=1)), Hang())
+    call = asyncio.create_task(VoiceConversation(session, FakeAudio(), made).run())
+    try:
+        await asyncio.wait_for(told.wait(), LIMIT)
+    finally:
+        call.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await call
+
+    [pushed] = [text for text in session.contexts if UPDATE in text]
+    assert "요체로 말한다." in pushed
+    assert session.turns == 2, "the second turn never ended"
+
+
+def test_an_update_that_was_lost_is_sent_again_even_when_it_is_every_one_withdrawn(
+    store: Store,
+) -> None:
+    """The empty list is a list too (review round 1, minor 1): "lost" used to be
+    recorded as the empty block, which then read as already told."""
+    only = instruct(store, "다나까체로 말한다.")
+    made = companion(store)
+    store.set_entry_status(only, "retired", when=clock.now(), reason="owner_correction",
+                           by="owner")
+
+    first = made.standing_update()
+    made.standing_update_lost()
+    again = made.standing_update()
+
+    assert first is not None and "지금 유효한 상시 지시는 없다" in first
+    assert again == first
+    assert made.standing_update() is None
 
 
 async def test_a_call_whose_instructions_did_not_change_is_sent_nothing(
