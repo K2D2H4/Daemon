@@ -498,7 +498,8 @@ class Settings(BaseSettings):
     voice_standby: bool = Field(default=False, alias="DAEMON_VOICE_STANDBY")
     """Keep one hosted session set up and silent between conversations, so the wake word
     does not wait about a second for one (daemon/voice/standby.py, docs/adr/0027). No
-    microphone audio is sent before the wake word; the persona and the tool list are.
+    microphone audio is sent before the wake word; the persona, the tool list, the
+    standing instructions and the facts are.
     Off by default because what an idle session costs is not documented. Gemini only."""
 
     voice_barge_in: bool = Field(default=True, alias="DAEMON_VOICE_BARGE_IN")

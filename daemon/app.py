@@ -3171,11 +3171,17 @@ def _voice_auth(settings: Settings, route: Route) -> Any:
 
 async def _voice_setup(
     companion: Companion, face: FaceBus | None
-) -> tuple[str | None, tuple[ToolSpec, ...]]:
-    """What a voice session is opened with: the system instruction and the tools.
+) -> tuple[str | None, tuple[ToolSpec, ...], Any]:
+    """What a voice session is opened with: the system instruction and the tools. And
+    third, what two such setups are compared by.
 
     One place, because `VoiceStandby` opens a session ahead of time and `run_voice` takes
-    it only if it was opened with exactly this.
+    it only if it was opened with exactly this. The instruction itself cannot be what is
+    compared: the facts in it sit between markers with a nonce drawn per read
+    (`Companion.standing_opening`), so no two are ever equal. The third value is the
+    same instruction with that nonce left out, and the tools - an instruction the owner
+    gave by text while a session waited, or a fact ended, makes it differ, and the
+    session that waited is not taken.
     """
     # Seed and learned rules both, same as the text path, and through the same
     # `Companion.persona` -> `load_persona`: a conversation surface is a
@@ -3207,34 +3213,40 @@ async def _voice_setup(
     # rule: an instruction about a tool the model does not have is pure tax, and
     # its "never say this out loud" sentence is load-bearing (0/32 spoken aloud,
     # `evals/voice_set_mood_spike.py`) rather than decorative.
-    instruction_parts = [
-        block
-        for block in (
-            seed,
-            # The standing instructions and the facts, read once as the session
-            # opens (docs/design/2026-12-31-living-memory-design.md D). They used
-            # to reach voice only with the first search, which lands a turn late
-            # (daemon/voice/conversation.py, `_prepare`) - and instructions did not
-            # reach it at all, which is how "요체로" held in text and not out loud.
-            # The search still runs; it now sends only what it added (`_offer`).
-            companion.standing_block(facts=True),
-            MEMORY_HONESTY,
-            # Through `Companion.tool_rules`, not the bare constant: the method is
-            # what carries the Google account hint, and the constant is how voice
-            # spent 11 of 18 tool calls failing on an invented `user_google_email`
-            # (2026-09-02, daemon/companion.py `tool_rules`).
-            companion.tool_rules(origin="owner", surface="voice") if tool_specs else "",
-            DESKTOP_CONTRACT
-            if any(spec.name == DESKTOP_TOOL_NAME for spec in tool_specs)
-            else "",
-            MOOD_VOICE_INSTRUCTION if mood_specs else "",
-            # Last, whatever else is here: it is about the sentence being spoken
-            # (daemon/companion.py, `VOICE_MANNER`).
-            VOICE_MANNER,
-        )
-        if block
-    ]
-    return "\n\n".join(instruction_parts) or None, tool_specs
+    #
+    # The standing instructions and the facts, read once as the session
+    # opens (docs/design/2026-12-31-living-memory-design.md D). They used
+    # to reach voice only with the first search, which lands a turn late
+    # (daemon/voice/conversation.py, `_prepare`) - and instructions did not
+    # reach it at all, which is how "요체로" held in text and not out loud.
+    # The search still runs; it now sends only what it added (`_offer`).
+    standing, standing_same = companion.standing_opening()
+
+    def instruction(standing: str) -> str | None:
+        parts = [
+            block
+            for block in (
+                seed,
+                standing,
+                MEMORY_HONESTY,
+                # Through `Companion.tool_rules`, not the bare constant: the method is
+                # what carries the Google account hint, and the constant is how voice
+                # spent 11 of 18 tool calls failing on an invented `user_google_email`
+                # (2026-09-02, daemon/companion.py `tool_rules`).
+                companion.tool_rules(origin="owner", surface="voice") if tool_specs else "",
+                DESKTOP_CONTRACT
+                if any(spec.name == DESKTOP_TOOL_NAME for spec in tool_specs)
+                else "",
+                MOOD_VOICE_INSTRUCTION if mood_specs else "",
+                # Last, whatever else is here: it is about the sentence being spoken
+                # (daemon/companion.py, `VOICE_MANNER`).
+                VOICE_MANNER,
+            )
+            if block
+        ]
+        return "\n\n".join(parts) or None
+
+    return instruction(standing), tool_specs, (instruction(standing_same), tool_specs)
 
 
 def _voice_session(
@@ -3326,12 +3338,18 @@ def _build_voice_standby(
         owner_address_form=settings.owner_address_form,
         tools=shared.tools,
         shell=settings.tools_shell,
+        # Read-only, and what makes the session it opens the one a wake word would:
+        # without it the instruction lacks the standing block, never equals
+        # `run_voice`'s, and no session kept ready is ever taken. Deliberately no
+        # `sessions` and no `actions`: nothing is said or done in a session that
+        # waits, so it is no conversation and has nothing to record.
+        standing=_standing_memory(shared.store),
     )
     auth = _voice_auth(settings, route)
 
     async def build() -> tuple[Any, Any]:
-        setup = await _voice_setup(companion, face)
-        return setup, _voice_session(settings, route, auth, *setup)
+        system_instruction, tool_specs, same = await _voice_setup(companion, face)
+        return same, _voice_session(settings, route, auth, system_instruction, tool_specs)
 
     return VoiceStandby(build)
 
@@ -3564,7 +3582,7 @@ async def run_voice(
             actions=ActionLog(settings.data_dir, store),
             standing=_standing_memory(store),
         )
-        system_instruction, tool_specs = await _voice_setup(companion, face)
+        system_instruction, tool_specs, same_setup = await _voice_setup(companion, face)
 
         def forget_the_last_session() -> None:
             companion.commands.new_session()
@@ -3612,7 +3630,7 @@ async def run_voice(
             # And no handshake at all when one was kept ready with this very setup.
             ready = None
             if standby is not None:
-                ready = await standby.take((system_instruction, tool_specs))
+                ready = await standby.take(same_setup)
             if ready is None:
                 first_session = PreOpenedSession(new_session(), timeline=timeline)
             else:

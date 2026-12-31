@@ -9,9 +9,13 @@ only go away by having happened before the owner called.
 owner said or did has been sent: no microphone audio, no context, no turn. The one thing
 it does send is a scrap of digital silence now and then (`KEEPALIVE_SECONDS`).
 `daemon/app.py:run_voice` asks for it with the setup it has just assembled, and gets it
-only if that is the setup the session was opened with - an edited persona or a changed
-tool list means a fresh session, so the promise that an edit lands on the next turn holds
-(docs/adr/0027).
+only if that is the setup the session was opened with - an edited persona, a changed
+tool list, or a standing instruction or a fact that changed while it waited means a fresh
+session, so the promise that an edit lands on the next turn holds (docs/adr/0027).
+
+It is not a conversation and nothing here treats it as one: no session id, no record,
+nothing to settle. Those begin in `VoiceConversation.run`, for the conversation that
+takes it.
 
 **Every doubt falls back to dialling**, which is what every round did before:
 

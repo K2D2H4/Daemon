@@ -1,7 +1,9 @@
 # 0027 — A session may wait for the owner
 
 **Status:** accepted · 2026-12-31 · behind `DAEMON_VOICE_STANDBY`, off by default ·
-narrows "nothing is open until the wake word" ([PLAN](../PLAN.md) 6.5)
+narrows "nothing is open until the wake word" ([PLAN](../PLAN.md) 6.5) ·
+amended the same day where [0028](0028-memory-is-written-in-the-conversation.md) met it:
+what leaves the machine now includes the standing instructions and the facts
 
 ## Context
 
@@ -24,12 +26,20 @@ Two other ways to shorten it were set aside:
 `daemon/voice/standby.py` keeps one session set up and silent between conversations, and
 the wake round takes it.
 
-- **What leaves the machine before the wake word:** the persona and the tool list, which
-  every session is opened with, and 100 ms of digital silence a minute. No microphone
-  audio, no memory, no time, no conversation. The silence is there because the server ends
-  a session that is sent nothing after about 120 s (3 of 3, close code 1008).
+- **What leaves the machine before the wake word:** what every session is opened with,
+  and 100 ms of digital silence a minute. That is the persona, the tool list and - since
+  0028 put them in the instruction, so that "요체로" holds out loud from the first word -
+  **the standing instructions and the facts**. No microphone audio, nothing a search
+  found, no time, no conversation. The silence is there because the server ends a session
+  that is sent nothing after about 120 s (3 of 3, close code 1008).
 - **It is taken only if it is what a new one would be.** The setup is assembled again at
-  the wake word and compared; an edited persona or a changed tool list opens a fresh one.
+  the wake word and compared; an edited persona, a changed tool list, or an instruction or
+  a fact that was given, changed or ended while it waited opens a fresh one. The facts sit
+  between markers with a nonce drawn per read, so what is compared is the instruction with
+  the nonce left out (`Companion.standing_opening`).
+- **It is not a conversation.** It has no session id, nothing is recorded or settled on
+  its account, and `open_voice` does not name it: all of that begins when a conversation
+  takes it.
 - **Any doubt dials instead**: the Mac slept, the ping went unanswered, none was ready.
 - Replaced every 8 minutes; not opened during a conversation, nor until the Mac has been
   awake for 30 s.
@@ -48,4 +58,5 @@ the wake round takes it.
 ## What would change our mind
 
 A bill that grows with the open count, or the provider limiting sessions that are open and
-unused.
+unused. The owner not wanting the facts sent before she is called: a session that waits
+would then be opened without them and handed them at the wake word, as context.

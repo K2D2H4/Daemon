@@ -642,21 +642,34 @@ class Companion:
         database that could not be read just now must cost the block and not the
         answer.
         """
+        return self._standing_read(facts=facts, now=now)[0]
+
+    def standing_opening(self) -> tuple[str, str]:
+        """`standing_block(facts=True)`, and the same lines with no nonce in them.
+
+        The second is what two openings are compared by: the block's markers carry a
+        nonce drawn per call, so the text of one read never equals the text of the
+        next, and a session opened ahead of time (`daemon/voice/standby.py`) has to
+        be told from one opened now by what the owner would notice - an instruction
+        given or withdrawn, a fact learned or ended. Never sent to a model.
+        """
+        return self._standing_read(facts=True, now=None)
+
+    def _standing_read(self, *, facts: bool, now: datetime | None) -> tuple[str, str]:
         if self._standing is None:
-            return ""
+            return "", ""
         try:
-            text, shown = _standing_parts(
-                self._standing.instructions(),
-                self._standing.facts() if facts else [],
-                secrets.token_hex(4),
-                now=now,
-            )
+            instructions = self._standing.instructions()
+            known = self._standing.facts() if facts else []
+            moment = clock.now() if now is None else now
+            text, shown = _standing_parts(instructions, known, secrets.token_hex(4), now=moment)
+            same = _standing_parts(instructions, known, "", now=moment)[0]
         except Exception:
             logger.exception("standing memory could not be read; the turn goes on without it")
-            return ""
+            return "", ""
         if facts:
             self._opened_with = shown
-        return text
+        return text, same
 
     def note_recalled(self, items: Sequence[RecalledItem], *, lasting: bool = False) -> None:
         """Tell the command gate about recalled messages that were not the owner's.
