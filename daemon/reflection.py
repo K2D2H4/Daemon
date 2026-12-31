@@ -218,6 +218,14 @@ SYSTEM = """너는 대화 기록을 정리하는 역할이다. 아래 규칙을 
 KNOWN_HEADER = "[이미 기억하고 있는 것 - 고쳐 쓸 사실은 이 번호를 updates 에 적는다]"
 INSTRUCTIONS_HEADER = "[지금 따르고 있는 상시 지시 - 고쳐 쓸 지시는 이 번호를 updates 에 적는다]"
 PENDING_HEADER = "[저장했지만 아직 확인 중인 것 - 다시 넣지 않는다]"
+BEFORE_HEADER = (
+    "[바로 앞 대화 - 아래 '이번 대화' 의 말이 가리키는 것 ('아까 그거') 을 읽는 데만 쓴다."
+    " 여기서만 나온 것은 넣지 않는다. 이번 대화의 '나' 줄을 근거로 든 것에 함께 적을 수는 있다]"
+)
+NOW_HEADER = "[이번 대화]"
+"""`BEFORE_HEADER` leads the conversation before (`Scope.before`), `NOW_HEADER`
+this one. `_check_evidence` is what holds the rule; the words are so the model
+does not spend proposals on it."""
 ACTION_SAID = "(실행한 일)"
 """What an action record is led with where the verifier reads it, beside the
 owner's words. `VERIFY_SYSTEM` names it."""
@@ -596,6 +604,14 @@ class Scope:
     sessions: tuple[str, ...] = ()
     """The sessions this pass settles: the one, or the unsettled ones a night
     read whole."""
+    before: Sequence[sqlite3.Row] = ()
+    """A conversation's pass only: the eligible rows of the one just before it,
+    `NEAR_SESSION` away or less (`Reflection._around`). Shown as context, under
+    `BEFORE_HEADER`: "아까 그거 기억해 줘" said after a wake word points across the
+    cut. Their owner lines may be cited beside one of this conversation's, never
+    alone (`_check_evidence`) - what that conversation said is its own pass's."""
+    before_actions: Sequence[sqlite3.Row] = ()
+    """That conversation's action records, cut as `Reflection._grounds` cuts them."""
 
 
 # --- parsing ----------------------------------------------------------------
@@ -1108,6 +1124,8 @@ def _check_evidence(
     rows: list[sqlite3.Row],
     problems: list[str],
     actions: Sequence[sqlite3.Row] = (),
+    context: Sequence[sqlite3.Row] = (),
+    context_actions: Sequence[sqlite3.Row] = (),
 ) -> tuple[Fact, ...]:
     """The deterministic half of "verified before stored" (design §3, step 1).
 
@@ -1141,15 +1159,28 @@ def _check_evidence(
     shown - and did not bring outside text in.
 
     A standing instruction passes through the same door, and has no end date.
+
+    **The conversation before** (`Scope.before`, `context`) is read to know what
+    "아까 그거" was. Its owner lines and actions may be cited beside one of this
+    conversation's lines, and a fact that cites none of this conversation's is
+    dropped: what that conversation said is its own pass's to store, and
+    storing it here too is a second copy.
     """
-    usable = {int(row["id"]): row for row in rows if _usable(row)}
-    done = {int(row["id"]) for row in actions if not row["outside"]}
+    here = {int(row["id"]) for row in rows if _usable(row)}
+    usable = {int(row["id"]): row for row in [*context, *rows] if _usable(row)}
+    done = {int(row["id"]) for row in [*context_actions, *actions] if not row["outside"]}
     kept = []
     for fact in facts:
         if fact.kind == "event":
             problems.append(f"event, not curated: {fact.body}")
             continue
         surviving = tuple(cited for cited in fact.evidence if cited in usable)
+        if surviving and not any(cited in here for cited in surviving):
+            problems.append(
+                "context only, not stored (cited only the conversation before, "
+                f"whose own pass reads it): {fact.body}"
+            )
+            continue
         if not surviving:
             if fact.evidence:
                 why = (
@@ -1676,6 +1707,8 @@ class Reflection:
         rows = [row for row in every if eligible(row)]
         first = log.from_iso(every[0]["ts"]) if every else clock_now()
         last = log.from_iso(every[-1]["ts"]) if every else first
+        around = self._around(session_id, []) if rows else []
+        earlier = around[0] if around and around[0] != session_id else None
         scope = Scope(
             label=session_id,
             date=log.local_date(first),
@@ -1685,6 +1718,12 @@ class Reflection:
             artifact=path,
             route="session",
             sessions=(session_id,),
+            before=(
+                [row for row in self._store.session_rows(earlier) if eligible(row)]
+                if earlier is not None
+                else ()
+            ),
+            before_actions=self._grounds(earlier) if earlier is not None else (),
         )
         return await self._conclude(scope, remembered)
 
@@ -1899,6 +1938,41 @@ class Reflection:
             and (cut is None or (row["ts"], int(row["id"])) < cut)
         ]
 
+    def _answered(self, rows: Sequence[sqlite3.Row]) -> dict[int, sqlite3.Row]:
+        """For a conversation's pass: each owner line of `rows` (the conversation
+        before, then this one, eligible rows in order) that confirms or points
+        (`_POINTS_RE`), and the assistant's sentence just before it. The same
+        rule `_read_beside` keeps: the daemon's own line on its own turn, and
+        not one written at or after the first outside text of these
+        conversations. "벨라 그리고 아까 그거 기억해 줘" opens a session, so the
+        sentence it points at is the last one of the session before."""
+        sessions = {row["session_id"] for row in rows if row["session_id"] is not None}
+        firsts = [
+            (a["ts"], int(a["id"]))
+            for sid in sessions
+            for a in self._store.actions_for_session(sid)
+            if a["outside"]
+        ]
+        firsts += [
+            (r["ts"], 0)
+            for sid in sessions
+            for r in self._store.session_rows(sid)
+            if r["origin"] == "untrusted"
+        ]
+        cut = min(firsts, default=None)
+        answered: dict[int, sqlite3.Row] = {}
+        for before, row in zip(rows, rows[1:], strict=False):
+            if (
+                _usable(row)
+                and _POINTS_RE.search(row["content"])
+                and before["role"] == "assistant"
+                and before["origin"] == "agent"
+                and before["channel"] != "delegate"
+                and (cut is None or before["ts"] < cut[0])
+            ):
+                answered[int(row["id"])] = before
+        return answered
+
     def _near(self, row: sqlite3.Row) -> list[str]:
         """The conversation a memory was stored in, with the one just before it
         and the one just after when they are `NEAR_SESSION` away or less, in the
@@ -1912,9 +1986,14 @@ class Reflection:
         session_id = row["session_id"]
         if session_id is None:
             return []
-        saved = parse_iso(row["created_at"])
+        return self._around(session_id, [parse_iso(row["created_at"])])
+
+    def _around(self, session_id: str, moments: list[datetime]) -> list[str]:
+        """`_near`'s window for a session, spanning its rows, its opening and
+        `moments` besides. A conversation's pass reads the first of it as
+        context (`Scope.before`)."""
         rows = self._store.session_rows(session_id)
-        moments = [saved, *(log.from_iso(r["ts"]) for r in rows[:1] + rows[-1:])]
+        moments = [*moments, *(log.from_iso(r["ts"]) for r in rows[:1] + rows[-1:])]
         opened = _session_start(session_id)
         if opened is not None:
             moments.append(opened)
@@ -2180,6 +2259,13 @@ class Reflection:
                             )
                             + _tool_usage(scope.tool_rows)
                             + _day_line(scope.date)
+                            + (
+                                f"{BEFORE_HEADER}\n"
+                                f"{_transcript(list(scope.before), scope.before_actions)}\n"
+                                f"{NOW_HEADER}\n"
+                                if scope.before
+                                else ""
+                            )
                             + _transcript(rows, scope.actions),
                         ),
                     ],
@@ -2210,13 +2296,18 @@ class Reflection:
         # existing row a fact displaces, the tool call is told what is "already
         # known", and the artifact is rendered from the conclusion. A fact that
         # is about to be refused must not have a say in any of those.
-        checked = _check_evidence(conclusion.facts, rows, problems, scope.actions)
+        checked = _check_evidence(
+            conclusion.facts, rows, problems, scope.actions, scope.before, scope.before_actions
+        )
         try:
             verified, _ = await self._verify(
                 checked,
-                {int(row["id"]): row for row in rows},
+                {int(row["id"]): row for row in [*scope.before, *rows]},
                 problems,
-                actions={int(row["id"]): row for row in scope.actions},
+                actions={int(row["id"]): row for row in [*scope.before_actions, *scope.actions]},
+                answered=(
+                    self._answered([*scope.before, *rows]) if scope.route == "session" else None
+                ),
             )
         except ProviderError as exc:
             # The same answer as the conversation call being unreachable, and it
@@ -2515,6 +2606,7 @@ class Reflection:
         *,
         actions: dict[int, sqlite3.Row] | None = None,
         held: Sequence[_Held] = (),
+        answered: dict[int, sqlite3.Row] | None = None,
     ) -> tuple[tuple[Fact, ...] | None, list[_Held]]:
         """The second half of "verified before stored" (design §3, step 2): one
         call that reads each candidate beside the words it cites.
@@ -2544,6 +2636,9 @@ class Reflection:
         the tool and its arguments, for the actions a candidate cites. It lets
         "이거 실행해 주면 돼" be read with the command it meant. `VERIFY_SYSTEM`
         says what it may not do: stand in for words the owner did not say.
+        And, for a conversation's own proposals, the assistant's sentence a
+        cited line confirms or points at (`answered`, `Reflection._answered`),
+        led by `ASSISTANT_SAID` as `_read_beside` leads it.
 
         **A reply that cannot be read fails closed, at every level.** Not JSON,
         no `verdicts` list, or a list that is not exactly one clean ruling per
@@ -2587,11 +2682,30 @@ class Reflection:
         if not facts and not asking:
             return (), list(held)
         done = actions or {}
+        # The assistant's sentence a cited line confirms or points at, ahead of it.
+        lines = {
+            cited: [
+                *(
+                    [answered[cited]]
+                    if answered is not None and cited in answered
+                    else []
+                ),
+                rows_by_id[cited],
+            ]
+            for fact in facts
+            for cited in fact.evidence
+        }
+
+        def said(row: sqlite3.Row) -> str:
+            if row["role"] == "assistant":
+                return f"{ASSISTANT_SAID} {row['content'][:ASSISTANT_CHARS]}"
+            return str(row["content"])
+
         claims: list[tuple[str, str | None, Sequence[str]]] = [
             (
                 fact.body,
                 fact.kind,
-                [rows_by_id[cited]["content"] for cited in fact.evidence]
+                [said(row) for cited in fact.evidence for row in lines[cited]]
                 + [
                     f"{ACTION_SAID} {_action_text(done[cited])}"
                     for cited in fact.actions
@@ -2608,7 +2722,11 @@ class Reflection:
             valid_until=[fact.valid_until for fact in facts]
             + [item.row["valid_until"] for item in asking],
             said_on=[
-                [log.local_date(log.from_iso(rows_by_id[cited]["ts"])) for cited in fact.evidence]
+                [
+                    log.local_date(log.from_iso(row["ts"]))
+                    for cited in fact.evidence
+                    for row in lines[cited]
+                ]
                 + [
                     log.local_date(log.from_iso(done[cited]["ts"]))
                     for cited in fact.actions

@@ -29,7 +29,7 @@ import daemon.session_pass as session_pass_module
 from daemon import clock
 from daemon.companion import Companion
 from daemon.config import Route
-from daemon.llm.base import ToolCall, ToolSpec
+from daemon.llm.base import Completion, Message, ToolCall, ToolSpec
 from daemon.llm.gateway import LLMGateway
 from daemon.memory import curated
 from daemon.memory.actions import ActionLog
@@ -448,6 +448,102 @@ async def test_the_incident_across_two_sessions_a_minute_apart(
     assert any(line.startswith(ACTION_SAID) and GUITAR in line for line in said), said
     assert "벨라 그리고 아까 그거 기억해 줘" in said
     assert status(store, entry_id) == ("active", None)
+
+
+SHOW_FOLDER = "홈 폴더에 영어로 Guitar 라고 된 폴더 있지? 그 안에 실행 파일 하나 보여?"
+NAMED_IT = "네, Guitar 폴더 안에 start.command 파일이 하나 있어요."
+KEEP_FROM_BEFORE = "벨라 그리고 아까 그거 기억해 줘, 앞으로 그거 띄워 달라면 그거 열어 줘"
+FROM_BEFORE = "기타 연습 사이트를 띄워 달라고 하면 홈 폴더 Guitar 폴더의 start.command 를 연다."
+FOLDER_FACT = "홈 폴더에 Guitar 폴더가 있다."
+
+
+class ReadsWhatItIsShown(DoubtingModel):
+    """The extraction call, answered from the transcript it is shown: where the
+    owner asks for "아까 그거" to be kept, the instruction, citing that line and
+    the line that named the folder if it can see one; and a fact citing the
+    folder line alone - something only the conversation before said."""
+
+    async def complete(self, messages: list[Message], **kwargs: Any) -> Completion:
+        if messages[0].content != SYSTEM:
+            return await super().complete(messages, **kwargs)
+        self.calls.append(list(messages))
+        self.models.append(kwargs["model"])
+        shown = messages[-1].content
+        asked = re.search(r"^\[#(\d+)\] 나: 벨라 그리고 아까", shown, re.MULTILINE)
+        folder = re.search(r"^\[#(\d+)\] 나: 홈 폴더에 영어로 Guitar", shown, re.MULTILINE)
+        reply: dict[str, Any] = {"facts": [], "instructions": []}
+        if asked is not None:
+            cites = [int(asked[1])] + ([int(folder[1])] if folder else [])
+            reply["instructions"] = [{"body": FROM_BEFORE, "evidence": cites}]
+        if folder is not None:
+            reply["facts"] = [
+                {"body": FOLDER_FACT, "kind": "trait", "evidence": [int(folder[1])]}
+            ]
+        return Completion(text=json.dumps(reply, ensure_ascii=False), model=kwargs["model"])
+
+
+def reading(live: Live, data_dir: Path) -> Live:
+    """`live` with its pass answered by `ReadsWhatItIsShown`."""
+    live.model = ReadsWhatItIsShown("{}", verdict=literal)
+    routes = {Task.REFLECTION: Route(live.model.name, "m")}
+    gateway = LLMGateway({live.model.name: live.model}, routes)
+    live.reflection = Reflection(data_dir, live.store, gateway, open_voice=set)
+    return live
+
+
+async def the_two_wakes(live: Live, *, apart: float) -> tuple[str, str]:
+    """Scenario S9: session 1 shows the file (the assistant names it, nobody keeps
+    it); `apart` seconds after it closed the wake word opens session 2, where the
+    owner asks for "아까 그거" to be kept and the model calls no `remember`."""
+    await live.at(0)
+    first = live.open()
+    await live.owner(SHOW_FOLDER)
+    await live.at(5)
+    await live.call("run_command", command="ls ~/Guitar")
+    await live.daemon(NAMED_IT)
+    await live.at(10)
+    live.close()
+    await live.at(10 + apart)
+    second = live.open()
+    await live.owner(KEEP_FROM_BEFORE)
+    await live.daemon("네, 기억해 둘게요.")
+    await live.at(20 + apart)
+    live.close()
+    return first, second
+
+
+async def test_a_request_for_what_the_wake_before_showed_is_extracted_from_it(
+    data_dir: Path, store: Store, tier: curated.CuratedMemory, frozen: list[datetime]
+) -> None:
+    """"아까 그거 기억해 줘" with no `remember` call: the second session's pass reads
+    the one before it as context, so the instruction is extracted and verified
+    with the value that conversation held - and what only that conversation said
+    is not stored again by this pass."""
+    live = reading(Live(data_dir, store, tier, frozen), data_dir)
+    first, second = await the_two_wakes(live, apart=45)
+
+    assert sorted(await live.at(600)) == sorted([f"session-{first}", f"session-{second}"])
+    said = shown_for(live.model, FROM_BEFORE)
+    assert any(line.startswith(ASSISTANT_SAID) and "start.command" in line for line in said), said
+    assert KEEP_FROM_BEFORE in said and SHOW_FOLDER in said
+    assert curated.read_core(data_dir).instructions == [FROM_BEFORE]
+    # The folder fact is the first session's to propose, and its own pass did:
+    # one copy, not two.
+    assert curated.read_core(data_dir).active.count(FOLDER_FACT) == 1
+    assert any("context" in problem for problem in live.passes[second].problems)
+
+
+async def test_a_wake_further_back_than_the_window_is_not_read_as_context(
+    data_dir: Path, store: Store, tier: curated.CuratedMemory, frozen: list[datetime]
+) -> None:
+    live = reading(Live(data_dir, store, tier, frozen), data_dir)
+    await the_two_wakes(live, apart=NEAR_SESSION.total_seconds() + 60)
+    await live.at(NEAR_SESSION.total_seconds() + 900)
+
+    extractions = [call[-1].content for call in live.model.calls if call[0].content == SYSTEM]
+    assert len(extractions) == 2
+    assert not any(SHOW_FOLDER in shown and "아까 그거" in shown for shown in extractions)
+    assert curated.read_core(data_dir).instructions == []
 
 
 async def test_a_save_whose_command_ran_in_the_next_wake_is_read_with_it(
