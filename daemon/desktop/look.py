@@ -160,12 +160,35 @@ def _at_rest(one: Sequence[bytes], other: Sequence[bytes]) -> bool:
 
 
 def _note(displays: Sequence[Display]) -> str:
+    """Which picture is which display, and with more than one where each stands and which is
+    the laptop's own: asked which screen is which, the model took the laptop's for the main one."""
     total = len(displays)
-    names = [
-        f"display {display.index} of {total}{' (main)' if display.index == 1 else ''}"
-        for display in displays
-    ]
+    names = []
+    for display in displays:
+        said = ["main"] if display.index == 1 else []
+        if total > 1:
+            said += ["the laptop's built-in screen"] if display.builtin else []
+            said += filter(None, [_place(display, displays)])
+        names.append(f"display {display.index} of {total}{f' ({", ".join(said)})' if said else ''}")
     return f"D{', '.join(names)[1:]}, in that order."
+
+
+def _place(display: Display, displays: Sequence[Display]) -> str:
+    """Where it stands among the others, by the frames: beside them, or over or under them.
+    "" when it is neither wholly to one side of all the others nor between them."""
+    others = [each for each in displays if each is not display]
+    for start, size, first, last in (("x", "w", "on the left", "on the right"),
+                                     ("y", "h", "above", "below")):
+        low, high = getattr(display, start), getattr(display, start) + getattr(display, size)
+        before = [getattr(each, start) + getattr(each, size) <= low for each in others]
+        after = [getattr(each, start) >= high for each in others]
+        if all(after):
+            return first
+        if all(before):
+            return last
+        if any(before) and any(after) and all(map(bool.__or__, before, after)):
+            return "in the middle"
+    return ""
 
 
 def _draw_all(pictures: Sequence[bytes], displays: Sequence[Display]) -> tuple[bytes, ...]:

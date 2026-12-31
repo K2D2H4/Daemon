@@ -194,6 +194,9 @@ class FakeCG:
     def CGGetActiveDisplayList(self, most, ids, count):
         return 0, (1, 2), 2
 
+    def CGDisplayIsBuiltin(self, display):
+        return int(display in getattr(self, "builtin", ()))
+
     def CGDisplayBounds(self, display):
         x, width = {1: (0, 1512), 2: (-2056, 2056)}[display]
         return SimpleNamespace(
@@ -1190,6 +1193,11 @@ HERE, THERE = (0, 0, 600, 400), (-2000, 0, 600, 400)  # on the main display and 
 
 def test_displays_are_the_main_one_and_then_left_to_right(driver):
     assert driver.displays() == (Display(1, 0, 0, 1512, 982), Display(2, -2056, 0, 2056, 982))
+
+
+def test_the_laptops_own_display_is_marked_whichever_number_it_has(driver):
+    driver._cg.builtin = {2}  # the main one is an external display
+    assert [each.builtin for each in driver.displays()] == [False, True]
 
 
 def test_the_windows_of_every_application_are_listed_with_whose_they_are(desk):
