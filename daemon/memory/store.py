@@ -29,11 +29,12 @@ from daemon import clock
 from daemon.fs import secure_dir, secure_file
 from daemon.memory.base import LoggedMessage
 from daemon.memory.log import from_iso, local_date, utc_iso
+from daemon.memory.sessions import session_id as make_session_id
 
 logger = logging.getLogger(__name__)
 
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 
 ENTITY_KINDS = frozenset(
     {"person", "pet", "organization", "project", "place", "topic", "self", "assistant"}
@@ -45,8 +46,8 @@ because that module imports this one."""
 _INSERT_MESSAGE = """
 INSERT INTO messages
     (ts, role, content, origin, session_kind, modality, channel, sender_id, log_file,
-     external_id, reindexed, quality, quality_reason, quality_by)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     external_id, reindexed, quality, quality_reason, quality_by, session_id)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 """
 
 
@@ -125,7 +126,7 @@ class Store:
 
     def _migrate(self, found: int) -> None:
         """Bring an older file up to SCHEMA_VERSION, additively."""
-        if found < 11:
+        if found < 12:
             self._backup_before_migration(found)
         existing = {row["name"] for row in self.conn.execute("PRAGMA table_info(messages)")}
         if found < 2:
@@ -218,6 +219,8 @@ class Store:
             self._migrate_v10(existing)
         if found < 11:
             self._migrate_v11()
+        if found < 12:
+            self._migrate_v12()
         self.conn.execute(
             "INSERT INTO schema_version (version, applied_at) VALUES (?, ?)",
             (SCHEMA_VERSION, utc_iso(datetime.now(UTC))),
@@ -459,6 +462,143 @@ class Store:
         else:
             self.conn.commit()
 
+    def _migrate_v12(self) -> None:
+        """v12 (docs/adr/0027): `session_id` on `messages`; on `memory_entries`,
+        `kind` widened to admit 'instruction', `status` to admit 'pending', and
+        six new columns.
+
+        `messages` only gains a column, so it is altered in place - a rebuild of
+        it would take every vector with it, through the cascade from `embeddings`.
+        Widening a CHECK is a rebuild, so `memory_entries` is rebuilt, and by the
+        rules `_migrate_v10` states: one explicit transaction for both tables, ids
+        copied and never reassigned, the indexes and FTS triggers that DROP TABLE
+        takes recreated inside the transaction, the row count compared before the
+        commit. What differs is the copy: this one carries the v10 columns too,
+        which is every column a fact has that `core.md` cannot give back.
+
+        Nothing is guessed. Every existing fact gets `route = 'nightly'`, which is
+        not a guess: the nightly pass was the only writer there was. The `actions`
+        table and its index are new, so schema.sql creates them right after this.
+        """
+
+        def columns(table: str) -> set[str]:
+            return {row["name"] for row in self.conn.execute(f"PRAGMA table_info({table})")}
+
+        statements: list[str] = []
+        message_columns = columns("messages")
+        if message_columns and "session_id" not in message_columns:
+            statements.append("ALTER TABLE messages ADD COLUMN session_id TEXT")
+
+        memory_columns = columns("memory_entries")
+        # `route` already present means the rebuild has happened; see the same
+        # guard on `kind` in `_migrate_v10`.
+        if memory_columns and "route" not in memory_columns:
+            carried = (
+                "id, body, importance, trigger_phrases, origin, session_kind, modality, "
+                "created_at, updated_at, supersession_key, status, superseded_by, "
+                "source_file, source_anchor, kind, observed_at, last_confirmed_at, "
+                "valid_until, evidence, source, status_reason, status_by"
+            )
+            # The DDL is the current shape, and a second copy of schema.sql's.
+            # tests/test_store_migration.py compares the two column by column.
+            statements += [
+                """
+                CREATE TABLE memory_entries_v12 (
+                    id                INTEGER PRIMARY KEY,
+                    body              TEXT    NOT NULL,
+                    importance        INTEGER NOT NULL DEFAULT 5
+                                      CHECK (importance BETWEEN 1 AND 10),
+                    trigger_phrases   TEXT    NOT NULL DEFAULT '[]'
+                                      CHECK (json_valid(trigger_phrases)),
+                    origin            TEXT    NOT NULL CHECK (origin IN (
+                                          'owner', 'agent', 'untrusted', 'system'
+                                      )),
+                    session_kind      TEXT    NOT NULL CHECK (session_kind IN (
+                                          'interactive', 'voice', 'proactive', 'reflection'
+                                      )),
+                    modality          TEXT    NOT NULL DEFAULT 'text'
+                                      CHECK (modality IN ('text', 'voice')),
+                    created_at        TEXT    NOT NULL,
+                    updated_at        TEXT    NOT NULL,
+                    supersession_key  TEXT,
+                    status            TEXT    NOT NULL DEFAULT 'active'
+                                      CHECK (status IN ('active', 'retired', 'expired', 'pending')),
+                    superseded_by     INTEGER REFERENCES memory_entries (id),
+                    source_file       TEXT,
+                    source_anchor     TEXT,
+                    kind              TEXT    CHECK (
+                                          kind IS NULL OR kind IN ('trait', 'state', 'instruction')
+                                      ),
+                    observed_at       TEXT,
+                    last_confirmed_at TEXT,
+                    valid_until       TEXT,
+                    evidence          TEXT    NOT NULL DEFAULT '[]' CHECK (json_valid(evidence)),
+                    source            TEXT    NOT NULL DEFAULT 'conversation' CHECK (source IN (
+                                          'conversation', 'gmail', 'slack', 'calendar',
+                                          'owner_correction'
+                                      )),
+                    status_reason     TEXT,
+                    status_by         TEXT,
+                    route             TEXT    NOT NULL DEFAULT 'nightly'
+                                      CHECK (route IN ('remember', 'session', 'nightly')),
+                    session_id        TEXT,
+                    evidence_actions  TEXT    NOT NULL DEFAULT '[]'
+                                      CHECK (json_valid(evidence_actions)),
+                    quote             TEXT,
+                    no_mention        INTEGER NOT NULL DEFAULT 0 CHECK (no_mention IN (0, 1)),
+                    replaces          INTEGER REFERENCES memory_entries (id)
+                ) STRICT
+                """,
+                f"INSERT INTO memory_entries_v12 ({carried}) SELECT {carried} FROM memory_entries",
+                "DROP TABLE memory_entries",
+                "ALTER TABLE memory_entries_v12 RENAME TO memory_entries",
+                "CREATE INDEX idx_memory_active ON memory_entries (status, updated_at)",
+                "CREATE UNIQUE INDEX idx_memory_supersession ON memory_entries (supersession_key) "
+                "WHERE status = 'active' AND supersession_key IS NOT NULL",
+                """
+                CREATE TRIGGER memory_ai AFTER INSERT ON memory_entries BEGIN
+                    INSERT INTO memory_fts (rowid, body) VALUES (new.id, new.body);
+                END
+                """,
+                """
+                CREATE TRIGGER memory_ad AFTER DELETE ON memory_entries BEGIN
+                    INSERT INTO memory_fts (memory_fts, rowid, body)
+                        VALUES ('delete', old.id, old.body);
+                END
+                """,
+                """
+                CREATE TRIGGER memory_au AFTER UPDATE ON memory_entries BEGIN
+                    INSERT INTO memory_fts (memory_fts, rowid, body)
+                        VALUES ('delete', old.id, old.body);
+                    INSERT INTO memory_fts (rowid, body) VALUES (new.id, new.body);
+                END
+                """,
+            ]
+        if not statements:
+            return
+        # Enforcement off for the rebuild and back on whatever happens, for the
+        # reasons given at the same lines of `_migrate_v10`.
+        self.conn.execute("PRAGMA foreign_keys = OFF")
+        try:
+            self.conn.execute("BEGIN IMMEDIATE")
+            before = self._count("memory_entries") if memory_columns else 0
+            for statement in statements:
+                self.conn.execute(statement)
+            if memory_columns:
+                after = self._count("memory_entries")
+                if after != before:
+                    raise RuntimeError(
+                        f"schema v12: memory_entries held {before} rows before the rebuild "
+                        f"and {after} after; rolled back, nothing was changed"
+                    )
+        except BaseException:
+            self.conn.rollback()
+            self.conn.execute("PRAGMA foreign_keys = ON")
+            raise
+        else:
+            self.conn.commit()
+            self.conn.execute("PRAGMA foreign_keys = ON")
+
     def _backup_before_migration(self, found: int) -> Path | None:
         """Copy the file aside before v10 rewrites it, or refuse to migrate.
 
@@ -467,7 +607,8 @@ class Store:
         outright - so without a copy of the v9 file, starting once on this build
         is a one-way door. The copy is the way back: stop the daemon, put
         `daemon.sqlite3.bak-v9-<stamp>` back as `daemon.sqlite3`. v11 takes one
-        too, for the same one-way door (`bak-v10-<stamp>`).
+        too, for the same one-way door (`bak-v10-<stamp>`), and so does v12
+        (`bak-v11-<stamp>`), which rebuilds `memory_entries` a second time.
 
         * **sqlite's online backup, not a file copy.** The file is in WAL mode, so
           its most recent rows live in `-wal`; copying the main file alone loses
@@ -806,6 +947,18 @@ class Store:
         ).fetchall()
         return [row for row in rows if local_date(from_iso(row["ts"])) == date]
 
+    def tool_calls_between(self, since: datetime, until: datetime) -> list[sqlite3.Row]:
+        """The audit rows of a window, inclusive at both ends, oldest first.
+
+        `tool_calls_for_day` for a session instead of a day: the pass that reads
+        one conversation's tool output asks for the calls between its first row
+        and its last. Refused and failed calls come back too, as there.
+        """
+        return self.conn.execute(
+            "SELECT * FROM tool_calls WHERE ts >= ? AND ts <= ? ORDER BY ts ASC, id ASC",
+            (utc_iso(since), utc_iso(until)),
+        ).fetchall()
+
     def create_tool_approval(
         self,
         *,
@@ -1096,6 +1249,7 @@ class Store:
                     quality,
                     quality_reason,
                     quality_by,
+                    message.session_id,
                 ),
             )
         return int(cursor.lastrowid or 0)
@@ -1242,6 +1396,220 @@ class Store:
         )
         self.conn.commit()
 
+    # --- v12: sessions (docs/adr/0027) ---------------------------------------
+
+    def session_rows(self, session_id: str) -> list[sqlite3.Row]:
+        """Every message of one session, in reading order.
+
+        Unfiltered on purpose - overheard rows, forwarded rows and rebuilt ones
+        all come back. Which of them may be evidence is the reader's rule
+        (`reflection._usable`), and a reader cannot apply it to rows it was never
+        handed.
+        """
+        return self.conn.execute(
+            "SELECT * FROM messages WHERE session_id = ? ORDER BY ts ASC, id ASC",
+            (session_id,),
+        ).fetchall()
+
+    def last_session(self, surface: Literal["text", "voice"]) -> tuple[str, datetime] | None:
+        """The session the newest row of a surface belongs to, and when that row
+        was written - what a restart needs to carry a typed conversation on
+        instead of splitting it in two.
+
+        `text` is `session_kind = 'interactive'`. None when the surface has no
+        rows, and when its newest row has no session: a row written before v12,
+        or by something that belongs to no session, is not a conversation that
+        can be continued by id.
+        """
+        kind = "interactive" if surface == "text" else "voice"
+        row = self.conn.execute(
+            "SELECT session_id, ts FROM messages WHERE session_kind = ? "
+            "ORDER BY ts DESC, id DESC LIMIT 1",
+            (kind,),
+        ).fetchone()
+        if row is None or row["session_id"] is None:
+            return None
+        return str(row["session_id"]), from_iso(row["ts"])
+
+    def sessions_between(self, since: datetime, until: datetime) -> list[sqlite3.Row]:
+        """The sessions with a message in a window (inclusive at both ends), as
+        `session_id, first_ts, last_ts, rows`, earliest first.
+
+        Each is reported **whole**: `first_ts`, `last_ts` and `rows` cover every
+        message of the session, also the ones outside the window. A conversation
+        that began at 23:50 and ran past midnight is one session whichever day
+        asks, so a reader keyed on the session cannot be handed half of it twice.
+        Rows with no session are not in any.
+        """
+        return self.conn.execute(
+            'SELECT session_id, MIN(ts) AS first_ts, MAX(ts) AS last_ts, COUNT(*) AS "rows" '
+            "FROM messages WHERE session_id IN ("
+            "  SELECT session_id FROM messages "
+            "  WHERE session_id IS NOT NULL AND ts >= ? AND ts <= ?"
+            ") GROUP BY session_id ORDER BY first_ts ASC, session_id ASC",
+            (utc_iso(since), utc_iso(until)),
+        ).fetchall()
+
+    def assign_sessions(self, quiet: timedelta) -> int:
+        """Give rebuilt rows a guessed session, returning how many rows got one.
+
+        The markdown keeps no session, so after `daemon reindex` every restored
+        message and action record has `session_id` NULL. They are read as one
+        timeline, cut wherever more than `quiet` passes between two rows, and
+        each stretch gets an `r…` id from its first row.
+
+        Only rows with `reindexed = 1` and no session: a row observed live keeps
+        what was observed, NULL included. A guess, and marked as one by the
+        letter - nothing rebuilt is evidence anyway (CONTRACTS 1).
+        """
+        rows = self.conn.execute(
+            "SELECT 'messages' AS source, id, ts FROM messages "
+            "WHERE session_id IS NULL AND reindexed = 1 "
+            "UNION ALL "
+            "SELECT 'actions' AS source, id, ts FROM actions "
+            "WHERE session_id IS NULL AND reindexed = 1 "
+            "ORDER BY ts ASC, source DESC, id ASC"
+        ).fetchall()
+        current = ""
+        previous: datetime | None = None
+        assigned: dict[str, list[tuple[str, int]]] = {"messages": [], "actions": []}
+        for row in rows:
+            at = from_iso(row["ts"])
+            if previous is None or at - previous > quiet:
+                current = make_session_id("rebuilt", at)
+            previous = at
+            assigned[row["source"]].append((current, int(row["id"])))
+        with self.conn:
+            for table, pairs in assigned.items():
+                # No FTS column changes, but `messages_au` / `actions_au` still
+                # rewrite each row's index entry - correct, and a rebuild is the
+                # one place that cost is paid in bulk.
+                self.conn.executemany(
+                    f"UPDATE {table} SET session_id = ? WHERE id = ? AND session_id IS NULL",
+                    pairs,
+                )
+        return len(rows)
+
+    def session_has_outside(self, session_id: str) -> bool:
+        """Whether text the owner did not write came into this session.
+
+        Narrow, and by structure only (docs/adr/0027): an action record whose
+        tool brings outside content in (`actions.outside = 1`), or a message
+        that was forwarded (`origin = 'untrusted'`). A command, a search of the
+        owner's own records and an old row recall showed again are none of
+        those - counting them would make almost every session that uses its
+        memory one that cannot write to it.
+        """
+        row = self.conn.execute(
+            "SELECT EXISTS (SELECT 1 FROM actions WHERE session_id = ? AND outside = 1) "
+            "OR EXISTS (SELECT 1 FROM messages WHERE session_id = ? AND origin = 'untrusted')",
+            (session_id, session_id),
+        ).fetchone()
+        return bool(row[0])
+
+    # --- v12: action records (docs/adr/0027) ---------------------------------
+    # The mirror of the markdown's `action` records, as `messages` is of what was
+    # said. `tool_calls` above is the audit and is not this: see schema.sql.
+
+    def insert_action(
+        self,
+        *,
+        ts: datetime,
+        tool: str,
+        arguments: str,
+        result: str,
+        ok: bool,
+        outside: bool,
+        session_id: str | None,
+        session_kind: str,
+        modality: str,
+        channel: str,
+        log_file: str,
+        reindexed: bool = False,
+    ) -> int:
+        """Mirror one already-written `action` record, returning its id.
+
+        `arguments` is JSON text and the column refuses anything else.
+        `reindexed` marks a row rebuilt from the markdown, whose `outside` and
+        `session_kind` the file could not supply. `with`, for the rollback - see
+        `record_tool_call`.
+        """
+        with self.conn:
+            cursor = self.conn.execute(
+                "INSERT INTO actions (ts, tool, arguments, result, ok, outside, session_id, "
+                "session_kind, modality, channel, log_file, reindexed) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    utc_iso(ts),
+                    tool,
+                    arguments,
+                    result,
+                    1 if ok else 0,
+                    1 if outside else 0,
+                    session_id,
+                    session_kind,
+                    modality,
+                    channel,
+                    log_file,
+                    1 if reindexed else 0,
+                ),
+            )
+        return int(cursor.lastrowid or 0)
+
+    def actions_for_session(self, session_id: str) -> list[sqlite3.Row]:
+        """One session's action records, oldest first. Unfiltered, like
+        `session_rows`."""
+        return self.conn.execute(
+            "SELECT * FROM actions WHERE session_id = ? ORDER BY ts ASC, id ASC",
+            (session_id,),
+        ).fetchall()
+
+    def actions_between(self, since: datetime, until: datetime) -> list[sqlite3.Row]:
+        """Action records in a window, inclusive at both ends, oldest first."""
+        return self.conn.execute(
+            "SELECT * FROM actions WHERE ts >= ? AND ts <= ? ORDER BY ts ASC, id ASC",
+            (utc_iso(since), utc_iso(until)),
+        ).fetchall()
+
+    def actions_by_ids(self, ids: Sequence[int]) -> dict[int, sqlite3.Row]:
+        """Rows for a set of action ids, keyed by id; an unknown id is absent."""
+        if not ids:
+            return {}
+        placeholders = ",".join("?" * len(ids))
+        rows = self.conn.execute(
+            f"SELECT * FROM actions WHERE id IN ({placeholders})", tuple(int(i) for i in ids)
+        ).fetchall()
+        return {int(row["id"]): row for row in rows}
+
+    def count_actions_for_log_file(self, log_file: str) -> int:
+        """How many action records of this markdown file are mirrored. Counted
+        apart from `count_for_log_file`: the two kinds of record go to two
+        tables, so a rebuild compares each against its own tail."""
+        row = self.conn.execute(
+            "SELECT COUNT(*) AS n FROM actions WHERE log_file = ?", (log_file,)
+        ).fetchone()
+        return int(row["n"])
+
+    def search_actions_fts(self, match_query: str, limit: int) -> list[tuple[sqlite3.Row, float]]:
+        """Action records whose tool name or arguments match, best first.
+
+        The result text is not indexed (schema.sql). Nothing is filtered here:
+        the row carries `outside` and `reindexed`, and whether those may be
+        shown is the caller's rule. `match_query` is FTS5 syntax and a malformed
+        one is logged and answered with nothing, as in `search_fts`.
+        """
+        try:
+            rows = self.conn.execute(
+                "SELECT a.*, bm25(actions_fts) AS rank FROM actions_fts "
+                "JOIN actions a ON a.id = actions_fts.rowid "
+                "WHERE actions_fts MATCH ? ORDER BY rank LIMIT ?",
+                (match_query, limit),
+            ).fetchall()
+        except sqlite3.OperationalError:
+            logger.warning("recall: sqlite rejected FTS query %r", match_query)
+            return []
+        return [(row, float(row["rank"])) for row in rows]
+
     # --- keyword search -----------------------------------------------------
 
     def search_fts(self, match_query: str, limit: int) -> list[tuple[sqlite3.Row, float]]:
@@ -1368,10 +1736,26 @@ class Store:
         evidence: Sequence[int] = (),
         source: str = "conversation",
         valid_until: str | None = None,
+        route: str = "nightly",
+        session_id: str | None = None,
+        evidence_actions: Sequence[int] = (),
+        quote: str | None = None,
+        status: Literal["active", "pending"] = "active",
         commit: bool = True,
     ) -> int:
         """Add one curated fact and retire whatever it supersedes, in ONE
         transaction.
+
+        `route`, `session_id`, `evidence_actions` and `quote` are the v12 columns
+        (docs/adr/0027): which write path stored the row, in which conversation,
+        the action records whose arguments it rests on, and the owner's words
+        verbatim. They only ever arrive as arguments, like the v10 ones below.
+
+        `status="pending"` stores a row that is not in force yet - remembered in a
+        session that had read text the owner did not write. **It retires
+        nothing**: the fact holding its key stays active (the unique index only
+        covers active rows), and `supersedes` is written to `replaces` and left
+        there. `promote_entry` applies both when the row becomes active.
 
         `kind`, `observed_at`, `evidence`, `source` and `valid_until` are the v10
         columns (docs/adr/0022) and, like `importance`, only ever arrive as
@@ -1421,14 +1805,18 @@ class Store:
             # nothing a second writer would notice.
             if not self.conn.in_transaction:
                 self.conn.execute("BEGIN IMMEDIATE")
-            previous = [
-                int(row["id"])
-                for row in self.conn.execute(
-                    "SELECT id FROM memory_entries WHERE status = 'active' "
-                    "AND (id = ? OR (supersession_key IS NOT NULL AND supersession_key = ?))",
-                    (supersedes, supersession_key),
-                ).fetchall()
-            ]
+            previous = (
+                []
+                if status == "pending"
+                else [
+                    int(row["id"])
+                    for row in self.conn.execute(
+                        "SELECT id FROM memory_entries WHERE status = 'active' "
+                        "AND (id = ? OR (supersession_key IS NOT NULL AND supersession_key = ?))",
+                        (supersedes, supersession_key),
+                    ).fetchall()
+                ]
+            )
             for entry_id in previous:
                 # `status_reason` is what `## 이력` and the admin read to tell a
                 # fact that was replaced from one that was withdrawn or aged out.
@@ -1444,8 +1832,9 @@ class Store:
                 "INSERT INTO memory_entries "
                 "(body, importance, trigger_phrases, origin, session_kind, modality,"
                 " created_at, updated_at, supersession_key, source_file, source_anchor,"
-                " kind, observed_at, last_confirmed_at, evidence, source, valid_until) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " kind, observed_at, last_confirmed_at, evidence, source, valid_until,"
+                " status, route, session_id, evidence_actions, quote, replaces) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     body,
                     importance,
@@ -1464,6 +1853,12 @@ class Store:
                     json.dumps([int(message_id) for message_id in evidence]),
                     source,
                     valid_until,
+                    status,
+                    route,
+                    session_id,
+                    json.dumps([int(action_id) for action_id in evidence_actions]),
+                    quote,
+                    supersedes if status == "pending" else None,
                 ),
             )
             new_id = int(cursor.lastrowid or 0)
@@ -1481,8 +1876,20 @@ class Store:
             self.conn.commit()
         return new_id
 
-    def active_entries(self, limit: int = 50, today: str | None = None) -> list[sqlite3.Row]:
+    def active_entries(
+        self,
+        limit: int = 50,
+        today: str | None = None,
+        *,
+        kinds: Literal["facts", "instructions", "all"] = "facts",
+    ) -> list[sqlite3.Row]:
         """The curated tier, most important first, then most recent.
+
+        `kinds` defaults to the facts and leaves standing instructions
+        (`kind = 'instruction'`, docs/adr/0027) out, which is what every caller
+        older than v12 means: an instruction read as a fact would be aged,
+        consolidated and injected as something the owner *is*. `active_instructions`
+        is the read for those, in the order they need.
 
         Ordered by importance rather than recency because this tier is *always*
         injected under a budget (docs/PLAN.md 4.1): when the budget truncates, it
@@ -1501,12 +1908,103 @@ class Store:
         by a different one would leave a row whose `valid_until` falls between
         the two in neither section of the file while still active in the mirror.
         """
+        which = {
+            "facts": "AND (kind IS NULL OR kind != 'instruction') ",
+            "instructions": "AND kind = 'instruction' ",
+            "all": "",
+        }[kinds]
         return self.conn.execute(
             "SELECT * FROM memory_entries WHERE status = 'active' "
+            f"{which}"
             "AND (valid_until IS NULL OR valid_until >= ?) "
             "ORDER BY importance DESC, updated_at DESC, id DESC LIMIT ?",
             (today or local_date(clock.now()), limit),
         ).fetchall()
+
+    def active_instructions(self, limit: int = 30) -> list[sqlite3.Row]:
+        """Standing instructions in force, newest first.
+
+        Not `active_entries`' order: when a budget cuts this list, the one that
+        must survive is the latest thing the owner asked for, not the one a model
+        scored highest. An instruction given an end date leaves on it, as a fact
+        does.
+        """
+        return self.conn.execute(
+            "SELECT * FROM memory_entries WHERE status = 'active' AND kind = 'instruction' "
+            "AND (valid_until IS NULL OR valid_until >= ?) "
+            "ORDER BY updated_at DESC, id DESC LIMIT ?",
+            (local_date(clock.now()), limit),
+        ).fetchall()
+
+    def pending_entries(self, limit: int = 200) -> list[sqlite3.Row]:
+        """Memories stored and not yet in force, oldest first."""
+        return self.conn.execute(
+            "SELECT * FROM memory_entries WHERE status = 'pending' "
+            "ORDER BY created_at ASC, id ASC LIMIT ?",
+            (limit,),
+        ).fetchall()
+
+    def entries_for_session(self, session_id: str, *, route: str) -> list[sqlite3.Row]:
+        """What one write path stored for one session, in every status, oldest
+        first. `route='remember'` is what the conversation itself saved, which a
+        later pass still has to verify."""
+        return self.conn.execute(
+            "SELECT * FROM memory_entries WHERE session_id = ? AND route = ? ORDER BY id ASC",
+            (session_id, route),
+        ).fetchall()
+
+    def promote_entry(self, entry_id: int, *, when: datetime, commit: bool = True) -> bool:
+        """Put a pending memory in force. False, and nothing changed, when there
+        is no such row or it is not pending.
+
+        This is where a pending row's supersession finally happens: the active
+        fact holding its `supersession_key` and the fact `replaces` names are
+        retired into it (`status_reason = 'superseded'`, `superseded_by` set),
+        exactly as `insert_entry` would have done had the row been stored active.
+        Retire first, then activate - the unique index on the key forces that
+        order. `replaces` is cleared: once applied, the pointer lives on the rows
+        it retired, the way it does for a fact that was never pending.
+
+        One transaction, read under the write lock for the reason `insert_entry`
+        gives. `commit=False` leaves it open for a caller that rewrites `core.md`
+        before the mirror becomes durable (non-negotiable 1).
+        """
+        stamp = utc_iso(when)
+        try:
+            if not self.conn.in_transaction:
+                self.conn.execute("BEGIN IMMEDIATE")
+            row = self.conn.execute(
+                "SELECT supersession_key, replaces FROM memory_entries "
+                "WHERE id = ? AND status = 'pending'",
+                (int(entry_id),),
+            ).fetchone()
+            if row is not None:
+                previous = [
+                    int(old["id"])
+                    for old in self.conn.execute(
+                        "SELECT id FROM memory_entries WHERE status = 'active' "
+                        "AND (id = ? OR (supersession_key IS NOT NULL AND supersession_key = ?))",
+                        (row["replaces"], row["supersession_key"]),
+                    ).fetchall()
+                ]
+                for old_id in previous:
+                    self.conn.execute(
+                        "UPDATE memory_entries SET status = 'retired', "
+                        "status_reason = 'superseded', superseded_by = ?, updated_at = ? "
+                        "WHERE id = ?",
+                        (int(entry_id), stamp, old_id),
+                    )
+                self.conn.execute(
+                    "UPDATE memory_entries SET status = 'active', replaces = NULL, "
+                    "updated_at = ? WHERE id = ?",
+                    (stamp, int(entry_id)),
+                )
+        except Exception:
+            self.conn.rollback()
+            raise
+        if commit:
+            self.conn.commit()
+        return row is not None
 
     def history_entries(self, limit: int = 200) -> list[sqlite3.Row]:
         """Facts that ended - retired and expired - newest ending first.
@@ -1572,6 +2070,11 @@ class Store:
             have `expire_due` take the fact straight back out. A date still in
             the future is kept.
 
+        A `pending` row (docs/adr/0027) can be retired here like any other, which
+        is how a memory the session pass could not support is withdrawn. It
+        cannot be made `active` here: that is `promote_entry`, which also retires
+        what the row replaces, and this door would leave both in force.
+
         A restore that collides with the unique index on `supersession_key`
         (another active fact holds the key) raises `sqlite3.IntegrityError` and
         rolls back, the same as `insert_entry`: two active facts for one key is
@@ -1590,7 +2093,7 @@ class Store:
                     "UPDATE memory_entries SET status = 'active', superseded_by = NULL, "
                     "valid_until = CASE WHEN valid_until < ? THEN NULL ELSE valid_until END, "
                     "status_reason = ?, status_by = ?, updated_at = ? "
-                    "WHERE id = ? AND status != 'active'",
+                    "WHERE id = ? AND status IN ('retired', 'expired')",
                     (local_date(when), reason, by, stamp, entry_id),
                 )
             else:
@@ -1680,6 +2183,70 @@ class Store:
             )
         if commit:
             self.conn.commit()
+
+    def add_entry_action_evidence(
+        self, entry_id: int, action_id: int, *, commit: bool = True
+    ) -> None:
+        """Append one `actions.id` to a fact's `evidence_actions` and touch
+        nothing else. `add_entry_evidence` for the other id space, with the same
+        rules: no duplicate, an unknown fact is a no-op, `commit=False` rides the
+        caller's transaction."""
+        row = self.entry_by_id(entry_id)
+        if row is None:
+            return
+        actions = [int(item) for item in json.loads(row["evidence_actions"])]
+        if int(action_id) not in actions:
+            actions.append(int(action_id))
+            self.conn.execute(
+                "UPDATE memory_entries SET evidence_actions = ? WHERE id = ?",
+                (json.dumps(actions), int(entry_id)),
+            )
+        if commit:
+            self.conn.commit()
+
+    def set_entry_no_mention(self, entry_id: int, flag: bool, *, commit: bool = True) -> bool:
+        """Mark a fact as one not to bring up first, or lift that. False when
+        there is no such row or the flag already has that value.
+
+        The fact stays in whatever status it is in and still answers a question;
+        what changes is whether a reader that *volunteers* memories may pick it.
+        `updated_at` is left alone, as in `confirm_entry`: it orders the injection
+        budget, and being hushed does not make a fact newer.
+        """
+        value = 1 if flag else 0
+        cursor = self.conn.execute(
+            "UPDATE memory_entries SET no_mention = ? WHERE id = ? AND no_mention != ?",
+            (value, int(entry_id), value),
+        )
+        if commit:
+            self.conn.commit()
+        return cursor.rowcount > 0
+
+    def search_entries_fts(
+        self, match_query: str, limit: int, *, statuses: Sequence[str] = ("active",)
+    ) -> list[tuple[sqlite3.Row, float]]:
+        """Curated facts whose body matches, best first - the read `memory_fts`
+        was kept up to date for and never had.
+
+        `statuses` chooses which rows may answer: the default is what is in
+        force; a search of the history passes the ended ones too. `match_query`
+        is FTS5 syntax, handled as in `search_fts`.
+        """
+        if not statuses:
+            return []
+        placeholders = ",".join("?" * len(statuses))
+        try:
+            rows = self.conn.execute(
+                "SELECT e.*, bm25(memory_fts) AS rank FROM memory_fts "
+                "JOIN memory_entries e ON e.id = memory_fts.rowid "
+                f"WHERE memory_fts MATCH ? AND e.status IN ({placeholders}) "
+                "ORDER BY rank LIMIT ?",
+                (match_query, *statuses, limit),
+            ).fetchall()
+        except sqlite3.OperationalError:
+            logger.warning("recall: sqlite rejected FTS query %r", match_query)
+            return []
+        return [(row, float(row["rank"])) for row in rows]
 
     def set_entry_kind(
         self, entry_id: int, kind: Literal["trait", "state"], *, commit: bool = True

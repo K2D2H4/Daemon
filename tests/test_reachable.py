@@ -71,6 +71,8 @@ PENDING_CLASSES: dict[str, str] = {
     # WIRED_CLASSES below.
 }
 
+V12 = "M2 living memory, schema v12 (docs/adr/0027): built ahead of its caller"
+
 PENDING_WIRING = {
     # `send_tool_response` was here through PR-2a and is gone now: PR-2b wired it,
     # `daemon/voice/conversation.py` calls it, and `test_declared_wiring_gaps_are_still_gaps`
@@ -93,6 +95,28 @@ PENDING_WIRING = {
         "delete it, or wire numbers back in, on the next change to the runner",
         {"runner.py"},
     ),
+    # Living memory (docs/design/2026-12-31-living-memory-plan.md). Task 1 built the
+    # v12 store accessors ahead of every caller, so each is unreachable until the task
+    # named here calls it. `session_rows` is the same and is not listed: the name is a
+    # substring of `voice_session_rows`, which two modules already call.
+    "last_session": (f"{V12} - Task 3 (SessionTracker seed)", {"store.py"}),
+    "assign_sessions": (f"{V12} - Task 2 (reindex)", {"store.py", "sessions.py"}),
+    "insert_action": (f"{V12} - Task 2 (ActionLog)", {"store.py"}),
+    "count_actions_for_log_file": (f"{V12} - Task 2 (reindex)", {"store.py"}),
+    "active_instructions": (f"{V12} - Task 2 (core.md) and Task 5 (standing block)", {"store.py"}),
+    "pending_entries": (f"{V12} - Task 2 (core.md)", {"store.py"}),
+    "promote_entry": (f"{V12} - Task 2 (CuratedMemory.promote)", {"store.py"}),
+    "set_entry_no_mention": (f"{V12} - Task 2 (CuratedMemory.set_no_mention)", {"store.py"}),
+    "search_actions_fts": (f"{V12} - Task 6 (recall lookup)", {"store.py"}),
+    "search_entries_fts": (f"{V12} - Task 6 (recall lookup)", {"store.py"}),
+    "actions_by_ids": (f"{V12} - Task 6 (recall lookup)", {"store.py"}),
+    "session_has_outside": (f"{V12} - Task 6 (recall lookup) and Task 8 (remember)", {"store.py"}),
+    "actions_for_session": (f"{V12} - Task 8 (remember)", {"store.py"}),
+    "add_entry_action_evidence": (f"{V12} - Task 8 (remember, late evidence)", {"store.py"}),
+    "sessions_between": (f"{V12} - Task 9 (nightly pick-up)", {"store.py"}),
+    "entries_for_session": (f"{V12} - Task 9 (session pass)", {"store.py"}),
+    "tool_calls_between": (f"{V12} - Task 9 (session pass)", {"store.py"}),
+    "actions_between": (f"{V12} - Task 4 (recent window) or Task 9", {"store.py"}),
 }
 """Built, tested, and called by nothing - declared the way PENDING_CLASSES declares
 an unbuilt class, because these are functions and that dict only holds types.

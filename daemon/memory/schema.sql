@@ -73,15 +73,24 @@ CREATE TABLE IF NOT EXISTS messages (
     -- `quality_by` makes an owner's flip sticky - the classifier never overrides
     -- a row the owner labelled.
     --
-    -- These three are last in the table, and must stay last: an existing file
-    -- gains them through ALTER TABLE ADD COLUMN, which appends.
+    -- These three follow everything older in the table, and must: an existing
+    -- file gains them through ALTER TABLE ADD COLUMN, which appends.
     quality        TEXT   NOT NULL DEFAULT 'ok' CHECK (quality IN ('ok', 'ambient', 'noise')),
     quality_reason TEXT,              -- short machine reason: 'no_hangul', 'meeting_session'
-    quality_by     TEXT   NOT NULL DEFAULT 'classifier' CHECK (quality_by IN ('classifier', 'owner'))
+    quality_by     TEXT   NOT NULL DEFAULT 'classifier' CHECK (quality_by IN ('classifier', 'owner')),
+
+    -- v12 (docs/adr/0027): which conversation this row belongs to - one voice
+    -- session, or one stretch of typed conversation with no long quiet in it
+    -- (daemon/memory/sessions.py). 't…' typed, 'v…' voice, 'r…' a guess made from
+    -- the gaps after a rebuild: the markdown keeps no session, as it keeps no
+    -- origin. NULL for every row older than v12 and for a row that belongs to no
+    -- session. Last for the same reason as `quality`: ADD COLUMN appends.
+    session_id     TEXT
 ) STRICT;
 
 CREATE INDEX IF NOT EXISTS idx_messages_ts ON messages (ts);
 CREATE INDEX IF NOT EXISTS idx_messages_kind ON messages (session_kind, ts);
+CREATE INDEX IF NOT EXISTS idx_messages_session ON messages (session_id, ts);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_external
     ON messages (channel, external_id) WHERE external_id IS NOT NULL;
 
@@ -110,6 +119,67 @@ END;
 CREATE TRIGGER IF NOT EXISTS messages_au AFTER UPDATE ON messages BEGIN
     INSERT INTO messages_fts (messages_fts, rowid, content) VALUES ('delete', old.id, old.content);
     INSERT INTO messages_fts (rowid, content) VALUES (new.id, new.content);
+END;
+
+-- ---------------------------------------------------------------------------
+-- v12: action records - what the daemon did on an owner's turn (docs/adr/0027)
+-- ---------------------------------------------------------------------------
+-- The mirror of the `action` records in memory/log/YYYY-MM-DD.md, rebuildable
+-- from them like `messages` is. Not `tool_calls`: that table is the audit, lives
+-- only here and cannot be rebuilt (CONTRACTS 12); this one exists so that what
+-- was done can be found again and can support a memory, which has to rest on
+-- the markdown (CONTRACTS 1).
+--
+-- A table of its own rather than a third `messages.role`. Every query that
+-- reads `messages` today means "something that was said", and each of them
+-- would have had to learn to leave an action out or count it as the owner's
+-- words; and widening that CHECK is a rebuild of the table `embeddings`
+-- cascades from.
+--
+-- `arguments` is what the model sent, after secrets are masked. `result` is a
+-- short summary kept for continuity and nothing else: it is not evidence for a
+-- memory and is not indexed below. `outside` = 1 when the tool brings in text
+-- the owner did not write (`brings_outside_content`); a session holding such a
+-- row has read outside text. `reindexed` = 1 means the row was rebuilt from the
+-- markdown, so `outside` and `session_kind` are guesses - as on `messages`.
+
+CREATE TABLE IF NOT EXISTS actions (
+    id            INTEGER PRIMARY KEY,
+    ts            TEXT    NOT NULL,
+    tool          TEXT    NOT NULL,
+    arguments     TEXT    NOT NULL CHECK (json_valid(arguments)),
+    result        TEXT    NOT NULL DEFAULT '',
+    ok            INTEGER NOT NULL,
+    outside       INTEGER NOT NULL DEFAULT 0,
+    session_id    TEXT,
+    session_kind  TEXT    NOT NULL,
+    modality      TEXT    NOT NULL,
+    channel       TEXT    NOT NULL,
+    log_file      TEXT    NOT NULL,
+    reindexed     INTEGER NOT NULL DEFAULT 0
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS idx_actions_session ON actions (session_id, ts);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS actions_fts USING fts5 (
+    tool,
+    arguments,
+    content = 'actions',
+    content_rowid = 'id',
+    tokenize = 'unicode61 remove_diacritics 2'
+);
+
+CREATE TRIGGER IF NOT EXISTS actions_ai AFTER INSERT ON actions BEGIN
+    INSERT INTO actions_fts (rowid, tool, arguments) VALUES (new.id, new.tool, new.arguments);
+END;
+CREATE TRIGGER IF NOT EXISTS actions_ad AFTER DELETE ON actions BEGIN
+    INSERT INTO actions_fts (actions_fts, rowid, tool, arguments)
+        VALUES ('delete', old.id, old.tool, old.arguments);
+END;
+CREATE TRIGGER IF NOT EXISTS actions_au AFTER UPDATE ON actions BEGIN
+    INSERT INTO actions_fts (actions_fts, rowid, tool, arguments)
+        VALUES ('delete', old.id, old.tool, old.arguments);
+    INSERT INTO actions_fts (rowid, tool, arguments) VALUES (new.id, new.tool, new.arguments);
 END;
 
 -- ---------------------------------------------------------------------------
@@ -206,7 +276,11 @@ CREATE TABLE IF NOT EXISTS memory_entries (
     -- 'retired' = replaced or withdrawn, 'expired' = aged out (v10). Neither is
     -- ever injected; neither is ever deleted. Since docs/adr/0022 a row may leave
     -- 'active' with no successor, so `superseded_by` can be NULL on a retired row.
-    status            TEXT    NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'retired', 'expired')),
+    -- 'pending' (v12, docs/adr/0027) = remembered during a session that had read
+    -- text the owner did not write: stored, not injected, and holding no
+    -- supersession key, until the session's pass promotes or retires it.
+    status            TEXT    NOT NULL DEFAULT 'active'
+                      CHECK (status IN ('active', 'retired', 'expired', 'pending')),
     superseded_by     INTEGER REFERENCES memory_entries (id),
 
     source_file       TEXT,
@@ -220,7 +294,11 @@ CREATE TABLE IF NOT EXISTS memory_entries (
     --
     -- 'event' is deliberately not a kind: something that happened once belongs
     -- to the episodic log, not to the tier injected into every turn.
-    kind              TEXT    CHECK (kind IS NULL OR kind IN ('trait', 'state')),
+    --
+    -- 'instruction' (v12, docs/adr/0027) is a standing instruction: "앞으로 이렇게
+    -- 해 줘". Not a fact about the owner, so it is not aged, and every reader of
+    -- "the facts" leaves it out (Store.active_entries).
+    kind              TEXT    CHECK (kind IS NULL OR kind IN ('trait', 'state', 'instruction')),
     observed_at       TEXT,   -- when the supporting message was said
     last_confirmed_at TEXT,   -- last time a message re-supported it
     valid_until       TEXT,   -- optional hard end, a LOCAL date 'YYYY-MM-DD' (a flight, a deadline)
@@ -230,7 +308,26 @@ CREATE TABLE IF NOT EXISTS memory_entries (
                           'conversation', 'gmail', 'slack', 'calendar', 'owner_correction'
                       )),
     status_reason     TEXT,   -- why it left 'active', for the history view
-    status_by         TEXT    -- what moved it: reflection, consolidation, the owner
+    status_by         TEXT,   -- what moved it: reflection, consolidation, the owner
+
+    -- v12 (docs/adr/0027). Columns only, like the v10 ones above.
+    --
+    -- `route` is which write path stored the row: the `remember` tool during a
+    -- conversation, the pass that runs when a session ends, or the nightly pass.
+    -- A different axis from `source`, which says where the *words* came from
+    -- (conversation, gmail, slack ...): a fact from a mail could arrive by any of
+    -- the three.
+    route             TEXT    NOT NULL DEFAULT 'nightly'
+                      CHECK (route IN ('remember', 'session', 'nightly')),
+    session_id        TEXT,   -- the conversation it was stored in or drawn from
+    evidence_actions  TEXT    NOT NULL DEFAULT '[]' CHECK (json_valid(evidence_actions)),
+                      -- actions.id whose *arguments* fill in what the owner's words
+                      -- point at. A different id space from `evidence`.
+    quote             TEXT,   -- the owner's words it rests on, verbatim, for the admin
+    no_mention        INTEGER NOT NULL DEFAULT 0 CHECK (no_mention IN (0, 1)),
+                      -- 1 = still remembered, never brought up first
+    replaces          INTEGER REFERENCES memory_entries (id)
+                      -- on a 'pending' row: the fact to retire when it becomes active
 ) STRICT;
 
 CREATE INDEX IF NOT EXISTS idx_memory_active ON memory_entries (status, updated_at);

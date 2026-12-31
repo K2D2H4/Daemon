@@ -30,6 +30,10 @@ class LoggedMessage:
     reindexed: bool = False
     """Read back only: `messages.reindexed`. The row was rebuilt from the markdown, which
     keeps no origin, so `origin` here is a guess from the role."""
+    session_id: str | None = None
+    """`messages.session_id` (docs/adr/0027): the conversation this row belongs to,
+    `daemon/memory/sessions.py:session_id`. `None` for a row that belongs to none and
+    for every row written before v12."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,6 +80,9 @@ class RecalledItem:
     last_confirmed_at: datetime | None = None
     """When a message last supported a curated fact. `None` when nothing recorded
     it, and for every searched message."""
+    no_mention: bool = False
+    """`memory_entries.no_mention` (docs/adr/0027): the owner asked that this fact not
+    be brought up first. It is still remembered and still answers a question."""
 
 
 @runtime_checkable
