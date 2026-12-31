@@ -60,7 +60,7 @@ import re
 import time
 from collections import deque
 from collections.abc import AsyncIterator, Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, get_args
 
@@ -78,7 +78,7 @@ from daemon.face import MOOD_TOOL, FaceBus, Mood, SpeechClock
 from daemon.llm.base import ToolCall
 from daemon.memory.base import LoggedMessage, RecalledItem
 from daemon.tools.base import ToolResult
-from daemon.tools.schema import DESKTOP_TOOL_NAME
+from daemon.tools.schema import DESKTOP_TOOL_NAME, OPEN_PATH_TOOL_NAME
 from daemon.voice.base import (
     AudioIO,
     Interrupted,
@@ -2047,6 +2047,7 @@ class VoiceConversation:
                 surface="voice",
             )
             self._idle_close_in(self._idle_timeout)
+            results = await self._shown_after_open(outcome.results)
             # Response first, THEN the pixels. Both halves are measured (see
             # `VoiceSession.send_image`): a `clientContent` image arriving while the
             # call is still pending cancels it and the session goes silent, and the
@@ -2056,10 +2057,10 @@ class VoiceConversation:
             # The exception is the look after a batch, inside its result on a model
             # measured reading it there: nothing then cuts off the answer.
             inside = session.images_in_tool_result and all(
-                result.images_in_result for result in outcome.results
+                result.images_in_result for result in results
             )
             await session.send_tool_response(
-                outcome.results if inside else _caption_only(outcome.results)
+                results if inside else _caption_only(results)
             )
             if self._speech_gate is not None:
                 self._result_out_at = self._speech_gate.heard
@@ -2078,12 +2079,37 @@ class VoiceConversation:
         if not inside:
             # After a stop the pictures ask for nothing: the owner's words follow them.
             await self._deliver_images(
-                session, outcome.results, turn_complete=not self._spoke_over
+                session, results, turn_complete=not self._spoke_over
             )
-        if any(result.images for result in outcome.results):
+        if any(result.images for result in results):
             self._unsent_look = None  # these are newer
             if not inside and not self._spoke_over:
                 self._hold_for_answer()  # they ask for it, and the upload took its time
+
+    async def _shown_after_open(self, results: Sequence[ToolResult]) -> Sequence[ToolResult]:
+        """With desktop control on, what `open_path` opened is shown as a batch's result is: the
+        screens at rest, inside the result where the session reads them there. Without them the
+        model's next `desktop` call was chosen on pictures from before the application came
+        forward. Never fails the result: it has run."""
+        if self._desktop is None:
+            return results
+        shown = []
+        for result in results:
+            if result.name == OPEN_PATH_TOOL_NAME and result.ok:
+                try:
+                    out = await self._desktop.shown_after_open(result.content)
+                except Exception:
+                    logger.exception("voice: could not look at what was opened")
+                    out = None
+                if out is not None:
+                    result = replace(
+                        result,
+                        content=out.content,
+                        images=out.images,
+                        images_in_result=out.images_in_result,
+                    )
+            shown.append(result)
+        return shown
 
     def _hold_for_answer(self) -> None:
         self._tool_hold_until = asyncio.get_running_loop().time() + TOOL_ANSWER_HOLD_SECONDS
@@ -2252,7 +2278,9 @@ class VoiceConversation:
         jpegs = [image.data for result in results for image in result.images]
         if not jpegs:
             return
-        after_batch = any(result.name == DESKTOP_TOOL_NAME for result in results)
+        after_batch = any(
+            result.name in (DESKTOP_TOOL_NAME, OPEN_PATH_TOOL_NAME) for result in results
+        )
         note = after_desktop_note() if after_batch else screen_note("the owner's screen")
         try:
             await session.send_images(jpegs, note, turn_complete=turn_complete)

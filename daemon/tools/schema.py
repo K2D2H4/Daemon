@@ -34,6 +34,9 @@ DELEGATE_TOOL_NAME = "delegate_task"
 DESKTOP_TOOL_NAME = "desktop"
 """The desktop-control tool: nested by design, so admitted to voice by name."""
 
+OPEN_PATH_TOOL_NAME = "open_path"
+"""On voice with desktop control on, what it opened is shown as a `desktop` batch's result is."""
+
 VOICE_DELEGATED_TOOL_NAMES = frozenset({"web_search"})
 """Flat-schema tools a voice session is still not offered, because the wall there
 is time and not structure: a web search is a model request and several redirects,

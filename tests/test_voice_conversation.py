@@ -4498,7 +4498,7 @@ async def test_a_tool_answer_that_does_not_come_gives_the_microphone_back(
 
 from daemon.desktop.look import Look  # noqa: E402
 from daemon.llm.base import ImageBlock  # noqa: E402
-from daemon.tools.base import ToolOutput  # noqa: E402
+from daemon.tools.base import ToolError, ToolOutput  # noqa: E402
 
 _SILENCE = bytes(_VAD_FRAME_BYTES)
 _ROOM = _room_frames(1)[0]
@@ -4534,6 +4534,12 @@ class _Desktop:
         self.look_gate = asyncio.Event()
         self.look_gate.set()
         self.held: Any = None
+        # What `shown_after_open` gives: the note and the pictures after the tool's own words.
+        self.opened: ToolOutput | None | Exception = ToolOutput(
+            "D\nThese are the owner's screens now.",
+            images=(ImageBlock(b"opened", "image/jpeg"),),
+            images_in_result=True,
+        )
 
     def preview(self, arguments: Any) -> str:
         return "a batch"
@@ -4572,6 +4578,29 @@ class _Desktop:
     def look_given(self, look: Look) -> None:
         self.given.append(look)
 
+    async def shown_after_open(self, content: str) -> ToolOutput | None:
+        self.calls.append("shown_after_open")
+        if isinstance(self.opened, Exception):
+            raise self.opened
+        if self.opened is None:
+            return None
+        return replace(self.opened, content=f"{content}\n{self.opened.content}")
+
+
+class _OpenPath:
+    """`open_path` without a Mac: `target` "없는앱.app" is one it cannot open."""
+
+    risk = "safe"
+    spec = ToolSpec(name="open_path", description="", parameters={"type": "object"})
+
+    def preview(self, arguments: Any) -> str:
+        return "open"
+
+    async def run(self, arguments: Any) -> str:
+        if arguments["target"] == "없는앱.app":
+            raise ToolError("could not open 없는앱")
+        return f"opened {arguments['target']}"
+
 
 @dataclass
 class _Room:
@@ -4587,7 +4616,7 @@ def _room(db: Any, **kwargs: Any) -> _Room:
     registry = Registry()
     held = _HeldTool()
     held.release.set()
-    for tool in (desktop, held):
+    for tool in (desktop, held, _OpenPath()):
         registry.register(tool)
     runner = ToolRunner(registry, ToolPolicy(store, mode="full"), store)
     conv = conversation(
@@ -4799,6 +4828,85 @@ async def test_other_pictures_still_follow_the_result(db: Any) -> None:
         (result,) = it.session.tool_responses[-1]
         assert result.images == () and "follows as an image" in result.content
         assert it.session.order[-2:] == ["response", "images"]
+
+
+# What `open_path` opened. Its result had no pictures, and the next `desktop` call was chosen
+# on those from before the application came forward.
+
+
+def _open(target: str = "Notion.app") -> ToolCall:
+    return ToolCall(id="o1", name="open_path", arguments={"target": target})
+
+
+async def test_what_open_path_opened_is_shown_inside_its_result(db: Any) -> None:
+    it = _room(db)
+    it.session.images_in_tool_result = True
+    async with _talking(it.conv):
+        it.conv._unsent_look = Look((b"older",), "D")
+        await it.session.say(_open())
+        (result,) = it.session.tool_responses[-1]
+        assert result.name == "open_path" and result.ok
+        assert result.content == "opened Notion.app\nD\nThese are the owner's screens now."
+        assert [image.data for image in result.images] == [b"opened"]
+        assert it.session.images == [] and it.session.order[-1] == "response"
+        assert it.desktop.calls == ["shown_after_open"]
+        assert it.conv._unsent_look is None, "these are newer"
+
+
+async def test_what_open_path_opened_follows_its_result_where_the_session_reads_it_there(
+    db: Any,
+) -> None:
+    from daemon.tools.screen import after_desktop_note
+
+    it = _room(db)
+    async with _talking(it.conv):
+        await it.session.say(_open())
+        (result,) = it.session.tool_responses[-1]
+        assert result.images == () and result.content.startswith("opened Notion.app\nD\n")
+        assert it.session.images == [([b"opened"], after_desktop_note())]
+        assert it.session.order[-2:] == ["response", "images"]
+
+
+async def test_an_open_path_that_failed_gets_no_look(db: Any) -> None:
+    it = _room(db)
+    it.session.images_in_tool_result = True
+    async with _talking(it.conv):
+        await it.session.say(_open("없는앱.app"))
+        (result,) = it.session.tool_responses[-1]
+        assert not result.ok and result.images == () and it.desktop.calls == []
+
+
+@pytest.mark.parametrize("opened", [None, RuntimeError("no screen")])
+async def test_open_path_answers_as_it_did_when_there_is_no_look(db: Any, opened: Any) -> None:
+    it = _room(db)
+    it.session.images_in_tool_result = True
+    it.desktop.opened = opened
+    async with _talking(it.conv):
+        await it.session.say(_open())
+        (result,) = it.session.tool_responses[-1]
+        assert result.ok and result.content == "opened Notion.app" and result.images == ()
+        assert it.session.images == []
+
+
+async def test_another_tool_gets_no_look(db: Any) -> None:
+    it = _room(db)
+    async with _talking(it.conv):
+        await it.session.say(ToolCall(id="h1", name="held", arguments={}))
+        (result,) = it.session.tool_responses[-1]
+        assert result.images == () and it.desktop.calls == []
+
+
+async def test_open_path_is_as_it_was_with_desktop_control_off(db: Any) -> None:
+    session, registry, store = _LiveSession(), Registry(), Store(db)
+    session.images_in_tool_result = True
+    registry.register(_OpenPath())
+    runner = ToolRunner(registry, ToolPolicy(store, mode="full"), store)
+    conv = conversation(session, _FedAudio(), tools=runner, vad=_GateVad())
+    async with _talking(conv):
+        await session.say(_open())
+        (result,) = session.tool_responses[-1]
+        assert result.content == "opened Notion.app" and result.images == ()
+        assert not result.images_in_result and session.images == []
 
 
 @pytest.mark.parametrize("inside", [True, False])

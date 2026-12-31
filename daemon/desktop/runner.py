@@ -42,6 +42,7 @@ _CLICKS = {
     "right_click": (1, "right", "right-clicked"),
 }
 _NEEDS_SAME_FRONT = frozenset({*_CLICKS, "move", "scroll", "press", "type"})
+_ACTS_IN_FRONT = frozenset({*_CLICKS, "scroll", "press", "type"})  # see `front_moved`
 _TYPED_IN = frozenset({"field", "combobox"})  # the roles that take text
 _HOLDERS = frozenset({"row", "cell", "text", "image"})  # what is in one may not be listed
 
@@ -180,6 +181,7 @@ class BatchRunner:
         self._aim: _Aim | None = None  # of the step being sent
         self._clicked_in: tuple[int, int] | None = None  # the window its point is in
         self._given = Seen()  # by the look the model was last given, not the newest taken
+        self._given_front: tuple[int, int] | None = None  # the window in front on that look
         self._read: Seen | None = None  # that look with the controls read again before a click
         self._asked = False  # whether the owner has said yes to what is being sent
         # Clicks that changed nothing: those the model has been told of, and the latest
@@ -333,9 +335,28 @@ class BatchRunner:
         """How many looks there have been: another number, and `seen` is another one."""
         return 0 if self._marks is None else self._marks.changes
 
-    def given(self, seen: Seen) -> None:
-        """The model has the pictures of that look now, and its points are on them."""
+    def given(self, seen: Seen, front: tuple[int, int] | None = None) -> None:
+        """The model has the pictures of that look now, and its points are on them. `front`
+        is the window that was in front as they were taken, None when that is not known."""
         self._given = seen
+        self._given_front = front
+
+    async def front_moved(self, steps: Sequence[Step]) -> bool:
+        """Whether `steps` would act in a window the model has not seen in front: their first
+        step that is no wait is a click, a key, a text or a scroll, and another window is in
+        front than when the pictures it was given were taken. `open_path` brought an
+        application forward, and two seconds later a click and cmd+v chosen on the pictures
+        from before went to it: the control under the point was the same in both, so nothing
+        else stopped them. A wait at the start lets no old look through. Never True when either
+        is not known; with no window number on one side, the application alone is compared."""
+        first = next((step for step in steps if step.action != "wait"), None)
+        was = self._given_front
+        if first is None or first.action not in _ACTS_IN_FRONT or was is None:
+            return False
+        now = await self.front()
+        if now is None:
+            return False
+        return now[0] != was[0] or bool(now[1] and was[1] and now[1] != was[1])
 
     def has_pictures(self) -> bool:
         """Whether the model has been given a look in this session."""
