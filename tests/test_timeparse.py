@@ -164,3 +164,12 @@ def test_absolutize_replaces_a_count_of_days_ahead() -> None:
 def test_absolutize_leaves_what_names_no_one_day() -> None:
     for text in ("금요일에 회의", "다음 달에 이사", "오늘날의 음악", "3일 동안 출장", "치과 예약"):
         assert absolutize(text, SAID) == text
+
+
+def test_absolutize_leaves_two_day_words_run_together() -> None:
+    """ "어제오늘" is "lately" and "오늘내일" is "any day now": neither names a day,
+    and rewriting each half glued two dates together."""
+    assert absolutize("어제오늘 계속 비가 왔다", SAID) == "어제오늘 계속 비가 왔다"
+    assert absolutize("오늘내일 하는 일", SAID) == "오늘내일 하는 일"
+    # Apart, each is still a day.
+    assert absolutize("어제 오늘 이틀 쉬었다", SAID) == "8월 2일 8월 3일 이틀 쉬었다"

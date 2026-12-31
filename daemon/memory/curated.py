@@ -472,7 +472,9 @@ class CuratedMemory:
         status: Literal["active", "retired", "expired"],
         *,
         reason: str,
-        by: Literal["owner", "consolidation", "correction", "expiry", "review"],
+        by: Literal[
+            "owner", "consolidation", "correction", "expiry", "review", "session", "nightly"
+        ],
         now: datetime,
     ) -> bool:
         """Move one fact between `## 지금` and `## 이력`: markdown first, then the

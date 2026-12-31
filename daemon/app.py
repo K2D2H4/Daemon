@@ -22,7 +22,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, contextmanager, nullcontext, suppress
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -69,6 +69,7 @@ from daemon.persona.evolve import EvolutionResult, PersonaEvolution
 from daemon.proactivity.tick import ProactiveTick
 from daemon.proactivity.wake import Wake
 from daemon.reflection import Reflection, Result
+from daemon.session_pass import SessionSchedule, unsettled_sessions, waiting_sessions
 from daemon.tasks import Task
 from daemon.tools.schema import DESKTOP_TOOL_NAME
 
@@ -228,6 +229,11 @@ def create_app(
     app.state.tools = None
     app.state.tools_status = "not started"
     app.state.voice_runtime = None
+    # The text surface's `SessionTracker` and what books a session's pass off it.
+    # Both are set by the lifespan; None until then, and the tracker stays None
+    # when nothing could be opened to continue a conversation from.
+    app.state.text_sessions = None
+    app.state.session_schedule = None
     app.state.wake_gate = None
     app.state.mcp = None
     # The lip-sync renderer and the sink that feeds it, both absent until the
@@ -465,6 +471,32 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
                 # so the only effect would be several rounds of judging in one second.
                 misfire_grace_time=60,
             )
+    # A conversation is settled when it ends, not at night (docs/adr/0027): each
+    # typed row books a one-shot for `quiet` after it, and a voice session's close
+    # books one for now. Outside the `proactive_enabled` block above and reading
+    # no proactive setting - the wake loop has a "conversation ended" of its own,
+    # in one mode and behind a daily fuse, and this must run in every mode.
+
+    def _book_session_pass(
+        job_id: str, at: datetime, fn: Callable[[], Awaitable[None]]
+    ) -> None:
+        # `replace_existing` is the whole mechanism: the next row's booking moves
+        # this one. No misfire grace, so a machine that slept through the time
+        # still runs it on waking - the pass finds its own marker if it is late
+        # twice.
+        scheduler.add_job(
+            fn, "date", run_date=at, id=job_id, replace_existing=True, misfire_grace_time=None
+        )
+
+    async def _run_session_pass(session_id: str) -> None:
+        await _session_pass(settings, session_id, pass_lock, catchup_lock)
+
+    session_schedule = SessionSchedule(
+        quiet=timedelta(minutes=settings.session_quiet_minutes),
+        schedule=_book_session_pass,
+        run=_run_session_pass,
+    )
+    app.state.session_schedule = session_schedule
     scheduler.start()
     app.state.scheduler = scheduler
 
@@ -500,6 +532,11 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
             # depend on this `if`.
             app.state.delegate_wake = asyncio.Event()
             text_sessions = _session_tracker(settings, "text", store)
+            text_sessions.subscribe(on_row=session_schedule.touched)
+            # A conversation the last process left inside its quiet gap had a
+            # one-shot that died with that process. Booked again here, or nothing
+            # would be until the owner's next line - or the night.
+            _rebook_waiting_sessions(settings, store, session_schedule)
             tools, app.state.mcp, app.state.tools_status = await _build_tools(
                 settings,
                 io.store,
@@ -525,6 +562,11 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
                         face=app.state.face,
                         catchup_lock=catchup_lock,
                     )
+                    # Rows are only counted, so a session nobody spoke in is not
+                    # settled; the close is what books the pass.
+                    app.state.voice_runtime.sessions.subscribe(
+                        on_row=session_schedule.touched, on_close=session_schedule.closed
+                    )
                 except Exception as exc:
                     # The wake round falls back to building its own per call -
                     # slower, never deaf.
@@ -540,6 +582,12 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     # below.
     app.state.channel = channel
     app.state.memory = memory
+    if text_sessions is None and channel is not None and memory is not None:
+        # An injected channel and writer, where nothing above ran: a tracker with
+        # no store behind it to continue from.
+        text_sessions = _session_tracker(settings, "text")
+        text_sessions.subscribe(on_row=session_schedule.touched)
+    app.state.text_sessions = text_sessions
     if channel is not None and memory is not None:
         loop = ConversationLoop(
             channel,
@@ -554,10 +602,9 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
                 resolve_id=resolve_id,
                 tools=tools,
                 shell=settings.tools_shell,
-                # The one the tool layer above was given, or - with an injected
-                # channel and writer, where nothing above ran - one with no store
-                # behind it to continue from.
-                sessions=text_sessions or _session_tracker(settings, "text"),
+                # The one the tool layer above was given, and the one whose rows
+                # book the session pass.
+                sessions=text_sessions,
                 # None with an injected writer, like the store itself.
                 actions=ActionLog(settings.data_dir, store) if store is not None else None,
                 standing=_standing_memory(store),
@@ -1571,7 +1618,15 @@ async def build_reflection(
                 with suppress(Exception):
                     await closer()
 
-    return Reflection(settings.data_dir, store, gateway, write_lock=write_lock), close
+    reflection = Reflection(
+        settings.data_dir,
+        store,
+        gateway,
+        write_lock=write_lock,
+        # When a typed conversation counts as over: the gap its tracker cuts on.
+        quiet=timedelta(minutes=settings.session_quiet_minutes),
+    )
+    return reflection, close
 
 
 async def build_consolidation(
@@ -2399,10 +2454,15 @@ async def run_reflection_now(
     That is a sqlite write on a connection of its own, so it takes `write_lock`
     for its moment too: a correction holds its transaction open across a file
     fsync, and a write landing inside that fails on a locked database.
+
+    Before the days, and under the same `lock` too: every recent conversation
+    that is over and that no pass has settled (`_settle_unsettled`). Its own
+    one-shot was lost to a restart, or ran and could not reach the model.
     """
     reflection_pass, close = await build_reflection(settings, write_lock=write_lock)
     try:
         async with lock if lock is not None else nullcontext():
+            await _settle_unsettled(settings, reflection_pass)
             results = await reflection_pass.catch_up()
             async with write_lock if write_lock is not None else nullcontext():
                 _observe_outcomes(settings)
@@ -2410,6 +2470,115 @@ async def run_reflection_now(
     finally:
         with suppress(Exception):
             await close()
+
+
+async def _settle_unsettled(settings: Settings, reflection_pass: Reflection) -> None:
+    """Run the session pass over each recent conversation that ended unsettled.
+
+    What a scheduled one-shot cannot promise: it lives in the scheduler's
+    memory, so a restart loses it, and one that ran while the model was down
+    left no marker. This is called first by everything that runs the nightly
+    pass - the boot catch-up, the 04:00 cron, the admin's button - so such a
+    conversation waits for the next of those and not for its day to come up.
+
+    Only the last two days, and only sessions with a row a pass may read
+    (`unsettled_sessions`): after a rebuild every restored row sits in a guessed
+    session, and going over each of those would be a model call per
+    conversation in the whole history, with nothing it could store. Older ones
+    are read with their day by the nightly pass itself.
+
+    Swallows, one session at a time. The nightly pass that follows reads
+    whatever is still unmarked, so a failure here costs nothing but the wait,
+    and it must not cost the night.
+    """
+    from daemon.clock import now as clock_now
+
+    try:
+        with open_store(settings) as store:
+            sessions = unsettled_sessions(
+                settings.data_dir,
+                store,
+                now=clock_now(),
+                quiet=timedelta(minutes=settings.session_quiet_minutes),
+            )
+    except Exception:
+        logger.exception("could not list the sessions left unsettled")
+        return
+    for session_id in sessions:
+        try:
+            result = await reflection_pass.run_session(session_id)
+        except Exception as exc:  # noqa: BLE001 - one session must not cost the night
+            logger.error("session %s: pass failed: %s", session_id, exc)
+            continue
+        _log_session_pass(session_id, result)
+
+
+def _log_session_pass(session_id: str, result: Result) -> None:
+    logger.info(
+        "session %s: %s (%d message(s) -> %d fact(s), %d instruction(s), %d entity(ies), "
+        "%d observation(s))%s%s",
+        session_id,
+        result.status,
+        result.messages_read,
+        result.facts,
+        result.instructions,
+        result.entities,
+        result.observations,
+        f" {result.detail}" if result.detail else "",
+        f" problems={result.problems}" if result.problems else "",
+    )
+
+
+async def _session_pass(
+    settings: Settings,
+    session_id: str,
+    lock: asyncio.Lock | None = None,
+    write_lock: asyncio.Lock | None = None,
+) -> None:
+    """The pass a conversation's end books (`daemon/session_pass.py`). Catches
+    everything, like the ticks and for their reason: a job that raises inside
+    APScheduler is logged once by the scheduler and by nobody who is looking.
+
+    `lock` is `app.state.pass_lock`, held for the whole run, so a session's pass
+    and the night's never read the same conversation at once - whoever is second
+    finds the marker. `write_lock` is `app.state.catchup_lock`, handed to the
+    pass, which takes it only while it writes: a `remember` in the next
+    conversation is not kept waiting on this one's model calls.
+
+    Logged at INFO whatever came of it, and nothing is said to the owner: a
+    memory is saved quietly (docs/adr/0027).
+    """
+    try:
+        reflection_pass, close = await build_reflection(settings, write_lock=write_lock)
+        try:
+            async with lock if lock is not None else nullcontext():
+                result = await reflection_pass.run_session(session_id)
+        finally:
+            with suppress(Exception):
+                await close()
+    except Exception as exc:  # noqa: BLE001 - the job must survive a bad config
+        logger.error("session %s: pass failed: %s", session_id, exc)
+        return
+    _log_session_pass(session_id, result)
+
+
+def _rebook_waiting_sessions(settings: Settings, store: Any, schedule: SessionSchedule) -> None:
+    """Book again the typed conversations a restart cut short. A mirror that
+    cannot say costs the bookings and not the boot: the night reads them."""
+    from daemon.clock import now as clock_now
+
+    try:
+        waiting = waiting_sessions(
+            settings.data_dir,
+            store,
+            now=clock_now(),
+            quiet=timedelta(minutes=settings.session_quiet_minutes),
+        )
+    except Exception:
+        logger.exception("could not read the sessions a restart cut short")
+        return
+    for session_id, last in waiting:
+        schedule.resumed(session_id, last)
 
 
 def _observe_outcomes(settings: Settings) -> None:
@@ -2595,6 +2764,10 @@ async def _boot_catchup(
     8.1) never advances. This complements those crons rather than replacing them: it
     calls the very same ticks once at boot, so the passes still run for a machine
     that is only ever on during the day.
+
+    The very first thing the reflection tick does is settle the conversations
+    the last process left unsettled (`_settle_unsettled`): a session's one-shot
+    lived in the scheduler's memory and went down with it.
 
     Reflection first, then persona - the crons' own order (04:00 then 05:00) - so
     persona reads the observations this catch-up has just written. Neither pass needs

@@ -1973,6 +1973,15 @@ class Store:
         gives. `commit=False` leaves it open for a caller that rewrites `core.md`
         before the mirror becomes durable (non-negotiable 1) - on a hit only; a
         miss leaves no transaction behind that this call opened.
+
+        **`commit=True`, the default, makes the promotion durable in the mirror
+        alone.** `core.md` is not rewritten: the row stays under `## 확인 대기` in
+        the file while it is active in sqlite, until some later write of the tier
+        re-renders it. That is the order non-negotiable 1 forbids, so nothing
+        outside a test calls it that way - `memory.curated.CuratedMemory.promote`
+        is the door, and it passes `commit=False`. And if this call found a
+        transaction already open, `commit=True` commits whatever the caller had
+        pending in it as well.
         """
         stamp = utc_iso(when)
         opened = not self.conn.in_transaction
@@ -2066,7 +2075,9 @@ class Store:
         *,
         when: datetime,
         reason: str,
-        by: Literal["owner", "consolidation", "correction", "expiry", "review"],
+        by: Literal[
+            "owner", "consolidation", "correction", "expiry", "review", "session", "nightly"
+        ],
         commit: bool = True,
     ) -> bool:
         """Move one fact between active / retired / expired. False when there is
