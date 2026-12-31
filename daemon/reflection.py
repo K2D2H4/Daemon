@@ -497,6 +497,12 @@ def _moves(line: str, proposed: str, saved: str, names: Sequence[str] = ()) -> b
         _one_word(word, other) for word in _missing(mine, theirs) for other in said
     ):
         return True
+    if any(cue in lowered for cue in _CHANGE_CUES):
+        # A word that changes it, beside a word of the new sentence: "3시로 바꿔"
+        # names what stays, not the 반 that goes (round 7 ruling).
+        unshared = _missing(said, mine)
+        if any(word not in unshared and word not in _ENDINGS for word in said):
+            return True
     if not any(cue in lowered for cue in _REMOVAL_CUES):
         return False
     return any(token in lowered for token in _new_values(saved, proposed)) or any(
@@ -506,6 +512,10 @@ def _moves(line: str, proposed: str, saved: str, names: Sequence[str] = ()) -> b
 
 _REMOVAL_CUES = ("빼", "말고", "대신", "없이", "하지 마", "하지마", "지워", "아니", "바꿔", "그만")
 """Words that take something out or put something in its place (`_moves`)."""
+
+_CHANGE_CUES = ("바꿔", "말고", "대신", "아니", "하지 마", "하지마", "그만", "빼")
+"""Words that put something in another's place: with any word of the new sentence
+they are a correction (`_moves`)."""
 
 
 _ENDINGS = frozenset(

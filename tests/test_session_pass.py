@@ -1848,3 +1848,33 @@ async def test_praise_naming_what_the_sentence_drops_does_not_end_the_save(
 
     assert entry(store, saved)["status"] == "active"
     assert curated.read_core(data_dir).instructions == [GUITAR_SAVE]
+
+
+@pytest.mark.parametrize(
+    ("body", "line", "later_line", "proposal", "ends"),
+    [
+        ("매일 3시 반에 깨워 준다", "앞으로 매일 3시 반에 깨워 줘, 기억해 줘", "3시로 바꿔",
+         "매일 3시에 깨워 준다", True),
+        ("매일 세 시 반에 깨워 준다", "앞으로 매일 세 시 반에 깨워 줘, 기억해 줘", "세시로 바꿔",
+         "매일 세 시에 깨워 준다", True),
+        ("매일 3시 반에 깨워 준다", "앞으로 매일 3시 반에 깨워 줘, 기억해 줘", "3시 좋다",
+         "매일 3시에 깨워 준다", False),
+    ],
+)
+async def test_a_later_line_changing_it_in_the_sentences_words_ends_the_save(
+    data_dir: Path, store: Store, body: str, line: str, later_line: str, proposal: str,
+    ends: bool,
+) -> None:
+    """Round 7 ruling: "3시로 바꿔" names what stays, not the 반 that goes - a word
+    that changes it, beside a word of the new sentence, is a correction. "3시 좋다"
+    has no such word and is not."""
+    words, saved = await asked_save(data_dir, store, body, line)
+    later = say(store, later_line, minutes=2)
+    night, _model = session_pass(
+        data_dir, store, reply(instructions=[instruction(proposal, [words, later])])
+    )
+
+    await night.run_session(SID, force=True)
+
+    assert (entry(store, saved)["status"] == "retired") is ends
+    assert (body in curated.read_core(data_dir).instructions) is not ends

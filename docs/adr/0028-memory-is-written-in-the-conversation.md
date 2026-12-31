@@ -588,7 +588,9 @@ the sentence changes (`_moves`, round 6): not filler, and holding a word or valu
 sentence ("반말로", "네", run.command), or naming a word or value it drops from the save ("님",
 "반", start.command) together with a word that takes it out - 빼, 말고, 대신, 없이, 하지 마, 지워,
 아니, 바꿔, 그만 (round 7): "님 빼고 그냥 대현이라고 불러" does, "start.command 잘 되네" does not.
-The line is read as written and as spoken ("start dot command 말고").
+A line with a word that puts something in another's place (바꿔, 말고, 대신, 아니, 하지 마, 그만,
+빼) beside any word of the new sentence counts too: "3시로 바꿔" ends "3시 반" for "3시"; "3시
+좋다" does not. The line is read as written and as spoken ("start dot command 말고").
 "고마워" or "오늘 날씨 진짜 좋다" cited beside the save's words leaves it as it is. Words are
 compared with spacing set aside (`_missing`: "대현님" is "대현 님", "띄워달라" is "띄워 달라"),
 never by a substring of the text with its spaces taken out - "김대현" is still not "대현". Of two rows that read the same the night keeps
