@@ -989,13 +989,20 @@ def _build_channel(settings: Settings, store: Any) -> Channel:
 
 
 def _restore_curated(data_dir: Path, store: Store) -> None:
-    """After `reindex`, which replays only the log: put back what `core.md`, the
-    entity notes and `learned.md` hold when the mirror has no memory at all.
+    """After `reindex`, which replays only the log: put back what `core.md` holds
+    that the mirror does not - and, when the mirror has no memory at all, what
+    the entity notes and `learned.md` hold too.
 
     `core.md` is rewritten whole from the mirror, so booting on a lost database
     without this would erase every earlier memory at the next write
-    (docs/CONTRACTS.md 1). The same three calls as `daemon reindex`. Only into an
-    empty mirror: a populated one is never touched from the files here.
+    (docs/CONTRACTS.md 1). The same three calls as `daemon reindex`.
+
+    `core.md` is reconciled on a populated mirror as well (docs/adr/0028,
+    corrections of 2027-01-01). The file is written and fsynced before the mirror
+    commits, so a process killed between the two - `daemon update`, `kickstart -k`
+    - comes back with a memory in the file and not in the mirror, and the next
+    write of the tier rendered the file from the mirror and dropped it. The other
+    two tiers are still restored only into an empty mirror.
     """
     from daemon.memory.curated import core_path
     from daemon.memory.curated import rebuild as rebuild_curated
@@ -1004,13 +1011,15 @@ def _restore_curated(data_dir: Path, store: Store) -> None:
 
     if not core_path(data_dir).exists():
         return
-    if store.conn.execute("SELECT 1 FROM memory_entries LIMIT 1").fetchone() is not None:
-        return
+    empty = store.conn.execute("SELECT 1 FROM memory_entries LIMIT 1").fetchone() is None
     restored = rebuild_curated(data_dir, store)
-    rebuild_entities(data_dir, store)
-    rebuild_persona_rules(data_dir, store)
+    if empty:
+        rebuild_entities(data_dir, store)
+        rebuild_persona_rules(data_dir, store)
     if restored:
-        logger.info("restored %d memory entry(ies) from core.md into an empty mirror", restored)
+        logger.info(
+            "restored %d memory entry(ies) from core.md that the mirror did not have", restored
+        )
 
 
 def _build_io(settings: Settings) -> _IO:

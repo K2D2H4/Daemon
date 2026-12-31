@@ -12,11 +12,17 @@ Two situations, one mechanism:
     markdown has more records for a day than the mirror has rows.
   * The database was thrown away entirely. Every day is short by everything.
 
-The log is append-only and ordered, so "short by" always means a missing tail:
-compare counts per file and insert the records past the ones already there. That
-is idempotent without needing a uniqueness key over the content - which would be
-wrong anyway, since the same message legitimately repeats ("ㅇㅇ" twice in one
-second is not a duplicate).
+The count per file says *how many* records the mirror is short by; which ones is
+decided by matching each record to a row by its time and content, as a multiset,
+so the same message twice ("ㅇㅇ" twice in one second is not a duplicate) is two
+records and needs two rows. This used to be "the tail past the count", on the
+reasoning that an append-only log can only be short at its end. It can be short in
+the middle: a mirror insert that failed while the next one succeeded (docs/adr/0028,
+corrections of 2027-01-01). The tail rule then inserted the last record a second
+time and never restored the lost one - at every boot. The count still bounds the
+repair: when the match does not account for exactly the gap (rows whose text
+drifted from the file), `_missing` falls back to the time alone and then to the
+tail, so a rebuild never inserts more than the mirror is short by.
 
 What cannot be recovered: provenance. The markdown deliberately carries none of
 it (it lives in columns so a model cannot forge it in prose), so rebuilt rows get
@@ -39,6 +45,7 @@ session (`Store.assign_sessions`), because the markdown keeps none.
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from pathlib import Path
 
 from daemon.memory import actions, log, sessions
@@ -73,8 +80,14 @@ def reindex(data_dir: Path, store: Store) -> int:
             store, [record for record in records if record.role == actions.ROLE], relative
         )
         said = [record for record in records if record.role != actions.ROLE]
-        mirrored = store.count_for_log_file(relative)
-        for record in said[mirrored:]:
+        mirrored = [
+            (row["ts"], row["role"], row["content"].strip())
+            for row in store.messages_in_log_file(relative)
+        ]
+        absent = _missing(
+            [(log.utc_iso(r.ts), r.role, r.content.strip()) for r in said], mirrored
+        )
+        for record in (said[index] for index in absent):
             store.insert_message(
                 LoggedMessage(
                     ts=record.ts,
@@ -113,8 +126,33 @@ def reindex(data_dir: Path, store: Store) -> int:
     return inserted
 
 
+def _missing(records: list[tuple[str, ...]], mirrored: list[tuple[str, ...]]) -> list[int]:
+    """Which of a file's records, by index, have no row. Each is a key that starts
+    with its timestamp; `mirrored` are the same keys read off the rows.
+
+    A multiset match, so a record that repeats needs as many rows as it has
+    copies. Never more than the count says is absent: when the full key leaves a
+    different number unmatched, some row's text is not the file's, and matching by
+    time alone is tried, then the old rule - the tail past the count.
+    """
+    gap = len(records) - len(mirrored)
+    if gap <= 0:
+        return []
+    for width in (None, 1):
+        have = Counter(key[:width] for key in mirrored)
+        absent = []
+        for index, key in enumerate(records):
+            if have[key[:width]] > 0:
+                have[key[:width]] -= 1
+            else:
+                absent.append(index)
+        if len(absent) == gap:
+            return absent
+    return list(range(len(mirrored), len(records)))
+
+
 def _reindex_actions(store: Store, records: list[log.LogRecord], relative: str) -> int:
-    """Mirror the tail of one file's action records, returning how many landed.
+    """Mirror one file's action records that have no row, returning how many landed.
 
     A record whose body cannot be read (`actions.parse_body`) is left out before
     the count is compared, not after: it never has a row, so counting it would
@@ -138,8 +176,19 @@ def _reindex_actions(store: Store, records: list[log.LogRecord], relative: str) 
             )
             continue
         readable.append((record.ts, parsed))
-    mirrored = store.count_actions_for_log_file(relative)
-    for ts, (tool, arguments, ok, result) in readable[mirrored:]:
+    # The file and its mirror hold the same bytes of a call (`actions._canonical`).
+    mirrored = [
+        (row["ts"], row["tool"], row["arguments"])
+        for row in store.conn.execute(
+            "SELECT ts, tool, arguments FROM actions WHERE log_file = ? ORDER BY id",
+            (relative,),
+        )
+    ]
+    absent = _missing(
+        [(log.utc_iso(ts), tool, arguments) for ts, (tool, arguments, _, _) in readable],
+        mirrored,
+    )
+    for ts, (tool, arguments, ok, result) in (readable[index] for index in absent):
         store.insert_action(
             ts=ts,
             tool=tool,
@@ -154,7 +203,7 @@ def _reindex_actions(store: Store, records: list[log.LogRecord], relative: str) 
             log_file=relative,
             reindexed=True,
         )
-    return len(readable[mirrored:])
+    return len(absent)
 
 
 def _reapply_labels(data_dir: Path, store: Store, files: list[str]) -> int:

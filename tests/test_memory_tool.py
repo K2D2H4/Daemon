@@ -655,11 +655,11 @@ async def test_a_commit_elsewhere_cannot_make_a_correction_durable_before_the_ma
     tool = CorrectMemory(curated.CuratedMemory(data_dir, own), own, owns_store=True)
     file_before = curated.core_path(data_dir).read_bytes()
 
-    async def commit_elsewhere_then_fail(*_a: object, **_k: object) -> None:
+    def commit_elsewhere_then_fail(*_a: object, **_k: object) -> None:
         store.conn.commit()
         raise OSError("No space left on device")
 
-    monkeypatch.setattr(curated.asyncio, "to_thread", commit_elsewhere_then_fail)
+    monkeypatch.setattr(curated, "write_private_replace", commit_elsewhere_then_fail)
     with pytest.raises(OSError):
         await tool.run({"fact_id": fact, "action": "expire", "note": ""})
 

@@ -986,14 +986,16 @@ async def test_an_utterance_reported_while_a_save_is_being_written_is_bound_afte
         session_id=voice_sessions.current,
     )
 
-    async def to_thread(func: Any, *args: Any) -> Any:
+    real = curated.write_private_replace
+
+    def write(*args: Any) -> Any:
         assert store.conn.in_transaction
         voice_sessions.recorded(said, reported)
         assert store.conn.in_transaction, "the listener committed the save early"
         assert json.loads(_entry(store, first)["evidence"]) == []
-        return func(*args)
+        return real(*args)
 
-    monkeypatch.setattr(curated.asyncio, "to_thread", to_thread)
+    monkeypatch.setattr(curated, "write_private_replace", write)
 
     second = _saved_id(await voice_tool.run({"what": "연희동에 산다", "kind": "fact"}))
 
