@@ -529,7 +529,11 @@ hand that matches an ended instruction is not read either: saying it again does 
 `data/memory/core.md`, in the wake block and in a rebuild's dating. An older instruction said again
 moves above the ones said in between; said again with `replaces`, it also ends the one it
 names (it used to answer "already remembered" and drop `replaces`). A pass dates an
-instruction by the latest message it cites, a fact still by the earliest.
+instruction by the latest message it cites, a fact still by the earliest. Since review round
+2: confirming and ending are one rewrite of `data/memory/core.md`; `replaces` is checked against the
+kind of the row the words matched, so a fact said again cannot end an instruction; and in a
+conversation that has read somebody else's text a repeat ends nothing and moves no
+instruction up - it answers that `replaces` was not applied, as a new save there waits.
 
 **Smaller.** An update to a live call that could not be sent is recorded as untold, not as
 the empty list, so "every instruction withdrawn" is sent again; a test drives the 2 s poll
