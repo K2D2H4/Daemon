@@ -868,8 +868,10 @@ async def test_the_continuity_block_carries_the_fresh_tail_under_a_nonce(
     assert "history" in block and "not a new request" in block
     # And the persona owns the voice: the tail is rough transcripts, and a model
     # that style-matched them switched register mid-conversation (measured live -
-    # the owner's "왜 갑자기 반말해?"). The block must say whose manner wins.
-    assert "persona alone" in block and "do not imitate" in block
+    # the owner's "왜 갑자기 반말해?"). The block must say whose manner wins - the
+    # persona's and the standing instructions', which outrank it (docs/adr/0028,
+    # corrections of 2027-01-01).
+    assert "from your persona and from the 상시 지시" in block and "do not imitate" in block
 
 
 async def test_stale_history_yields_no_block(data_dir: Path) -> None:
