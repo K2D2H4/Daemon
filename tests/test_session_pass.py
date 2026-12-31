@@ -298,9 +298,14 @@ async def test_fact_whose_path_is_only_in_the_command_is_stored(
     assert json.loads(row["evidence_actions"]) == [action]
     # The model was shown the action in its place in the conversation...
     assert f'[a#{action}] 실행: run_command {{"command": "{COMMAND}"}}' in shown(model)
-    # ...and the verifier was shown it as something done, not something said.
+    # ...and the verifier was shown it as something done, not something said -
+    # after the assistant's sentence that "이거" answers.
     [asked] = model.asked
-    assert asked["said"] == [GUITAR, f'(실행한 일) run_command {{"command": "{COMMAND}"}}']
+    assert asked["said"] == [
+        "(비서가 한 말) 열었어요",
+        GUITAR,
+        f'(실행한 일) run_command {{"command": "{COMMAND}"}}',
+    ]
 
 
 async def test_fact_citing_only_an_action_is_dropped(data_dir: Path, store: Store) -> None:

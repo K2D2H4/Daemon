@@ -459,9 +459,10 @@ FOLDER_FACT = "홈 폴더에 Guitar 폴더가 있다."
 
 class ReadsWhatItIsShown(DoubtingModel):
     """The extraction call, answered from the transcript it is shown: where the
-    owner asks for "아까 그거" to be kept, the instruction, citing that line and
-    the line that named the folder if it can see one; and a fact citing the
-    folder line alone - something only the conversation before said."""
+    owner asks for "아까 그거" (or, in the same session, "이거") to be kept, the
+    instruction, citing that line and the line that named the folder if it can
+    see one; and a fact citing the folder line alone - something only the
+    conversation before said, when there are two."""
 
     async def complete(self, messages: list[Message], **kwargs: Any) -> Completion:
         if messages[0].content != SYSTEM:
@@ -469,7 +470,9 @@ class ReadsWhatItIsShown(DoubtingModel):
         self.calls.append(list(messages))
         self.models.append(kwargs["model"])
         shown = messages[-1].content
-        asked = re.search(r"^\[#(\d+)\] 나: 벨라 그리고 아까", shown, re.MULTILINE)
+        asked = re.search(
+            r"^\[#(\d+)\] 나: (?:벨라 그리고 아까|맞아\. 이거 기억해)", shown, re.MULTILINE
+        )
         folder = re.search(r"^\[#(\d+)\] 나: 홈 폴더에 영어로 Guitar", shown, re.MULTILINE)
         reply: dict[str, Any] = {"facts": [], "instructions": []}
         if asked is not None:
@@ -544,6 +547,35 @@ async def test_a_wake_further_back_than_the_window_is_not_read_as_context(
     assert len(extractions) == 2
     assert not any(SHOW_FOLDER in shown and "아까 그거" in shown for shown in extractions)
     assert curated.read_core(data_dir).instructions == []
+
+
+async def test_a_missed_save_whose_value_the_assistant_named_is_extracted_with_it(
+    data_dir: Path, store: Store, tier: curated.CuratedMemory, frozen: list[datetime]
+) -> None:
+    """S8 run 10 of round 2, in one session: the assistant names the file, the
+    owner says "맞아. 이거 기억해 놨다가 …", and no `remember` is called. The pass
+    proposed the instruction and the verifier refused it - "start.command" was in
+    nothing it was shown. It is shown the sentence "맞아" answers."""
+    live = reading(Live(data_dir, store, tier, frozen), data_dir)
+    await live.at(0)
+    session = live.open()
+    await live.owner(SHOW_FOLDER)
+    await live.at(5)
+    await live.call("run_command", command="ls ~/Guitar")
+    await live.daemon(NAMED_IT)
+    await live.at(15)
+    await live.owner(
+        "맞아. 이거 기억해 놨다가 앞으로 기타 연습 사이트 띄워달라고 하면은"
+        " 이거 바로 실행해 주면 돼."
+    )
+    await live.daemon("알겠어요.")
+    await live.at(20)
+    live.close()
+
+    assert await live.at(20 + VOICE_SETTLE.total_seconds()) == [f"session-{session}"]
+    said = shown_for(live.model, FROM_BEFORE)
+    assert any(line.startswith(ASSISTANT_SAID) and "start.command" in line for line in said), said
+    assert curated.read_core(data_dir).instructions == [FROM_BEFORE]
 
 
 async def test_a_save_whose_command_ran_in_the_next_wake_is_read_with_it(
