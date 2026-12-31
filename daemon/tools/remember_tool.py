@@ -133,6 +133,8 @@ class Remember:
         # Memories saved by voice that the owner's next utterance has not been added
         # to yet, and the session they were saved in.
         self._waiting: list[int] = []
+        # Those of them that were already remembered and were said again.
+        self._repeats: set[int] = set()
         self._waiting_session: str | None = None
         # Utterances reported while this connection was in the middle of a save.
         self._missed: list[int] = []
@@ -350,7 +352,7 @@ class Remember:
             # Said again: the message that said so confirms it.
             confirmed_by = [] if voice else evidence[-1:]
             await self._write(self._curated.confirm(entry_id, confirmed_by, now, now=now))
-            self._wait_for_the_utterance(entry_id, session)
+            self._wait_for_the_utterance(entry_id, session, repeat=True)
             logger.info("remember: fact %d said again, confirmed", entry_id)
             return f"already remembered as #{entry_id}"
 
@@ -431,15 +433,20 @@ class Remember:
 
     # --- voice: the utterance that asked for it --------------------------------
 
-    def _wait_for_the_utterance(self, entry_id: int, session: str) -> None:
+    def _wait_for_the_utterance(
+        self, entry_id: int, session: str, *, repeat: bool = False
+    ) -> None:
         if self._surface != "voice":
             return
         if self._waiting_session != session:
             # A session that ended without another word from the owner: its
             # memories keep what they had, and the session pass judges that.
             self._waiting, self._waiting_session = [], session
+            self._repeats = set()
         if entry_id not in self._waiting:
             self._waiting.append(entry_id)
+        if repeat:
+            self._repeats.add(entry_id)
 
     def bind_late(self, message_id: int | None, message: LoggedMessage) -> None:
         """A row was recorded (`SessionTracker.subscribe`). When it is the owner
@@ -490,7 +497,15 @@ class Remember:
         quote = str(row["content"])[:QUOTE_CHARS]
         try:
             for entry_id in self._waiting:
-                self._store.add_entry_evidence(entry_id, message_id, commit=False)
+                if entry_id in self._repeats:
+                    # Said again: this is the row that confirms it. Without the
+                    # date moving, a state the owner has just repeated still reads
+                    # as last confirmed weeks ago and is aged out as stale.
+                    self._store.confirm_entry(entry_id, message_id, clock.now(), commit=False)
+                else:
+                    # A fresh save was confirmed by being saved (`observed_at`);
+                    # the utterance is its evidence and nothing more.
+                    self._store.add_entry_evidence(entry_id, message_id, commit=False)
                 self._store.set_entry_quote(entry_id, quote, commit=False)
             self._store.conn.commit()
         except BaseException:
@@ -501,6 +516,7 @@ class Remember:
             message_id, len(self._waiting),
         )
         self._waiting = []
+        self._repeats = set()
 
 
 def _pending_reply(entry_id: int) -> str:

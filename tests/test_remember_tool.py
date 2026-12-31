@@ -24,6 +24,7 @@ from daemon.llm.gateway import LLMGateway
 from daemon.memory import curated
 from daemon.memory.actions import ActionLog
 from daemon.memory.base import LoggedMessage
+from daemon.memory.log import utc_iso
 from daemon.memory.sessions import SessionTracker
 from daemon.memory.standing import StandingReader
 from daemon.memory.store import Store
@@ -796,11 +797,38 @@ async def test_a_spoken_repeat_is_confirmed_by_the_utterance_that_repeated_it(
     reply = await voice_tool.run({"what": "수영을 다닌다", "kind": "state"})
 
     assert reply == f"already remembered as #{known}"
-    assert json.loads(_entry(store, known)["evidence"]) == [41]
+    before = _entry(store, known)
+    assert json.loads(before["evidence"]) == [41]
+    assert before["last_confirmed_at"] == utc_iso(SAID)
+    asked = clock.now()
     said = _say(store, voice_sessions, "나 수영 다니는 거 알지?")
     row = _entry(store, known)
     assert json.loads(row["evidence"]) == [41, said]
     assert row["quote"] == "나 수영 다녀", "a quote that was there is not replaced"
+    # Said again today: a state confirmed weeks ago must not go on reading as stale.
+    assert clock.parse_iso(row["last_confirmed_at"]) >= asked.replace(microsecond=0)
+    assert row["observed_at"] == utc_iso(SAID)
+
+    # Once: what the owner says next confirms nothing.
+    _say(store, voice_sessions, "오늘 뭐 하지")
+    assert _entry(store, known)["last_confirmed_at"] == row["last_confirmed_at"]
+    assert json.loads(_entry(store, known)["evidence"]) == [41, said]
+
+
+async def test_a_fresh_spoken_save_keeps_the_moment_it_was_saved(
+    voice_tool: Remember, store: Store, voice_sessions: SessionTracker
+) -> None:
+    """The other half of the same rule: the late utterance is evidence of a new
+    memory, not a second confirmation of it."""
+    entry = _saved_id(await voice_tool.run({"what": "수영을 다닌다", "kind": "state"}))
+    saved = _entry(store, entry)["last_confirmed_at"]
+    assert saved is not None and saved == _entry(store, entry)["observed_at"]
+
+    said = _say(store, voice_sessions, "나 수영 다녀, 기억해 줘")
+
+    row = _entry(store, entry)
+    assert json.loads(row["evidence"]) == [said]
+    assert row["last_confirmed_at"] == saved
 
 
 async def test_fourth_spoken_call_before_the_next_utterance_is_refused(
