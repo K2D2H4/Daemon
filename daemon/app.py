@@ -1657,11 +1657,18 @@ async def build_reflection(
 
     `write_lock` is `app.state.catchup_lock` inside the resident, and None from
     the CLI - another process, which the lock does not reach.
+
+    **`harden_existing` runs only without one.** It stats every file under
+    `data/`, which was a nightly cost while this was built once a night; a pass
+    now follows every conversation. Inside the resident, boot has already done
+    it (`_build_io`) and everything written since was created private.
+    `daemon reflect` is its own process and its own boot, so it still does.
     """
     from daemon.fs import harden_existing
     from daemon.memory.store import Store
 
-    harden_existing(settings.data_dir)
+    if write_lock is None:
+        harden_existing(settings.data_dir)
     store = Store.open(settings.data_dir / DB_FILENAME)
     providers = _build_providers(settings)
     gateway = LLMGateway(providers, settings.routing_table(), fallback=settings.fallback_route())

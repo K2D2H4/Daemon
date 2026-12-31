@@ -1007,6 +1007,31 @@ async def test_the_passes_are_built_with_the_write_lock_they_are_handed(tmp_path
             await close()
 
 
+async def test_a_pass_inside_the_resident_does_not_walk_the_data_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`harden_existing` stats every file under `data/`. Boot has done it
+    (`_build_io`), and a pass now runs after every conversation: handed the
+    resident's write lock, building one does not do it again. `daemon reflect`
+    is a process of its own, hands none, and still does."""
+    import asyncio
+
+    import daemon.fs
+    from daemon.app import build_reflection
+
+    walked: list[Path] = []
+    monkeypatch.setattr(daemon.fs, "harden_existing", walked.append)
+    settings = _settings(tmp_path)
+
+    _built, close = await build_reflection(settings, write_lock=asyncio.Lock())
+    await close()
+    assert walked == []
+
+    _built, close = await build_reflection(settings)
+    await close()
+    assert walked == [settings.data_dir]
+
+
 async def test_how_her_messages_landed_is_written_under_the_write_lock(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
