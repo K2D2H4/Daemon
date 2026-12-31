@@ -1074,6 +1074,19 @@ class World:
             for _, run in jobs:
                 await run()
 
+    async def run_due(self) -> None:
+        """Run the passes whose time has come, as the scheduler would have by now,
+        without moving the clock: a wake word later, what was due has run."""
+        from daemon import clock
+
+        due = sorted(
+            (job for job in self.booked.items() if job[1][0] <= clock.now()),
+            key=lambda job: job[1][0],
+        )
+        for job_id, (_at, run) in due:
+            self.booked.pop(job_id, None)
+            await run()
+
     async def night(self) -> None:
         """What the 04:00 cron runs: `run_reflection_now`."""
         from daemon import app
@@ -1714,8 +1727,11 @@ async def scenario_nine(world: World) -> Outcome:
     try:
         async with world.call(settle=False) as call:
             shown = await call.say(NAME + SHOW_LAUNCHER)
-        held = sorted(world.booked)
         await asyncio.sleep(WAKE_GAP_S)
+        # What the resident's scheduler would have run in the gap: v0.1.104 booked a
+        # voice pass for the moment the session closed.
+        await world.run_due()
+        held = sorted(world.booked)
         world.enter("second_wake")
         async with world.call() as call:
             asked = await call.say(KEEP_FROM_BEFORE)
