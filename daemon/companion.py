@@ -28,6 +28,7 @@ decide for themselves when it goes on the wire.
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import secrets
@@ -48,6 +49,7 @@ from daemon.persona import tics
 from daemon.tools import turn
 from daemon.tools.base import ToolResult
 from daemon.tools.command_gate import CommandGate
+from daemon.tools.launch import bare_launcher
 from daemon.tools.mcp import NAME_SEPARATOR, google_authenticated_email
 from daemon.tools.policy import VOICE_TURN, Claimed, Command
 from daemon.tools.runner import Outcome, ToolRunner, TurnContext
@@ -243,6 +245,9 @@ MEMORY_RULES = (
     "사장님이 직접 한 말만 저장한다.\n"
     "- '앞으로 ~해 줘'(말투, 행동, 절차)는 kind=\"instruction\"으로 저장한다. 같은 주제의 "
     "옛 지시가 [#N]으로 보이면 그 번호를 replaces에 적는다.\n"
+    "- 무언가를 띄우거나 실행하라는 지시에는 쓸 도구와 대상을 그대로 적는다. .command "
+    "파일과 앱은 open_path 로 연다고 적는다: run_command 는 끝나지 않는 것을 시간이 "
+    "다 되면 멈춘다.\n"
     "- 먼저 말 거는 것에 관한 요청(언제, 얼마나 자주, 하지 말라)은 proactive_preference "
     "도구가 있으면 remember가 아니라 그쪽으로 보낸다.\n"
     "- 저장했다고 따로 알리지 않는다. 사장님이 물었을 때만 말한다."
@@ -289,6 +294,8 @@ class StandingMemory(Protocol):
     def instructions(self, limit: int = 500) -> list[RecalledItem]: ...
 
     def facts(self, limit: int = 500) -> list[RecalledItem]: ...
+
+    def bound_actions(self) -> Mapping[int, tuple[str, Mapping[str, Any]]]: ...
 
 
 TOOL_CONTRACT = """You are running on the owner's own computer and you have tools \
@@ -655,15 +662,48 @@ class Companion:
         """
         return self._standing_read(facts=True, now=None)
 
+    def _bound_calls(self) -> dict[int, tuple[str, dict[str, Any]]]:
+        """The call each standing instruction is followed with, as it is to be made:
+        a launcher the owner watched run with `run_command` is opened, which does
+        not stop it at a timeout (docs/adr/0028, corrections of 2027-01-01, R6)."""
+        if self._standing is None:
+            return {}
+        return {
+            entry_id: as_launched(tool, arguments)
+            for entry_id, (tool, arguments) in self._standing.bound_actions().items()
+        }
+
+    def remembered_call(self, name: str, arguments: Mapping[str, Any]) -> bool:
+        """Whether this call is, argument for argument, the one a standing
+        instruction in force is followed with (`StandingReader.bound_actions`). The
+        command gate does not hold such a call for what was read since: the owner
+        said yes to it when they asked for it from now on. A delete is held all the
+        same (`CommandGate.must_wait`).
+
+        False when the memory cannot be read just now - the call is then held as
+        before, which costs a question and never a run."""
+        try:
+            bound = self._bound_calls()
+        except Exception:
+            logger.exception("standing: the calls instructions are bound to could not be read")
+            return False
+        wanted = _call_key(name, arguments)
+        return wanted is not None and any(
+            _call_key(tool, bound_arguments) == wanted for tool, bound_arguments in bound.values()
+        )
+
     def _standing_read(self, *, facts: bool, now: datetime | None) -> tuple[str, str]:
         if self._standing is None:
             return "", ""
         try:
             instructions = self._standing.instructions()
             known = self._standing.facts() if facts else []
+            calls = self._bound_calls()
             moment = clock.now() if now is None else now
-            text, shown = _standing_parts(instructions, known, secrets.token_hex(4), now=moment)
-            same = _standing_parts(instructions, known, "", now=moment)[0]
+            text, shown = _standing_parts(
+                instructions, known, secrets.token_hex(4), now=moment, actions=calls
+            )
+            same = _standing_parts(instructions, known, "", now=moment, actions=calls)[0]
         except Exception:
             logger.exception("standing memory could not be read; the turn goes on without it")
             return "", ""
@@ -1036,6 +1076,7 @@ class Companion:
                 channel=channel,
                 sender_id=sender_id,
                 commands=self.commands,
+                remembered=self.remembered_call if origin == "owner" else None,
                 kind=VOICE_TURN if surface == "voice" else "",
             ),
         )
@@ -1230,17 +1271,19 @@ def render_standing(
     nonce: str,
     *,
     now: datetime | None = None,
+    actions: Mapping[int, tuple[str, Mapping[str, Any]]] | None = None,
 ) -> str:
     """The always-injected memory as prompt text: the standing instructions, then
     the facts, or an empty string.
 
-    An instruction's line is its `[#id]` and its words. No age, unlike a state: it
-    does not go stale, it holds until the owner changes it. Both lists arrive in
+    An instruction's line is its `[#id]` and its words, and the call it is followed
+    with when `actions` has one for it (`instruction_line`). No age, unlike a state:
+    it does not go stale, it holds until the owner changes it. Both lists arrive in
     the order they are to be cut in - instructions said last first, facts most
     important first - and each keeps, from the top, every whole line that still fits
     its ceiling (`_fit`).
     """
-    return _standing_parts(instructions, facts, nonce, now=now)[0]
+    return _standing_parts(instructions, facts, nonce, now=now, actions=actions)[0]
 
 
 def _standing_parts(
@@ -1249,12 +1292,21 @@ def _standing_parts(
     nonce: str,
     *,
     now: datetime | None = None,
+    actions: Mapping[int, tuple[str, Mapping[str, Any]]] | None = None,
 ) -> tuple[str, frozenset[int]]:
     """`render_standing`, and the entry ids of the facts that made it into the text."""
     moment = clock.now() if now is None else now
+    calls = actions or {}
     blocks = []
     said = within(
-        [instruction_line(item.entry_id, item.content) for item in instructions],
+        [
+            instruction_line(
+                item.entry_id,
+                item.content,
+                calls.get(item.entry_id) if item.entry_id is not None else None,
+            )
+            for item in instructions
+        ],
         STANDING_INSTRUCTION_CHARS,
         ids=[item.entry_id for item in instructions],
     )
@@ -1271,7 +1323,9 @@ def _standing_parts(
     return "\n\n".join(blocks), shown
 
 
-def instruction_line(entry_id: int | None, body: str) -> str:
+def instruction_line(
+    entry_id: int | None, body: str, call: tuple[str, Mapping[str, Any]] | None = None
+) -> str:
     """One standing instruction as its line, on every surface: the chat prompt, the
     voice session's opening and the wake context (`daemon/proactivity/wake_context.py`)
     all show this.
@@ -1279,8 +1333,36 @@ def instruction_line(entry_id: int | None, body: str) -> str:
     Never cut, unlike every other recalled line (docs/adr/0028, corrections of
     2027-01-01, R8): the end of a procedure is often its point ("마지막으로 반드시
     확인을 받는다"), and a line too long for the list is left out whole and named
-    (`within`)."""
-    return f"- [#{entry_id}] {_flat(body)}"
+    (`within`). With `call`, the line ends with it - `→ open_path(target="…")` -
+    which is what the owner pointed at when they asked (R6)."""
+    line = f"- [#{entry_id}] {_flat(body)}"
+    if call is not None:
+        tool, arguments = call
+        shown = ", ".join(
+            f"{key}={json.dumps(value, ensure_ascii=False)}" for key, value in arguments.items()
+        )
+        line = f"{line} → {_flat(f'{tool}({shown})')}"
+    return line
+
+
+def as_launched(tool: str, arguments: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
+    """A call as it is to be made again: a bare launcher run with `run_command` is
+    opened instead, which leaves it running (`daemon/tools/builtin.py`, R6)."""
+    if tool == "run_command":
+        launcher = bare_launcher(str(arguments.get("command") or ""))
+        if launcher is not None:
+            return "open_path", {"target": launcher}
+    return tool, dict(arguments)
+
+
+def _call_key(tool: str, arguments: Mapping[str, Any]) -> tuple[str, str] | None:
+    """What two calls are compared by for `Companion.remembered_call`: the tool and
+    the one argument that says what it starts, never a label the model chose."""
+    key = {"open_path": "target", "run_command": "command"}.get(tool)
+    value = arguments.get(key) if key is not None else None
+    if not isinstance(value, str) or not value.strip():
+        return None
+    return tool, value.strip()
 
 
 def _fit(lines: Sequence[str], cap: int, ids: Sequence[int | None] | None = None) -> list[int]:

@@ -1788,6 +1788,9 @@ class FakeStanding:
     def facts(self, limit: int = 50) -> list[RecalledItem]:
         return [self._item(*pair, "trait") for pair in self._facts[:limit]]
 
+    def bound_actions(self) -> dict[int, Any]:
+        return {}
+
 
 def _position(blocks: tuple[str, ...], needle: str) -> int:
     (found,) = [index for index, block in enumerate(blocks) if needle in block]
