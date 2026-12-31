@@ -569,5 +569,9 @@ one, and of two rows that read the same the night keeps the owner's. The verifie
 for the save itself, the assistant sentence across the wake that its request points at - the
 same one a pass's own proposal is shown (`Reflection._answered`).
 
+`asks_to_remember` reads "기억해:" before what it is to keep as it reads "기억해," (unless a
+question follows), as it already read "기억해!", "기억해." and "기억해~"; "잊지 마?" is not a
+request.
+
 **Not ruled out.** The night still writes a remembered "내일" out as a date
 (`CuratedMemory.reword`): code, not a model's wording, and it changes no other value.

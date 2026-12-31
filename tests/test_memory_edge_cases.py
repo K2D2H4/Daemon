@@ -717,6 +717,13 @@ async def test_a_save_whose_command_ran_in_the_next_wake_is_read_with_it(
         "이 번호 010.1234.5678 저장해 줘",
         "내 키 1.75 저장해",
         "naver.com 주소 저장해 줘",
+        # Review round 3: the imperative with a colon, a bang, a stop or a tilde
+        # before what it is to keep, as with the comma.
+        *(
+            f"{verb}{mark} 금요일 회의 3시"
+            for verb in ("기억해", "잊지 마", "저장해", "메모해")
+            for mark in (":", "!", ".", "~")
+        ),
     ],
 )
 def test_a_request_to_keep_something_is_asked(words: str) -> None:
@@ -751,6 +758,9 @@ def test_a_request_to_keep_something_is_asked(words: str) -> None:
         "문서 저장해",
         "report.pdf 저장해 줘",
         "기억해, 아니면 잊었어?",
+        # Review round 3: the colon form is the comma form, question and all.
+        "기억해: 강아지 이름 뭐였지?",
+        "잊지 마?",
         "아, 이직 준비는 일단은 스탑했고 지금은 아마 1월 중순쯤부터 "
         "사이드 프로젝트 하나 시작할 예정이야.",
         "테크레디에서 일은 계속하고 있는데 현재 직장 겸업으로 아마 "

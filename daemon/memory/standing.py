@@ -42,8 +42,8 @@ is true and a row limit never cuts first, unseen."""
 _KEEP_REQUEST = re.compile(
     r"기억\s?해\s?(?:줘|둬|놔|놓|두|줄|주)"  # 기억해 줘 / 둬 / 놔 / 놓고 / 두고 / 줄래 / 주세요
     r"|기억해(?=\s*(?:[.!~]|$))"  # 기억해. - the plain imperative, not 기억해?
-    r"|기억해(?=\s*,)(?![^?]*\?)"  # 기억해, 금요일 회의야 - not 기억해, 아니면 잊었어?
-    r"|잊지\s?마"
+    r"|기억해(?=\s*[,:])(?![^?]*\?)"  # 기억해, / 기억해: 금요일 회의야 - not 기억해, 아니면 잊었어?
+    r"|잊지\s?마(?!\s*\?)"
     # Not 저장해도 돼? / 저장해야 하나? / 메모해? - 메모해 줄래? still asks.
     r"|메모\s?해(?!\s?(?:도|야))(?!\s*\?)"
     r"|적어\s?(?:둬|놔|줘)"
@@ -84,7 +84,8 @@ def asks_to_remember(text: str) -> bool:
     "기억나?", "강아지 이름 기억해?", "기억하지?", "기억함" - and not a word that merely
     holds the letters: 적어도, 메모리, 메모장, 저장소. Not "저장해도 돼?", "저장해야 하나?"
     or "메모해?", and not "저장해" said about a file ("이 파일 저장해 줘"). "기억해," with
-    a comma after it asks too ("기억해, 금요일 회의야"), unless a question follows.
+    a comma or a colon after it asks too ("기억해, 금요일 회의야"), unless a question
+    follows; "잊지 마?" does not.
 
     The one definition: reflection reads a save as asked for by it, and this module
     binds a call only to an instruction that was. Read off one sentence, the one the
