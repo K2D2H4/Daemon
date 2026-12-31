@@ -51,12 +51,13 @@ import asyncio
 import difflib
 import json
 import logging
+import os
 import re
 import sqlite3
 from collections.abc import Awaitable, Callable, Collection, Sequence
 from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import dataclass, field, replace
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Literal
 from uuid import uuid4
@@ -72,7 +73,8 @@ from daemon.memory import log
 from daemon.memory.curated import ALL_ACTIVE, EDIT_SIMILARITY, MAX_INJECTED, CuratedMemory
 from daemon.memory.curated import expire_due as expire_due_facts
 from daemon.memory.entities import EntityNotes, UnsafeName
-from daemon.memory.sessions import SESSION_QUIET
+from daemon.memory.sessions import NEAR_SESSION, SESSION_QUIET
+from daemon.memory.sessions import session_start as _session_start
 from daemon.memory.standing import (
     _usable,
     asked_for,
@@ -280,7 +282,9 @@ said 에는 '내일', '다음 주' 같은 말이 있으면, 그 줄의 날짜를
 본다.
 음성으로 받아 적은 말은 소리가 비슷한 다른 글자로, 또는 영어가 한글로 적혀 있을
 수 있다 ('스타트 커맨드' 는 start.command, '뛰어달라고' 는 '띄워달라고', '로컬
-호스트' 는 localhost). 뜻이 분명하면 같은 말로 읽는다.
+호스트' 는 localhost). 소리 내어 읽은 기호도 그렇다: 'dot'·'닷'·'점' 은 '.', 'slash'·
+'슬래시' 는 '/', 'underscore'·'언더바' 는 '_', 'dash'·'대시' 는 '-'
+('start dot command'·'스타트 닷 커맨드' 는 start.command). 뜻이 분명하면 같은 말로 읽는다.
 kind 가 "instruction" 인 후보는 이 사람이 계속 그렇게 해 달라고 직접 말했을 때
 "supported" 다. '앞으로' 라는 낱말이 꼭 있어야 하는 것은 아니다: 'X 하면 Y 해 줘',
 '기억해 놨다가 ~해 줘', '이제 ~라고 불러' 처럼 그때마다 그렇게 하라는 뜻이 분명하면
@@ -345,14 +349,6 @@ _REMEMBER_TOOL = "remember"
 and so cannot be imported here. `tests/test_session_pass.py` holds the two equal."""
 
 # --- what a stored memory is read beside (docs/adr/0028, Corrections R2) -----
-
-NEAR_SESSION = timedelta(minutes=15)
-"""How close another conversation has to be to count as the same exchange: the
-one before, if it ended this long or less before this one began, and the one
-after, if it began this long or less after this one ended. Every wake word opens
-a new voice session, so "벨라 그리고 아까 그거 기억해 줘" is a save in one session
-about a value in the one before, and "기억해 줘" followed by "띄워 줘" a minute
-later is a save whose command ran in the one after."""
 
 MAX_SAID = 16
 """Owner lines shown for one stored memory: the cited ones, the ones that hold
@@ -441,6 +437,64 @@ def _same_memory(proposed: str, saved: str) -> bool:
 _WORD_RE = re.compile(r"\w+")
 
 
+def _corrects(proposed: str, saved: str) -> bool:
+    """Whether a pass's sentence changes something in a save it is about: a value
+    or a word the save lacks - "대현" for "김대현", "반말로" for "요체로",
+    run.command for start.command. One that only rewords it or says less ("Guitar
+    폴더를 연다" for "… start.command 를 연다") does not, and neither does a
+    sound-alike of the save's own word - "배현" for "대현" is the transcript
+    mishearing it (R1; review round 4). Only a correction takes the place of a save
+    the verifier refused."""
+    said = saved.lower()
+    theirs_values = concrete_tokens(saved)
+    if any(
+        token not in said and not any(_sounds_alike(token, value) for value in theirs_values)
+        for token in concrete_tokens(proposed)
+    ):
+        return True
+    mine, theirs = _WORD_RE.findall(proposed.lower()), _WORD_RE.findall(said)
+    new = [word for word in mine if not any(_one_word(word, other) for other in theirs)]
+    gone = [word for word in theirs if not any(_one_word(word, other) for other in mine)]
+    return any(not any(_sounds_alike(word, other) for other in gone) for word in new)
+
+
+def _one_word(a: str, b: str) -> bool:
+    """The same word with another ending: "달라"/"달라고", "폴더를"/"폴더의"."""
+    if a.startswith(b) or b.startswith(a):
+        return True
+    shared = len(os.path.commonprefix([a, b]))
+    return shared >= 2 and len(a) - shared <= 1 and len(b) - shared <= 1
+
+
+def _sounds_alike(a: str, b: str) -> bool:
+    """One Hangul syllable swapped for one with the same vowel and final, nothing
+    else changed - "대"/"배", "현"/"연": what a transcript gets wrong."""
+    if len(a) != len(b):
+        return False
+    swapped = [(x, y) for x, y in zip(a, b, strict=True) if x != y]
+    if len(swapped) != 1:
+        return False
+    x, y = (ord(char) - 0xAC00 for char in swapped[0])
+    return 0 <= x < 11172 and 0 <= y < 11172 and x % 588 == y % 588
+
+
+_SPOKEN_SYMBOLS = (
+    (re.compile(r"(?<=[A-Za-z0-9])\s+(?:dot|닷|점)\s+(?=[A-Za-z0-9])", re.I), "."),
+    (re.compile(r"(?<=[A-Za-z0-9])\s+(?:slash|슬래시)\s+(?=[A-Za-z0-9])", re.I), "/"),
+    (re.compile(r"(?<=[A-Za-z0-9])\s+(?:underscore|언더바)\s+(?=[A-Za-z0-9])", re.I), "_"),
+    (re.compile(r"(?<=[A-Za-z0-9])\s+(?:dash|대시)\s+(?=[A-Za-z0-9])", re.I), "-"),
+)
+
+
+def spoken_symbols(text: str) -> str:
+    """A separator said aloud between two words, written as its symbol: "start dot
+    command" is start.command (S9 of round 4: the assistant's sentence was logged
+    as it was spoken). Only between Latin letters or digits - "이 점 기억해" stays."""
+    for pattern, symbol in _SPOKEN_SYMBOLS:
+        text = pattern.sub(symbol, text)
+    return text
+
+
 def _similarity(proposed: str, saved: str) -> float:
     return difflib.SequenceMatcher(
         None, " ".join(proposed.split()), " ".join(saved.split())
@@ -477,13 +531,6 @@ def _failed(row: sqlite3.Row) -> bool:
     exited non-zero - which `run_command` reports as a result, not a failure."""
     return not row["ok"] or _FAILED_RE.match(str(row["result"] or "")) is not None
 
-
-def _session_start(session_id: str) -> datetime | None:
-    """The instant in a session's id, or None for an id that holds none."""
-    try:
-        return datetime.strptime(session_id[1:], "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
-    except ValueError:
-        return None
 
 TOOL_SYSTEM = """너는 오늘 도구가 읽어 온 자료에서, 앞으로 계속 기억할 가치가 있는
 사실만 뽑는 역할이다. 아래 규칙을 지켜 JSON만 출력한다.
@@ -2118,7 +2165,7 @@ class Reflection:
         tokens = concrete_tokens(str(row["body"]))
 
         def holds(text: str) -> bool:
-            lowered = text.lower()
+            lowered = spoken_symbols(text).lower()
             return any(token in lowered for token in tokens)
 
         by_session = {sid: self._store.session_rows(sid) for sid in sessions}
@@ -3289,7 +3336,7 @@ class Reflection:
                     for target in targets
                     if target is not None
                     and int(target["id"]) in save_ids
-                    and _verified(target)
+                    and (_verified(target) or not _corrects(fact.body, str(target["body"])))
                     and rests_on_it(target)
                 ),
                 None,
@@ -3326,6 +3373,12 @@ class Reflection:
                     ),
                     None,
                 )
+                if corrected is not None and not _corrects(fact.body, str(corrected["body"])):
+                    problems.append(
+                        f"not stored, already saved by the owner as #{corrected['id']}: "
+                        f"{fact.body}"
+                    )
+                    continue
                 if corrected is not None:
                     fact = replace(fact, updates=int(corrected["id"]))
             if is_rule:

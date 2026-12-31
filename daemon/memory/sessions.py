@@ -20,6 +20,17 @@ logger = logging.getLogger(__name__)
 SESSION_QUIET = timedelta(minutes=20)
 """How long a typed conversation is quiet before the next message starts a new one."""
 
+NEAR_SESSION = timedelta(minutes=15)
+"""How close another conversation has to be to count as the same exchange: the
+one before, if it ended this long or less before this one began, and the one
+after, if it began this long or less after this one ended. Every wake word opens
+a new voice session, so "벨라 그리고 아까 그거 기억해 줘" is a save in one session
+about a value in the one before, and "기억해 줘" followed by "띄워 줘" a minute
+later is a save whose command ran in the one after.
+
+Here, in the memory layer, so that `daemon.memory.standing` can cut with it;
+`daemon.reflection` re-exports it."""
+
 _PREFIX = {"text": "t", "voice": "v", "rebuilt": "r"}
 
 
@@ -156,3 +167,11 @@ class SessionTracker:
             self._on_row.append(on_row)
         if on_close is not None:
             self._on_close.append(on_close)
+
+
+def session_start(session_id: str) -> datetime | None:
+    """The instant in a session's id, or None for an id that holds none."""
+    try:
+        return datetime.strptime(session_id[1:], "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
+    except ValueError:
+        return None

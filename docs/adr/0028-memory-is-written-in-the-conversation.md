@@ -574,7 +574,11 @@ not the same. One line can ask for two memories: the one `remember` missed is st
 What the owner says later is not immune: "이제부터 반말로", days after, ends the save by the
 rule that an instruction replaces what was said before it. Nor is a save the verifier refused
 and only kept as asked (`KEPT_ASKED`): a proposal about it (`_alike`) that verifies takes its
-place - S10's "김대현 님" corrected to "대현 님". Of two rows that read the same the night keeps
+place - S10's "김대현 님" corrected to "대현 님" - but only one that corrects it
+(`_corrects`, review round 4): a value or a word the save lacks. One that only rewords it or
+says less, or whose only new word is a one-syllable sound-alike of the save's ("배현" for
+"대현": same vowel and final), leaves the save as it is and is dropped as already saved -
+what the owner asked for is kept when the transcript misheard it (R1). Of two rows that read the same the night keeps
 the owner's save, and of two saves the one that cites what was run. The verifier is shown,
 for the save itself, the assistant sentence across the wake that its request points at - the
 same one a pass's own proposal is shown (`Reflection._answered`), which is read off the rows
@@ -585,7 +589,12 @@ calls of this one are cut from the first outside text of either (`Reflection._gr
 the assistant's sentences are: a page read there and an address opened here is the page's
 address. A fact citing that conversation counts as this one's only beside a line of this one
 that says something - not the wake word or "음 그리고" alone. A standing instruction is never bound to such
-a call either, whatever road it took into force (`StandingReader._candidates`, round 4).
+a call either, whatever road it took into force (`StandingReader._candidates`, round 4). A separator said aloud between two Latin words or digits - "dot"/
+"닷"/"점", "slash"/"슬래시", "underscore"/"언더바", "dash"/"대시" - reads as its symbol when a
+line is matched to a save's values (`spoken_symbols`: "start dot command" holds start.command),
+and the verifier is told the same. `NEAR_SESSION` and `session_start` live in
+`daemon/memory/sessions.py`, so the memory layer cuts with them without importing
+`daemon.reflection`.
 
 `asks_to_remember` reads "기억해:" before what it is to keep as it reads "기억해," (unless a
 question follows), as it already read "기억해!", "기억해." and "기억해~"; "잊지 마?", "잊지

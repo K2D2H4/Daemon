@@ -1446,3 +1446,126 @@ async def test_no_call_made_after_the_wake_before_read_a_page_is_bound(
     )
 
     assert StandingReader(store).bound_actions() == {}
+
+
+# --- Task B review round 4, the live run ----------------------------------------
+
+
+def refusing(word: str) -> Callable[[dict[str, Any]], str]:
+    def verdict(item: dict[str, Any]) -> str:
+        return "unsupported" if word in item["fact"] else "supported"
+
+    return verdict
+
+
+@pytest.mark.parametrize("named", [False, True])
+async def test_an_unverified_save_is_kept_against_a_reword_that_only_drops_a_value(
+    data_dir: Path, store: Store, named: bool
+) -> None:
+    """P3: the verifier refused the save, and the pass's sentence verified - but it
+    only says less ("Guitar 폴더를 연다", start.command gone). Nothing in it is a
+    correction, so the owner's save stays (R1) and the reword is dropped."""
+    line = "기타 사이트 띄워 달라 하면 Guitar 폴더의 start.command 를 열어 줘, 기억해 줘"
+    words, saved = await asked_save(
+        data_dir, store, "기타 사이트 띄워 달라 하면 Guitar 폴더의 start.command 를 연다.", line
+    )
+    night, _model = session_pass(
+        data_dir, store,
+        reply(instructions=[instruction(
+            "기타 사이트 띄워 달라 하면 Guitar 폴더를 연다", [words],
+            **({"updates": saved} if named else {}),
+        )]),
+        verdict=refusing("start.command"),
+    )
+
+    result = await night.run_session(SID, force=True)
+
+    assert entry(store, saved)["status"] == "active"
+    assert curated.read_core(data_dir).instructions == [
+        "기타 사이트 띄워 달라 하면 Guitar 폴더의 start.command 를 연다."
+    ]
+    assert any("already saved by the owner" in p for p in result.problems), result.problems
+
+
+async def test_an_unverified_save_is_kept_against_a_sound_alike_of_its_value(
+    data_dir: Path, store: Store
+) -> None:
+    """The "배현" run: the owner said 대현, the save has it right, the transcript
+    reads 배현. A one-syllable sound-alike is a mishearing, not a correction (R1)."""
+    line = "앞으로 나를 대현 님이라고 불러 줘, 기억해 줘"
+    words, saved = await asked_save(data_dir, store, "사장님을 '대현 님'이라고 부른다", line)
+    night, _model = session_pass(
+        data_dir, store,
+        reply(instructions=[instruction("사장님을 '배현 님'이라고 부른다", [words])]),
+        verdict=refusing("'대현"),
+    )
+
+    result = await night.run_session(SID, force=True)
+
+    assert entry(store, saved)["status"] == "active"
+    assert curated.read_core(data_dir).instructions == ["사장님을 '대현 님'이라고 부른다"]
+    assert any("already saved by the owner" in p for p in result.problems), result.problems
+
+
+@pytest.mark.parametrize(
+    ("saved_body", "proposed", "changes"),
+    [
+        ("사장님을 '김대현 님'이라고 부른다", "사장님을 '대현 님'이라고 부른다", True),
+        ("요체로 말한다", "반말로 말한다", True),
+        ("Guitar 폴더의 start.command 를 연다", "Guitar 폴더의 run.command 를 연다", True),
+        ("사장님을 '대현 님'이라고 부른다", "사장님을 '배현 님'이라고 부른다", False),
+        ("사장님을 '대현 님'이라고 부른다", "사장님을 '대연 님'이라고 부른다", False),
+        ("기타 사이트 띄워 달라 하면 Guitar 폴더의 start.command 를 연다.",
+         "기타 사이트 띄워 달라 하면 Guitar 폴더를 연다", False),
+    ],
+)
+def test_what_counts_as_a_correction_of_a_save(
+    saved_body: str, proposed: str, changes: bool
+) -> None:
+    from daemon.reflection import _corrects
+
+    assert _corrects(proposed, saved_body) is changes
+
+
+@pytest.mark.parametrize(
+    ("spoken", "written"),
+    [
+        ("start dot command", "start.command"),
+        ("start 닷 command", "start.command"),
+        ("start 점 command", "start.command"),
+        ("home slash guitar", "home/guitar"),
+        ("my underscore file", "my_file"),
+        ("my dash file", "my-file"),
+        ("이 점 기억해", "이 점 기억해"),
+    ],
+)
+def test_a_spoken_separator_reads_as_its_symbol(spoken: str, written: str) -> None:
+    from daemon.reflection import spoken_symbols
+
+    assert spoken_symbols(spoken) == written
+
+
+async def test_a_line_that_says_the_value_aloud_is_read_beside_the_save(
+    data_dir: Path, store: Store
+) -> None:
+    """S9's miss: "start dot command", as it was spoken and logged, holds
+    start.command - found wherever it is in the window, past the tail."""
+    aloud = say(store, "폴더 안에 start dot command 그거 보여?")
+    for n in range(12):
+        say(store, f"그리고 {n}번째 얘기인데 그냥 해 본 말이야", minutes=0.1 * (n + 1))
+    line = "앞으로 기타 사이트 띄워 달라 하면 그거 열어 줘, 기억해 줘"
+    _words, saved = await asked_save(
+        data_dir, store, "기타 사이트 띄워 달라 하면 Guitar 폴더의 start.command 를 연다.",
+        line, minutes=2,
+    )
+    seen, verdict = collecting()
+    night, _model = session_pass(data_dir, store, reply(facts=[]), verdict=verdict)
+
+    await night.run_session(SID, force=True)
+
+    assert any("start dot command" in said for shown in seen for said in shown), seen
+    assert aloud
+
+
+def test_the_verifier_is_told_a_spoken_separator_is_its_symbol() -> None:
+    assert "스타트 닷 커맨드" in VERIFY_SYSTEM and "start dot command" in VERIFY_SYSTEM

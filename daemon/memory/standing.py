@@ -29,6 +29,7 @@ from typing import Any
 from daemon.clock import parse_iso
 from daemon.memory.base import RecalledItem
 from daemon.memory.recall import curated_item
+from daemon.memory.sessions import NEAR_SESSION, session_start
 from daemon.memory.store import Store
 
 logger = logging.getLogger(__name__)
@@ -294,12 +295,9 @@ def _outside_from(store: Store, session_id: str) -> tuple[str, int] | None:
     """Where outside text first came in: the first `outside` call or untrusted row
     of this conversation or of the one that ended `NEAR_SESSION` or less before
     it began, as `(ts, action id)` (0 for a row); None when none did."""
-    # Here and not at the top: `daemon.reflection` imports this module.
-    from daemon.reflection import NEAR_SESSION, _session_start
-
     rows = store.session_rows(session_id)
     starts = [parse_iso(r["ts"]) for r in rows[:1]]
-    opened = _session_start(session_id)
+    opened = session_start(session_id)
     if opened is not None:
         starts.append(opened)
     read = [session_id]
