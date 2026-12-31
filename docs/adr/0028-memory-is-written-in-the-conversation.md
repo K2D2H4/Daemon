@@ -585,7 +585,10 @@ differs is a particle or a verb ending (`_ENDINGS`): 민수/민지, 님/씨 and 
 with or without `updates`, verified or not, that is a correction and retires the save it is
 about (`_alike`) rather than standing beside it. A later line counts as "said after" only when it bears on what
 the sentence changes (`_moves`, round 6): not filler, and holding a word or value new in the
-sentence ("반말로", "네", run.command) or a value it drops from the save (start.command).
+sentence ("반말로", "네", run.command), or naming a word or value it drops from the save ("님",
+"반", start.command) together with a word that takes it out - 빼, 말고, 대신, 없이, 하지 마, 지워,
+아니, 바꿔, 그만 (round 7): "님 빼고 그냥 대현이라고 불러" does, "start.command 잘 되네" does not.
+The line is read as written and as spoken ("start dot command 말고").
 "고마워" or "오늘 날씨 진짜 좋다" cited beside the save's words leaves it as it is. Words are
 compared with spacing set aside (`_missing`: "대현님" is "대현 님", "띄워달라" is "띄워 달라"),
 never by a substring of the text with its spaces taken out - "김대현" is still not "대현". Of two rows that read the same the night keeps

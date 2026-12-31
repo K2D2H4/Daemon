@@ -483,6 +483,42 @@ async def test_a_later_word_that_changes_nothing_does_not_retire_the_save(
     assert any("already saved by the owner" in why for _p, why in result.rejected), result.rejected
 
 
+@pytest.mark.parametrize(
+    ("saved_body", "line", "later_line", "replaced_by"),
+    [
+        ("호칭은 대현 님이다", "내 호칭은 대현 님이야, 기억해 줘", "님 빼고 그냥 대현이라고 불러",
+         "호칭은 대현이다"),
+        ("기상 시간은 세 시 반이다", "나 세 시 반에 일어나, 기억해 줘", "반 빼고 세 시로 바꿔",
+         "기상 시간은 세 시다"),
+    ],
+)
+async def test_a_later_word_taking_a_word_out_retires_the_save(
+    data_dir: Path, store: Store, curated: CuratedMemory, notes: EntityNotes,
+    saved_body: str, line: str, later_line: str, replaced_by: str,
+) -> None:
+    """Review round 7: a plain word the replacement drops, named with what takes
+    it out, is a later word of the owner's - the weekly pass may retire the save."""
+    asked = said(store, line, days_ago=10)
+    saved = await curated.add(
+        saved_body, kind="trait", origin="owner", route="remember",
+        session_kind="interactive", evidence=(asked,), quote=line,
+        observed_at=NOW - timedelta(days=10), now=NOW - timedelta(days=10),
+    )
+    later = said(store, later_line, days_ago=2)
+    other = await fact(curated, replaced_by, kind="trait", days_ago=2, evidence=(later,))
+    run, _ = pass_for(
+        data_dir, store, curated, notes,
+        reply(
+            {"id": saved, "action": "retire", "target": other, "evidence": [asked, later]},
+            {"id": other, "action": "keep"},
+        ),
+    )
+
+    result = await run.run(NOW)
+
+    assert [(p.action, p.fact_id) for p in result.applied] == [("retire", saved)], result.rejected
+
+
 async def test_merge_retires_duplicate_pointing_at_winner(
     data_dir: Path, store: Store, curated: CuratedMemory, notes: EntityNotes
 ) -> None:

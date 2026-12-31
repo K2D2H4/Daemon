@@ -1780,3 +1780,71 @@ async def test_a_later_line_that_changes_nothing_does_not_end_the_save(
 
     assert entry(store, saved)["status"] == "active"
     assert curated.read_core(data_dir).instructions == [GUITAR_SAVE]
+
+
+# --- Task B review round 7 ------------------------------------------------------
+
+REMOVALS = {
+    # (saved body, its line, later owner line, the pass's sentence)
+    "님": (
+        "사장님을 대현 님이라고 부른다",
+        "앞으로 나를 대현 님이라고 불러 줘, 기억해 줘",
+        "님 빼고 그냥 대현이라고 불러",
+        "사장님을 대현이라고 부른다",
+    ),
+    "반": (
+        "매일 세 시 반에 깨워 준다",
+        "앞으로 매일 세 시 반에 깨워 줘, 기억해 줘",
+        "반 빼고 세 시로 바꿔",
+        "매일 세 시에 깨워 준다",
+    ),
+    "spoken dot": (
+        GUITAR_SAVE,
+        GUITAR_ASKED,
+        "start dot command 말고 폴더만 열어",
+        "기타 사이트 띄워 달라 하면 Guitar 폴더를 연다",
+    ),
+}
+
+
+@pytest.mark.parametrize("case", list(REMOVALS))
+async def test_a_later_line_taking_a_word_out_ends_the_save(
+    data_dir: Path, store: Store, case: str
+) -> None:
+    """Round 7, 1 and 3: "님 빼고", "반 빼고" - a plain word the sentence drops,
+    named with what takes it out - and "start dot command 말고", read as written
+    and as spoken, are corrections: the save is retired."""
+    body, line, later_line, proposal = REMOVALS[case]
+    words, saved = await asked_save(data_dir, store, body, line)
+    later = say(store, later_line, minutes=2)
+    night, _model = session_pass(
+        data_dir, store, reply(instructions=[instruction(proposal, [words, later])])
+    )
+
+    await night.run_session(SID, force=True)
+
+    assert (entry(store, saved)["status"], entry(store, saved)["status_reason"]) == (
+        "retired", "superseded",
+    )
+    assert curated.read_core(data_dir).instructions == [proposal]
+
+
+@pytest.mark.parametrize("praise", ["start.command 잘 되네", "start.command 열렸다 고마워"])
+async def test_praise_naming_what_the_sentence_drops_does_not_end_the_save(
+    data_dir: Path, store: Store, praise: str
+) -> None:
+    """Round 7, 2: naming what the sentence drops is not taking it out - that needs
+    a word that takes it out (빼, 말고, 대신, 없이, 하지 마, 지워, 아니, 바꿔, 그만)."""
+    words, saved = await asked_save(data_dir, store, GUITAR_SAVE, GUITAR_ASKED)
+    later = say(store, praise, minutes=2)
+    night, _model = session_pass(
+        data_dir, store,
+        reply(instructions=[instruction(
+            "기타 사이트 띄워 달라 하면 Guitar 폴더를 연다", [words, later]
+        )]),
+    )
+
+    await night.run_session(SID, force=True)
+
+    assert entry(store, saved)["status"] == "active"
+    assert curated.read_core(data_dir).instructions == [GUITAR_SAVE]

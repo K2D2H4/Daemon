@@ -481,19 +481,31 @@ def _missing(words: Sequence[str], other: Sequence[str]) -> list[str]:
 
 def _moves(line: str, proposed: str, saved: str, names: Sequence[str] = ()) -> bool:
     """Whether a line the owner said after a save bears on what `proposed` changes
-    in it: not a line that says nothing (`is_filler`), and one that holds a word
-    or a value new in `proposed` ("반말로", "네", run.command) or a value it drops
-    from the save (start.command). "고마워" or "오늘 날씨 진짜 좋다", cited beside
-    the save's words, does not (review round 6)."""
+    in it. Not a line that says nothing (`is_filler`). One that holds a word or a
+    value new in `proposed` ("반말로", "네", run.command) does. So does one that
+    names a word or a value `proposed` drops from the save ("님", "반",
+    start.command) with something that takes it out (`_REMOVAL_CUES`): "님 빼고
+    그냥 대현이라고 불러" does, "start.command 잘 되네" does not (review round 7).
+    The line is read as written and as spoken (`spoken_symbols`): "start dot
+    command 말고" names start.command."""
     if is_filler(line, names):
         return False
-    lowered = line.lower()
-    dropped = _new_values(saved, proposed)
-    if any(token in lowered for token in [*_new_values(proposed, saved), *dropped]):
-        return True
-    new = _missing(_WORD_RE.findall(proposed.lower()), _WORD_RE.findall(saved.lower()))
+    lowered = f"{line}\n{spoken_symbols(line)}".lower()
     said = _WORD_RE.findall(lowered)
-    return any(_one_word(word, other) for word in new for other in said)
+    mine, theirs = _WORD_RE.findall(proposed.lower()), _WORD_RE.findall(saved.lower())
+    if any(token in lowered for token in _new_values(proposed, saved)) or any(
+        _one_word(word, other) for word in _missing(mine, theirs) for other in said
+    ):
+        return True
+    if not any(cue in lowered for cue in _REMOVAL_CUES):
+        return False
+    return any(token in lowered for token in _new_values(saved, proposed)) or any(
+        _one_word(word, other) for word in _missing(theirs, mine) for other in said
+    )
+
+
+_REMOVAL_CUES = ("빼", "말고", "대신", "없이", "하지 마", "하지마", "지워", "아니", "바꿔", "그만")
+"""Words that take something out or put something in its place (`_moves`)."""
 
 
 _ENDINGS = frozenset(
