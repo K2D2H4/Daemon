@@ -32,7 +32,7 @@ from daemon.clock import now as clock_now
 from daemon.memory.base import LoggedMessage
 from daemon.memory.log import from_iso
 from daemon.memory.store import Store
-from daemon.reflection import eligible, settled_sessions
+from daemon.reflection import NEAR_SESSION, eligible, settled_sessions
 
 MARGIN = timedelta(seconds=5)
 """Past the quiet gap by this much, so the pass does not arrive in the very second
@@ -76,8 +76,11 @@ class SessionSchedule:
         # because this object has no store to ask.
         self._spoken: set[str] = set()
         # The voice sessions that have closed and whose pass has not come due,
-        # with when it is booked for.
+        # with when it is booked for, when they closed, and the one session
+        # after the close they wait for (`_hold`).
         self._settling: dict[str, datetime] = {}
+        self._closed_at: dict[str, datetime] = {}
+        self._follower: dict[str, str] = {}
 
     def touched(self, message_id: int | None, message: LoggedMessage) -> None:
         """A row was written. A typed one pushes its session's pass to `quiet`
@@ -126,13 +129,19 @@ class SessionSchedule:
         self._settle(session_id)
 
     def _settle(self, session_id: str) -> None:
-        when = clock_now() + VOICE_SETTLE
+        now = clock_now()
+        self._closed_at[session_id] = now
+        self._follower.pop(session_id, None)
+        self._wait(session_id, now + VOICE_SETTLE)
+
+    def _wait(self, session_id: str, when: datetime) -> None:
         self._settling[session_id] = when
         self._book(session_id, when)
 
     def _hold(self, session_id: str) -> None:
-        """Something happened in `session_id`: every *other* voice session that
-        closed and is still waiting for its pass waits again, from now.
+        """Something happened in `session_id`: a voice session that closed and is
+        still waiting for its pass waits again, `VOICE_SETTLE` from now, when
+        this is the session it waits for.
 
         A wake word a minute later opens a new session, and the two are one
         exchange to the owner: "기억해 줘" in the first and "띄워 줘" in the
@@ -141,13 +150,29 @@ class SessionSchedule:
         before the second began, and judged a save whose command had not been
         run yet. One whose time has already come is not moved: it has run, or is
         about to.
+
+        It waits for one session: the first that has a row after it closed,
+        within `NEAR_SESSION` of the close - the sessions its pass reads. Not for
+        whatever comes after that one, and never past the close plus
+        `NEAR_SESSION` plus `VOICE_SETTLE` (review round 1): typed chat every two
+        minutes moved the pass along for as long as it went on, and the memory
+        waited unchecked behind it.
         """
         now = clock_now()
         for waiting, due in list(self._settling.items()):
             if due <= now:
                 del self._settling[waiting]
-            elif waiting != session_id:
-                self._settle(waiting)
+                self._closed_at.pop(waiting, None)
+                self._follower.pop(waiting, None)
+                continue
+            if waiting == session_id:
+                continue
+            closed = self._closed_at[waiting]
+            if waiting not in self._follower and now - closed <= NEAR_SESSION:
+                self._follower[waiting] = session_id
+            if self._follower.get(waiting) == session_id:
+                cap = closed + NEAR_SESSION + VOICE_SETTLE
+                self._wait(waiting, min(now + VOICE_SETTLE, cap))
 
     def _book(self, session_id: str, at: datetime) -> None:
         self._schedule(job_id(session_id), at, partial(self._run, session_id))

@@ -136,7 +136,11 @@ _HANGUL = re.compile(r"[\u1100-\u11FF\u3130-\u318F\uAC00-\uD7A3]")
 """Syllables and both jamo blocks. Jamo count because the door errs toward
 keeping: a transcript of "ㅇㅇ" is odd, and it is still Korean."""
 
-_CODE = re.compile(r"(?=[A-Za-z0-9\-.:/]*[0-9])[A-Za-z0-9]+(?:[\-.:/][A-Za-z0-9]+)*")
+_CODE = re.compile(
+    r"(?=.*[0-9])(?=.*[0-9].*[0-9]|.*[A-Za-z])[A-Za-z0-9]+(?:[\-.:/][A-Za-z0-9]+)*"
+)
+"""A token with two digits or more, or letters and a digit: "4417", "M4", "K2D2H4".
+Not a lone digit - "1", "5." - which is what the transcriber writes for a cough."""
 _DIGIT_RUN = re.compile(r"[0-9]{2,}")
 _SYLLABLE = re.compile(r"[\uAC00-\uD7A3]")
 _WORD = re.compile(r"[0-9A-Za-z\u3130-\u318F\uAC00-\uD7A3]+")
@@ -540,13 +544,39 @@ class QualityDoor:
         return changed
 
 
+ACTING_TOOLS = frozenset(
+    {
+        "remember",
+        "correct_memory",
+        "run_command",
+        "open_path",
+        "write_file",
+        "notify",
+        "desktop",
+        "delegate_task",
+    }
+)
+"""The calls that change something or write a memory: one in a session means the
+owner was talking to the daemon (docs/adr/0028, Corrections R7, review round 1).
+Not the ones that only look - recall, see_screen, list_dir, read_file,
+system_state, web_search, fetch_page: the model calls those on its own, and a
+meeting it overheard would have counted as a conversation."""
+
+MCP_SEPARATOR = "__"
+"""How a connected server's tool is named, `<server>__<tool>`
+(`daemon.tools.mcp.NAME_SEPARATOR`). Whether such a call only read is not in the
+action record, so every one counts."""
+
+
 def session_acted(store: Store, rows: Sequence[sqlite3.Row]) -> bool:
     """Was anything done on the owner's request in the session these rows belong
-    to: an action record written live (`reindexed = 0`) under its id. Only an
-    owner's turn leaves one (`Companion.run_tools`)."""
+    to: an action record written live (`reindexed = 0`) under its id, of a tool
+    that changes something or writes a memory (`ACTING_TOOLS`), or a connected
+    server's. Only an owner's turn leaves one (`Companion.run_tools`)."""
     sessions = {row["session_id"] for row in rows if row["session_id"] is not None}
     return any(
         not action["reindexed"]
+        and (action["tool"] in ACTING_TOOLS or MCP_SEPARATOR in action["tool"])
         for session_id in sessions
         for action in store.actions_for_session(session_id)
     )

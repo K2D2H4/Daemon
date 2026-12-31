@@ -38,12 +38,40 @@ block has a ceiling in characters for each list (`daemon/companion.py`), and say
 how many it left out. This is far above what either ceiling admits, so that count
 is true and a row limit never cuts first, unseen."""
 
-REMEMBER_CUES = (
-    "기억", "잊지", "앞으로", "다음부터", "이제부터", "저장", "메모", "적어", "알아둬", "알아 둬",
+_KEEP_REQUEST = re.compile(
+    r"기억\s?해\s?(?:줘|둬|놔|놓|두|줄|주)"  # 기억해 줘 / 둬 / 놔 / 놓고 / 두고 / 줄래 / 주세요
+    r"|기억해(?=\s*(?:[.!~]|$))"  # 기억해. - the plain imperative, not 기억해?
+    r"|잊지\s?마"
+    r"|저장\s?해"
+    r"|메모\s?해"
+    r"|적어\s?(?:둬|놔|줘)"
+    r"|알아\s?(?:둬|놔)"
 )
-"""Words by which the owner asks for something to be kept (docs/adr/0028,
-corrections of 2027-01-01, R1). An instruction with one in the owner's words behind
-it was *asked for*, and only such a one has a call bound to it (`bound_actions`)."""
+_FROM_NOW_ON = re.compile(
+    r"(?:앞으로|다음부터|이제부터).*?"
+    r"(?:줘|주세요|줄래|주고|주면|주라|해라|하세요|해요(?!\s*\?)|하자|하지\s?마|말아|불러|부탁"
+    r"|해(?=\s*(?:[.!~,]|$)))",
+    re.S,
+)
+""""앞으로 …" with a request after it: "앞으로 요체로 말해", "이제부터 대현 님이라고 불러",
+"앞으로 이거 실행해 주면 돼". Not "앞으로 가 봐" or "앞으로 뭐 해?"."""
+
+
+def asks_to_remember(text: str) -> bool:
+    """Does this sentence of the owner's ask for something to be kept (docs/adr/0028,
+    corrections of 2027-01-01, R1 and review round 1).
+
+    Request forms only: "기억해 줘/둬/놔", "잊지 마", "저장해", "메모해", "적어 둬", "알아
+    둬", and "앞으로 / 다음부터 / 이제부터" with a request. Not a quiz or a recollection -
+    "기억나?", "강아지 이름 기억해?", "기억하지?", "기억함" - and not a word that merely
+    holds the letters: 적어도, 메모리, 메모장, 저장소.
+
+    The one definition: reflection reads a save as asked for by it, and this module
+    binds a call only to an instruction that was. Read off one sentence, the one the
+    save was bound to, never off the rest of what it cites.
+    """
+    return bool(_KEEP_REQUEST.search(text) or _FROM_NOW_ON.search(text))
+
 
 BINDABLE_TOOLS = ("open_path", "run_command")
 """The calls an instruction can be bound to: what "X 하면 이거 실행해 줘" points at."""
@@ -101,7 +129,7 @@ class StandingReader:
         words do not name.
 
         Only for an instruction in force that is the owner's own and that they asked
-        to be kept (`REMEMBER_CUES`): the call is shown on its line, and the command
+        to be kept (`asks_to_remember`): the call is shown on its line, and the command
         gate does not hold it for what was read since (`Companion.remembered_call`).
         A rebuilt instruction has no conversation and gets none.
 
@@ -117,14 +145,10 @@ class StandingReader:
         return bound
 
     def _asked(self, row: sqlite3.Row) -> bool:
-        words = [str(row["quote"] or "")]
-        ids = [int(i) for i in json.loads(row["evidence"] or "[]")]
-        words += [
-            str(said["content"])
-            for said in self._store.messages_by_ids(ids).values()
-            if said["role"] == "user" and said["origin"] == "owner"
-        ]
-        return any(cue in text for text in words for cue in REMEMBER_CUES)
+        # The sentence the save was bound to - its quote - and not the other rows
+        # it cites: a spoken save cites the conversation's last few lines, and the
+        # request behind one save sat among those of the next (review round 1).
+        return asks_to_remember(str(row["quote"] or ""))
 
     def _candidates(self, row: sqlite3.Row) -> list[sqlite3.Row]:
         """The calls of the instruction's conversation, and those it cites, oldest first."""

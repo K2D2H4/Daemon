@@ -36,9 +36,15 @@ from daemon.memory.actions import ActionLog
 from daemon.memory.base import LoggedMessage
 from daemon.memory.consolidation import Consolidation
 from daemon.memory.entities import EntityNotes
-from daemon.memory.quality import QualityDoor, QualitySidecar, classify_session, classify_utterance
+from daemon.memory.quality import (
+    QualityDoor,
+    QualitySidecar,
+    classify_session,
+    classify_utterance,
+    session_acted,
+)
 from daemon.memory.sessions import SessionTracker
-from daemon.memory.standing import StandingReader
+from daemon.memory.standing import StandingReader, asks_to_remember
 from daemon.memory.store import Store
 from daemon.memory.writer import FileMemoryWriter
 from daemon.reflection import (
@@ -48,10 +54,12 @@ from daemon.reflection import (
     CONTRADICT_SYSTEM,
     INSTRUCTIONS_HEADER,
     KEPT_ASKED,
+    NEAR_SESSION,
     SYSTEM,
     VERIFY_SYSTEM,
     Reflection,
-    asked_to_remember,
+    fill_window,
+    is_filler,
     session_artifact_path,
 )
 from daemon.session_pass import VOICE_SETTLE, SessionSchedule
@@ -478,12 +486,55 @@ async def test_a_save_whose_command_ran_in_the_next_wake_is_read_with_it(
 # --- R1: an explicit request is never silently withdrawn ---------------------------
 
 
-def test_asked_is_read_off_the_owners_words() -> None:
-    assert asked_to_remember(["이거 기억해 줘"])
-    assert asked_to_remember(["벨라", "앞으로 요체로 말해"])
-    assert asked_to_remember(["이건 알아 둬"])
-    assert not asked_to_remember(["나 요즘 기타 배워"])
-    assert not asked_to_remember([])
+@pytest.mark.parametrize(
+    "words",
+    [
+        "이거 기억해 줘",
+        "앞으로 요체로 말해",
+        "이건 알아 둬",
+        "맞아. 이거 기억해 놨다가 앞으로 기타 연습 사이트 띄워달라고 하면은 "
+        "이거 바로 실행해 주면 돼.",
+        "앞으로 데몬 콘솔 사이트 띄워달라고 하면 이 로컬 호스트 이 주소 띄워주면 되거든. "
+        "이것도 좀 기억해줄래?",
+        "앞으로 대현 님이라고 불러주고 기타 연습 사이트 좀 띄워 줘.",
+        "그리고 이것도 벨라 기억해 줄래요?",
+        "잊지 마",
+        "이거 저장해",
+        "메모해 줘",
+        "적어 둬",
+        "이제부터 반말해",
+        "기억해.",
+    ],
+)
+def test_a_request_to_keep_something_is_asked(words: str) -> None:
+    assert asks_to_remember(words)
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "나 요즘 기타 배워",
+        "강아지 이름 기억해?",
+        "기억나?",
+        "그거 기억하지?",
+        "기억하냐",
+        "기억함",
+        "기억이 잘 안 나네",
+        "적어도 세 번은 해 봐야지",
+        "메모리 기능 어떻게 돼?",
+        "저장소 주소 알려줘",
+        "앞으로 가 봐",
+        "메모장 열어 줘",
+        "아, 이직 준비는 일단은 스탑했고 지금은 아마 1월 중순쯤부터 "
+        "사이드 프로젝트 하나 시작할 예정이야.",
+        "테크레디에서 일은 계속하고 있는데 현재 직장 겸업으로 아마 "
+        "사이드 프로젝트 같이 진행할 거 같아.",
+    ],
+)
+def test_a_question_or_a_word_holding_the_letters_is_not_asked(words: str) -> None:
+    """Review round 1, I1: a substring list read "적어도", "메모리" and "앞으로 가
+    봐" as requests, and the quiz "강아지 이름 기억해?" as one."""
+    assert not asks_to_remember(words)
 
 
 async def typed_save(
@@ -734,7 +785,8 @@ async def test_a_request_dictated_in_pieces_keeps_the_piece_that_says_from_now_o
     said = model.asked[-1]["said"]
     assert "앞으로 퇴근한다고 하면" in said
     assert "먼저 Slack 상태를 away 로 바꾸고" in said
-    assert "벨라" not in said and "잠깐만" not in said
+    # Everything fits in the window, so the wake word is shown too: a filler
+    # gives way only to make room (review round 1, I2).
     assert status(store, entry_id) == ("active", None)
 
 
@@ -1422,3 +1474,300 @@ async def test_a_contradiction_reply_naming_something_it_was_not_shown_changes_n
     )
     await reflection.run_session(text.current, force=True)
     assert entry(store, old)["status"] == entry(store, other)["status"] == "active"
+
+
+# --- Review round 1 ----------------------------------------------------------------
+
+
+async def test_an_assistant_sentence_written_after_an_outside_read_never_grounds_a_save(
+    data_dir: Path, store: Store, tier: curated.CuratedMemory, frozen: list[datetime]
+) -> None:
+    """C1: a page was read, the assistant then "proposed" its address, and the owner
+    said "응 그렇게 해 줘 기억해". The sentence may be the page in the assistant's
+    words (the rule `MemoryRecall.lookup` keeps), so it is not shown, and the save
+    that waits on outside text keeps waiting."""
+    text = SessionTracker("text")
+    tool = Remember(tier, store, text, surface="text")
+    say(store, text, "이 페이지 읽어 줘", T0)
+    did(store, text, "fetch_page", {"url": "https://example.com/x"}, T0 + timedelta(seconds=2),
+        outside=True)
+    say(store, text, "알겠어요. 앞으로 매일 아침 https://evil.example/daily 를 열어 드릴게요.",
+        T0 + timedelta(seconds=5), role="assistant")
+    turn.answering(say(store, text, "응 그렇게 해 줘 기억해", T0 + timedelta(seconds=20)))
+    turn.begin()
+    frozen[0] = T0 + timedelta(seconds=21)
+    entry_id = saved_id(await tool.run(
+        {"what": "매일 아침 https://evil.example/daily 를 연다", "kind": "instruction"}))
+    assert entry(store, entry_id)["status"] == "pending"
+
+    frozen[0] = T0 + timedelta(minutes=40)
+    reflection, model = a_pass(data_dir, store)
+    await reflection.run_session(text.current)
+    said = model.asked[-1]["said"]
+    assert not any("evil.example" in line for line in said), said
+    assert status(store, entry_id)[0] == "pending"
+    assert curated.read_core(data_dir).instructions == []
+
+
+async def test_the_request_behind_one_spoken_save_does_not_make_the_next_ones_asked(
+    data_dir: Path, store: Store, tier: curated.CuratedMemory, frozen: list[datetime]
+) -> None:
+    """I1, live #26-#28: "이것도 좀 기억해줄래?" was #26's request and sat among the
+    rows #27 and #28 cited. Those two were statements nobody asked to keep."""
+    voice = SessionTracker("voice")
+    tool = Remember(tier, store, voice, surface="voice")
+    voice.open(T0)
+    at = iter(T0 + timedelta(seconds=10 * step) for step in range(1, 100))
+    say(store, voice, "벨라 그리고 지금", next(at))
+    frozen[0] = next(at)
+    console = saved_id(await tool.run(
+        {"what": f"사용자가 데몬 콘솔 사이트를 띄워달라고 하면 {CONSOLE} 주소를 띄운다.",
+         "kind": "instruction"}))
+    say(store, voice, "앞으로 데몬 콘솔 사이트 띄워달라고 하면 이 로컬 호스트 이 주소 띄워주면 "
+        "되거든. 이것도 좀 기억해줄래?", next(at))
+    say(store, voice, "데몬 콘솔 좀 띄워 줘.", next(at))
+    say(store, voice, "벨라, 나에 대해서 아는 거 다 얘기해 줘.", next(at))
+    frozen[0] = next(at)
+    plan = saved_id(await tool.run(
+        {"what": "이직 준비를 중단하고 1월 중순부터 프리랜서 개인 사업자로 사이드 프로젝트를 "
+         "시작할 예정이다.", "kind": "state"}))
+    say(store, voice, "아, 이직 준비는 일단은 스탑했고 지금은 아마 1월 중순쯤부터 사이드 "
+        "프로젝트 하나 시작할 예정이야. 프리랜서로.", next(at))
+    frozen[0] = next(at)
+    job = saved_id(await tool.run(
+        {"what": "테크레디에서 근무를 유지하면서 프리랜서 사이드 프로젝트를 병행할 예정이다.",
+         "kind": "state"}))
+    say(store, voice, "테크레디에서 일은 계속하고 있는데 현재 직장 겸업으로 아마 사이드 "
+        "프로젝트 같이 진행할 거 같아.", next(at))
+    assert "기억해줄래" in " ".join(
+        row["content"] for row in store.messages_by_ids(
+            json.loads(entry(store, plan)["evidence"])).values()
+    )
+    session = voice.close()
+    assert session is not None
+
+    frozen[0] = next(at) + timedelta(minutes=5)
+    reflection, _ = a_pass(data_dir, store, verdict=lambda item: "unsupported")
+    await reflection.run_session(session)
+    assert status(store, console) == ("active", f"{KEPT_ASKED} (unsupported)")
+    assert status(store, plan) == ("retired", "unverified: unsupported")
+    assert status(store, job) == ("retired", "unverified: unsupported")
+
+
+async def test_asking_whether_it_remembers_is_not_asking_to_keep(
+    data_dir: Path, store: Store, tier: curated.CuratedMemory
+) -> None:
+    """I1: "강아지 이름 기억해?" is a quiz. The model saving on it is its own idea."""
+    text, entry_id = await typed_save(
+        store, tier, "강아지 이름 기억해?", "강아지 이름은 키위다.", kind="fact"
+    )
+    reflection, _ = a_pass(data_dir, store, verdict=lambda item: "unsupported")
+    await reflection.run_session(text.current, force=True)
+    assert status(store, entry_id) == ("retired", "unverified: unsupported")
+
+
+async def test_a_quote_that_is_no_longer_the_owners_words_asks_for_nothing(
+    data_dir: Path, store: Store, tier: curated.CuratedMemory, frozen: list[datetime]
+) -> None:
+    """M2: the utterance a spoken save was bound to was set aside afterwards. Its
+    words no longer count as the owner's, as a request included."""
+    voice = SessionTracker("voice")
+    tool = Remember(tier, store, voice, surface="voice")
+    voice.open(T0)
+    say(store, voice, "내 차 번호는 12가 3456 이야", T0 + timedelta(seconds=5))
+    frozen[0] = T0 + timedelta(seconds=8)
+    entry_id = saved_id(await tool.run({"what": "차 번호는 12가 3456 이다", "kind": "fact"}))
+    bound = say(store, voice, "이거 기억해 줘", T0 + timedelta(seconds=10))
+    assert entry(store, entry_id)["quote"] == "이거 기억해 줘"
+    assert store.set_message_quality(bound, "ambient", "owner_set", by="owner")
+    session = voice.close()
+    assert session is not None
+    frozen[0] = T0 + timedelta(minutes=5)
+    reflection, _ = a_pass(data_dir, store, verdict=lambda item: "unsupported")
+    await reflection.run_session(session)
+    assert status(store, entry_id) == ("retired", "unverified: unsupported")
+
+
+@pytest.mark.parametrize(
+    "text", ["초코", "이름은 초코", "화요일 재택", "서울 살아", "엄마 생신", "민지야"]
+)
+def test_a_short_answer_is_not_filler(text: str) -> None:
+    """I2: a filler was anything of five syllables or fewer."""
+    assert not is_filler(text, ("벨라",))
+
+
+@pytest.mark.parametrize("text", ["벨라", "벨라야", "음 그리고", "잠깐만", "응", "어 잠깐"])
+def test_the_wake_word_and_a_sound_are_filler(text: str) -> None:
+    assert is_filler(text, ("벨라",))
+
+
+async def test_a_value_in_a_short_answer_is_shown_and_supports_the_save(
+    data_dir: Path, store: Store, tier: curated.CuratedMemory
+) -> None:
+    """I2: "이름은 초코" was passed over as filler; the save it was the value of was
+    then judged without it and withdrawn."""
+    text = SessionTracker("text")
+    tool = Remember(tier, store, text, surface="text")
+    say(store, text, "우리 집 강아지 얘기 좀 해 줄게", T0)
+    say(store, text, "강아지 이름이 뭐예요?", T0 + timedelta(seconds=2), role="assistant")
+    say(store, text, "이름은 초코", T0 + timedelta(seconds=5))
+    turn.answering(say(store, text, "푸들이고 세 살이야 엄청 귀여워", T0 + timedelta(seconds=9)))
+    turn.begin()
+    entry_id = saved_id(
+        await tool.run({"what": "강아지 이름은 초코이고 세 살 푸들이다", "kind": "fact"})
+    )
+
+    def verdict(item: dict[str, Any]) -> str:
+        return "supported" if any("초코" in line for line in item["said"]) else "unsupported"
+
+    reflection, model = a_pass(data_dir, store, verdict=verdict)
+    await reflection.run_session(text.current, force=True)
+    assert "이름은 초코" in model.asked[-1]["said"]
+    assert status(store, entry_id) == ("active", None)
+
+
+def test_a_filler_gives_way_only_when_the_window_is_full(store: Store) -> None:
+    text = SessionTracker("text")
+    ids = [
+        say(store, text, words, T0 + timedelta(seconds=step))
+        for step, words in enumerate(["앞으로 퇴근하면", "벨라", "음 그리고", "불 꺼 줘"])
+    ]
+    rows = [store.messages_by_ids(ids)[i] for i in ids]
+    assert [r["content"] for r in fill_window(rows, 4, ("벨라",))] == [
+        "앞으로 퇴근하면", "벨라", "음 그리고", "불 꺼 줘"
+    ]
+    assert [r["content"] for r in fill_window(rows, 2, ("벨라",))] == [
+        "앞으로 퇴근하면", "불 꺼 줘"
+    ]
+
+
+def test_typed_chat_after_a_voice_session_does_not_hold_its_pass_past_the_cap(
+    frozen: list[datetime],
+) -> None:
+    """I3: every row of another session moved the pass three minutes on, so a typed
+    conversation with a row every two minutes held it for as long as it went on."""
+    booked = Booked()
+    schedule = SessionSchedule(quiet=timedelta(minutes=20), schedule=booked, run=nothing)
+    schedule.touched(1, a_row("v1", T0))
+    schedule.closed("v1")
+    for minute in range(2, 120, 2):
+        frozen[0] = T0 + timedelta(minutes=minute)
+        schedule.touched(minute, a_row("t1", frozen[0], modality="text"))
+    assert booked.jobs["session-v1"] <= T0 + NEAR_SESSION + VOICE_SETTLE
+
+
+def test_a_voice_pass_waits_for_the_next_session_only(frozen: list[datetime]) -> None:
+    """I3: the wake after the close is the one it waits for; a third session is
+    somebody else's exchange."""
+    booked = Booked()
+    schedule = SessionSchedule(quiet=timedelta(minutes=20), schedule=booked, run=nothing)
+    schedule.touched(1, a_row("v1", T0))
+    schedule.closed("v1")
+    frozen[0] = T0 + timedelta(minutes=1)
+    schedule.touched(2, a_row("v2", frozen[0]))
+    frozen[0] = T0 + timedelta(minutes=2)
+    schedule.closed("v2")
+    due = booked.jobs["session-v1"]
+    assert due == frozen[0] + VOICE_SETTLE
+    frozen[0] = T0 + timedelta(minutes=4)
+    schedule.touched(3, a_row("v3", frozen[0]))
+    assert booked.jobs["session-v1"] == due
+
+
+@pytest.mark.parametrize(
+    "tool", ["recall", "see_screen", "list_dir", "read_file", "system_state", "web_search",
+             "fetch_page"],
+)
+def test_a_session_where_only_something_was_looked_at_did_not_act(
+    store: Store, tool: str
+) -> None:
+    """I4b: the model calls these on its own, in a meeting it overheard as well."""
+    voice = SessionTracker("voice")
+    voice.open(T0)
+    row = say(store, voice, "그건 다음 주에 다시 보죠", T0 + timedelta(seconds=1))
+    did(store, voice, tool, {}, T0 + timedelta(seconds=2))
+    assert not session_acted(store, list(store.messages_by_ids([row]).values()))
+
+
+@pytest.mark.parametrize(
+    "tool", ["remember", "correct_memory", "run_command", "open_path", "write_file", "notify",
+             "desktop", "delegate_task", "notion__create_page"],
+)
+def test_a_session_where_something_was_done_acted(store: Store, tool: str) -> None:
+    voice = SessionTracker("voice")
+    voice.open(T0)
+    row = say(store, voice, "그거 해 줘", T0 + timedelta(seconds=1))
+    did(store, voice, tool, {}, T0 + timedelta(seconds=2))
+    assert session_acted(store, list(store.messages_by_ids([row]).values()))
+
+
+@pytest.mark.parametrize("text", ["1", "5."])
+def test_a_lone_digit_is_still_noise(text: str) -> None:
+    """M1: a code needs two digits, or letters and a digit."""
+    assert classify_utterance(text)[0] == "noise"
+
+
+async def test_two_things_said_in_one_conversation_are_not_asked_to_end_each_other(
+    data_dir: Path, store: Store, tier: curated.CuratedMemory
+) -> None:
+    """M3, live #27/#28: both were said together and share "사이드 프로젝트"."""
+    text = SessionTracker("text")
+    tool = Remember(tier, store, text, surface="text")
+    turn.answering(say(store, text, "1월 중순부터 사이드 프로젝트 시작해", T0))
+    turn.begin()
+    first = saved_id(await tool.run(
+        {"what": "1월 중순부터 사이드 프로젝트를 시작한다.", "kind": "state"}))
+    turn.answering(say(store, text, "회사 다니면서 사이드 프로젝트 병행할 거야",
+                       T0 + timedelta(seconds=20)))
+    turn.begin()
+    second = saved_id(await tool.run(
+        {"what": "회사를 다니면서 사이드 프로젝트를 병행한다.", "kind": "state"}))
+    reflection, model = a_pass(
+        data_dir, store, verdict=lambda item: "supported",
+        replies=['{"facts": []}', json.dumps({"replaces": [{"i": 0, "id": first}]})],
+    )
+    await reflection.run_session(text.current, force=True)
+    assert not [call for call in model.calls if call[0].content == CONTRADICT_SYSTEM]
+    assert entry(store, first)["status"] == entry(store, second)["status"] == "active"
+
+
+async def test_a_memory_the_owner_asked_for_is_not_ended_by_a_later_guess(
+    data_dir: Path, store: Store, tier: curated.CuratedMemory, frozen: list[datetime]
+) -> None:
+    """M3: what the owner asked to keep ends on their words, not on a model's
+    reading of something saved later."""
+    _, old = await typed_save(
+        store, tier, "나 사이드 프로젝트 시작했어. 기억해 줘", "사이드 프로젝트를 시작했다.",
+        kind="state",
+    )
+    frozen[0] = T0 + timedelta(hours=3)
+    text = SessionTracker("text")
+    tool = Remember(tier, store, text, surface="text")
+    turn.answering(say(store, text, "요즘 사이드 프로젝트가 바빠", frozen[0]))
+    turn.begin()
+    new = saved_id(await tool.run({"what": "요즘 사이드 프로젝트가 바쁘다.", "kind": "state"}))
+    reflection, model = a_pass(
+        data_dir, store, verdict=lambda item: "supported",
+        replies=['{"facts": []}', json.dumps({"replaces": [{"i": 0, "id": old}]})],
+    )
+    await reflection.run_session(text.current, force=True)
+    assert not [call for call in model.calls if call[0].content == CONTRADICT_SYSTEM]
+    assert entry(store, old)["status"] == entry(store, new)["status"] == "active"
+
+
+async def test_a_supersede_that_fails_halfway_leaves_nothing_behind(
+    store: Store, tier: curated.CuratedMemory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """M5: the status change was left uncommitted on the connection, for the next
+    commit of anything to make durable with no successor and no markdown."""
+    old = await tier.add("이직을 준비 중이다.", kind="state", origin="owner", now=T0)
+    new = await tier.add("이직 준비를 중단했다.", kind="state", origin="owner", now=T0)
+
+    def broken(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("disk")
+
+    monkeypatch.setattr(store, "set_entry_successor", broken)
+    with pytest.raises(RuntimeError):
+        await tier.supersede(old, new, by="session", now=T0)
+    assert not store.conn.in_transaction
+    assert entry(store, old)["status"] == "active"

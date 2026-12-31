@@ -634,7 +634,14 @@ class CuratedMemory:
         if not changed:
             self._store.conn.rollback()
             return False
-        self._store.set_entry_successor(old_id, new_id, commit=False)
+        try:
+            self._store.set_entry_successor(old_id, new_id, commit=False)
+        except BaseException:
+            # The status change above is uncommitted on this connection: left
+            # there, the next commit of anything would retire `old` with no
+            # successor and no markdown line saying so.
+            self._store.conn.rollback()
+            raise
         await self._write_then_commit(now)
         return True
 

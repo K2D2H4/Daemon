@@ -44,7 +44,7 @@ import asyncio
 import logging
 import re
 import sqlite3
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -53,7 +53,7 @@ from daemon.llm.base import ToolSpec
 from daemon.memory.curated import ALL_ACTIVE
 from daemon.memory.log import from_iso
 from daemon.memory.timeparse import absolutize, absolutize_scoped
-from daemon.reflection import MAX_EVIDENCE, _usable, is_filler
+from daemon.reflection import MAX_EVIDENCE, _usable, fill_window
 from daemon.tools import turn
 from daemon.tools.base import ToolError
 from daemon.tools.memory_tool import LOCK_WAIT_SECONDS, owner_turn_row
@@ -131,6 +131,7 @@ class Remember:
         lock: asyncio.Lock | None = None,
         lock_timeout: float = LOCK_WAIT_SECONDS,
         owns_store: bool = False,
+        wake_names: Sequence[str] = (),
     ) -> None:
         """`sessions` is this surface's tracker: what it calls current is the
         conversation the memory is saved in and its evidence is read from.
@@ -148,6 +149,8 @@ class Remember:
         self._owns_store = owns_store
         self._lock = lock
         self._lock_timeout = lock_timeout
+        # The assistant's name and wake aliases: a line of only those is filler.
+        self._wake_names = tuple(wake_names)
         # Memories saved by voice that the owner's next utterance has not been added
         # to yet, and the session they were saved in.
         self._waiting: list[int] = []
@@ -358,10 +361,10 @@ class Remember:
             # since is about something else.
             and (turn_row is None or int(row["id"]) <= int(turn_row["id"]))
         ]
-        # A line that says nothing - the wake word, "음 그리고" - does not take a
-        # place: a request dictated in pieces lost its first piece to five of
-        # them. Unless such lines are all there is.
-        said = [row for row in usable if not is_filler(row["content"])][-keep:] or usable[-keep:]
+        # A line that says nothing - the wake word, "음 그리고" - gives way when
+        # the rows do not all fit: a request dictated in pieces lost its first
+        # piece to five of them.
+        said = fill_window(usable, keep, self._wake_names)
         asking = (
             next((row for row in usable if row["id"] == turn_row["id"]), None)
             if turn_row is not None

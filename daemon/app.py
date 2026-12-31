@@ -1732,6 +1732,7 @@ async def build_reflection(
         # When a typed conversation counts as over: the gap its tracker cuts on.
         quiet=timedelta(minutes=settings.session_quiet_minutes),
         open_voice=open_voice,
+        wake_names=(settings.assistant_name, *settings.wake_aliases),
     )
     return reflection, close
 
@@ -4887,6 +4888,7 @@ async def _build_tools(
                         surface=sessions.surface,
                         lock=catchup_lock,
                         owns_store=True,
+                        wake_names=(settings.assistant_name, *settings.wake_aliases),
                     )
                 )
             except BaseException:

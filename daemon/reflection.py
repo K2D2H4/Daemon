@@ -72,6 +72,7 @@ from daemon.memory.curated import ALL_ACTIVE, MAX_INJECTED, CuratedMemory
 from daemon.memory.curated import expire_due as expire_due_facts
 from daemon.memory.entities import EntityNotes, UnsafeName
 from daemon.memory.sessions import SESSION_QUIET
+from daemon.memory.standing import asks_to_remember
 from daemon.memory.store import Store
 from daemon.memory.timeparse import AFTER_RE as _AFTER_RE
 from daemon.memory.timeparse import ISO_IN_TEXT_RE as _ISO_IN_TEXT_RE
@@ -224,25 +225,10 @@ ASSISTANT_SAID = "(비서가 한 말)"
 """Leads the assistant's sentence just before an owner line that confirms or
 points ("맞아", "그거"). `VERIFY_SYSTEM` says what it may fill in, and no more."""
 
-REMEMBER_CUES = (
-    "기억", "잊지", "앞으로", "다음부터", "이제부터", "저장", "메모", "적어", "알아둬", "알아 둬",
-)
-"""Words by which the owner asks for something to be kept. A `remember` row with
-one of them in the owner's words behind it was *asked for*, and is never
-withdrawn on a verdict that only says "I could not read that in the words"
-(docs/adr/0028, Corrections R1). A list and not a model call: the question is
-whether to keep the owner's own request, and the thing that failed it in
-v0.1.104 was a model."""
-
 KEPT_ASKED = "kept: asked, not verified"
 """`memory_entries.status_reason` of a memory the owner asked for that the
 verifier could not support, followed by the verdict in brackets. The row keeps
 its status; the reason is how the admin shows that nobody confirmed it."""
-
-
-def asked_to_remember(words: Sequence[str]) -> bool:
-    """Did the owner ask for this to be kept: any of `words` holds a cue."""
-    return any(cue in text for text in words for cue in REMEMBER_CUES)
 
 
 VERIFY_SYSTEM = """너는 기억 후보를 검증하는 역할이다. 후보(fact)마다, 그 근거로 지목된
@@ -388,7 +374,9 @@ _POINTS_RE = re.compile(
 the assistant said just before, or in what was run."""
 
 _SPOKEN_WORD_RE = re.compile(r"[0-9A-Za-z\uAC00-\uD7A3]+")
-FILLER_SYLLABLES = 5
+FILLER_WORDS = frozenset({"음", "어", "잠깐", "잠깐만", "그리고", "네", "응"})
+"""Sounds that say nothing on their own. With the wake word, the whole of what a
+line may hold and still be passed over when a window is full (`fill_window`)."""
 _FAILED_RE = re.compile(r"exited (?!0\b)-?\d+")
 
 
@@ -409,17 +397,29 @@ def concrete_tokens(body: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(found))
 
 
-def is_filler(text: str) -> bool:
-    """A line that takes a place in a window and says nothing in it: the wake
-    word on its own, "음 그리고", "잠깐만". Not one that confirms, points, asks
-    for something to be kept, or carries a digit or a Latin letter - "응" and
-    "4417" are whole answers."""
-    if _POINTS_RE.search(text) or asked_to_remember([text]):
-        return False
-    words = _SPOKEN_WORD_RE.findall(text)
-    if any(char.isascii() and char.isalnum() for word in words for char in word):
-        return False
-    return sum(len(word) for word in words) <= FILLER_SYLLABLES
+def is_filler(text: str, names: Sequence[str] = ()) -> bool:
+    """A line made only of the wake word (`names`, with or without 야/아) and
+    `FILLER_WORDS`: "벨라", "음 그리고", "잠깐만". Anything else is a line someone
+    meant - "초코", "이름은 초코", "4417" are whole answers."""
+    called = {name.strip().lower() for name in names if name.strip()}
+    called |= {name + ending for name in called for ending in ("야", "아")}
+    words = [word.lower() for word in _SPOKEN_WORD_RE.findall(text)]
+    return all(word in FILLER_WORDS or word in called for word in words)
+
+
+def fill_window(
+    rows: Sequence[sqlite3.Row], room: int, names: Sequence[str] = ()
+) -> list[sqlite3.Row]:
+    """The newest `room` of `rows`. Only when they do not all fit does a line
+    that says nothing (`is_filler`) give way: a request dictated in pieces lost
+    its first piece to the wake word and "음 그리고" taking places
+    (docs/adr/0028, Corrections R2 and review round 1)."""
+    if room <= 0:
+        return []
+    if len(rows) <= room:
+        return list(rows)
+    meant = [row for row in rows if not is_filler(str(row["content"]), names)]
+    return (meant or list(rows))[-room:]
 
 
 def _failed(row: sqlite3.Row) -> bool:
@@ -1542,7 +1542,7 @@ class _Held:
     said_on: tuple[str, ...] = ()
     """The local date of each line of `said`, in the same order."""
     asked: bool = False
-    """The owner asked for this to be kept (`asked_to_remember`)."""
+    """The owner asked for this to be kept (`Reflection._asked`)."""
     undated: bool = False
     """Its `valid_until` is a date none of the owner's words state, and is to be
     taken off the row."""
@@ -1566,6 +1566,7 @@ class Reflection:
         write_lock: asyncio.Lock | None = None,
         quiet: timedelta = SESSION_QUIET,
         open_voice: Callable[[], Collection[str]] | None = None,
+        wake_names: Sequence[str] = (),
     ) -> None:
         """`write_lock` is `app.state.catchup_lock`, the lock every `core.md`
         write takes. It is held only from the last look at the tier to the last
@@ -1586,6 +1587,8 @@ class Reflection:
         self._write_lock = write_lock
         self._quiet = quiet
         self._open_voice = open_voice
+        # The assistant's name and wake aliases: a line of only those is filler.
+        self._wake_names = tuple(wake_names)
 
     async def run(self, date: str, *, force: bool = False) -> Result:
         """Reflect on one local day, and record that it ran.
@@ -1968,12 +1971,14 @@ class Reflection:
         **The owner's words**, at most `MAX_SAID`: the rows the memory cites;
         any row of the window that holds one of the memory's own values
         (`concrete_tokens`) or asks for it to be kept; then the tail of the
-        conversation up to the save, and of the one before it, with the lines
-        that say nothing passed over (`is_filler`).
+        conversation up to the save, and of the one before it, where a line
+        that says nothing gives way only when they do not all fit
+        (`fill_window`).
 
         **The assistant's sentence**, only the one just before an owner line
         that confirms or points (`_POINTS_RE`), led by `ASSISTANT_SAID`. Not one
-        written on a turn that was not the owner's.
+        written on a turn that was not the owner's, and not one written at or
+        after the first outside text in the window.
 
         **What was run**, led by `ACTION_SAID`: the calls of the window by the
         columns `_grounds` reads - never one that brought outside text in, a
@@ -2011,7 +2016,7 @@ class Reflection:
         # 1. What it cites. A line that says nothing is passed over unless it is
         #    all there is.
         mine = owners([cited[item] for item in cited_ids if item in cited])
-        take([r for r in mine if not is_filler(r["content"])] or mine)
+        take(mine)
         # 2. The lines that hold its values, or the request, wherever they are.
         everything = [r for sid in sessions for r in owners(by_session[sid])]
         take([r for r in everything if holds(r["content"])])
@@ -2019,7 +2024,7 @@ class Reflection:
             [
                 r
                 for r in reversed(owners(by_session.get(home, [])))
-                if asked_to_remember([r["content"]])
+                if asks_to_remember(str(r["content"]))
             ][:3]
         )
         # 3. The tail: this conversation up to the save and the first thing said
@@ -2028,16 +2033,25 @@ class Reflection:
         here = owners(by_session.get(home, []))
         upto = [r for r in here if r["ts"] <= saved]
         later = [r for r in here if r["ts"] > saved][:1]
-        tail = [r for r in [*upto, *later] if not is_filler(r["content"])]
         room = max(0, MAX_EVIDENCE - len(picked))
-        take(tail[-room:] if room else [])
+        take(fill_window([*upto, *later], room, self._wake_names))
         if sessions and sessions[0] != home:
-            earlier = [r for r in owners(by_session[sessions[0]]) if not is_filler(r["content"])]
-            take(earlier[-PREVIOUS_TAIL:])
+            earlier = owners(by_session[sessions[0]])
+            take(fill_window(earlier, PREVIOUS_TAIL, self._wake_names))
 
         lines: list[tuple[str, int, int, str]] = [
             (r["ts"], 0, int(r["id"]), r["content"]) for r in picked.values()
         ]
+
+        # Where outside text first came in, across the window: what was run from
+        # then on is labelled, and what the assistant said from then on is not
+        # shown at all - it may be the page, in the assistant's words.
+        every = [a for sid in sessions for a in self._store.actions_for_session(sid)]
+        firsts = [(a["ts"], int(a["id"])) for a in every if a["outside"]]
+        firsts += [
+            (r["ts"], 0) for sid in sessions for r in by_session[sid] if r["origin"] == "untrusted"
+        ]
+        cut = min(firsts, default=None)
 
         # The assistant's sentence a confirming line answers.
         answered: dict[int, sqlite3.Row] = {}
@@ -2053,6 +2067,10 @@ class Reflection:
                 and before["origin"] == "agent"
                 and before["channel"] != "delegate"
                 and eligible(before)
+                # The rule `MemoryRecall.lookup` keeps for the daemon's own lines
+                # (review round 1): one written once outside text was in is not
+                # the owner's and never grounds a value.
+                and (cut is None or before["ts"] < cut[0])
             ):
                 answered.setdefault(int(before["id"]), before)
         lines += [
@@ -2061,12 +2079,6 @@ class Reflection:
         ]
 
         # What was run.
-        every = [a for sid in sessions for a in self._store.actions_for_session(sid)]
-        firsts = [(a["ts"], int(a["id"])) for a in every if a["outside"]]
-        firsts += [
-            (r["ts"], 0) for sid in sessions for r in by_session[sid] if r["origin"] == "untrusted"
-        ]
-        cut = min(firsts, default=None)
         done = [
             a
             for a in every
@@ -2341,9 +2353,9 @@ class Reflection:
         memory could rest on, read now. Two things are read off the same rows
         without a model:
 
-          * **asked** - one of the rows the memory cites, or its quote, asks for
-            something to be kept (`asked_to_remember`). `_verify` does not
-            withdraw such a memory on "I could not read that in the words".
+          * **asked** - the sentence it was bound to asks for it to be kept
+            (`_asked`). `_verify` does not withdraw such a memory on "I could
+            not read that in the words".
           * **undated** - its `valid_until` is a date none of the owner's lines
             state (`_stated_dates`), the check `_check_evidence` makes for a fact
             a pass proposes. The model wrote "1월 중순부터" down as the day the
@@ -2365,16 +2377,6 @@ class Reflection:
             if not owner_rows:
                 out.append(_Held(row, ruling="retire", reason="no owner words behind it"))
                 continue
-            cited = self._store.messages_by_ids(
-                [int(item) for item in json.loads(row["evidence"])]
-            )
-            asking = [
-                str(message["content"])
-                for message in cited.values()
-                if _usable(message) and eligible(message)
-            ]
-            if row["quote"]:
-                asking.append(str(row["quote"]))
             undated = False
             if row["valid_until"] is not None:
                 stated: set[str] = set()
@@ -2387,11 +2389,36 @@ class Reflection:
                     row,
                     said=tuple(text for text, _day in lines),
                     said_on=tuple(day for _text, day in lines),
-                    asked=asked_to_remember(asking),
+                    asked=self._asked(row),
                     undated=undated,
                 )
             )
         return out
+
+    def _asked(self, row: sqlite3.Row) -> bool:
+        """Did the owner ask for this memory to be kept (docs/adr/0028,
+        Corrections R1, review round 1).
+
+        Read off one sentence: the one it was bound to - its quote, which is the
+        typed turn's message or the spoken utterance bound after the call -
+        and only while a row it cites with those words is still the owner's
+        usable words. Never off the other rows it cites: a spoken save cites the
+        conversation's last few lines, and in v0.1.104 "이것도 좀 기억해줄래?",
+        the request behind one save, sat among the rows of the next two, which
+        nobody had asked to keep. A quote that matches no such row asks for
+        nothing."""
+        quote = str(row["quote"] or "")
+        if not quote:
+            return False
+        ids = [int(item) for item in json.loads(row["evidence"])]
+        cited = self._store.messages_by_ids(ids)
+        return any(
+            str(cited[item]["content"]).startswith(quote)
+            and _usable(cited[item])
+            and eligible(cited[item])
+            for item in ids
+            if item in cited
+        ) and asks_to_remember(quote)
 
     async def _settle_held(
         self, held: Sequence[_Held], route: str, problems: list[str]
@@ -2677,7 +2704,11 @@ class Reflection:
         own class - a fact never ends an instruction, nor the reverse - older
         than it, sharing a word with it, and not one the owner has ruled on
         (`_owner_final`). A cheap cut, so that the question is asked of a handful
-        and usually not asked at all."""
+        and usually not asked at all.
+
+        Not one saved in the same conversation - two things said together, like
+        live #27 and #28, are both what the owner said - and not another memory
+        the owner asked for (`_asked`): that one ends on their words only."""
         if row["kind"] == "instruction":
             active = self._store.active_instructions()
         else:
@@ -2689,6 +2720,8 @@ class Reflection:
             if int(other["id"]) != int(row["id"])
             and other["created_at"] <= row["created_at"]
             and not _owner_final(other)
+            and not (row["session_id"] is not None and other["session_id"] == row["session_id"])
+            and not (other["route"] == "remember" and self._asked(other))
             and mine & _stems(str(other["body"]))
         ][:MAX_RIVALS]
 
