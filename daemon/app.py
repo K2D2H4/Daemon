@@ -1003,7 +1003,7 @@ def _build_channel(settings: Settings, store: Any) -> Channel:
     )
 
 
-def _restore_curated(data_dir: Path, store: Store) -> None:
+def _restore_curated(data_dir: Path, store: Store, *, owner_edits: bool = False) -> None:
     """After `reindex`, which replays only the log: put back what `core.md` holds
     that the mirror does not - and, when the mirror has no memory at all, what
     the entity notes and `learned.md` hold too.
@@ -1018,6 +1018,11 @@ def _restore_curated(data_dir: Path, store: Store) -> None:
     - comes back with a memory in the file and not in the mirror, and the next
     write of the tier rendered the file from the mirror and dropped it. The other
     two tiers are still restored only into an empty mirror.
+
+    `owner_edits` only from the resident's boot (`_build_io`): there a line the
+    owner deleted from `## 상시 지시` by hand withdraws that instruction
+    (`curated.rebuild`). A standalone `daemon voice` boots on a file it cannot
+    tell the age of as well, and leaves that to the resident.
     """
     from daemon.memory.curated import core_path
     from daemon.memory.curated import rebuild as rebuild_curated
@@ -1027,7 +1032,7 @@ def _restore_curated(data_dir: Path, store: Store) -> None:
     if not core_path(data_dir).exists():
         return
     empty = store.conn.execute("SELECT 1 FROM memory_entries LIMIT 1").fetchone() is None
-    restored = rebuild_curated(data_dir, store)
+    restored = rebuild_curated(data_dir, store, owner_edits=owner_edits)
     if empty:
         rebuild_entities(data_dir, store)
         rebuild_persona_rules(data_dir, store)
@@ -1067,7 +1072,7 @@ def _build_io(settings: Settings) -> _IO:
         # markdown being the source of truth is a claim nothing acts on.
         reindex(settings.data_dir, store)
         # Before anything can rewrite core.md, the expiry below included.
-        _restore_curated(settings.data_dir, store)
+        _restore_curated(settings.data_dir, store, owner_edits=True)
         # A fact whose hard end passed while the process was down - a flight, a
         # deadline - moves to history before the first turn, in core.md and then
         # the mirror. Not fatal: `Store.active_entries` applies the same date

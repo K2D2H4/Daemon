@@ -7,8 +7,11 @@ Each case here was a probe that reproduced the loss on v0.1.104.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
+import os
 import sqlite3
+import stat
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -301,10 +304,10 @@ async def test_a_line_the_owner_deleted_by_hand_is_withdrawn(
                    origin="owner", session_kind="voice", route="remember", session_id="v",
                    now=T0 + timedelta(minutes=1))
     path = curated.core_path(data_dir)
-    path.write_text("\n".join(
+    _owner_writes(data_dir, "\n".join(
         line for line in path.read_text().splitlines() if "대현 님" not in line) + "\n")
 
-    curated.rebuild(data_dir, store)
+    curated.rebuild(data_dir, store, owner_edits=True)
 
     row = store.entry_by_id(name)
     assert (row["status"], row["status_by"]) == ("retired", "owner")
@@ -326,9 +329,9 @@ async def test_a_line_the_owner_corrected_by_hand_replaces_the_old_wording(
                            session_kind="voice", route="remember", session_id="v",
                            now=T0 + timedelta(minutes=5))
     path = curated.core_path(data_dir)
-    path.write_text(path.read_text().replace("/Users/x/Guitr/", "/Users/x/Guitar/"))
+    _owner_writes(data_dir, path.read_text().replace("/Users/x/Guitr/", "/Users/x/Guitar/"))
 
-    curated.rebuild(data_dir, store)
+    curated.rebuild(data_dir, store, owner_edits=True)
 
     fixed = "기타 사이트를 열어달라고 하면 /Users/x/Guitar/start.command 를 연다."
     items = StandingReader(store).instructions()
@@ -349,3 +352,172 @@ async def test_a_file_from_before_the_instructions_heading_withdraws_nothing(
     curated.rebuild(data_dir, store)
 
     assert store.entry_by_id(kept)["status"] == "active"
+
+
+# --- only the owner's edit is read as one (review round 1) ----------------------------------
+
+
+def _owner_writes(data_dir: Path, text: str) -> None:
+    """The owner saves the file in an editor: new bytes, newer than the daemon's
+    last write."""
+    path = curated.core_path(data_dir)
+    path.write_text(text, encoding="utf-8")
+    later = curated.written_path(data_dir).stat().st_mtime + 5
+    os.utime(path, (later, later))
+
+
+def _back_date(path: Path) -> None:
+    """A copy restored with its old time (`cp -p`, a backup tool)."""
+    earlier = curated.written_path(path.parent.parent).stat().st_mtime - 3600
+    os.utime(path, (earlier, earlier))
+
+
+async def _two(tier: curated.CuratedMemory) -> tuple[int, int]:
+    first = await tier.add("요체로 말한다.", kind="instruction", origin="owner",
+                           session_kind="voice", route="remember", session_id="v", now=T0)
+    second = await tier.add("사용자를 '대현 님'으로 부른다.", kind="instruction",
+                            origin="owner", session_kind="voice", route="remember",
+                            session_id="v", now=T0 + timedelta(minutes=1))
+    return first, second
+
+
+def _in_force(store: Store) -> list[str]:
+    return [item.content for item in StandingReader(store).instructions()]
+
+
+async def test_the_record_is_the_hash_of_the_file_the_daemon_wrote(
+    data_dir: Path, tier: curated.CuratedMemory
+) -> None:
+    await tier.add("요체로 말한다.", kind="instruction", origin="owner", now=T0)
+
+    record = curated.written_path(data_dir)
+    digest = hashlib.sha256(curated.core_path(data_dir).read_bytes()).hexdigest()
+    assert record.read_text().strip() == digest
+    assert stat.S_IMODE(record.stat().st_mode) == 0o600
+
+
+async def test_an_older_copy_restored_is_healed_not_read_as_withdrawing(
+    data_dir: Path, store: Store, tier: curated.CuratedMemory
+) -> None:
+    """The owner puts back yesterday's core.md from a backup, with its old time: it
+    lacks the instruction said since, and that is not the owner taking it back."""
+    await tier.add("요체로 말한다.", kind="instruction", origin="owner", now=T0)
+    older = curated.core_path(data_dir).read_bytes()
+    since = await tier.add("사용자를 '대현 님'으로 부른다.", kind="instruction",
+                           origin="owner", now=T0 + timedelta(minutes=1))
+    path = curated.core_path(data_dir)
+    path.write_bytes(older)
+    _back_date(path)
+
+    curated.rebuild(data_dir, store, owner_edits=True)
+
+    assert store.entry_by_id(since)["status"] == "active"
+    assert "사용자를 '대현 님'으로 부른다." in curated.read_core(data_dir).instructions
+
+
+async def test_a_file_restored_with_its_record_is_healed(
+    data_dir: Path, store: Store, tier: curated.CuratedMemory
+) -> None:
+    """data/memory restored as a whole: the file is exactly the one the record names,
+    however much newer the mirror is."""
+    await tier.add("요체로 말한다.", kind="instruction", origin="owner", now=T0)
+    path, record = curated.core_path(data_dir), curated.written_path(data_dir)
+    older, older_record = path.read_bytes(), record.read_bytes()
+    since = await tier.add("사용자를 '대현 님'으로 부른다.", kind="instruction",
+                           origin="owner", now=T0 + timedelta(minutes=1))
+    record.write_bytes(older_record)
+    path.write_bytes(older)
+
+    curated.rebuild(data_dir, store, owner_edits=True)
+
+    assert store.entry_by_id(since)["status"] == "active"
+    assert "사용자를 '대현 님'으로 부른다." in curated.read_core(data_dir).instructions
+
+
+async def test_a_stale_render_by_another_process_is_healed(
+    data_dir: Path, store: Store, tier: curated.CuratedMemory
+) -> None:
+    """A `daemon` command in another process rendered the file from a mirror that
+    had not yet seen the resident's save, and wrote it last."""
+    await tier.add("요체로 말한다.", kind="instruction", origin="owner", now=T0)
+    stale = curated._render_from(store, T0)
+    since = await tier.add("사용자를 '대현 님'으로 부른다.", kind="instruction",
+                           origin="owner", now=T0 + timedelta(minutes=1))
+    curated._write_core(data_dir, stale)  # the other process's write
+
+    curated.rebuild(data_dir, store, owner_edits=True)
+
+    assert store.entry_by_id(since)["status"] == "active"
+    assert "사용자를 '대현 님'으로 부른다." in curated.read_core(data_dir).instructions
+
+
+async def test_a_line_that_did_not_decode_is_never_an_edit(
+    data_dir: Path, store: Store, tier: curated.CuratedMemory
+) -> None:
+    first, second = await _two(tier)
+    path = curated.core_path(data_dir)
+    garbled = path.read_bytes().replace("대현".encode(), b"\xff\xfe")
+    path.write_bytes(garbled)
+    later = curated.written_path(data_dir).stat().st_mtime + 5
+    os.utime(path, (later, later))
+    rows = store.conn.execute("SELECT count(*) FROM memory_entries").fetchone()[0]
+
+    curated.rebuild(data_dir, store, owner_edits=True)
+
+    assert store.entry_by_id(second)["status"] == "active"
+    assert store.conn.execute("SELECT count(*) FROM memory_entries").fetchone()[0] == rows
+    assert curated.UNREADABLE not in path.read_text()
+    assert set(_in_force(store)) == {"요체로 말한다.", "사용자를 '대현 님'으로 부른다."}
+
+
+async def test_without_owner_edits_a_hand_delete_withdraws_nothing(
+    data_dir: Path, store: Store, tier: curated.CuratedMemory
+) -> None:
+    """`daemon reindex` and a standalone voice run: the line comes back instead."""
+    _first, second = await _two(tier)
+    path = curated.core_path(data_dir)
+    _owner_writes(data_dir, "\n".join(
+        line for line in path.read_text().splitlines() if "대현 님" not in line) + "\n")
+
+    curated.rebuild(data_dir, store)
+
+    assert store.entry_by_id(second)["status"] == "active"
+    assert "사용자를 '대현 님'으로 부른다." in curated.read_core(data_dir).instructions
+
+
+def test_only_the_residents_boot_reads_a_hand_delete(tmp_path: Path) -> None:
+    from daemon.app import DB_FILENAME, _build_io, _restore_curated
+    from daemon.config import Settings
+
+    settings = Settings(_env_file=None, data_dir=tmp_path, provider="ollama",
+                        telegram_bot_token="x", telegram_allowed_users=[1])
+
+    def seed() -> int:
+        own = Store.open(tmp_path / DB_FILENAME)
+        try:
+            tier = curated.CuratedMemory(tmp_path, own)
+            asyncio.run(tier.add("요체로 말한다.", kind="instruction", origin="owner", now=T0))
+            return asyncio.run(tier.add("사용자를 '대현 님'으로 부른다.", kind="instruction",
+                                        origin="owner", now=T0 + timedelta(minutes=1)))
+        finally:
+            own.close()
+
+    second = seed()
+    path = curated.core_path(tmp_path)
+    _owner_writes(tmp_path, "\n".join(
+        line for line in path.read_text().splitlines() if "대현 님" not in line) + "\n")
+    own = Store.open(tmp_path / DB_FILENAME)
+    try:
+        _restore_curated(tmp_path, own)  # what run_voice(owns) calls
+        assert own.entry_by_id(second)["status"] == "active"
+    finally:
+        own.close()
+
+    _owner_writes(tmp_path, "\n".join(
+        line for line in path.read_text().splitlines() if "대현 님" not in line) + "\n")
+    io = _build_io(settings)
+    try:
+        row = io.store.entry_by_id(second)
+        assert (row["status"], row["status_reason"]) == ("retired", curated.HAND_REMOVED)
+    finally:
+        io.close()

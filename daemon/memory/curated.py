@@ -89,11 +89,19 @@ read, so the owner's sentence cannot carry a mark.
 force: a line that is gone is withdrawn, a line whose words changed replaces the
 one it was. Only when the heading is in the file, and only that section - a
 fact's line that is gone is left alone, as before.
+
+Only at the resident's boot, and only when the owner is the one who changed the
+file (review round 1): `.core.md.written` holds the hash of the last file this code
+wrote, and the file is the owner's edit when it is not that text and is newer than
+that record. A restored older copy, or a render another process made from a mirror
+that had not caught up, is the daemon's own file behind the mirror and is rendered
+again instead; a line that did not decode (U+FFFD) is never read as an edit.
 """
 
 from __future__ import annotations
 
 import difflib
+import hashlib
 import json
 import logging
 import re
@@ -108,6 +116,7 @@ from daemon.clock import local as clock_local
 from daemon.clock import now as clock_now
 from daemon.clock import parse_iso
 from daemon.fs import write_private_replace
+from daemon.fs import write_private_replace as _write_record
 from daemon.memory.log import from_iso, local_date
 from daemon.memory.store import Store
 
@@ -153,6 +162,9 @@ OWNER_RESTORE = "owner_restore"
 """`memory_entries.status_reason` when the owner puts an ended fact back - the
 word `admin/routes.py` writes, which cannot be imported from here."""
 
+UNREADABLE = "\ufffd"
+"""What a byte that is not UTF-8 decodes to (`read_core`)."""
+
 HAND_REMOVED = "removed from core.md by hand"
 """`status_reason` of an instruction whose line the owner deleted from the file."""
 
@@ -176,6 +188,52 @@ mirror cannot render an unbounded file; the same number `rebuild` reads with."""
 
 def core_path(data_dir: Path) -> Path:
     return data_dir / CORE_FILE
+
+
+WRITTEN_FILE = "memory/.core.md.written"
+"""The sha256 of the last `core.md` this code wrote (`_write_core`). What tells a
+file the owner edited from one the daemon wrote - an older render restored, a render
+another process made from a mirror that had not caught up (docs/adr/0028, review
+round 1). Data dir relative; owner-only and replaced
+atomically like the file.
+
+Only the last, not every render: deleting the line said last gives back, byte for
+byte, the render from before it was said - which is the owner's edit, and a list
+of past hashes would read it as a restored copy. So a copy restored with a fresh
+time (a plain `cp`) reads as an edit; one that keeps its time (`cp -p`, a backup
+restore) is older than the record and is healed."""
+
+
+def written_path(data_dir: Path) -> Path:
+    return data_dir / WRITTEN_FILE
+
+
+def _write_core(data_dir: Path, text: str) -> None:
+    """Write `core.md`, the hash of what is written first.
+
+    In that order so a crash between the two leaves a file *older* than its
+    record, which `_owner_edited` reads as the daemon's - never a daemon write
+    that looks like the owner's."""
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    # The same atomic, owner-only write under a name of its own, so that what
+    # replaces `write_private_replace` to watch the file being written sees that
+    # file alone.
+    _write_record(written_path(data_dir), digest + "\n")
+    write_private_replace(core_path(data_dir), text)
+
+
+def _owner_edited(data_dir: Path) -> bool:
+    """Whether `core.md` changed after the daemon last wrote it: it is not the text
+    whose hash `_write_core` recorded, and it is newer than that record. With no
+    record there is no telling, and the answer is no."""
+    path, record = core_path(data_dir), written_path(data_dir)
+    try:
+        recorded = record.read_text(encoding="utf-8").strip()
+        if hashlib.sha256(path.read_bytes()).hexdigest() == recorded:
+            return False
+        return path.stat().st_mtime_ns > record.stat().st_mtime_ns
+    except OSError:
+        return False
 
 
 # --- rendering / parsing ----------------------------------------------------
@@ -866,7 +924,7 @@ class CuratedMemory:
             # and the other write failed "database is locked": in the markdown,
             # never in the mirror. So the two fsyncs are paid on the loop
             # (measured in daemon/MEASURED.md), and nothing runs in between.
-            write_private_replace(core_path(self._data_dir), text)
+            _write_core(self._data_dir, text)
         except BaseException:
             # BaseException: a KeyboardInterrupt in the write must not leave the
             # transaction open either.
@@ -921,7 +979,7 @@ def expire_due(data_dir: Path, store: Store, now: datetime) -> list[int]:
     try:
         expired = store.expire_due(local_date(now), commit=False)
         if expired:
-            write_private_replace(core_path(data_dir), _render_from(store, now))
+            _write_core(data_dir, _render_from(store, now))
     except BaseException:
         store.conn.rollback()
         raise
@@ -932,7 +990,7 @@ def expire_due(data_dir: Path, store: Store, now: datetime) -> list[int]:
 # --- rebuild ----------------------------------------------------------------
 
 
-def rebuild(data_dir: Path, store: Store) -> int:
+def rebuild(data_dir: Path, store: Store, *, owner_edits: bool = False) -> int:
     """Restore `memory_entries` from `core.md`, returning how many landed.
 
     Called by `daemon reindex`. Only fills a gap: an entry whose body is already
@@ -961,6 +1019,16 @@ def rebuild(data_dir: Path, store: Store) -> int:
     retire; until then it is in no prompt. Each is deduped against its own kind:
     an instruction against the instructions in force, a pending memory against
     the ones waiting.
+
+    With `owner_edits` - the resident's boot only, never `daemon reindex` or a
+    standalone voice run - an instruction the mirror holds and the file does not is
+    withdrawn, and a reworded line replaces it, **when the owner edited the file**:
+    it is not the text the daemon last wrote, and it is newer than that write
+    (`_owner_edited`), and no line under `## 상시 지시` came back with a byte that
+    did not decode. Otherwise the file is the daemon's own, behind the mirror - an
+    older copy restored, a render another process made from a mirror that had not
+    caught up - and it is healed: rendered again from the mirror, nothing withdrawn
+    (docs/adr/0028, review round 1).
     """
     parsed = read_core(data_dir)
     if not (
@@ -985,15 +1053,27 @@ def rebuild(data_dir: Path, store: Store) -> int:
             active.add(_one_line(row["body"]))
     waiting = {_one_line(row["body"]) for row in store.pending_entries(ALL_ACTIVE)}
     ended = {_one_line(row["body"]) for row in store.history_entries(limit=ALL_ACTIVE)}
+    populated = bool(active or in_force or waiting or ended)
+    edited = (
+        owner_edits
+        and parsed.has_instructions_heading
+        and not any(UNREADABLE in body for body in parsed.instructions)
+        and _owner_edited(data_dir)
+    )
     moment = clock_now()
     restored = 0
+    def garbled(body: str) -> bool:
+        # Boot reconciles a populated mirror, whose rows are not lost: a line
+        # that did not decode is that row garbled, not a memory to add beside it.
+        return populated and UNREADABLE in body
+
     for body in parsed.history:
-        if body in ended:
+        if body in ended or garbled(body):
             continue
         store.insert_history_entry(body=body, now=moment)
         restored += 1
     for body in parsed.active:
-        if body in active:
+        if body in active or garbled(body):
             continue
         active.add(body)
         new_id = store.insert_entry(
@@ -1021,8 +1101,12 @@ def rebuild(data_dir: Path, store: Store) -> int:
         and body not in listed
         and not (row["valid_until"] is not None and row["valid_until"] < today)
     ]
-    added = [body for body in parsed.instructions if body not in in_force]
-    reworded = _reworded(added, gone)
+    added = [
+        body
+        for body in parsed.instructions
+        if body not in in_force and not garbled(body)
+    ]
+    reworded = _reworded(added, gone) if edited else {}
     # The file lists instructions with the one said last on top, and that order
     # is the precedence the prompt states. A restored line is therefore dated
     # just before the line above it - or now, when it is the top one - and a
@@ -1034,7 +1118,7 @@ def rebuild(data_dir: Path, store: Store) -> int:
     missing: list[tuple[str, datetime]] = []
     seen: set[str] = set()
     for body in parsed.instructions:
-        if body in seen:
+        if body in seen or garbled(body):
             continue
         seen.add(body)
         if body in in_force:
@@ -1064,14 +1148,14 @@ def rebuild(data_dir: Path, store: Store) -> int:
         restored += 1
     replaced = {int(row["id"]) for row in reworded.values()}
     withdrawn = 0
-    for row in gone:
+    for row in gone if edited else []:
         if int(row["id"]) in replaced:
             continue
         withdrawn += store.set_entry_status(
             int(row["id"]), "retired", when=moment, reason=HAND_REMOVED, by="owner"
         )
     for body in parsed.pending:
-        if body in waiting:
+        if body in waiting or garbled(body):
             continue
         waiting.add(body)
         new_id = store.insert_entry(
@@ -1090,12 +1174,20 @@ def rebuild(data_dir: Path, store: Store) -> int:
     if withdrawn or replaced:
         # The owner's edit is now in the mirror; the file gets the lines it does
         # not have yet - what was withdrawn or replaced, under `## 이력`.
-        write_private_replace(core_path(data_dir), _render_from(store, moment))
+        _write_core(data_dir, _render_from(store, moment))
         logger.warning(
             "core.md was edited by hand under %s: %d instruction(s) withdrawn, %d reworded",
             INSTRUCTIONS_HEADING,
             withdrawn,
             len(replaced),
+        )
+    elif gone and not edited:
+        # The daemon's own file, behind the mirror: put the lines back.
+        _write_core(data_dir, _render_from(store, moment))
+        logger.warning(
+            "core.md lacked %d instruction(s) the mirror holds and was not edited by "
+            "the owner since the daemon wrote it; rendered again, nothing withdrawn",
+            len(gone),
         )
     if restored:
         logger.warning(
