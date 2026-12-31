@@ -1198,6 +1198,26 @@ def test_promote_can_leave_the_commit_to_the_caller(db: sqlite3.Connection) -> N
     assert _entry(store, old)["status"] == "active"
 
 
+def test_a_missed_promote_leaves_no_transaction_it_opened(db: sqlite3.Connection) -> None:
+    """`commit=False` hands the transaction to the caller on a hit. On a miss the
+    caller is told False and commits nothing, so a transaction left open here
+    would hold the write lock until something else happened to end it."""
+    store = Store(db)
+    active = _fact(store, "서울에 산다")
+
+    for entry_id in (active, 999):
+        assert store.promote_entry(entry_id, when=_at(45), commit=False) is False
+        assert not store.conn.in_transaction
+
+    # One the caller opened is the caller's, miss or not.
+    waiting = _fact(store, "부산에 산다", status="pending", commit=False)
+    assert store.conn.in_transaction
+    assert store.promote_entry(999, when=_at(45), commit=False) is False
+    assert store.conn.in_transaction
+    store.conn.commit()
+    assert _entry(store, waiting)["status"] == "pending"
+
+
 def test_a_pending_entry_can_be_retired_but_not_restored_into_active(
     db: sqlite3.Connection,
 ) -> None:

@@ -600,7 +600,7 @@ class Store:
             self.conn.execute("PRAGMA foreign_keys = ON")
 
     def _backup_before_migration(self, found: int) -> Path | None:
-        """Copy the file aside before v10 rewrites it, or refuse to migrate.
+        """Copy the file aside before a migration rewrites it, or refuse to migrate.
 
         v10 is the first migration whose damage `daemon reindex` could not undo
         (see `_migrate_v10`), and a build older than this one refuses a v10 file
@@ -1967,11 +1967,13 @@ class Store:
 
         One transaction, read under the write lock for the reason `insert_entry`
         gives. `commit=False` leaves it open for a caller that rewrites `core.md`
-        before the mirror becomes durable (non-negotiable 1).
+        before the mirror becomes durable (non-negotiable 1) - on a hit only; a
+        miss leaves no transaction behind that this call opened.
         """
         stamp = utc_iso(when)
+        opened = not self.conn.in_transaction
         try:
-            if not self.conn.in_transaction:
+            if opened:
                 self.conn.execute("BEGIN IMMEDIATE")
             row = self.conn.execute(
                 "SELECT supersession_key, replaces FROM memory_entries "
@@ -2002,9 +2004,17 @@ class Store:
         except Exception:
             self.conn.rollback()
             raise
+        if row is None:
+            # A miss wrote nothing. The transaction this call opened is closed
+            # again whatever `commit` says: a caller told False has nothing to
+            # commit and would otherwise be left holding the write lock. One the
+            # caller opened is the caller's.
+            if opened:
+                self.conn.rollback()
+            return False
         if commit:
             self.conn.commit()
-        return row is not None
+        return True
 
     def history_entries(self, limit: int = 200) -> list[sqlite3.Row]:
         """Facts that ended - retired and expired - newest ending first.

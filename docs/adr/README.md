@@ -38,7 +38,7 @@ says "measured" was checked against the real thing, and the number is in the fil
 | [0024](0024-she-wakes-and-decides.md) | She wakes and decides for herself | accepted, changes schema.sql (v11) and tasks.py, replaces CONTRACTS non-negotiable 7, narrows 10, supersedes 0016 in wake mode |
 | [0025](0025-the-owner-may-choose-a-shell.md) | `run_command` may be a shell, behind a switch that is off | accepted, reverses CONTRACTS 13 in part |
 | [0026](0026-the-daemon-touches-the-screen.md) | The daemon clicks and types, by voice, behind a switch that is off | accepted, measured, reverses PLAN 10.5 |
-| [0027](0027-memory-is-written-in-the-conversation.md) | Memory is written in the conversation; what was done is on the record | accepted, measured, changes schema.sql (v12) and the log format, overrides 0022 §2 in part |
+| [0027](0027-memory-is-written-in-the-conversation.md) | Memory is written in the conversation; what was done is on the record | accepted, measured, changes schema.sql (v12), the protocol file `daemon/memory/base.py` and the log format, overrides 0022 §2 in part, names one exception to 0022 §3 |
 
 ## Format
 

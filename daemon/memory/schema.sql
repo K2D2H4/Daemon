@@ -149,14 +149,16 @@ CREATE TABLE IF NOT EXISTS actions (
     tool          TEXT    NOT NULL,
     arguments     TEXT    NOT NULL CHECK (json_valid(arguments)),
     result        TEXT    NOT NULL DEFAULT '',
-    ok            INTEGER NOT NULL,
-    outside       INTEGER NOT NULL DEFAULT 0,
+    ok            INTEGER NOT NULL CHECK (ok IN (0, 1)),
+    outside       INTEGER NOT NULL DEFAULT 0 CHECK (outside IN (0, 1)),
     session_id    TEXT,
-    session_kind  TEXT    NOT NULL,
-    modality      TEXT    NOT NULL,
+    -- The same vocabularies as `messages`: an action happened on a turn, and a
+    -- turn's surface is one of these.
+    session_kind  TEXT    NOT NULL CHECK (session_kind IN ('interactive', 'voice', 'proactive', 'reflection')),
+    modality      TEXT    NOT NULL CHECK (modality IN ('text', 'voice')),
     channel       TEXT    NOT NULL,
     log_file      TEXT    NOT NULL,
-    reindexed     INTEGER NOT NULL DEFAULT 0
+    reindexed     INTEGER NOT NULL DEFAULT 0 CHECK (reindexed IN (0, 1))
 ) STRICT;
 
 CREATE INDEX IF NOT EXISTS idx_actions_session ON actions (session_id, ts);

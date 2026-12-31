@@ -49,6 +49,13 @@ costs neither. It is not `tool_calls` either: that is the audit, exists only in 
 cannot be rebuilt (CONTRACTS 12), so a memory resting on it would rest on something
 deleting the file loses. `actions` is rebuilt from the markdown like `messages` is.
 
+**A deviation from the plan's DDL, added in review.** The plan listed `actions` with no
+CHECK but the JSON one. It now carries the vocabularies `messages` has: `session_kind` in
+`interactive` / `voice` / `proactive` / `reflection`, `modality` in `text` / `voice`, and
+`ok`, `outside`, `reindexed` in 0 / 1. Unconstrained they would have been the one place a
+surface could be spelled a way no other table accepts; v12 is unreleased, so this cost no
+rebuild.
+
 **Why `route` is not a value of `source`.** `source` says where the *words* came from
 (`conversation`, `gmail`, `slack`, `calendar`, `owner_correction`) and part 3 of the plan
 writes it. `route` says which write path stored the row. A fact from a mail could arrive
@@ -151,7 +158,10 @@ Why this is allowed where a date is not. Without the first, `daemon reindex` wou
 every standing instruction back as an unclassified fact, and the owner's "해요체로" would
 stop being applied without anything saying so: the cost is the owner's own instruction, not
 a display detail. Without the second, a rebuild would put memories that were waiting on
-verification straight into force. And what the headings can do is bounded the way 0022's
+verification straight into force. A pending row rebuilt this way has no `session_id`, so no
+session's pass will ever come for it; the nightly pass does instead, walking
+`Store.pending_entries` for rows with no session and verifying or retiring each (plan
+Task 9). Until then it stays out of every prompt, which is the safe side to wait on. And what the headings can do is bounded the way 0022's
 merge line is: a rebuilt row is `origin = 'system'` and is never evidence, the file is
 written only by code, and a heading gives a bullet no more than the place it already had
 in the file the daemon wrote - it sets no importance, no date and no owner.

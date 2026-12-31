@@ -969,6 +969,16 @@ def test_migrated_file_matches_a_fresh_one_column_by_column(tmp_path: Path) -> N
         assert {"messages", "memory_entries", "actions", "actions_fts"} <= set(tables)
         for table in sorted(tables):
             assert shape(migrated.conn, table) == shape(fresh.conn, table), table
+
+        # `shape` does not see a CHECK. `actions` is created by schema.sql in
+        # both files, so its DDL has to be the same text, constraints included.
+        def ddl(conn: sqlite3.Connection) -> str:
+            return conn.execute(
+                "SELECT sql FROM sqlite_master WHERE name = 'actions'"
+            ).fetchone()[0]
+
+        assert ddl(migrated.conn) == ddl(fresh.conn)
+        assert "CHECK (modality IN ('text', 'voice'))" in ddl(migrated.conn)
     finally:
         migrated.close()
         fresh.close()
@@ -1184,5 +1194,20 @@ def test_an_action_row_refuses_what_is_not_json_or_has_no_surface(
             store.conn.execute(insert, ("open ~/Guitar", "interactive", LOG))
         with pytest.raises(sqlite3.IntegrityError):
             store.conn.execute(insert, ("{}", None, LOG))
+        # The vocabularies `messages` has, so a row cannot name a surface no
+        # turn has, and a flag is a flag.
+        for kind in ("voice", "proactive", "reflection"):
+            store.conn.execute(insert, ("{}", kind, LOG))
+        with pytest.raises(sqlite3.IntegrityError):
+            store.conn.execute(insert, ("{}", "delegated", LOG))
+        for statement in (
+            "UPDATE actions SET modality = 'video'",
+            "UPDATE actions SET ok = 2",
+            "UPDATE actions SET outside = 2",
+            "UPDATE actions SET reindexed = -1",
+        ):
+            with pytest.raises(sqlite3.IntegrityError):
+                store.conn.execute(statement)
+        store.conn.execute("UPDATE actions SET modality = 'voice', outside = 1, reindexed = 1")
     finally:
         store.close()
