@@ -241,12 +241,27 @@ def create_app(
     def open_voice() -> set[str]:
         """The voice session open right now, if there is one. What a pass asks
         before it reads a voice session as over: such a session ends when it is
-        closed, and until then it is still being spoken in."""
+        closed, and until then it is still being spoken in.
+
+        Both trackers: the prebuilt runtime's, and the one a wake round made for
+        itself when there was no runtime (`follow_voice_sessions`)."""
         runtime = app.state.voice_runtime
-        current = runtime.sessions.current if runtime is not None else None
-        return {current} if current is not None else set()
+        trackers = (runtime.sessions if runtime is not None else None, app.state.own_voice_sessions)
+        return {tracker.current for tracker in trackers if tracker and tracker.current}
 
     app.state.open_voice = open_voice
+    app.state.own_voice_sessions = None
+
+    def follow_voice_sessions(tracker: SessionTracker) -> None:
+        """A wake round built its own tracker (`run_voice` with no runtime): book
+        its session's pass like the runtime's, and let `open_voice` see it. Each
+        such round has a new one; the one before is closed by then."""
+        app.state.own_voice_sessions = tracker
+        schedule = app.state.session_schedule
+        if schedule is not None:
+            tracker.subscribe(on_row=schedule.touched, on_close=schedule.closed)
+
+    app.state.follow_voice_sessions = follow_voice_sessions
     app.state.voice_standby = None
     app.state.wake_gate = None
     app.state.mcp = None
@@ -988,14 +1003,26 @@ def _build_channel(settings: Settings, store: Any) -> Channel:
     )
 
 
-def _restore_curated(data_dir: Path, store: Store) -> None:
-    """After `reindex`, which replays only the log: put back what `core.md`, the
-    entity notes and `learned.md` hold when the mirror has no memory at all.
+def _restore_curated(data_dir: Path, store: Store, *, owner_edits: bool = False) -> None:
+    """After `reindex`, which replays only the log: put back what `core.md` holds
+    that the mirror does not - and, when the mirror has no memory at all, what
+    the entity notes and `learned.md` hold too.
 
     `core.md` is rewritten whole from the mirror, so booting on a lost database
     without this would erase every earlier memory at the next write
-    (docs/CONTRACTS.md 1). The same three calls as `daemon reindex`. Only into an
-    empty mirror: a populated one is never touched from the files here.
+    (docs/CONTRACTS.md 1). The same three calls as `daemon reindex`.
+
+    `core.md` is reconciled on a populated mirror as well (docs/adr/0028,
+    corrections of 2027-01-01). The file is written and fsynced before the mirror
+    commits, so a process killed between the two - `daemon update`, `kickstart -k`
+    - comes back with a memory in the file and not in the mirror, and the next
+    write of the tier rendered the file from the mirror and dropped it. The other
+    two tiers are still restored only into an empty mirror.
+
+    `owner_edits` only from the resident's boot (`_build_io`): there a line the
+    owner deleted from `## 상시 지시` by hand withdraws that instruction
+    (`curated.rebuild`). A standalone `daemon voice` boots on a file it cannot
+    tell the age of as well, and leaves that to the resident.
     """
     from daemon.memory.curated import core_path
     from daemon.memory.curated import rebuild as rebuild_curated
@@ -1004,13 +1031,15 @@ def _restore_curated(data_dir: Path, store: Store) -> None:
 
     if not core_path(data_dir).exists():
         return
-    if store.conn.execute("SELECT 1 FROM memory_entries LIMIT 1").fetchone() is not None:
-        return
-    restored = rebuild_curated(data_dir, store)
-    rebuild_entities(data_dir, store)
-    rebuild_persona_rules(data_dir, store)
+    empty = store.conn.execute("SELECT 1 FROM memory_entries LIMIT 1").fetchone() is None
+    restored = rebuild_curated(data_dir, store, owner_edits=owner_edits)
+    if empty:
+        rebuild_entities(data_dir, store)
+        rebuild_persona_rules(data_dir, store)
     if restored:
-        logger.info("restored %d memory entry(ies) from core.md into an empty mirror", restored)
+        logger.info(
+            "restored %d memory entry(ies) from core.md that the mirror did not have", restored
+        )
 
 
 def _build_io(settings: Settings) -> _IO:
@@ -1043,7 +1072,7 @@ def _build_io(settings: Settings) -> _IO:
         # markdown being the source of truth is a claim nothing acts on.
         reindex(settings.data_dir, store)
         # Before anything can rewrite core.md, the expiry below included.
-        _restore_curated(settings.data_dir, store)
+        _restore_curated(settings.data_dir, store, owner_edits=True)
         # A fact whose hard end passed while the process was down - a flight, a
         # deadline - moves to history before the first turn, in core.md and then
         # the mirror. Not fatal: `Store.active_entries` applies the same date
@@ -1708,6 +1737,7 @@ async def build_reflection(
         # When a typed conversation counts as over: the gap its tracker cuts on.
         quiet=timedelta(minutes=settings.session_quiet_minutes),
         open_voice=open_voice,
+        wake_names=(settings.assistant_name, *settings.wake_aliases),
     )
     return reflection, close
 
@@ -2646,7 +2676,12 @@ def _judge_orphans(settings: Settings, store: Any, sessions: Sequence[str]) -> N
     One that cannot be judged is logged and left `ok`, the direction the door
     errs in everywhere.
     """
-    from daemon.memory.quality import QualityDoor, QualitySidecar, classify_session
+    from daemon.memory.quality import (
+        QualityDoor,
+        QualitySidecar,
+        classify_session,
+        session_acted,
+    )
 
     door = QualityDoor(
         store, QualitySidecar(settings.data_dir), wake_aliases=settings.wake_aliases
@@ -2657,6 +2692,7 @@ def _judge_orphans(settings: Settings, store: Any, sessions: Sequence[str]) -> N
             found = classify_session(
                 [(int(row["id"]), row["role"], row["content"]) for row in rows],
                 wake_aliases=settings.wake_aliases,
+                acted=session_acted(store, rows),
             )
             for row in rows:
                 label = found.get(int(row["id"]))
@@ -3171,9 +3207,10 @@ def _voice_auth(settings: Settings, route: Route) -> Any:
 
 async def _voice_setup(
     companion: Companion, face: FaceBus | None
-) -> tuple[str | None, tuple[ToolSpec, ...], Any]:
+) -> tuple[str | None, tuple[ToolSpec, ...], Any, Callable[[], str | None]]:
     """What a voice session is opened with: the system instruction and the tools. And
-    third, what two such setups are compared by.
+    third, what two such setups are compared by. Fourth, the instruction built again
+    with the standing memory as it is at that moment.
 
     One place, because `VoiceStandby` opens a session ahead of time and `run_voice` takes
     it only if it was opened with exactly this. The instruction itself cannot be what is
@@ -3246,7 +3283,17 @@ async def _voice_setup(
         ]
         return "\n\n".join(parts) or None
 
-    return instruction(standing), tool_specs, (instruction(standing_same), tool_specs)
+    def current() -> str | None:
+        """The instruction as it would be built now: the same persona and tools,
+        the standing memory read again. For a reconnect (`run_voice`)."""
+        return instruction(companion.standing_opening()[0])
+
+    return (
+        instruction(standing),
+        tool_specs,
+        (instruction(standing_same), tool_specs),
+        current,
+    )
 
 
 def _voice_session(
@@ -3348,7 +3395,7 @@ def _build_voice_standby(
     auth = _voice_auth(settings, route)
 
     async def build() -> tuple[Any, Any]:
-        system_instruction, tool_specs, same = await _voice_setup(companion, face)
+        system_instruction, tool_specs, same, _ = await _voice_setup(companion, face)
         return same, _voice_session(settings, route, auth, system_instruction, tool_specs)
 
     async def current() -> Any:
@@ -3372,8 +3419,14 @@ async def run_voice(
     catchup_lock: asyncio.Lock | None = None,
     playback_delay: float = 0.0,
     standby: VoiceStandby | None = None,
+    on_sessions: Callable[[SessionTracker], None] | None = None,
 ) -> int:
     """One spoken conversation at this machine, then exit.
+
+    `on_sessions` is told the session tracker this call builds for itself, which
+    it does only without `shared`: the resident passes its
+    `app.state.follow_voice_sessions` so that such a round's conversation is
+    followed like any other.
 
     `woke_at` is `time.monotonic()` when the wake word was heard, and is the zero
     every `voice timing:` line is measured from (daemon/voice/timing.py). Only
@@ -3506,6 +3559,11 @@ async def run_voice(
             # This conversation's own, like the tool layer it is handed to: there
             # is no runtime to keep one in.
             sessions = _session_tracker(settings, "voice")
+            if on_sessions is not None:
+                # Nobody else knows this tracker exists: without this its session
+                # books no pass when it closes, and a sweep may settle it while it
+                # is still being spoken in (`create_app`, `follow_voice_sessions`).
+                on_sessions(sessions)
             tools, mcp_bridge, _tools_status = await _build_tools(
                 settings,
                 store,
@@ -3585,7 +3643,9 @@ async def run_voice(
             actions=ActionLog(settings.data_dir, store),
             standing=_standing_memory(store),
         )
-        system_instruction, tool_specs, same_setup = await _voice_setup(companion, face)
+        _opened_with, tool_specs, same_setup, current_instruction = await _voice_setup(
+            companion, face
+        )
 
         def forget_the_last_session() -> None:
             companion.commands.new_session()
@@ -3597,7 +3657,15 @@ async def run_voice(
             old one carries a half-flushed transcript, a partial-transcript queue
             nobody will read again, and a log filter holding the API key."""
             forget_the_last_session()
-            return _voice_session(settings, route, vertex_auth, system_instruction, tool_specs)
+            # Built again for every attempt, the reconnects included: a socket the
+            # server ends after ten minutes must not come back on the standing
+            # instructions of minute zero - one given during the call would be
+            # gone, and one withdrawn would be back (docs/adr/0028, corrections of
+            # 2027-01-01). The persona and the tools are the call's; the standing
+            # memory is read now, which is two indexed reads and no model call.
+            return _voice_session(
+                settings, route, vertex_auth, current_instruction(), tool_specs
+            )
 
         screen_pump_factory = None
         if screen_share is not None:
@@ -4141,7 +4209,11 @@ async def _wake_round(
         taken = mic_floor.take()
         if taken is not None:
             await _speak_unprompted(
-                settings, taken, shared, catchup_lock=getattr(state, "catchup_lock", None)
+                settings,
+                taken,
+                shared,
+                catchup_lock=getattr(state, "catchup_lock", None),
+                on_sessions=getattr(state, "follow_voice_sessions", None),
             )
         # Whether the microphone was *working* is the frame count, which is the one
         # number that separates a quiet room from a dead capture stream
@@ -4196,6 +4268,7 @@ async def _wake_round(
             woke_at=woke_at,
             playback_delay=getattr(state, "face_playback_delay", 0.0),
             standby=standby,
+            on_sessions=getattr(state, "follow_voice_sessions", None),
         )
     finally:
         if standby is not None:
@@ -4212,6 +4285,7 @@ async def _speak_unprompted(
     shared: VoiceRuntime | None,
     *,
     catchup_lock: asyncio.Lock | None = None,
+    on_sessions: Callable[[SessionTracker], None] | None = None,
 ) -> None:
     """Say a proactive line at this machine, then listen for the answer.
 
@@ -4310,6 +4384,7 @@ async def _speak_unprompted(
                 # answers is an agent turn and is refused (docs/CONTRACTS.md 10).
                 agent_opening=True,
                 catchup_lock=catchup_lock,
+                on_sessions=on_sessions,
             )
         except Exception:
             # Never raises into the wake loop. A round is the microphone, so a
@@ -4818,6 +4893,7 @@ async def _build_tools(
                         surface=sessions.surface,
                         lock=catchup_lock,
                         owns_store=True,
+                        wake_names=(settings.assistant_name, *settings.wake_aliases),
                     )
                 )
             except BaseException:

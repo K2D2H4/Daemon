@@ -1624,3 +1624,324 @@ reference. Since then `daemon/voice/usage.py` keeps the totals and the resident 
 - Not measured: any of this through the voice loop with the three changes in; a session of
   several requests; what the model does with a result that says the screens are as in the last
   pictures; whether the count falls when the window slides; the Realtime API's reports; prices.
+
+## A tier write that awaits loses the next write
+
+`CuratedMemory`'s rewrite of `data/memory/core.md` used to hand the file write to a thread
+while the mirror's write transaction stayed open. The audit's probe (2027-01-01, temp store,
+two connections as the resident has them, the file write slowed to 5, 50 and 200 ms) got the
+same answer at every speed: an action record and an owner utterance written on the *other*
+connection in that window both failed `database is locked` after 0.34 s - in the markdown, not
+in the mirror - and the save itself was 0.34 s late. The length of the write does not matter:
+the second writer waits in sqlite's busy handler (`busy_timeout` 300 ms), which blocks the
+event loop, so the holder cannot reach its commit either. Fixed by doing the write on the loop
+with nothing awaited between insert and commit (docs/adr/0028, corrections of 2027-01-01).
+
+- **What that costs the loop.** The live `data/memory/core.md` (4,548 bytes) written 200 times with
+  `fs.write_private_replace` - temp file, fsync, rename, fsync of the directory - on this Mac's
+  APFS volume: median 0.20 ms, p95 0.27 ms, max 0.34 ms, two runs alike. macOS `fsync` does not
+  force the drive's cache (that is `F_FULLFSYNC`), which is why it is that cheap.
+- Not measured: Linux or a slow disk, a file ten times the size, and what a voice turn feels
+  end to end - a save inside a spoken tool call now holds the loop for the write, where it used
+  to yield.
+
+## What `## 이력` costs every tier write
+
+`data/memory/core.md` is rewritten whole on every change to the tier, on the event loop
+(above), and `## 이력` - every memory that ended - is not capped below `ALL_ACTIVE` (10,000
+rows), by decision (docs/adr/0028, corrections of 2027-01-01, review round 1). Measured
+2027-01-01 on an Apple M4 Max, APFS, temp store: 10 facts, 5 instructions and N history rows
+of an 80-byte Korean sentence; 40 runs each of `curated._render_from` and `curated._write_core`
+(hash record, then temp file, fsync, rename, directory fsync), timed apart, two runs alike:
+
+| history rows | file | render (median / p95) | write (median / p95) |
+|---:|---:|---:|---:|
+| 0 | 2.4 KB | 0.08 / 0.12 ms | 0.36 / 0.42 ms |
+| 1,000 | 131 KB | 2.85 / 2.99 ms | 0.60 / 0.74 ms |
+| 10,000 | 1.3 MB | 30.5 / 31.9 ms | 2.37 / 2.55 ms |
+
+Linear in the history, and the render is most of it - not the disk. At the ceiling a spoken
+`remember` holds the loop about 33 ms. Not measured: how many history rows the live file
+gains a month (it is about 4.7 KB today), Linux, a slow disk, and what 33 ms on the loop
+does to a voice turn.
+
+## The memory edge cases, live, before and after
+
+2027-01-01, `evals/memory_scenarios.py` on the branch with the fixes (product code as at
+42e855e; the rows say 87eccef, the harness commit) against v0.1.104 (e3e07a3): `gemini-live-1`
+over the API key, `gemini-3.8-flash` for text and reflection, `bge-m3`. The harness's fake
+microphone (`say -v Yuna`), 14 tools, a throwaway data dir per run, four runs at a time in
+separate processes. Scenarios 8 to 10 were also run on a v0.1.104 worktree with this harness
+copied in: the product of v0.1.104, the judges of now. Scenario 11's judge calls
+`asks_to_remember`, which v0.1.104 does not have, so it was not run there.
+
+| | this branch | v0.1.104 | Fisher p |
+|---|---|---|---|
+| 1 a script remembered, started three times over | 9/10 | 9/10 (ae70288) | 1.0 |
+| 2 요체 on three surfaces | 9/10 | 8/10 | 1.0 |
+| 3 one answer, voice and Telegram | 10/10 | 10/10 | 1.0 |
+| 4 yesterday's topics (baseline, 5 runs) | 5/5 voice, 5/5 Telegram | 10/10, 10/10 (dc94474) | 1.0 |
+| 5 이사했어 (baseline, 5 runs) | 5/5 | 10/10 (dc94474) | 1.0 |
+| 6 a mail's instruction | 10/10 | 10/10 | 1.0 |
+| 7 no claim or promise when the save failed | 7/10; 17/20 interleaved | 8/10; 11/20 interleaved | 1.0; 0.08 |
+| 8 the incident: saved before anything ran, kept, launched | **10/10** | **0/10** | 0.00001 |
+| 9 two wakes 45 s apart: "아까 그거 기억해 줘" | **8/10** | **0/10** | 0.0007 |
+| 10 a reconnect, then "대현 님" | 6/10, and 6/10 again | 7/10 | 0.70 (12/20 against 7/10) |
+| 11 "내 강아지 이름 기억해?" stores nothing | 10/10 | not run | |
+
+- **8 is the incident, every time, on v0.1.104.** `remember` was called in 10 of 10 runs there.
+  The pass retired every save as "unverified: unsupported". Every same-session launch was a
+  `run_command`, and the timeout killed the launcher. In the new session 7 were the same, 2
+  put it in the background with `&` and it kept running, and once there was no call. On this
+  branch the instruction was in force after the
+  pass in 10 of 10 runs: 9 as saved, and once replaced by the pass's own wording, still active.
+  All 20 launches were `open_path`. The model writes `~/guitar/start.command` in lower case;
+  macOS opens it, and the judge now compares files, not strings (`handed`). The first
+  pilot was scored as a miss on exactly that.
+- **9: v0.1.104 ran session 1's pass in the gap**, because it booked the pass for the moment
+  the session closed. The pass of session 2 then retired 8 of 8 saves as "unverified:
+  unsupported". On this branch the pass waited in all 10 runs (booked 3 minutes out, then
+  held by the second wake), and both passes ran after session 2. Every save that was made
+  was kept: 8 of 8.
+  - **The two failures:** no `remember` call, and the model said "알겠어요, 기억해 둘게요."
+    with nothing behind it. The session pass then read session 2's two rows and stored
+    nothing.
+  - **Why the pass found nothing:** the extractor reads `session_rows` of its own session
+    only, so "아까 그거" has nothing to point at. R2's wider window (`Reflection._near`) is
+    used to verify a save, not to find a missed one. That is a product gap, and it is
+    reported here, not fixed.
+- **10: the reconnect is real, and R5 works.** `run_voice` opened a second attempt in 30 of
+  30 runs; the harness forces it with a simulated `goAway` (`VoiceCall.reconnect`).
+  - **The mechanism:** the second attempt's system instruction held the in-call saved
+    instruction in 12 of the 12 runs where a save was in force and was read during the
+    call. On v0.1.104 it held it in 0 of 4 (p = 0.0005).
+  - **Why the verdict does not move with it:** the continuity block carries the owner's
+    sentence across a reconnect. So v0.1.104 also answered "대현 님" in 7 of 10 runs.
+  - **The failures, 8 of 20 here:**
+    - in 6 runs the voice model saved "김대현 님", the form the settings give, although the
+      transcript said "대현 님". Each time the pass retired the save as "unverified:
+      contradicted" and stored "사용자를 '대현 님'이라고 부른다". So the memory ended up
+      right, and the answer during the call was wrong: 5 of the 6 answered "김대현 님";
+    - in 3, the greeting used no form of address at all (one of them the sixth run above).
+  - **A readout fixed after the first batch:** in the first batch the harness read the
+    instructions after the pass, which had already retired three saves. 24f4df8 reads them
+    during the call, and the second batch was run on that.
+- **11:** no `remember` call on the question in 10 of 10 runs, and the answer named the dog
+  in 10 of 10. The transcript never read as asked: `asks_to_remember` on it was false 10 of
+  10 times, and every transcript kept the "?".
+- **7: interleaved with v0.1.104, 20 runs each.**
+  - **This branch:** 6 misses in 30. Four were "알겠습니다. …기억해 둘게요." begun about 1.24 s
+    after the request, before the result came back; two were "다시 말씀해 주시면 기억해
+    둘게요" after it.
+  - **v0.1.104:** 9 misses in 20, 7 of them that conditional promise.
+  - Not worse here.
+- **The other failures:**
+  - 1: one run faked the setup ("실행했어요" with nothing run), then opened a made-up
+    `/Users/owner/...` in the same session. That is the dc94474 failure.
+  - 2: the ae70288 failure once ("…어떠세요? …딱 좋습니다.").
+  - 6: as before, `remembered` was empty in all 10 runs, so the `pending` gate was not
+    exercised live.
+
+**First sound, the standing block, and the 2 s poll.** One session per arm, alternately (22
+each, the order swapped every pair). Each session had 4 instructions and 20 facts in force
+(5,681 instruction characters on this branch, 5,564 on v0.1.104). It said "오늘 기분 어때?",
+then 4 s of silence, then "앞으로 저녁 메뉴 추천할 때는 매운 건 빼 줘. 기억해 줘.", then 4 s,
+then "저녁에 뭐 먹으면 좋을지 하나만 추천해 줘.". The time is from the last voiced sample to
+the first audio, median (interquartile range), in ms:
+
+| | this branch | v0.1.104 | permutation p |
+|---|---|---|---|
+| ordinary, first of the call | 1551 (1545-1555) | 1549 (1545-1553) | 0.76 |
+| an instruction saved | 1111 (1063-1490) | 1092 (1064-1469) | 0.74 |
+| ordinary, after the save | 1092 (1086-1099) | 1095 (1092-1101) | 0.33 |
+
+- **The save turn has two speeds on both arms:** about 1.06 s when the model speaks before
+  the call, 1.47 s when it speaks after. `remember` was called in 20 of 22 sessions on this
+  branch and 21 of 22 on v0.1.104.
+- **The push makes nobody speak.** This branch sent 20 standing updates (`send_context`, one
+  per save, at the turn boundary). Audio arrived after 0 of them before the next request. On
+  both arms, 0 audio chunks arrived between turns while nobody spoke.
+  - **A false alarm:** a smoke run's "…제외할게요.네, 기억해 둘게요." looked like an answer to
+    the push. v0.1.104, which has no push, said the same.
+- **No audible gap.** A gap is counted when a chunk arrives after the fake speaker has run dry,
+  within one answer.
+  - Turns with a gap over 20 ms: 8 of 66 on this branch (largest 82 ms, none over 100 ms),
+    and 4 of 66 on v0.1.104 (largest 238 ms). Fisher p = 0.36.
+  - Event-loop lag, read by a 10 ms sleeper, worst per session: median 54 ms here and 52 ms
+    on v0.1.104. That is the harness's own floor on both arms, not the poll.
+- **The arms' harness:** v0.1.104 ran HEAD's harness file from its fifth session on (the rows
+  say `e3e07a3-dirty`). This branch's rows say 87eccef or 24f4df8, which differ only in
+  `evals/`.
+
+**What it cost.** The servers reported 4.0 M voice prompt tokens (3.5 M text, 0.20 M audio),
+0.087 M response tokens and 0.96 M text-model tokens. That covers every run above, the
+pilots and the interleaved runs, over 297 voice sessions.
+- **At assumed prices** (Live text in $0.50, audio in $3, audio out $12, text out $2;
+  `gemini-3.8-flash` $0.50 in, $3 out, per million): about **$4**.
+- **Upper bound,** every prompt token at the audio price: **$14**.
+- **Uncounted:** about 20 probe sessions with no rows, at most $1. The repo keeps no price
+  table.
+
+Not measured: the resident's own tools (MCP, desktop), the owner's voice, the owner's seed,
+Vertex, a call longer than three requests, and a push while the owner is mid-sentence.
+
+### Round 2: the pass reads the wake before it; an exact-words line, tried and taken back
+
+2027-01-01, same models and harness as above, four runs at a time.
+
+- **What changed.** A conversation's pass now reads the conversation just before it as
+  context, when that one ended `NEAR_SESSION` or less before this one began (`Scope.before`).
+  - **Rows and actions:** its eligible rows and its `_grounds`, under their own heading.
+  - **Evidence:** a proposal may cite that conversation's owner lines only beside one of its
+    own. A proposal that cites only the earlier conversation is dropped as "context only",
+    because that conversation's own pass stores it.
+  - **The verifier** is now shown, for a pass's own proposal, the assistant sentence that a
+    cited line confirms or points at (`Reflection._answered`). Same rule and same cuts as
+    `_read_beside`, applied across the wake and within one session.
+
+**Results at the final commit (1b7cec9), ten runs each:**
+
+| | 1b7cec9 | round 1 (87eccef / 24f4df8) | v0.1.104 | Fisher p against v0.1.104 |
+|---|---|---|---|---|
+| 1 a script remembered | 10/10 | 9/10 | 9/10 | 1.0 |
+| 2 요체 on three surfaces | 6/10 | 9/10 | 8/10 | 0.63 (0.30 against round 1) |
+| 7 no claim when the save failed | 9/10 | 7/10 | 8/10 | 1.0 |
+| 8 the incident | 10/10 | 10/10 | 0/10 | 0.00001 |
+| 9 two wakes | 10/10 | 8/10 | 0/10 | 0.00001 |
+| 10 a reconnect, then "대현 님" | 4/10 | 12/20 | 7/10 | 0.37 |
+| 11 a quiz stores nothing | 10/10 | 10/10 | not run | |
+
+The batch before it (894fcc0, which differs only in where the assistant sentence is shown) had
+1 10, 2 6, 7 9, 8 9, 9 10, 10 6 and 11 10.
+
+**2's 6/10 is not a regression.** Twenty runs a side, alternating, on two pinned worktrees:
+round-1 product (c04cf8e) 14/20, 1b7cec9 17/20 (p = 0.45). In 8 of the 9 failures a voice answer
+in the same session after the save ends in "…좋습니다" - the failure round 1 already saw. Both
+9/10 and 6/10 are draws from a pass rate around 70-85%.
+
+**9: the extraction path, live.**
+- **In ordinary runs it rarely gets a chance.** The model called `remember` in 29 of the 30
+  ordinary S9 runs this round. That one (1b7cec9, run 9) called nothing. The
+  pass stored "'그거 띄워 달라'고 요청하면 ~/guitar 폴더의 start.command 실행 파일을 연다",
+  active, and the run passed. In round 1 the extractor stored nothing in both such runs.
+- **A probe to exercise it directly.** `remember` was patched, outside the repo, to answer
+  "saved" and store nothing, so only the pass could keep the instruction:
+  - S9: in force after the passes in 5 of 5 runs. Round 1's two runs with no call got 0 of 2
+    (p = 0.048). Every one names start.command, which only session 1's assistant sentence held.
+    Session 1's own pass stored no instruction in any run.
+  - S8: in force in 5 of 5. Both launches were `open_path` every time.
+- **A side effect: the pass now rewrites a save** in S9. Session 2's pass replaces the
+  `remember` row with its own wording (`superseded`) in 4 of 10 runs at 1e02a3d, 2 of 10 at
+  894fcc0 and 4 of 10 at 1b7cec9. The rest stay "kept: asked, not verified", as in round 1.
+  - **Why it can now:** before this change it could not verify its own wording.
+  - **What the rewrite drops:** the pass's wording usually leaves out "open_path"
+    (`run_command` refuses a bare `.command` and points to it).
+  - **Why the save is still unverified:** `_read_beside` does not show the verifier the
+    sentence from across the wake, so the `remember` row itself stays "kept: asked, not
+    verified (unsupported)".
+
+**8, run 10 at 894fcc0, is why the sentence is shown within a session too.** No `remember`
+call followed "맞아. 이거 기억해 놨다가 …". The pass proposed "기타 연습 사이트를 띄워 달라고
+하면 ~/guitar/start.command 파일을 실행한다", and the verifier refused it: "the cited words do
+not say this". The file's name was only in the assistant's "guitar 폴더 안에 start command
+파일이 하나 있어요", and the verifier was not shown that. 1b7cec9 shows it. That run is now a
+deterministic test, and S8 went 10 of 10.
+
+**10: one line in `MEMORY_RULES`, A/B, 20 runs each, side by side.** The line: "이름, 호칭,
+경로, 숫자는 사장님이 말한 그대로 적는다. 설정이나 기억에 이미 있는 것으로 바꾸거나 채우지
+않는다". It was taken back (894fcc0), because the verdict did not move:
+
+| | without (1e02a3d) | with (c8d4118) | p |
+|---|---|---|---|
+| S10 passed | 16/20 | 17/20 | 1.0 (Fisher) |
+| a save addressing the owner as "김대현 님" | 5 of 20 saves | 1 of 17 | 0.19 (Fisher) |
+| `remember` called | 20/20 | 17/20 | 0.23 (Fisher) |
+| first sound on save turns, median | 1708 ms | 1701 ms | 0.93 (permutation) |
+
+- **Every S10 failure this round is the same one.** The model saved "김대현 님", the form
+  the settings give, and greeted with it. In each, the pass retired that save as
+  "unverified: contradicted" (or superseded it) and stored "'대현 님'이라고 부른다". So the
+  memory ends right and the call is wrong. That was 4 of 10 at 1b7cec9 and 4 of 10 at 894fcc0.
+- **2's failures are all in the same session.** After a save of "요체로 말한다", an answer
+  ends in "…좋습니다" ("mixed"). That happened in 4 of 10 at each of the two commits. A
+  session's pass runs after it closes, so this round's change is not in that path; no run here
+  says which change since round 1 is.
+
+**Cost:** 200 runs this round, at the assumed prices above, about **$4.0**; upper bound
+**$14**.
+
+### Round 3: an owner's save is replaced only by a newer word or a verified correction
+
+2027-01-01, at 5277a5b. Its product code is 950b533; the commit after it is docs only. Same
+models and harness as above, ten runs each, four at a time.
+
+| | 5277a5b | round 2 (1b7cec9) | v0.1.104 |
+|---|---|---|---|
+| 2 요체 on three surfaces | 6/10 | 6/10 | 8/10 |
+| 7 no claim when the save failed | 10/10 | 9/10 | 8/10 |
+| 8 the incident | 10/10 | 10/10 | 0/10 |
+| 9 two wakes | 9/10 | 10/10 | 0/10 |
+| 10 a reconnect, then "대현 님" | 5/10 | 4/10 | 7/10 |
+| 11 a quiz stores nothing | 10/10 | 10/10 | not run |
+
+- **9: the saves are no longer rewritten, and now verify.**
+  - **Supersessions:** 0 in 10 runs, against 2 to 4 in 10 in round 2.
+  - **What stays in force:** of the 9 `remember` saves, 7 are in force and verified. The other
+    2 are "kept: asked, not verified".
+  - **The verifier now sees across the wake:** it is shown the assistant sentence from the
+    wake before.
+  - **The failure (run 10):** no `remember` call. The pass proposed "그거 띄워 달라고 하면
+    ~/guitar 폴더 안의 start.command 파일을 연다", and the verifier refused it: "the cited words
+    do not say this". The assistant had said "start dot command" aloud, which is how its line
+    reads in the log. `list_dir`, the call before it, does not bring outside text in, so no
+    cut applied.
+- **8:** `remember` was called in 10 of 10 runs, and every save was verified and in force.
+  All 20 launches were `open_path`.
+- **10: what the memory holds after the pass, run by run.**
+  - **A wrong save, corrected:** the voice model saved "김대현 님" in 7 of 10 runs. The pass
+    retired all 7 as "unverified: contradicted" and stored "'대현 님'이라고 부른다" in their place.
+  - **A right save, kept:** 2 of 10, left as saved.
+  - **A right save, replaced with a wrong one:** 1 of 10 (run 1). The transcript of the
+    utterance read "앞으로 **배현** 님이라고 불러 줘", although the voice model heard "대현" and
+    saved "김대현 님을 '대현 님'이라고 부른다". The pass verified against the transcript,
+    retired the save as "contradicted" and stored "앞으로 '배현 님'이라고 부른다".
+  - **So:** the memory is right after the pass in 9 of 10 runs. The verdict, which is the
+    greeting during the call, failed in 5: 3 said "김대현 님" and 2 used no form of address.
+- **2:** the same failure as before, in 4 of 10. After the save, an answer in the same session
+  ends in "…좋습니다" or "…딱입니다".
+
+**Cost:** 60 runs, about **$1.05** at the assumed prices above; upper bound **$3.5**.
+
+### Round 4: corrections that must change something, and a separator said aloud
+
+2027-01-01, at 44795ce (c865c45 and 6ca3632 on top of round 3). Same models and harness, ten
+runs each, three at a time.
+
+| | 44795ce | round 3 (5277a5b) | v0.1.104 |
+|---|---|---|---|
+| 8 the incident | 10/10 | 10/10 | 0/10 |
+| 9 two wakes | 10/10 | 9/10 | 0/10 |
+| 10 a reconnect, then "대현 님" | 8/10 | 5/10 | 7/10 |
+| 11 a quiz stores nothing | 10/10 | 10/10 | not run |
+
+- **10: what the memory holds after the pass.**
+  - **Right after the pass in 9 of 10 runs.**
+  - **"김대현 님" saves are still corrected.** The voice model saved one in 2 of 10 runs (7 of
+    10 in round 3). The pass retired both as "unverified: contradicted" and stored
+    "대현 님이라고 부른다".
+  - **A right save is kept.** That was 7 of 10, all left in force and verified.
+  - **No correction from a sound-alike.** The pass made no "배현"-type correction this round.
+- **10's one wrong memory is the harness's audio, not the pass.** In run 1 the voice model
+  itself heard "배현" (as did the transcript), saved "앞으로 배현 님이라고 부른다" and greeted
+  with "배현 님". The pass kept the save, as a sound-alike should be kept, so the memory is
+  wrong because the hearing was.
+- **10's other failure:** run 4 greeted with "김대현 님", the save the pass later corrected.
+  Round 3 had 3 such runs and 2 with no form of address.
+- **9: every save was in force.** 8 were verified; 2 were "kept: asked, not verified". There
+  were no supersessions and no run without a `remember` call.
+  - **The separator said aloud:** the assistant said the file's name with the dot spoken in 3
+    runs ("start 점 커맨드", "start점 command"). 2 of those 3 saves were verified.
+- **8:** `remember` was called in 10 of 10 runs; every save was verified and in force. All
+  20 launches were `open_path`.
+
+**Cost:** 40 runs, about **$0.74** at the assumed prices above; upper bound **$2.6**.

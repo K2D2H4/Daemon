@@ -151,7 +151,8 @@ def _line(hit: Hit, now: datetime) -> str:
     if hit.kind == "action":
         return f"- [{_stamp(hit.at, now)} · 실행] {hit.who} {text}"
     if hit.kind == "fact":
-        return f"- [사실 #{hit.ref}] {text}"
+        label = "지시" if hit.who == "instruction" else "사실"
+        return f"- [{label} #{hit.ref}] {text}"
     if hit.kind == "history":
         return f"- [이력 #{hit.ref} · {_ENDED.get(hit.who, hit.who)}] {text}"
     return f"- [인물 {hit.who}] {text}"

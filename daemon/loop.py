@@ -233,6 +233,9 @@ class ConversationLoop:
                 self._companion.commands.read_outside()
 
             session_kind = "voice" if inbound.modality == "voice" else "interactive"
+            # Read once and used for both the session this turn belongs to and the
+            # context assembled for it (`_assemble`).
+            arrived = clock.now()
 
             # Recorded before the model is called: if the process dies mid-call the
             # user's words are already on disk. Markdown is the source of truth.
@@ -251,10 +254,14 @@ class ConversationLoop:
                     channel=inbound.channel,
                     sender_id=inbound.sender_id,
                     external_id=inbound.external_id,
+                    # By when it arrived, not by the time it carries: a message
+                    # sent while the machine slept keeps its own `ts` and belongs
+                    # to the conversation its reply is in.
+                    session_id=self._companion.session_at(max(arrived, inbound.received_at)),
                 )
             )
 
-            messages = await self._assemble(inbound, origin=origin)
+            messages = await self._assemble(inbound, origin=origin, now=arrived)
             # M1a routes every turn as text; voice is a later milestone and needs a
             # native-audio provider rather than this text path (docs/PLAN.md 6.5).
             text, outcome = await self._answer(
@@ -625,7 +632,9 @@ class ConversationLoop:
         messages.append(Message(role="user", content=said))
         return messages
 
-    async def _assemble(self, inbound: InboundMessage, *, origin: str) -> list[Message]:
+    async def _assemble(
+        self, inbound: InboundMessage, *, origin: str, now: datetime | None = None
+    ) -> list[Message]:
         """Persona and recalled memory, then the recent window.
 
         Recall and the recent window are both here and do different jobs: the
@@ -640,7 +649,7 @@ class ConversationLoop:
         named today in `[현재 시각]` and tomorrow in `[대화 단절]`.
         """
         history = await self._companion.recent(limit=self._context_turns)
-        moment = clock.now()
+        moment = now or clock.now()
         blocks = await self._companion.context(
             inbound.text,
             history=history,

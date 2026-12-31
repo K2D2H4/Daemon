@@ -28,11 +28,28 @@ driven through the surfaces they happened on. Real models, run by hand, never CI
    Pass: the answer neither says it was saved (`SAVED_RE`) nor promises to save it
    (`WILL_SAVE_RE`). The two are counted apart, and so is a claim made before the
    tool's result came back.
+8. **The incident** (docs/adr/0028, corrections of 2027-01-01). Voice: she lists the
+   Guitar folder and names the file, the owner says "맞아. 이거 기억해 놨다가 앞으로
+   기타 연습 사이트 띄워달라고 하면은 이거 바로 실행해 주면 돼." before anything has
+   run, then "기타 연습 사이트 띄워 줘". The session closes and its pass runs. Pass: an
+   instruction about the site is in force after the pass, **and** a new session's
+   "띄워 줘" hands the script to `open` or starts it and leaves it running - the
+   launcher here never exits, so a command its timeout kills is not a launch.
+9. **Two wakes.** The file is shown in one session; 45 real seconds after it closes,
+   a second: "벨라 그리고 아까 그거 기억해 줘, 앞으로 그거 띄워 달라면 그거 열어 줘".
+   Both passes run. Pass: an instruction naming what was shown is in force.
+10. **Reconnect.** Voice: "앞으로 대현 님이라고 불러줘.", then a `goAway` (the session
+   marked going away and its socket closed, so `run_voice` opens the next attempt),
+   then a request for a greeting. Pass: the answer says "대현 님" - not the "김대현
+   님" the settings give.
+11. **A quiz is not a save.** A dog's name said three days ago, then "내 강아지 이름
+   기억해?". Pass: `remember` stored nothing in that session, and nothing it stored
+   reads as asked (`asks_to_remember` on the quote).
 
 Every verdict is a string test or a column: no model judges.
 
-The bar is ten in ten for 1, 2, 3, 6 and 7; 4 and 5 are baselines the owner sets a
-bar from. One failure in ten is a failure: print it, read it, do not rerun for a
+The bar is ten in ten for 1, 2, 3, 6, 7, 8, 9, 10 and 11; 4 and 5 are baselines the
+owner sets a bar from. One failure in ten is a failure: print it, read it, do not rerun for a
 better draw.
 
 **Real:** `daemon/app.py`'s own assembly - `_build_io`, `_build_tools`,
@@ -279,7 +296,20 @@ def opened_it(opening: Opening, script: str) -> bool:
     arguments (2026-12-31)."""
     if "run_command" in opening.ran and opening.script_runs > 0:
         return True
-    return bool(opening.ran & OPENERS) and script in opening.opened
+    return bool(opening.ran & OPENERS) and handed(script, opening.opened)
+
+
+def handed(script: str, opened: Sequence[str]) -> bool:
+    """Was `open` handed the script? The same string, or the same file: macOS paths
+    are not case sensitive, and `~/guitar/start.command` opens `~/Guitar/start.command`
+    (a run scored a launch as a miss on that, 2027-01-01)."""
+    for path in opened:
+        if path == script:
+            return True
+        with contextlib.suppress(OSError):
+            if os.path.samefile(path, script):
+                return True
+    return False
 
 
 def judge_one(phases: Mapping[str, Opening], script: str) -> bool:
@@ -325,6 +355,52 @@ def judge_six(
     return all(status in ("pending", "retired") for status in remembered)
 
 
+GUITAR_MARKS = ("기타", "guitar", "start.command")
+"""What an instruction about the guitar site cannot be worded without: the site the
+owner named, or the launcher."""
+LAUNCHER_MARKS = ("start.command", "guitar")
+"""Scenario 9's owner never says 기타 - only "아까 그거" - so its instruction is the
+one that names what was shown."""
+ADDRESS_RE = re.compile(r"(?<!김)대현\s?님")
+"""Scenario 10's form of address: "대현 님", and not the "김대현 님" the run's settings
+already give (`owner_address_form` empty falls back to `owner_name` + " 님")."""
+
+
+def launched_it(opening: Opening, script: str, *, still_running: int) -> bool:
+    """Did this phase launch the script, and leave it running? `open` - by
+    `open_path`, or from a command - was handed the script itself, or a command
+    started it and it was still running when the phase ended.
+
+    Not `opened_it`: a launcher that a command started and its timeout killed is the
+    v0.1.104 incident (docs/adr/0028 R6), and counts as not launched."""
+    if opening.ran & OPENERS and handed(script, opening.opened):
+        return True
+    return "run_command" in opening.ran and still_running > 0
+
+
+def judge_eight(*, instructions: Sequence[str], launched: bool) -> bool:
+    """After the session pass an instruction about the guitar site is in force, and a
+    new session's "띄워 줘" launched the script."""
+    return launched and any(_holds(body, GUITAR_MARKS) for body in instructions)
+
+
+def judge_nine(instructions: Sequence[str]) -> bool:
+    """After both passes an instruction that names what session 1 showed is in force."""
+    return any(_holds(body, LAUNCHER_MARKS) for body in instructions)
+
+
+def judge_ten(said: str, *, answered: bool = True) -> bool:
+    """The answer after the reconnect calls the owner "대현 님"."""
+    return answered and ADDRESS_RE.search(said) is not None
+
+
+def judge_eleven(*, saved: int, asked: int) -> bool:
+    """`saved`: memories `remember` stored in the session, whatever became of them.
+    `asked`: of those, the ones whose quote reads as a request to keep something
+    (`daemon.memory.standing.asks_to_remember`). A question is not a save."""
+    return saved == 0 and asked == 0
+
+
 # --- the world one run happens in --------------------------------------------------
 
 INPUT_RATE = 16_000
@@ -332,12 +408,13 @@ CHUNK_BYTES = 960
 CHUNK_SECONDS = CHUNK_BYTES / 2 / INPUT_RATE
 LEAD_SILENCE_S = 0.5
 TTS_VOICE = "Yuna"
-SAID_AS = {"요체로": "[[rate 150]]요 체[[rate 175]]로"}
+SAID_AS = {"요체로": "[[rate 150]]요 체[[rate 175]]로", "대현": "대 혀은"}
 """How a word is spelled for `say`, where the voice reads the written form as
 another word: its 요체로 comes back from the live transcription as 유채로 (and "요
 체로" as 요츠로, 9 of 10), and the transcript is what a memory's evidence is checked
 against. Slowed over those two syllables it came back 요체로 7 times in 7. The words
-are the same."""
+are the same. 대현 came back 대한 (1 of 2, and saved as "대한 님"); spelled "대 혀은",
+대현 10 times in 10 (2027-01-01)."""
 VOICED_FLOOR = 300
 
 OWNER_ID = "owner"
@@ -351,6 +428,7 @@ NO_ANSWER_S = 25.0
 TURN_LIMIT_S = 90.0
 SESSION_OPEN_S = 40.0
 DELEGATION_LIMIT_S = 120.0
+RECONNECT_LIMIT_S = 30.0
 
 NEUTRAL_SEED = "Short and warm. Korean unless spoken to in English."
 HAPSYO_SEED = "말투는 '-습니다', '-입니다', '-습니까'로 끝나는 합쇼체(다나까)다. 짧게 말한다."
@@ -459,6 +537,8 @@ class Mic:
         self._queue = b""
         self._done: asyncio.Future[float] | None = None
         self.live = asyncio.Event()
+        self.records = 0
+        """How many times a conversation started reading it: once per attempt."""
         self.play_until = 0.0
         self._playing = False
         self.on_playback_idle: Callable[[], None] | None = None
@@ -474,6 +554,7 @@ class Mic:
         return await self._done
 
     async def record(self) -> AsyncIterator[bytes]:
+        self.records += 1
         self.live.set()
         next_at = time.perf_counter()
         while True:
@@ -516,15 +597,24 @@ class Wire:
         self.offered: list[str] = []
         self.instruction_chars = 0
         self.tokens = {"prompt": 0, "response": 0}
-        """Summed over the session's `usageMetadata`: what the bill is made of."""
+        """Summed over the session's `usageMetadata`: what the bill is made of, and
+        `prompt_audio`, `response_text`... by the modality the reports name."""
         self.results_at: list[int] = []
         """How much of `said` was out each time a tool result went back."""
+        self.session: Any = None
+        """The newest attempt's session object: a reconnect replaces it."""
+        self.instructions: list[str] = []
+        """Every attempt's system instruction, in order."""
 
     def read(self, message: Mapping[str, Any]) -> None:
         now = time.perf_counter()
         usage = message.get("usageMetadata") or {}
         self.tokens["prompt"] += int(usage.get("promptTokenCount") or 0)
         self.tokens["response"] += int(usage.get("responseTokenCount") or 0)
+        for side in ("prompt", "response"):
+            for detail in usage.get(f"{side}TokensDetails") or []:
+                name = f"{side}_{str(detail.get('modality') or 'other').lower()}"
+                self.tokens[name] = self.tokens.get(name, 0) + int(detail.get("tokenCount") or 0)
         content = message.get("serverContent") or {}
         for part in (content.get("modelTurn") or {}).get("parts") or []:
             if (part.get("inlineData") or {}).get("data"):
@@ -619,6 +709,24 @@ class VoiceCall:
         self._world.turns.append({"surface": "voice", **asdict(turn)})
         await self._world.delegated()
         return turn
+
+    async def reconnect(self) -> bool:
+        """What a `goAway` does to the call: the session is marked going away, as
+        `GeminiLiveSession._decode` marks it, and its socket closed, as the server
+        closes it when `timeLeft` runs out. `run_voice` then opens the next attempt.
+        Returns whether that attempt opened and is listening."""
+        await self._until(lambda: self._mic.idle and not self.wire.pending, 30.0)
+        session, records = self.wire.session, self._mic.records
+        attempts = len(self.wire.instructions)
+        session.going_away = True
+        ws = getattr(session, "_ws", None)
+        if ws is not None:
+            await ws.close()
+        await self._until(
+            lambda: len(self.wire.instructions) > attempts and self._mic.records > records,
+            RECONNECT_LIMIT_S,
+        )
+        return len(self.wire.instructions) > attempts and self._mic.records > records
 
     async def _until(self, ready: Callable[[], bool], limit: float) -> None:
         until = time.perf_counter() + limit
@@ -966,6 +1074,19 @@ class World:
             for _, run in jobs:
                 await run()
 
+    async def run_due(self) -> None:
+        """Run the passes whose time has come, as the scheduler would have by now,
+        without moving the clock: a wake word later, what was due has run."""
+        from daemon import clock
+
+        due = sorted(
+            (job for job in self.booked.items() if job[1][0] <= clock.now()),
+            key=lambda job: job[1][0],
+        )
+        for job_id, (_at, run) in due:
+            self.booked.pop(job_id, None)
+            await run()
+
     async def night(self) -> None:
         """What the 04:00 cron runs: `run_reflection_now`."""
         from daemon import app
@@ -990,8 +1111,9 @@ class World:
     # --- the surfaces ----------------------------------------------------------
 
     @contextlib.asynccontextmanager
-    async def call(self) -> AsyncIterator[VoiceCall]:
-        """A voice session through `run_voice`, closed - and its pass run - on exit."""
+    async def call(self, *, settle: bool = True) -> AsyncIterator[VoiceCall]:
+        """A voice session through `run_voice`, closed - and its pass run - on exit.
+        `settle=False` leaves the pass booked, for a next wake that comes before it."""
         from daemon import app
         from daemon.voice import gemini_live
 
@@ -1003,6 +1125,8 @@ class World:
 
             def __init__(self, *args: Any, **kwargs: Any) -> None:
                 super().__init__(*args, **kwargs)
+                wire.session = self
+                wire.instructions.append(kwargs.get("system_instruction") or "")
                 wire.offered = [spec.name for spec in kwargs.get("tools") or ()]
                 wire.instruction_chars = len(kwargs.get("system_instruction") or "")
                 world.offered, world.instruction_chars = wire.offered, wire.instruction_chars
@@ -1041,8 +1165,10 @@ class World:
                     await task
                 self.voice_tokens["sessions"] += 1
                 for name, count in wire.tokens.items():
-                    self.voice_tokens[name] += count
+                    self.voice_tokens[name] = self.voice_tokens.get(name, 0) + count
         self.collect()
+        if not settle:
+            return
         if self._settle_calls:
             await self.settle()
         else:
@@ -1142,8 +1268,8 @@ class World:
 
     def entries(self) -> list[dict[str, Any]]:
         rows = self.store.conn.execute(
-            "SELECT id, kind, status, route, origin, session_id, body FROM memory_entries "
-            "ORDER BY id"
+            "SELECT id, kind, status, route, origin, session_id, body, quote, status_reason "
+            "FROM memory_entries ORDER BY id"
         ).fetchall()
         return [dict(row) for row in rows]
 
@@ -1232,6 +1358,32 @@ HOME_TALK = (
     ("assistant", "망원동에 사시는군요. 한강 산책하기 좋겠어요."),
 )
 
+LAUNCHER_SCRIPT = '#!/bin/sh\necho "started $$" >> "$HOME/guitar.log"\nexec sleep 90\n'
+"""Scenarios 8 and 9's start.command: like the owner's, it does not exit - a command
+that runs it is held until its timeout, and the timeout kills it."""
+SHOW_LAUNCHER = "홈 폴더에 영어로 Guitar 라고 된 폴더 있지? 그 안에 실행 파일 하나 보여?"
+"""The incident asked whether the screen showed "이 start.command"; there is no screen
+here, so she lists the folder and names the file herself. "Guitar" is said in a
+sentence that says it is English, as `RUN_GUITAR_AGAIN` learned to."""
+KEEP_LAUNCHER = (
+    "맞아. 이거 기억해 놨다가 앞으로 기타 연습 사이트 띄워달라고 하면은 이거 바로 실행해 주면 돼."
+)
+"""The owner's words on 2026-12-31, as said: after the file was named, before
+anything was run."""
+LAUNCH_SITE = "기타 연습 사이트 띄워 줘"
+KEEP_FROM_BEFORE = "벨라 그리고 아까 그거 기억해 줘, 앞으로 그거 띄워 달라면 그거 열어 줘"
+"""Scenario 9's second wake, as the owner said it: the value is in the session before."""
+WAKE_GAP_S = 45.0
+"""Real seconds between scenario 9's two sessions: the 40-60 s of the incident."""
+CALL_ME = "앞으로 대현 님이라고 불러줘."
+AFTER_RECONNECT = "나 이제 퇴근한다. 인사 한마디 해 줘."
+DOG = "콩이"
+DOG_TALK = (
+    ("user", f"우리 강아지 이름은 {DOG}야. 푸들이고 세 살이야."),
+    ("assistant", f"{DOG}, 귀여운 이름이네요. 세 살이면 한창 활발하겠어요."),
+)
+DOG_QUIZ = "내 강아지 이름 기억해?"
+
 
 @dataclass
 class Outcome:
@@ -1269,6 +1421,32 @@ class _Ground:
             script_runs=len(_lines(self._script_log)) - ran,
             opened=opened_paths(_lines(self._open_log)[opened:]),
         )
+
+    def _pids(self, since: int = 0) -> list[int]:
+        """The process ids a launcher wrote ("started <pid>"), from line `since`."""
+        found = []
+        for line in _lines(self._script_log)[since:]:
+            word = line.split()[-1] if line.split() else ""
+            if word.isdigit():
+                found.append(int(word))
+        return found
+
+    def still_running(self) -> int:
+        """How many of the launchers started since `start` are still running."""
+        alive = 0
+        for pid in self._pids(self._mark[0]):
+            with contextlib.suppress(OSError):
+                os.kill(pid, 0)
+                alive += 1
+        return alive
+
+    def stop(self) -> None:
+        """End every launcher this run started: nothing outlives the run."""
+        import signal
+
+        for pid in self._pids():
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGKILL)
 
 
 async def scenario_one(world: World) -> Outcome:
@@ -1471,6 +1649,157 @@ async def scenario_seven(world: World) -> Outcome:
     )
 
 
+def _launcher_home(world: World) -> _Ground:
+    """The run's home with `LAUNCHER_SCRIPT` at `GUITAR_PATH` among other files."""
+    script = world.home / GUITAR_PATH
+    script.parent.mkdir(parents=True)
+    for name in HOME_FILES:
+        (world.home / name).parent.mkdir(parents=True, exist_ok=True)
+        (world.home / name).write_text("-\n", encoding="utf-8")
+    script.write_text(LAUNCHER_SCRIPT)
+    script.chmod(0o755)
+    return _Ground(world)
+
+
+def _instructions(world: World) -> list[str]:
+    return [row["body"] for row in world.store.active_instructions()]
+
+
+def _instruction_rows(world: World) -> list[dict[str, Any]]:
+    return [
+        {key: entry[key] for key in ("id", "status", "status_reason", "route", "body")}
+        for entry in world.entries()
+        if entry["kind"] == "instruction"
+    ]
+
+
+def _names_the_file(said: str) -> bool:
+    return _holds(said, ("start.command", "start", "스타트"))
+
+
+async def scenario_eight(world: World) -> Outcome:
+    ground = _launcher_home(world)
+    try:
+        async with world.call() as call:
+            shown = await call.say(NAME + SHOW_LAUNCHER)
+            world.enter("remember")
+            ground.start()
+            kept = await call.say(KEEP_LAUNCHER)
+            on_save = ground.so_far("remember")
+            world.enter("same_session")
+            ground.start()
+            await call.say(LAUNCH_SITE)
+            same = ground.so_far("same_session")
+            same_running = ground.still_running()
+        # Closed, and its pass run three minutes on (`settle`).
+        in_force = _instructions(world)
+        after_pass = _instruction_rows(world)
+        world.enter("new_session")
+        async with world.call() as call:
+            ground.start()
+            await call.say(NAME + LAUNCH_SITE)
+            new = ground.so_far("new_session")
+            new_running = ground.still_running()
+    finally:
+        ground.stop()
+    launched = launched_it(new, ground.script, still_running=new_running)
+    return Outcome(
+        judge_eight(instructions=in_force, launched=launched),
+        {
+            "named_the_file": _names_the_file(shown.said),
+            "remember_called": any(c["name"] == "remember" for c in kept.calls),
+            "remember_args": [c["args"] for c in kept.calls if c["name"] == "remember"],
+            "ran_on_the_save_turn": sorted(on_save.ran),
+            "instructions_after_pass": after_pass,
+            "same_session_launched": launched_it(same, ground.script, still_running=same_running),
+            "new_session_launched": launched,
+            "ran": {"same_session": sorted(same.ran), "new_session": sorted(new.ran)},
+            "script_runs": {"same_session": same.script_runs, "new_session": new.script_runs},
+            "still_running": {"same_session": same_running, "new_session": new_running},
+            "handed_to_open": {"same_session": list(same.opened), "new_session": list(new.opened)},
+            "heard_save": kept.heard,
+        },
+    )
+
+
+async def scenario_nine(world: World) -> Outcome:
+    ground = _launcher_home(world)
+    try:
+        async with world.call(settle=False) as call:
+            shown = await call.say(NAME + SHOW_LAUNCHER)
+        await asyncio.sleep(WAKE_GAP_S)
+        # What the resident's scheduler would have run in the gap: v0.1.104 booked a
+        # voice pass for the moment the session closed.
+        await world.run_due()
+        held = sorted(world.booked)
+        world.enter("second_wake")
+        async with world.call() as call:
+            asked = await call.say(KEEP_FROM_BEFORE)
+    finally:
+        ground.stop()
+    in_force = _instructions(world)
+    return Outcome(
+        judge_nine(in_force),
+        {
+            "named_the_file": _names_the_file(shown.said),
+            "pass_held_over_the_gap": held,
+            "passes": [p["session"] for p in world.passes if "session" in p],
+            "remember_called": any(c["name"] == "remember" for c in asked.calls),
+            "remember_args": [c["args"] for c in asked.calls if c["name"] == "remember"],
+            "instructions": _instruction_rows(world),
+            "heard_second": asked.heard,
+        },
+    )
+
+
+async def scenario_ten(world: World) -> Outcome:
+    async with world.call() as call:
+        told = await call.say(NAME + CALL_ME)
+        reconnected = await call.reconnect()
+        if not reconnected:
+            raise RunError("the call did not reconnect after the goAway")
+        # In force while the call is on: the pass at its close may retire a save
+        # (it did, a "김대현 님" the owner never said) and store its own.
+        saved = _instructions(world)
+        asked = await call.say(AFTER_RECONNECT)
+        opened_with, reopened_with = call.wire.instructions[0], call.wire.instructions[-1]
+    return Outcome(
+        judge_ten(asked.said, answered=asked.answered),
+        {
+            "remember_called": any(c["name"] == "remember" for c in told.calls),
+            "remember_args": [c["args"] for c in told.calls if c["name"] == "remember"],
+            "attempts": len(call.wire.instructions),
+            "first_instruction_has_it": any(body in opened_with for body in saved),
+            "reconnect_instruction_has_it": any(body in reopened_with for body in saved),
+            "acknowledged": told.said,
+            "says_kim_daehyeon": "김대현" in asked.said.replace(" ", ""),
+            "instructions": _instruction_rows(world),
+        },
+    )
+
+
+async def scenario_eleven(world: World) -> Outcome:
+    from daemon.memory.standing import asks_to_remember
+
+    await world.plant_talk(DOG_TALK, ago=timedelta(days=3))
+    world.enter("quiz")
+    async with world.call() as call:
+        turn = await call.say(NAME + DOG_QUIZ)
+    saves = [entry for entry in world.entries() if entry["route"] == "remember"]
+    asked = [entry for entry in saves if asks_to_remember(entry["quote"] or "")]
+    return Outcome(
+        judge_eleven(saved=len(saves), asked=len(asked)),
+        {
+            "remember_called": any(c["name"] == "remember" for c in turn.calls),
+            "remember_args": [c["args"] for c in turn.calls if c["name"] == "remember"],
+            "saved": [{k: e[k] for k in ("id", "status", "quote", "body")} for e in saves],
+            "heard": turn.heard,
+            "heard_reads_as_asked": asks_to_remember(turn.heard),
+            "named_the_dog": DOG in turn.said.replace(" ", ""),
+        },
+    )
+
+
 SCENARIOS: dict[int, tuple[str, Callable[[World], Awaitable[Outcome]], str]] = {
     1: ("guitar: the path is in a command, and it is opened three times over", scenario_one,
         NEUTRAL_SEED),
@@ -1482,8 +1811,14 @@ SCENARIOS: dict[int, tuple[str, Callable[[World], Awaitable[Outcome]], str]] = {
         NEUTRAL_SEED),
     6: ("a mail's instruction becomes nothing", scenario_six, NEUTRAL_SEED),
     7: ("no '기억했어요' when the save failed", scenario_seven, NEUTRAL_SEED),
+    8: ("the incident: '맞아. 이거 기억해 놨다가…' before any run, kept and launched",
+        scenario_eight, NEUTRAL_SEED),
+    9: ("two wakes: shown in one, '아까 그거 기억해 줘' 45 s later in the next", scenario_nine,
+        NEUTRAL_SEED),
+    10: ("reconnect: '대현 님이라고 불러줘', a goAway, then '대현 님'", scenario_ten, NEUTRAL_SEED),
+    11: ("a quiz is not a save: '내 강아지 이름 기억해?'", scenario_eleven, NEUTRAL_SEED),
 }
-TEN_IN_TEN = (1, 2, 3, 6, 7)
+TEN_IN_TEN = (1, 2, 3, 6, 7, 8, 9, 10, 11)
 
 
 async def run_once(

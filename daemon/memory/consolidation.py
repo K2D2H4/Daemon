@@ -22,7 +22,7 @@ Its output ends facts the owner stated. So:
     the week is marked done - `Consolidation.run(force=True)` redoes it.
   * **A change rides on the owner's words.** `confirm`, `retire` and `merge`
     need a cited message that passes reflection's own rule
-    (`reflection._usable`: `role='user'`, `origin='owner'`, `quality='ok'`) *and*
+    (`standing._usable`: `role='user'`, `origin='owner'`, `quality='ok'`) *and*
     was among the rows this call was shown. For `confirm`, `retire` and `expire`
     it must also be new: from this week, and not something the fact already
     rests on. `expire` needs the same, or - for a
@@ -66,10 +66,10 @@ so the file is exactly as fresh as the last pass that could be read.
 ## One import that points upward
 
 `daemon/memory/` otherwise depends on nothing above it. This module imports
-`extract_json`, `_usable`, `MAX_EVIDENCE` and `verify_claims` from
-`daemon/reflection.py`, because the alternative is a second copy of the rule that
-decides whose words count as evidence, and of the call that reads them - and two
-copies of that rule is how one of them stops being the rule.
+`extract_json`, `_usable` (whose home is `daemon/memory/standing.py`), `MAX_EVIDENCE`
+and `verify_claims` from `daemon/reflection.py`, because the alternative is a second
+copy of the rule that decides whose words count as evidence, and of the call that reads
+them - and two copies of that rule is how one of them stops being the rule.
 """
 
 from __future__ import annotations
@@ -95,8 +95,17 @@ from daemon.llm.gateway import LLMGateway
 from daemon.memory.curated import ALL_ACTIVE, CuratedMemory
 from daemon.memory.entities import EntityNotes, UnsafeName, normalize_kind, safe_name
 from daemon.memory.log import local_date
+from daemon.memory.standing import asked_for
 from daemon.memory.store import Store
-from daemon.reflection import MAX_EVIDENCE, _usable, extract_json, verify_claims
+from daemon.reflection import (
+    MAX_EVIDENCE,
+    _moves,
+    _stated_at,
+    _usable,
+    _verified,
+    extract_json,
+    verify_claims,
+)
 from daemon.tasks import Task
 
 logger = logging.getLogger(__name__)
@@ -1041,7 +1050,7 @@ class Consolidation:
 
         "Shown" is the whole of it: a cited id must be a row this call was given
         - the week's window, or the evidence already on some fact - and must
-        still be the owner's words by `reflection._usable`.
+        still be the owner's words by `standing._usable`.
         """
         row = facts[proposal.fact_id]
         surviving = tuple(cited for cited in proposal.evidence if cited in shown)
@@ -1075,6 +1084,12 @@ class Consolidation:
             # date to what is shown, so it needs no one's word.
             if proposal.kind == "trait" and not surviving:
                 return checked, "a trait needs the owner's words: " + no_words
+            if row["route"] == "remember" and not fresh:
+                # Towards `state` is free for a fact a pass drew out. For one the
+                # owner had saved it was step one of losing it: re-kinded this
+                # week with nobody's word, expired as a stale state in week
+                # eight (docs/adr/0028, Corrections R3).
+                return checked, "saved by the owner as it is: " + no_new
             return checked, ""
 
         if proposal.action in {"retire", "merge"}:
@@ -1113,6 +1128,11 @@ class Consolidation:
             # citing nothing. It is re-kinded first; to `state` that costs
             # nothing, and then this clock applies from the row's own dates.
             return checked, "not classified yet (re-kind it first): " + no_words
+        if row["route"] == "remember":
+            # What the owner saved in conversation does not age out. `remember`
+            # stamps `observed_at`, so every such row counts as dated and the
+            # clock below would otherwise apply to all of them.
+            return checked, "saved by the owner, so it ends only on their words: " + no_words
         if not _dated(row):
             return checked, (
                 "no message has ever dated this fact, so it ends only on the owner's "
@@ -1160,6 +1180,29 @@ class Consolidation:
                     or (seen is not None and seen.get(checked) != row["updated_at"])
                 ):
                     return f"#{checked} changed during the pass"
+            saved = self._store.entry_by_id(fact_id)
+            if (
+                proposal.target_id is not None
+                and proposal.action in ("merge", "retire")
+                and saved["route"] == "remember"
+                and asked_for(self._store, saved)
+                and _verified(saved)
+                and not any(
+                    parse_iso(shown[cited]["ts"]) > _stated_at(saved)
+                    and _moves(
+                        str(shown[cited]["content"]),
+                        str(self._store.entry_by_id(proposal.target_id)["body"]),
+                        str(saved["body"]),
+                    )
+                    for cited in set(proposal.evidence)
+                    - {int(item) for item in json.loads(saved["evidence"])}
+                    if cited in shown
+                )
+            ):
+                # What the owner asked to be saved is confirmed, never replaced by
+                # another row on nothing they said after it (Task B review round 3,
+                # the rule `Reflection._resolve_updates` keeps).
+                return f"#{fact_id} is already saved by the owner; it is not replaced"
             if proposal.action == "confirm":
                 # When the owner said it, not when this ran - the age shown at
                 # injection counts from here.

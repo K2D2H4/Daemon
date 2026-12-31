@@ -868,8 +868,10 @@ async def test_the_continuity_block_carries_the_fresh_tail_under_a_nonce(
     assert "history" in block and "not a new request" in block
     # And the persona owns the voice: the tail is rough transcripts, and a model
     # that style-matched them switched register mid-conversation (measured live -
-    # the owner's "왜 갑자기 반말해?"). The block must say whose manner wins.
-    assert "persona alone" in block and "do not imitate" in block
+    # the owner's "왜 갑자기 반말해?"). The block must say whose manner wins - the
+    # persona's and the standing instructions', which outrank it (docs/adr/0028,
+    # corrections of 2027-01-01).
+    assert "from your persona and from the 상시 지시" in block and "do not imitate" in block
 
 
 async def test_stale_history_yields_no_block(data_dir: Path) -> None:
@@ -1354,10 +1356,12 @@ class _Ran:
     def __len__(self) -> int:
         return 1
 
-    async def execute(self, calls: Any, context: Any) -> Outcome:
-        return Outcome(
-            results=[ToolResult(call.id, call.name, "했다", ran=True) for call in calls]
-        )
+    async def execute(self, calls: Any, context: Any, *, after: Any = None) -> Outcome:
+        results = [ToolResult(call.id, call.name, "했다", ran=True) for call in calls]
+        for call, result in zip(calls, results, strict=True):
+            if after is not None:
+                await after(call, result)
+        return Outcome(results=results)
 
 
 def _acting(
@@ -1787,6 +1791,9 @@ class FakeStanding:
 
     def facts(self, limit: int = 50) -> list[RecalledItem]:
         return [self._item(*pair, "trait") for pair in self._facts[:limit]]
+
+    def bound_actions(self) -> dict[int, Any]:
+        return {}
 
 
 def _position(blocks: tuple[str, ...], needle: str) -> int:

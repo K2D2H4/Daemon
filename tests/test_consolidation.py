@@ -399,6 +399,126 @@ async def test_a_fresh_state_or_a_trait_expires_on_the_owners_words(
     assert status(store, fresh) == "expired"
 
 
+async def test_a_merge_never_ends_what_the_owner_asked_to_be_saved(
+    data_dir: Path, store: Store, curated: CuratedMemory, notes: EntityNotes
+) -> None:
+    """Task B review round 3: a pass may confirm the owner's own save, never put
+    another row in its place - the weekly pass included."""
+    # Spoken: the utterance is attached a minute after the call it asked for.
+    asked = said(store, "우리 강아지 이름은 키위야, 기억해 줘", days_ago=10 - 1 / 1440)
+    saved = await curated.add(
+        "강아지 이름은 키위다", kind="trait", origin="owner", route="remember",
+        session_kind="interactive", evidence=(asked,), quote="우리 강아지 이름은 키위야, 기억해 줘",
+        observed_at=NOW - timedelta(days=10), now=NOW - timedelta(days=10),
+    )
+    other = await fact(curated, "강아지 키위를 키운다", kind="trait", days_ago=60)
+    run, _ = pass_for(
+        data_dir, store, curated, notes,
+        reply(
+            {"id": saved, "action": "merge", "target": other, "evidence": [asked]},
+            {"id": other, "action": "keep"},
+        ),
+    )
+
+    result = await run.run(NOW)
+
+    assert status(store, saved) == "active"
+    assert result.applied == []
+    assert any("already saved by the owner" in why for _p, why in result.rejected), result.rejected
+
+
+@pytest.mark.parametrize("with_its_words", [False, True])
+async def test_a_later_word_of_the_owners_may_retire_their_save(
+    data_dir: Path, store: Store, curated: CuratedMemory, notes: EntityNotes, with_its_words: bool
+) -> None:
+    """Review round 3, I1: immune only from what rests on nothing said after it -
+    and citing the save's own words beside the later one changes nothing (round 4)."""
+    asked = said(store, "우리 강아지 이름은 키위야, 기억해 줘", days_ago=10)
+    saved = await curated.add(
+        "강아지 이름은 키위다", kind="trait", origin="owner", route="remember",
+        session_kind="interactive", evidence=(asked,), quote="우리 강아지 이름은 키위야, 기억해 줘",
+        observed_at=NOW - timedelta(days=10), now=NOW - timedelta(days=10),
+    )
+    renamed = said(store, "강아지 이름 망고로 바꿨어", days_ago=2)
+    other = await fact(curated, "강아지 이름은 망고다", kind="trait", days_ago=2,
+                       evidence=(renamed,))
+    run, _ = pass_for(
+        data_dir, store, curated, notes,
+        reply(
+            {"id": saved, "action": "retire", "target": other,
+             "evidence": [asked, renamed] if with_its_words else [renamed]},
+            {"id": other, "action": "keep"},
+        ),
+    )
+
+    result = await run.run(NOW)
+
+    assert [(p.action, p.fact_id) for p in result.applied] == [("retire", saved)], result.rejected
+    assert status(store, saved) == "retired"
+
+
+async def test_a_later_word_that_changes_nothing_does_not_retire_the_save(
+    data_dir: Path, store: Store, curated: CuratedMemory, notes: EntityNotes
+) -> None:
+    """Review round 6, 1: "고마워" said after the save is not what retires it."""
+    asked = said(store, "우리 강아지 이름은 키위야, 기억해 줘", days_ago=10)
+    saved = await curated.add(
+        "강아지 이름은 키위다", kind="trait", origin="owner", route="remember",
+        session_kind="interactive", evidence=(asked,), quote="우리 강아지 이름은 키위야, 기억해 줘",
+        observed_at=NOW - timedelta(days=10), now=NOW - timedelta(days=10),
+    )
+    thanks = said(store, "고마워", days_ago=2)
+    other = await fact(curated, "강아지 이름은 망고다", kind="trait", days_ago=60)
+    run, _ = pass_for(
+        data_dir, store, curated, notes,
+        reply(
+            {"id": saved, "action": "retire", "target": other, "evidence": [asked, thanks]},
+            {"id": other, "action": "keep"},
+        ),
+    )
+
+    result = await run.run(NOW)
+
+    assert status(store, saved) == "active"
+    assert any("already saved by the owner" in why for _p, why in result.rejected), result.rejected
+
+
+@pytest.mark.parametrize(
+    ("saved_body", "line", "later_line", "replaced_by"),
+    [
+        ("호칭은 대현 님이다", "내 호칭은 대현 님이야, 기억해 줘", "님 빼고 그냥 대현이라고 불러",
+         "호칭은 대현이다"),
+        ("기상 시간은 세 시 반이다", "나 세 시 반에 일어나, 기억해 줘", "반 빼고 세 시로 바꿔",
+         "기상 시간은 세 시다"),
+    ],
+)
+async def test_a_later_word_taking_a_word_out_retires_the_save(
+    data_dir: Path, store: Store, curated: CuratedMemory, notes: EntityNotes,
+    saved_body: str, line: str, later_line: str, replaced_by: str,
+) -> None:
+    """Review round 7: a plain word the replacement drops, named with what takes
+    it out, is a later word of the owner's - the weekly pass may retire the save."""
+    asked = said(store, line, days_ago=10)
+    saved = await curated.add(
+        saved_body, kind="trait", origin="owner", route="remember",
+        session_kind="interactive", evidence=(asked,), quote=line,
+        observed_at=NOW - timedelta(days=10), now=NOW - timedelta(days=10),
+    )
+    later = said(store, later_line, days_ago=2)
+    other = await fact(curated, replaced_by, kind="trait", days_ago=2, evidence=(later,))
+    run, _ = pass_for(
+        data_dir, store, curated, notes,
+        reply(
+            {"id": saved, "action": "retire", "target": other, "evidence": [asked, later]},
+            {"id": other, "action": "keep"},
+        ),
+    )
+
+    result = await run.run(NOW)
+
+    assert [(p.action, p.fact_id) for p in result.applied] == [("retire", saved)], result.rejected
+
+
 async def test_merge_retires_duplicate_pointing_at_winner(
     data_dir: Path, store: Store, curated: CuratedMemory, notes: EntityNotes
 ) -> None:

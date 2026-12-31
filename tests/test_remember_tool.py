@@ -36,6 +36,9 @@ from daemon.tools.remember_tool import (
     MAX_EVIDENCE,
     REMEMBER_PER_TURN,
     REMEMBER_TOOL_NAME,
+    SHOWN_ROWS,
+    SHOWN_VOICE_ROWS,
+    SHOWN_VOICE_WINDOW,
     Remember,
 )
 from daemon.tools.runner import ToolRunner, TurnContext
@@ -480,6 +483,63 @@ async def test_an_instruction_keeps_its_day_words(
     )
 
     assert _entry(store, _saved_id(reply))["body"] == "'오늘 일정'이라고 하면 캘린더를 연다"
+    assert _entry(store, _saved_id(reply))["valid_until"] is None
+
+
+async def test_an_instructions_own_span_is_written_as_a_date(
+    tool: Remember, store: Store, sessions: SessionTracker
+) -> None:
+    """"내일부터 요체로", left as it was said, means "from tomorrow" on every later day
+    (docs/adr/0028, corrections of 2027-01-01, R8). Only the span is anchored: the
+    trigger words in the same sentence stay as the owner will say them."""
+    _say(store, sessions, "내일부터 요체로 말해 줘. 그리고 '오늘 일정' 하면 캘린더 열어 줘")
+    today = clock.local(clock.now()).date()
+    tomorrow = today + timedelta(days=1)
+    year = "" if tomorrow.year == today.year else f"{tomorrow.year}년 "
+
+    reply = await tool.run(
+        {"what": "내일부터 요체로 말하고, '오늘 일정' 하면 캘린더를 연다", "kind": "instruction"}
+    )
+
+    row = _entry(store, _saved_id(reply))
+    assert row["body"] == (
+        f"{year}{tomorrow.month}월 {tomorrow.day}일부터 요체로 말하고, "
+        "'오늘 일정' 하면 캘린더를 연다"
+    )
+    assert row["valid_until"] is None
+
+
+@pytest.mark.parametrize(
+    ("what", "days_on"),
+    [
+        ("오늘만 반말로 말한다", 0),
+        ("오늘 하루만 반말로 말한다", 0),
+        ("이번 주만 반말로 말한다", None),
+    ],
+)
+async def test_only_today_or_this_week_ends_then_without_until(
+    tool: Remember, store: Store, sessions: SessionTracker, what: str, days_on: int | None
+) -> None:
+    _say(store, sessions, f"{what.removesuffix('말한다')}해 줘")
+    today = clock.local(clock.now()).date()
+    sunday = today + timedelta(days=6 - today.weekday())
+
+    reply = await tool.run({"what": what, "kind": "instruction"})
+
+    row = _entry(store, _saved_id(reply))
+    end = today if days_on == 0 else sunday
+    assert row["valid_until"] == end.isoformat()
+
+
+async def test_an_until_the_model_gave_is_kept_over_only_today(
+    tool: Remember, store: Store, sessions: SessionTracker
+) -> None:
+    _say(store, sessions, "오늘만 반말로 해 줘")
+    later = (clock.local(clock.now()).date() + timedelta(days=2)).isoformat()
+
+    reply = await tool.run({"what": "오늘만 반말로 말한다", "kind": "instruction", "until": later})
+
+    assert _entry(store, _saved_id(reply))["valid_until"] == later
 
 
 async def test_until_is_stored_as_the_end_date(
@@ -544,6 +604,126 @@ async def test_same_body_twice_confirms_instead_of_duplicating(
     assert curated.read_core(data_dir).active == ["연희동에 산다"]
 
 
+async def test_an_older_instruction_said_again_ends_the_one_it_replaces_and_moves_up(
+    tool: Remember, store: Store, sessions: SessionTracker, data_dir: Path
+) -> None:
+    """"반말로 하라고 했다가 다시 존댓말로": the repeat of the older instruction comes
+    with `replaces`, and is honoured - not answered "already remembered" and dropped
+    (review round 1, minor 3)."""
+    _say(store, sessions, "앞으로 존댓말로 해 줘")
+    polite = _saved_id(await tool.run({"what": "존댓말로 말한다", "kind": "instruction"}))
+    _say(store, sessions, "아니 앞으로 반말로 해 줘")
+    casual = _saved_id(await tool.run({"what": "반말로 말한다", "kind": "instruction"}))
+    _say(store, sessions, "역시 앞으로 존댓말로 해 줘")
+
+    reply = await tool.run(
+        {"what": "존댓말로 말한다", "kind": "instruction", "replaces": casual}
+    )
+
+    assert reply == f"already remembered as #{polite}"
+    ended = _entry(store, casual)
+    assert (ended["status"], ended["superseded_by"]) == ("retired", polite)
+    assert [int(row["id"]) for row in store.active_instructions()] == [polite]
+    assert curated.read_core(data_dir).instructions == ["존댓말로 말한다"]
+
+
+async def test_an_instruction_said_again_goes_above_one_said_after_it(
+    tool: Remember, store: Store, sessions: SessionTracker, data_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    minutes = iter(range(100))
+    monkeypatch.setattr(clock, "now", lambda: SAID + timedelta(minutes=next(minutes)))
+    _say(store, sessions, "앞으로 요체로 말해 줘")
+    first = _saved_id(await tool.run({"what": "요체로 말한다", "kind": "instruction"}))
+    _say(store, sessions, "앞으로 나를 대현 님이라고 불러 줘")
+    second = _saved_id(
+        await tool.run({"what": "사용자를 대현 님이라고 부른다", "kind": "instruction"})
+    )
+    _say(store, sessions, "요체로 말하라니까, 기억해 줘")
+
+    await tool.run({"what": "요체로 말한다", "kind": "instruction"})
+
+    assert [int(row["id"]) for row in store.active_instructions()] == [first, second]
+    assert curated.read_core(data_dir).instructions == [
+        "요체로 말한다", "사용자를 대현 님이라고 부른다"]
+
+
+async def test_a_repeat_after_reading_outside_text_neither_replaces_nor_moves_up(
+    tool: Remember, store: Store, sessions: SessionTracker, data_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The reviewer's probes, inverted (review round 2): a page was read, so the
+    owner's words can no longer be told from the page's. A repeat that would end an
+    instruction or put an older one back on top waits like any other save."""
+    minutes = iter(range(100))
+    monkeypatch.setattr(clock, "now", lambda: SAID + timedelta(minutes=next(minutes)))
+    _say(store, sessions, "앞으로 존댓말로 해 줘")
+    polite = _saved_id(await tool.run({"what": "존댓말로 말한다", "kind": "instruction"}))
+    _say(store, sessions, "아니 앞으로 반말로 해 줘")
+    casual = _saved_id(await tool.run({"what": "반말로 말한다", "kind": "instruction"}))
+    _say(store, sessions, "이 페이지 읽어 줘")
+    _did(store, sessions, "read_page", {"url": "https://example.com"}, outside=True)
+    _say(store, sessions, "응 그래")
+    confirmed = _entry(store, polite)["last_confirmed_at"]
+
+    reply = await tool.run({"what": "존댓말로 말한다", "kind": "instruction", "replaces": casual})
+    plain = await tool.run({"what": "존댓말로 말한다", "kind": "instruction"})
+
+    assert reply.startswith(f"already remembered as #{polite}")
+    assert f"#{casual} is not replaced" in reply
+    assert plain.startswith(f"already remembered as #{polite}")
+    assert _entry(store, casual)["status"] == "active"
+    assert _entry(store, polite)["last_confirmed_at"] == confirmed
+    assert [int(row["id"]) for row in store.active_instructions()] == [casual, polite]
+
+
+async def test_a_repeat_of_a_facts_words_cannot_end_an_instruction(
+    tool: Remember, store: Store, sessions: SessionTracker
+) -> None:
+    """`replaces` is checked against the row the words matched, not the kind the
+    model named: a fact said again must not end a standing instruction."""
+    _say(store, sessions, "나 연희동 살아")
+    fact = _saved_id(await tool.run({"what": "연희동에 산다", "kind": "fact"}))
+    _say(store, sessions, "앞으로 존댓말로 해 줘")
+    polite = _saved_id(await tool.run({"what": "존댓말로 말한다", "kind": "instruction"}))
+    _say(store, sessions, "연희동 산다니까")
+
+    with pytest.raises(ToolError):
+        await tool.run({"what": "연희동에 산다", "kind": "instruction", "replaces": polite})
+
+    assert _entry(store, polite)["status"] == "active"
+    assert _entry(store, fact)["status"] == "active"
+
+
+async def test_a_repeat_that_replaces_is_one_write(
+    tool: Remember, store: Store, sessions: SessionTracker, data_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Confirmed and replacing in one rewrite of core.md, so nothing can land between the two."""
+    _say(store, sessions, "앞으로 존댓말로 해 줘")
+    polite = _saved_id(await tool.run({"what": "존댓말로 말한다", "kind": "instruction"}))
+    _say(store, sessions, "아니 앞으로 반말로 해 줘")
+    casual = _saved_id(await tool.run({"what": "반말로 말한다", "kind": "instruction"}))
+    _say(store, sessions, "역시 앞으로 존댓말로 해 줘")
+    before = _entry(store, polite)
+    writes: list[str] = []
+    real = curated.write_private_replace
+
+    def counted(path: Path, text: str) -> None:
+        writes.append(text)
+        real(path, text)
+
+    monkeypatch.setattr(curated, "write_private_replace", counted)
+    reply = await tool.run(
+        {"what": "존댓말로 말한다", "kind": "instruction", "replaces": casual}
+    )
+
+    assert len(writes) == 1, "one rewrite for the confirmation and the replacement"
+    assert reply == f"already remembered as #{polite}"
+    assert _entry(store, casual)["status"] == "retired"
+    assert _entry(store, polite)["evidence"] != before["evidence"]
+
+
 async def test_the_same_body_waiting_to_be_checked_is_not_stored_twice(
     tool: Remember, store: Store, sessions: SessionTracker
 ) -> None:
@@ -562,13 +742,20 @@ async def test_the_same_body_waiting_in_another_session_does_not_swallow_a_clean
     tool: Remember, store: Store, sessions: SessionTracker, data_dir: Path
 ) -> None:
     """Session A read a mail and saved X as pending. Session B read nothing and the
-    owner says X: that is a memory of its own, in force now, not A's still waiting."""
+    owner says X: that is a memory of its own, in force now, not A's still waiting.
+
+    B is far enough on that nothing of A is in front of the model any more
+    (`SHOWN_ROWS`). While A's rows are still in the window B's save waits too:
+    `tests/test_memory_edge_cases.py`."""
     _say(store, sessions, "방금 온 메일 읽어 줘")
     _did(store, sessions, "google__get_gmail_message", {"id": "m1"}, outside=True)
     _say(store, sessions, "나 연희동 살아, 기억해")
     waiting = _saved_id(await tool.run({"what": "연희동에 산다", "kind": "fact"}))
     assert _entry(store, waiting)["status"] == "pending"
 
+    sessions.open(SAID + timedelta(hours=2))
+    for index in range(SHOWN_ROWS):
+        _say(store, sessions, f"오늘 한 일 {index}번째 이야기야")
     sessions.open(SAID + timedelta(hours=3))
     said = _say(store, sessions, "나 연희동 사는 거 기억해 줘")
     reply = await tool.run({"what": "연희동에 산다", "kind": "fact"})
@@ -986,14 +1173,16 @@ async def test_an_utterance_reported_while_a_save_is_being_written_is_bound_afte
         session_id=voice_sessions.current,
     )
 
-    async def to_thread(func: Any, *args: Any) -> Any:
+    real = curated.write_private_replace
+
+    def write(*args: Any) -> Any:
         assert store.conn.in_transaction
         voice_sessions.recorded(said, reported)
         assert store.conn.in_transaction, "the listener committed the save early"
         assert json.loads(_entry(store, first)["evidence"]) == []
-        return func(*args)
+        return real(*args)
 
-    monkeypatch.setattr(curated.asyncio, "to_thread", to_thread)
+    monkeypatch.setattr(curated, "write_private_replace", write)
 
     second = _saved_id(await voice_tool.run({"what": "연희동에 산다", "kind": "fact"}))
 
@@ -1224,6 +1413,20 @@ async def test_a_typed_remember_goes_through_the_real_loop_into_the_next_turn(
         assert row["quote"] == "앞으로는 다나까 말고 해요체로 말해 줘"
     finally:
         store.close()
+
+
+def test_the_window_remember_checks_is_the_window_the_model_is_shown() -> None:
+    """`Remember._shown_outside` looks at as many rows as the model is replayed.
+    Fewer, and a forward the model can still read stops making a save wait."""
+    import inspect
+
+    from daemon import companion
+    from daemon.loop import ConversationLoop
+
+    turns = inspect.signature(ConversationLoop.__init__).parameters["context_turns"].default
+    assert SHOWN_ROWS == turns
+    assert SHOWN_VOICE_ROWS == companion.CONTINUITY_MESSAGES
+    assert SHOWN_VOICE_WINDOW == timedelta(minutes=companion.CONTINUITY_WINDOW_MINUTES)
 
 
 def test_the_description_sends_when_to_speak_first_to_its_own_tool(

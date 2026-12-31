@@ -29,6 +29,7 @@ from daemon.llm.gateway import LLMGateway
 from daemon.loop import FAILURE_NOTICE, ConversationLoop
 from daemon.memory.actions import ActionRecord
 from daemon.memory.base import LoggedMessage, MemoryWriter, Recall, RecalledItem
+from daemon.memory.sessions import SessionTracker
 from daemon.tasks import Task
 from daemon.tools.base import ToolResult
 from daemon.tools.policy import Claimed
@@ -660,6 +661,33 @@ async def test_voice_inbound_is_recorded_as_a_voice_session(data_dir: Path) -> N
 
     assert [m.session_kind for m in memory.records] == ["voice", "voice"]
     assert [m.modality for m in memory.records] == ["voice", "voice"]
+
+
+async def test_a_message_delivered_late_joins_the_conversation_its_reply_is_in(
+    data_dir: Path, fake_provider: FakeProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Sent while the machine slept and delivered half an hour later, stamped with
+    Telegram's own date. Sessioned by that date it joined a conversation that had
+    already been gone over, its reply went into a new one, and no pass read the
+    sentence (docs/adr/0028, Corrections R10)."""
+    sent = datetime(2027, 1, 1, 3, 10, tzinfo=UTC)
+    monkeypatch.setattr(clock, "now", lambda: sent + timedelta(minutes=30))
+    sessions = SessionTracker("text")
+    earlier = sessions.stamp(sent - timedelta(minutes=10))
+    memory = FakeMemory()
+
+    await ConversationLoop(
+        FakeChannel(
+            [InboundMessage(text="참, 다음 주부터 화요일은 재택이야", sender_id="42",
+                            received_at=sent, channel="fake")]
+        ),
+        gateway_for(fake_provider),
+        Companion(memory, data_dir=data_dir, sessions=sessions),
+    ).run()
+
+    asked, reply = memory.records
+    assert asked.ts == sent  # it keeps the time it carries
+    assert asked.session_id == reply.session_id != earlier
 
 
 # --- recall (M1b) -----------------------------------------------------------

@@ -22,12 +22,19 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from daemon import timesense
-from daemon.companion import STANDING_INSTRUCTION_CHARS, fact_line, instruction_line, within
+from daemon.companion import (
+    STANDING_INSTRUCTION_CHARS,
+    as_launched,
+    fact_line,
+    instruction_line,
+    within,
+)
 from daemon.memory.base import RecalledItem
 from daemon.memory.consolidation import PROFILE_FILE
 from daemon.memory.entities import proactive_eligible
 from daemon.memory.log import from_iso, local_date, utc_iso
-from daemon.memory.store import Store
+from daemon.memory.standing import StandingReader
+from daemon.memory.store import Store, instruction_said
 from daemon.proactivity import agenda, candidates, rails, topics
 from daemon.proactivity.base import Reading
 from daemon.proactivity.journal import Journal, Quiet, end_of_local_day
@@ -335,7 +342,7 @@ def _rules_block(rules: Sequence[str]) -> tuple[str, Sequence[str]]:
 
 
 def _instructions_block(now: datetime, store: Store) -> str:
-    """What the owner asked for "from now on", newest first: the lines the chat
+    """What the owner asked for "from now on", said last first: the lines the chat
     prompt shows, cut where it cuts them (`daemon/companion.py`, `instruction_line`
     and `within`), so she speaks first the way she answers.
 
@@ -358,18 +365,32 @@ def _instructions_block(now: datetime, store: Store) -> str:
             )
             if row["created_at"] <= latest
         ),
-        key=lambda row: (row["updated_at"], row["id"]),
+        # When the owner said it, or last said it again, never `updated_at`, which a
+        # restore or a promote moves (docs/adr/0028, corrections of 2027-01-01, R4).
+        key=lambda row: (instruction_said(row), row["id"]),
         reverse=True,
     )
+    try:
+        # With the call each is followed with, as the chat prompt and the voice
+        # opening show it (review round 1); a read that fails costs the arrows only.
+        calls = {
+            entry_id: as_launched(tool, arguments)
+            for entry_id, (tool, arguments) in StandingReader(store).bound_actions().items()
+        }
+    except Exception:
+        logger.exception("wake: the calls instructions are bound to could not be read")
+        calls = {}
     lines = []
+    ids = []
     for row in rows:
         if row["origin"] == "untrusted":
             logger.warning(
                 "wake: instruction %s has an untrusted origin and is not shown", row["id"]
             )
             continue
-        lines.append(instruction_line(row["id"], row["body"]))
-    body = within(lines, STANDING_INSTRUCTION_CHARS)
+        lines.append(instruction_line(row["id"], row["body"], calls.get(int(row["id"]))))
+        ids.append(int(row["id"]))
+    body = within(lines, STANDING_INSTRUCTION_CHARS, ids=ids)
     return "\n".join(["## 상시 지시", *(body or ["(없다)"])])
 
 

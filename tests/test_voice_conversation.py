@@ -2205,6 +2205,9 @@ class _Opening:
     def facts(self, limit: int = 500) -> list[RecalledItem]:
         return self._facts[:limit]
 
+    def bound_actions(self) -> dict[int, Any]:
+        return {}
+
 
 def opened(session: FakeSession, recall: Any, *facts: RecalledItem) -> VoiceConversation:
     """A conversation whose session was opened the way `run_voice` opens one: with

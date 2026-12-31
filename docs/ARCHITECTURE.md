@@ -205,16 +205,20 @@ during the conversation, not only at night, and every surface reads the same one
 |---|---|---|---|
 | what was done | `Companion.run_tools` on the owner's turn, through `ActionLog` (`daemon/memory/actions.py`) | `action` records in the day's log, mirrored in `actions` | the next turns' window (`action_notes`), `recall`, the passes (arguments only, never results) |
 | which conversation | `SessionTracker` (`daemon/memory/sessions.py`), one per surface | `session_id` columns | the session pass, `recall`, outside-text checks |
-| saved in the turn | the `remember` tool (`daemon/tools/remember_tool.py`) | `data/memory/core.md` + `memory_entries` (`route='remember'`); `pending` if the session had read outside text | the next reply |
+| saved in the turn | the `remember` tool (`daemon/tools/remember_tool.py`) | `data/memory/core.md` + `memory_entries` (`route='remember'`); `pending` if the session had read outside text, or text that is not the owner's is still in the window the model is shown | the next reply |
 | standing instructions and facts | `remember`, the passes | `data/memory/core.md` (`## 상시 지시`, `## 지금`) | `StandingReader` (`daemon/memory/standing.py`): every text turn, voice opening, wake context |
 | a lookup | - | - | the owner's `recall` tool (`MemoryRecall.lookup`), no model call |
 
 **The session pass.** `daemon/session_pass.py` decides only *when*: a typed
 conversation books a one-shot for `DAEMON_SESSION_QUIET_MINUTES` after its last row,
-a voice session books one when it closes, and boot re-books what a restart lost.
+a voice session books one for three minutes after it closes - moved again while
+the next wake goes on - and boot re-books what a restart lost.
 `Reflection.run_session` does the pass: the same extraction with the session as its
 range, plus the check `remember` was promised (promote, leave, or retire with the
-reason). A settled session leaves `data/memory/reflections/sessions/<id>.md`. The 04:00
+reason). That check reads the conversation before and after the session as well
+(15 minutes either side) and every command run in them, and a memory the owner asked
+for is kept when the verifier only could not find it in the words - it is retired
+only when the words go against it (ADR 0028, Corrections 2027-01-01). A settled session leaves `data/memory/reflections/sessions/<id>.md`. The 04:00
 pass reads only what has no marker, then tidies: exact duplicates, a remembered
 relative day written out as its date, what is past its date.
 
@@ -495,10 +499,18 @@ does:
 2. write and fsync the markdown, atomically, via `fs.write_private_replace`.
 3. commit the mirror.
 
+**No `await` between 1 and 3** ([ADR 0028](adr/0028-memory-is-written-in-the-conversation.md),
+corrections of 2027-01-01). Step 2 used to run on a thread; the await let another
+connection's insert - the owner's next utterance, an action record - wait on the
+write lock in sqlite's busy handler, which blocks the loop, so step 3 could not run
+either and the other write failed "database is locked". The two fsyncs are now paid
+on the loop (about 0.2 ms for a live-size file, `daemon/MEASURED.md`).
+
 Read it by where each failure lands. A failure at 2 rolls step 1 back, so neither
 side moved. A failure at 3 leaves the fact in the markdown and not in the mirror
-— which is the recoverable direction, because `curated.rebuild` puts it back on
-the next `daemon reindex`. The reverse order fails the other way: a committed row
+— which is the recoverable direction, because `curated.rebuild` puts it back at
+the next boot, which reconciles `data/memory/core.md` against a populated mirror too, or the next
+`daemon reindex`. The reverse order fails the other way: a committed row
 whose sentence never reached the file is a fact that exists only in the
 rebuildable index, and no rebuild can invent it.
 
@@ -509,11 +521,19 @@ and every change of status takes the same three steps: `CuratedMemory.set_status
 (retire, expire, restore) and `curated.expire_due` (a `valid_until` that passed,
 run once at boot and inside every rewrite). Each bullet ends in a stamp such as
 `— 상태, 9/2 확인`; it is rendered from columns and stripped on the way back in, so
-a rebuild restores bodies and history but never a kind or a date.
+a rebuild restores bodies and history but never a kind or a date - except three marks
+read back since 2027-01-01 (ADR 0028, corrections): `~YYYY-MM-DD` (the row's end
+date), `먼저 꺼내지 않음` and `사장님 복원`. A line the owner deletes by hand under
+`## 상시 지시` withdraws that instruction at the resident's next boot, and a line they
+reword replaces it - only when the owner changed the file: `data/memory/.core.md.written`
+holds the hash of the last file the daemon wrote, and a file that is that text, or older
+than it, is the daemon's own behind the mirror and is rendered again instead.
 
 That is also why `daemon reindex` now restores all three tiers rather than just
-messages. Boot (and a standalone `daemon voice`) replays the log, and when the
-mirror holds no memory at all it runs those same three rebuilds, so a lost database
+messages. Boot (and a standalone `daemon voice`) replays the log - matching records
+to rows by time and content, so a record lost in the middle is the one put back -
+reconciles `data/memory/core.md` against the mirror, and when the mirror holds no memory at all
+it runs the other two rebuilds as well, so a lost database
 never gets `data/memory/core.md` rewritten from nothing. A rebuild that only replayed the log would drop every curated fact and
 every entity note — the exact loss non-negotiable 1 exists to make impossible.
 What it cannot restore is provenance: rebuilt facts come back with default

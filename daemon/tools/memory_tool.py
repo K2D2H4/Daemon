@@ -44,6 +44,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from daemon import clock
 from daemon.llm.base import ToolSpec
+from daemon.tools import turn as turn_context
 from daemon.tools.base import ToolError
 
 if TYPE_CHECKING:
@@ -264,6 +265,14 @@ def _turn_row(store: Store) -> sqlite3.Row | None:
     own reply, a proactive line): whatever asked for this is not written
     down yet.
     """
+    named = turn_context.answered()
+    if named is not None:
+        # The turn says which row it answers (`Companion.record`). The newest row
+        # of the log is somebody else's as soon as another surface writes one
+        # while the model is out.
+        row = store.messages_by_ids([named]).get(named)
+        if row is not None and row["role"] == "user" and row["session_kind"] != "voice":
+            return row
     rows = store.recent(1)
     if not rows:
         return None

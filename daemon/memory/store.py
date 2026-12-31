@@ -51,6 +51,14 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 """
 
 
+def instruction_said(row: sqlite3.Row) -> str:
+    """When the owner last asked for an instruction: the later of when it was said
+    and when it was last said again, or when it was stored. What the list of them is
+    ordered by, everywhere it is shown (`Store.active_instructions`)."""
+    stamps = [stamp for stamp in (row["observed_at"], row["last_confirmed_at"]) if stamp]
+    return max(stamps) if stamps else str(row["created_at"])
+
+
 class Store:
     """Owns one sqlite connection.
 
@@ -1403,7 +1411,7 @@ class Store:
 
         Unfiltered on purpose - overheard rows, forwarded rows and rebuilt ones
         all come back. Which of them may be evidence is the reader's rule
-        (`reflection._usable`), and a reader cannot apply it to rows it was never
+        (`standing._usable`), and a reader cannot apply it to rows it was never
         handed.
         """
         return self.conn.execute(
@@ -1926,17 +1934,27 @@ class Store:
         ).fetchall()
 
     def active_instructions(self, limit: int = 30) -> list[sqlite3.Row]:
-        """Standing instructions in force, newest first.
+        """Standing instructions in force, the one the owner said last first.
 
         Not `active_entries`' order: when a budget cuts this list, the one that
         must survive is the latest thing the owner asked for, not the one a model
         scored highest. An instruction given an end date leaves on it, as a fact
         does.
+
+        "Last" is when it was said (`observed_at`, or `created_at` on a row with
+        none), never `updated_at`: a promote, a restore and a rebuild all move
+        that, and the prompt reads the upper line as the one that wins - an older
+        instruction put back would overrule the one that corrected it
+        (docs/adr/0028, corrections of 2027-01-01). Or when it was last said again
+        (`last_confirmed_at`), if that is later (`instruction_said`): the owner
+        repeating an older instruction is asking for it over the ones since
+        (review round 1).
         """
         return self.conn.execute(
             "SELECT * FROM memory_entries WHERE status = 'active' AND kind = 'instruction' "
             "AND (valid_until IS NULL OR valid_until >= ?) "
-            "ORDER BY updated_at DESC, id DESC LIMIT ?",
+            "ORDER BY COALESCE(MAX(observed_at, last_confirmed_at), observed_at, "
+            "last_confirmed_at, created_at) DESC, id DESC LIMIT ?",
             (local_date(clock.now()), limit),
         ).fetchall()
 
@@ -2232,6 +2250,18 @@ class Store:
         if commit:
             self.conn.commit()
 
+    def set_entry_evidence_actions(
+        self, entry_id: int, action_ids: Sequence[int], *, commit: bool = True
+    ) -> None:
+        """Replace one memory's `evidence_actions` and touch nothing else: what
+        `standing.freeze_bindings` writes the call an instruction is bound to into."""
+        self.conn.execute(
+            "UPDATE memory_entries SET evidence_actions = ? WHERE id = ?",
+            (json.dumps([int(item) for item in action_ids]), int(entry_id)),
+        )
+        if commit:
+            self.conn.commit()
+
     def set_entry_quote(self, entry_id: int, quote: str, *, commit: bool = True) -> bool:
         """Give a memory the owner's words verbatim, when it has none. False, and
         nothing changed, when there is no such row or it already has a quote.
@@ -2244,6 +2274,44 @@ class Store:
         cursor = self.conn.execute(
             "UPDATE memory_entries SET quote = ? WHERE id = ? AND (quote IS NULL OR quote = '')",
             (quote, int(entry_id)),
+        )
+        if commit:
+            self.conn.commit()
+        return cursor.rowcount > 0
+
+    def set_entry_note(
+        self, entry_id: int, reason: str | None, *, by: str, commit: bool = True
+    ) -> bool:
+        """Say why a memory is as it is, without moving it: `status_reason` and
+        `status_by` of a row that is `active` or `pending`. False when there is
+        no such row or it already says exactly that.
+
+        For a memory the owner asked for that a pass could not verify
+        (docs/adr/0028, Corrections R1): it keeps its status, and this is the
+        only place that says nobody confirmed it. `updated_at` is left alone, as
+        in `confirm_entry` - being looked at does not make a memory newer.
+        """
+        cursor = self.conn.execute(
+            "UPDATE memory_entries SET status_reason = ?, status_by = ? "
+            "WHERE id = ? AND status IN ('active', 'pending') "
+            "AND (status_reason IS NOT ? OR status_by IS NOT ?)",
+            (reason, by, int(entry_id), reason, by),
+        )
+        if commit:
+            self.conn.commit()
+        return cursor.rowcount > 0
+
+    def clear_entry_valid_until(self, entry_id: int, *, commit: bool = True) -> bool:
+        """Take the end date off a memory. False when it had none.
+
+        The other half of `insert_entry`'s `valid_until`: `remember` stores the
+        date the model gave, and the pass that checks the memory removes one the
+        owner's words do not state (`reflection.Reflection._weigh`).
+        """
+        cursor = self.conn.execute(
+            "UPDATE memory_entries SET valid_until = NULL "
+            "WHERE id = ? AND valid_until IS NOT NULL",
+            (int(entry_id),),
         )
         if commit:
             self.conn.commit()
@@ -3023,7 +3091,7 @@ class Store:
         the newest `limit` of it.
 
         The weekly pass's window (`daemon/memory/consolidation.py`). The same
-        three columns reflection's evidence rule reads (`reflection._usable`),
+        three columns reflection's evidence rule reads (`standing._usable`),
         applied in the query so that nothing else is even shown: `role='user'`,
         `origin='owner'`, `quality='ok'`, in a session the owner was part of.
         Nor a row rebuilt from the markdown (`reindexed`), for the reason
@@ -3047,7 +3115,7 @@ class Store:
         For the one-time review (`daemon/memory/review.py`), which asks of each
         entity whether its name was ever said to the daemon or only overheard,
         so it needs the set-aside rows as well as the `ok` ones and applies
-        `reflection._usable` itself. A substring, not FTS: a name is matched
+        `standing._usable` itself. A substring, not FTS: a name is matched
         inside "유젯에서" and "UJET.cx", which whole-token search misses.
         `lower()` folds ASCII only, which is all the folding a name here needs -
         Hangul has no case.
