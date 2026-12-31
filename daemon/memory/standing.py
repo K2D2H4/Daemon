@@ -26,6 +26,7 @@ import sqlite3
 from pathlib import PurePath
 from typing import Any
 
+from daemon.clock import parse_iso
 from daemon.memory.base import RecalledItem
 from daemon.memory.recall import curated_item
 from daemon.memory.store import Store
@@ -123,10 +124,19 @@ class StandingReader:
         "기타 연습 사이트 띄워 달라고 하면 이거 바로 실행해 줘" points at a call the
         owner had just watched run. The instruction's words name it loosely ("Guitar
         폴더의 start.command"); the call says exactly what was started. So an
-        instruction is bound to the last `open_path` or `run_command` of its own
-        conversation whose target its words name - not a call made from somebody
-        else's text, not one rebuilt from the markdown, and not a fallback the
-        words do not name.
+        instruction is bound to an `open_path` or `run_command` whose target its
+        words name - not a call made from somebody else's text, not one rebuilt from
+        the markdown, and not a fallback the words do not name. Which one (review
+        round 1, `_bound_call`): one the save cited before any other of its
+        conversation; of those, one whose whole target - or folder and file name -
+        the words name before one named by its file name alone; and then the one
+        nearest the moment it was said. Never simply the last: a later run of
+        another project's start.command in the same conversation took the binding,
+        and the exemption with it. Once the conversation is settled the choice is
+        written into the row (`freeze_bindings`) and does not move again.
+
+        What the call was run with stays on it - a command's `effect` - so that
+        the one the owner watched is the one compared (`Companion.remembered_call`).
 
         Only for an instruction in force that is the owner's own and that they asked
         to be kept (`asks_to_remember`): the call is shown on its line, and the command
@@ -137,12 +147,22 @@ class StandingReader:
         """
         bound: dict[int, BoundCall] = {}
         for row in self._store.active_instructions(STANDING_ROWS):
-            if row["origin"] != "owner" or not row["session_id"] or not self._asked(row):
-                continue
-            call = _named_call(row["body"], self._candidates(row))
-            if call is not None:
-                bound[int(row["id"])] = call
+            found = self._bound(row)
+            if found is not None:
+                bound[int(row["id"])] = found[1]
         return bound
+
+    def _bound(self, row: sqlite3.Row) -> tuple[int, BoundCall, bool] | None:
+        """The action id, the call and whether the save cited it, for one row; None
+        when it has no call. A row that cannot be read is logged and has none: one
+        bad row does not take every other instruction's call with it."""
+        try:
+            if row["origin"] != "owner" or not row["session_id"] or not self._asked(row):
+                return None
+            return _bound_call(row, *self._candidates(row))
+        except (ValueError, TypeError, sqlite3.Error):
+            logger.exception("standing: the call of instruction %s could not be read", row["id"])
+            return None
 
     def _asked(self, row: sqlite3.Row) -> bool:
         # The sentence the save was bound to - its quote - and not the other rows
@@ -150,19 +170,21 @@ class StandingReader:
         # request behind one save sat among those of the next (review round 1).
         return asks_to_remember(str(row["quote"] or ""))
 
-    def _candidates(self, row: sqlite3.Row) -> list[sqlite3.Row]:
-        """The calls of the instruction's conversation, and those it cites, oldest first."""
-        cited = [int(i) for i in json.loads(row["evidence_actions"] or "[]")]
-        rows = {int(a["id"]): a for a in self._store.actions_for_session(row["session_id"])}
-        rows.update(self._store.actions_by_ids(cited))
-        return sorted(
-            (
+    def _candidates(self, row: sqlite3.Row) -> tuple[list[sqlite3.Row], list[sqlite3.Row]]:
+        """The calls the save cites, and the other calls of its conversation."""
+        cited_ids = [int(i) for i in json.loads(row["evidence_actions"] or "[]")]
+        cited = self._store.actions_by_ids(cited_ids)
+        session = self._store.actions_for_session(row["session_id"])
+        rest = [a for a in session if int(a["id"]) not in cited]
+
+        def usable(actions: Any) -> list[sqlite3.Row]:
+            return [
                 a
-                for a in rows.values()
+                for a in actions
                 if a["tool"] in BINDABLE_TOOLS and not a["outside"] and not a["reindexed"]
-            ),
-            key=lambda a: (a["ts"], a["id"]),
-        )
+            ]
+
+        return usable(cited.values()), usable(rest)
 
     def facts(self, limit: int = STANDING_ROWS) -> list[RecalledItem]:
         """The facts, most important first, with no query to rank them by. The same
@@ -177,35 +199,100 @@ class StandingReader:
         ]
 
 
-def _named_call(body: str, candidates: list[sqlite3.Row]) -> BoundCall | None:
-    """The last of `candidates` whose target `body` names, as a call."""
-    for action in reversed(candidates):
-        try:
-            arguments = json.loads(action["arguments"])
-        except ValueError:
+def freeze_bindings(store: Store, session_id: str) -> dict[int, int]:
+    """Write into each instruction of this conversation the call it is bound to,
+    when that call is not one the save cited, returning {entry id: action id}.
+
+    Called when the conversation is settled (`Reflection.run_session`), when its
+    calls are all on record: the id is appended to the row's `evidence_actions`,
+    and from then on `_bound_call` takes it as cited, before any call made later.
+    No schema change - the column exists for what a memory rests on, and this is
+    that. A row already bound to a call it cites is left as it is."""
+    reader = StandingReader(store)
+    frozen: dict[int, int] = {}
+    for row in store.active_instructions(STANDING_ROWS):
+        if row["session_id"] != session_id:
             continue
-        key = "target" if action["tool"] == "open_path" else "command"
-        value = arguments.get(key) if isinstance(arguments, dict) else None
-        if isinstance(value, str) and value.strip() and _names(body, value.strip()):
-            return str(action["tool"]), {key: value.strip()}
+        found = reader._bound(row)
+        if found is None or found[2]:
+            continue
+        cited = [int(i) for i in json.loads(row["evidence_actions"] or "[]")]
+        store.set_entry_evidence_actions(int(row["id"]), [*cited, found[0]], commit=False)
+        frozen[int(row["id"])] = found[0]
+    if frozen:
+        store.conn.commit()
+    return frozen
+
+
+def _bound_call(
+    row: sqlite3.Row, cited: list[sqlite3.Row], rest: list[sqlite3.Row]
+) -> tuple[int, BoundCall, bool] | None:
+    """The call of `row`'s save: one it cites first, then one of its conversation;
+    within each, the best named (`_names`) and then the nearest the save."""
+    said = parse_iso(row["observed_at"] or row["created_at"])
+    for actions, was_cited in ((cited, True), (rest, False)):
+        best: tuple[tuple[int, float, int], int, BoundCall] | None = None
+        for action in actions:
+            call = _as_call(action)
+            if call is None:
+                continue
+            rank = _names(row["body"], call[1][_ARGUMENT[call[0]]])
+            if not rank:
+                continue
+            key = (-rank, abs((parse_iso(action["ts"]) - said).total_seconds()), int(action["id"]))
+            if best is None or key < best[0]:
+                best = (key, int(action["id"]), call)
+        if best is not None:
+            return best[1], best[2], was_cited
     return None
 
 
-def _names(body: str, target: str) -> bool:
-    """Does the instruction's text name this target: the whole of it, or - for a
-    single path - its file name ("…Guitar 폴더의 start.command 파일")."""
+_ARGUMENT = {"open_path": "target", "run_command": "command"}
+
+
+def _as_call(action: sqlite3.Row) -> BoundCall | None:
+    """An action record as the call it was: what it started, and the `effect` a
+    command was run with."""
+    try:
+        arguments = json.loads(action["arguments"])
+    except ValueError:
+        return None
+    if not isinstance(arguments, dict):
+        return None
+    key = _ARGUMENT[action["tool"]]
+    value = arguments.get(key)
+    if not isinstance(value, str) or not value.strip():
+        return None
+    call: dict[str, Any] = {key: value.strip()}
+    if isinstance(arguments.get("effect"), str):
+        call["effect"] = arguments["effect"]
+    return str(action["tool"]), call
+
+
+def _names(body: str, target: str) -> int:
+    """How the instruction's text names this target: 2 for the whole of it, or -
+    for a single path - its file name with the folder it is in ("…/Users/me/Guitar
+    폴더의 start.command 파일", or "Guitar 폴더의"); 1 for the file name alone; 0 for
+    not at all."""
     if _stands_in(body, target) or _stands_in(body, target.rstrip("/")):
-        return True
+        return 2
     if re.match(r"^[a-zA-Z][a-zA-Z0-9+.\-]*://", target):
-        return False
+        return 0
     try:
         words = shlex.split(target)
     except ValueError:
-        return False
+        return 0
     if len(words) != 1:
-        return False
-    name = PurePath(words[0].rstrip("/")).name
-    return len(name) >= 3 and _stands_in(body, name)
+        return 0
+    path = PurePath(words[0].rstrip("/"))
+    if len(path.name) < 3 or not _stands_in(body, path.name):
+        return 0
+    folder = path.parent
+    if str(folder) not in ("", ".", "/") and (
+        _stands_in(body, str(folder)) or (len(folder.name) >= 3 and _stands_in(body, folder.name))
+    ):
+        return 2
+    return 1
 
 
 def _stands_in(body: str, token: str) -> bool:

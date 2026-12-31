@@ -72,7 +72,7 @@ from daemon.memory.curated import ALL_ACTIVE, MAX_INJECTED, CuratedMemory
 from daemon.memory.curated import expire_due as expire_due_facts
 from daemon.memory.entities import EntityNotes, UnsafeName
 from daemon.memory.sessions import SESSION_QUIET
-from daemon.memory.standing import asks_to_remember
+from daemon.memory.standing import asks_to_remember, freeze_bindings
 from daemon.memory.store import Store
 from daemon.memory.timeparse import AFTER_RE as _AFTER_RE
 from daemon.memory.timeparse import ISO_IN_TEXT_RE as _ISO_IN_TEXT_RE
@@ -1693,6 +1693,12 @@ class Reflection:
                 messages_read=len(every),
                 detail="the conversation is not over yet",
             )
+
+        # Over, so its calls are all on record: the call each of its instructions is
+        # bound to is written into the row, and a later run cannot move it (review
+        # round 1). Mirror only; nothing of it is in `core.md`.
+        async with self._writing():
+            freeze_bindings(self._store, session_id)
 
         rows = [row for row in every if eligible(row)]
         first = log.from_iso(every[0]["ts"]) if every else clock_now()

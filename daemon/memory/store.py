@@ -2238,6 +2238,18 @@ class Store:
         if commit:
             self.conn.commit()
 
+    def set_entry_evidence_actions(
+        self, entry_id: int, action_ids: Sequence[int], *, commit: bool = True
+    ) -> None:
+        """Replace one memory's `evidence_actions` and touch nothing else: what
+        `standing.freeze_bindings` writes the call an instruction is bound to into."""
+        self.conn.execute(
+            "UPDATE memory_entries SET evidence_actions = ? WHERE id = ?",
+            (json.dumps([int(item) for item in action_ids]), int(entry_id)),
+        )
+        if commit:
+            self.conn.commit()
+
     def set_entry_quote(self, entry_id: int, quote: str, *, commit: bool = True) -> bool:
         """Give a memory the owner's words verbatim, when it has none. False, and
         nothing changed, when there is no such row or it already has a quote.

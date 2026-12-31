@@ -1055,3 +1055,25 @@ def test_a_voice_session_with_only_the_daemons_line_books_nothing() -> None:
     schedule.closed(VOICE)
 
     assert booked.jobs == {}
+
+
+async def test_settling_freezes_the_call_an_instruction_is_bound_to(
+    data_dir: Path, store: Store
+) -> None:
+    """The save came before the run, so it cites none; settled, the run it is bound
+    to is written into the row and a later run cannot take its place (review round
+    1, `standing.freeze_bindings`)."""
+    words = say(store, "앞으로 기타 사이트 띄워 달라 하면 이거 실행해 줘")
+    saved = await curated.CuratedMemory(data_dir, store).add(
+        "기타 사이트를 띄워 달라 하면 start.command 를 연다.", origin="owner",
+        session_kind="interactive", kind="instruction", route="remember", session_id=SID,
+        evidence=[words], quote="앞으로 기타 사이트 띄워 달라 하면 이거 실행해 줘",
+        observed_at=NOW, now=NOW,
+    )
+    ran = act(store, "open_path", {"target": "/Users/me/Guitar/start.command"}, minutes=0.2)
+    night, _model = session_pass(data_dir, store, reply(facts=[]))
+
+    await night.run_session(SID, force=True)
+
+    assert entry(store, saved)["status"] == "active"
+    assert json.loads(entry(store, saved)["evidence_actions"]) == [ran]

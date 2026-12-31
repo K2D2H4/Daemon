@@ -755,17 +755,29 @@ class Companion:
             logger.exception("standing: the calls instructions are bound to could not be read")
             return False
         wanted = _call_key(name, arguments)
+        # With the `effect` the owner watched it run with: a call bound as a delete
+        # is never let through on the instruction, and one labelled otherwise now
+        # is not the call they stood behind (review round 1).
         return wanted is not None and any(
-            _call_key(tool, bound_arguments) == wanted for tool, bound_arguments in bound.values()
+            _call_key(tool, bound_arguments) == wanted
+            and bound_arguments.get("effect") != "delete"
+            and bound_arguments.get("effect") == arguments.get("effect")
+            for tool, bound_arguments in bound.values()
         )
 
     def _standing_read(self, *, facts: bool, now: datetime | None) -> tuple[str, str]:
         if self._standing is None:
             return "", ""
         try:
+            calls = self._bound_calls()
+        except Exception:
+            # Apart from the lists: a call that cannot be read costs the `→` on a
+            # line, never the instructions themselves (review round 1).
+            logger.exception("standing: the calls instructions are bound to could not be read")
+            calls = {}
+        try:
             instructions = self._standing.instructions()
             known = self._standing.facts() if facts else []
-            calls = self._bound_calls()
             moment = clock.now() if now is None else now
             text, shown = _standing_parts(
                 instructions, known, secrets.token_hex(4), now=moment, actions=calls
@@ -1432,7 +1444,7 @@ def instruction_line(
 def as_launched(tool: str, arguments: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
     """A call as it is to be made again: a bare launcher run with `run_command` is
     opened instead, which leaves it running (`daemon/tools/builtin.py`, R6)."""
-    if tool == "run_command":
+    if tool == "run_command" and arguments.get("effect") != "delete":
         launcher = bare_launcher(str(arguments.get("command") or ""))
         if launcher is not None:
             return "open_path", {"target": launcher}

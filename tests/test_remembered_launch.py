@@ -21,6 +21,7 @@ import os
 import platform
 import signal
 import socket
+import sqlite3
 import stat
 import sys
 import time
@@ -36,7 +37,7 @@ from daemon.companion import MEMORY_RULES, Companion, render_standing
 from daemon.llm.base import ToolCall
 from daemon.memory import curated
 from daemon.memory.sessions import SessionTracker
-from daemon.memory.standing import StandingReader
+from daemon.memory.standing import StandingReader, freeze_bindings
 from daemon.memory.store import Store
 from daemon.tools.base import Registry, ToolError
 from daemon.tools.builtin import PathScope, RunCommand, builtin_tools
@@ -272,7 +273,7 @@ def test_an_instructions_line_carries_the_call_it_is_followed_with(
     reader = StandingReader(store)
     # What was run on the day, and the words that name it.
     assert reader.bound_actions() == {
-        live["guitar"]: ("run_command", {"command": GUITAR}),
+        live["guitar"]: ("run_command", {"command": GUITAR, "effect": "none"}),
         live["console"]: ("open_path", {"target": "http://localhost:18787/admin"}),
     }
 
@@ -458,3 +459,147 @@ def test_an_instruction_a_rebuild_restored_has_no_call(store: Store) -> None:
                        session_kind="reflection", modality="text", now=T0, kind="instruction")
 
     assert StandingReader(store).bound_actions() == {}
+
+
+# --- which call an instruction is bound to, and that it stays bound (review round 1) --------
+
+OTHER = "/Users/gimdaehyeon/Downloads/other-project/start.command"
+
+
+def _exempt(store: Store, tool: str, arguments: dict[str, Any]) -> bool:
+    companion = Companion(FakeMemory(), data_dir=NO_DATA_DIR, standing=StandingReader(store))
+    return companion.remembered_call(tool, arguments)
+
+
+async def test_a_later_run_of_another_launcher_does_not_move_the_binding(
+    data_dir: Path, store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The reviewer's probe, inverted: the owner's run, then five minutes later a run
+    of another project's start.command in the same conversation."""
+    monkeypatch.setattr(clock, "now", lambda: T0 + timedelta(hours=1))
+    entry = await _instruct(curated.CuratedMemory(data_dir, store), GUITAR_BODY,
+                            quote=GUITAR_QUOTE)
+    _act(store, "open_path", {"target": GUITAR}, seconds=10)
+    _act(store, "open_path", {"target": OTHER}, seconds=300)
+
+    assert StandingReader(store).bound_actions() == {entry: ("open_path", {"target": GUITAR})}
+    assert _exempt(store, "open_path", {"target": GUITAR})
+    assert not _exempt(store, "open_path", {"target": OTHER})
+
+
+async def test_the_call_the_save_cited_comes_before_any_other(
+    data_dir: Path, store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(clock, "now", lambda: T0 + timedelta(hours=1))
+    cited = _act(store, "open_path", {"target": "/Users/me/old/start.command"}, seconds=-30)
+    entry = await _instruct(curated.CuratedMemory(data_dir, store),
+                            "기타 사이트 열어 달라 하면 start.command 를 연다.",
+                            quote=GUITAR_QUOTE, evidence_actions=[cited])
+    _act(store, "open_path", {"target": "/Users/me/new/start.command"}, seconds=2)
+
+    assert StandingReader(store).bound_actions() == {
+        entry: ("open_path", {"target": "/Users/me/old/start.command"})}
+
+
+async def test_the_run_nearest_the_save_is_the_one(
+    data_dir: Path, store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(clock, "now", lambda: T0 + timedelta(hours=1))
+    _act(store, "open_path", {"target": "/Users/me/a/start.command"}, seconds=-600)
+    _act(store, "open_path", {"target": "/Users/me/b/start.command"}, seconds=20)
+    _act(store, "open_path", {"target": "/Users/me/c/start.command"}, seconds=900)
+    entry = await _instruct(curated.CuratedMemory(data_dir, store),
+                            "기타 사이트 열어 달라 하면 start.command 를 연다.",
+                            quote=GUITAR_QUOTE)
+
+    assert StandingReader(store).bound_actions() == {
+        entry: ("open_path", {"target": "/Users/me/b/start.command"})}
+
+
+async def test_a_target_the_words_name_whole_outranks_a_nearer_file_name(
+    data_dir: Path, store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(clock, "now", lambda: T0 + timedelta(hours=1))
+    entry = await _instruct(curated.CuratedMemory(data_dir, store), GUITAR_BODY,
+                            quote=GUITAR_QUOTE)
+    _act(store, "open_path", {"target": "/tmp/x/start.command"}, seconds=3)
+    _act(store, "open_path", {"target": GUITAR}, seconds=200)
+
+    assert StandingReader(store).bound_actions() == {entry: ("open_path", {"target": GUITAR})}
+
+
+async def test_the_binding_is_frozen_once_and_a_later_run_cannot_move_it(
+    data_dir: Path, store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Frozen into the row's `evidence_actions`: what `freeze_bindings` writes when
+    the conversation is settled. Without it the full-path run would win."""
+    monkeypatch.setattr(clock, "now", lambda: T0 + timedelta(hours=1))
+    entry = await _instruct(curated.CuratedMemory(data_dir, store), GUITAR_BODY,
+                            quote=GUITAR_QUOTE)
+    first = _act(store, "open_path", {"target": "/tmp/x/start.command"}, seconds=3)
+
+    assert freeze_bindings(store, SID) == {entry: first}
+    assert json.loads(store.entry_by_id(entry)["evidence_actions"]) == [first]
+    assert freeze_bindings(store, SID) == {}, "frozen once"
+    _act(store, "open_path", {"target": GUITAR}, seconds=200)
+
+    assert StandingReader(store).bound_actions() == {
+        entry: ("open_path", {"target": "/tmp/x/start.command"})}
+
+
+# --- what the owner stood behind is the whole call (review round 1, minor 6) -----------------
+
+
+async def test_the_bound_call_keeps_the_effect_it_was_run_with(
+    data_dir: Path, store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(clock, "now", lambda: T0 + timedelta(hours=1))
+    entry = await _instruct(curated.CuratedMemory(data_dir, store),
+                            "정리해 달라 하면 make clean 을 실행한다.",
+                            quote="앞으로 정리해 달라 하면 이거 해 줘")
+    _act(store, "run_command", {"command": "make clean", "effect": "none"}, seconds=5)
+
+    assert StandingReader(store).bound_actions() == {
+        entry: ("run_command", {"command": "make clean", "effect": "none"})}
+    assert _exempt(store, "run_command", {"command": "make clean", "effect": "none"})
+    assert not _exempt(store, "run_command", {"command": "make clean", "effect": "delete"})
+    assert not _exempt(store, "run_command", {"command": "make clean"})
+
+
+async def test_a_call_bound_as_a_delete_is_never_exempt(
+    data_dir: Path, store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(clock, "now", lambda: T0 + timedelta(hours=1))
+    await _instruct(curated.CuratedMemory(data_dir, store),
+                    f"기타 사이트 열어 달라 하면 {GUITAR} 를 실행한다.", quote=GUITAR_QUOTE)
+    _act(store, "run_command", {"command": GUITAR, "effect": "delete"}, seconds=5)
+
+    assert not _exempt(store, "run_command", {"command": GUITAR, "effect": "delete"})
+    # And not turned into an open of the launcher, which would carry no effect.
+    assert not _exempt(store, "open_path", {"target": GUITAR})
+
+
+# --- a call that cannot be read costs its arrow, never the list (review round 1, minor 2) ----
+
+
+def test_a_failing_call_read_leaves_the_instructions_in_the_prompt(store: Store) -> None:
+    class Broken(StandingReader):
+        def bound_actions(self) -> dict[int, Any]:
+            raise sqlite3.OperationalError("database is locked")
+
+    store.insert_entry(body="요체로 말한다.", importance=5, trigger_phrases=(), origin="owner",
+                       session_kind="voice", modality="voice", now=T0, kind="instruction")
+    companion = Companion(FakeMemory(), data_dir=NO_DATA_DIR, standing=Broken(store))
+
+    assert "요체로 말한다." in companion.standing_block()
+    assert not companion.remembered_call("open_path", {"target": GUITAR})
+
+
+async def test_one_row_that_cannot_be_read_keeps_the_others_call(
+    data_dir: Path, store: Store, live: dict[str, int]
+) -> None:
+    store.conn.execute("UPDATE memory_entries SET observed_at = 'not a time' WHERE id = ?",
+                       (live["guitar"],))
+
+    assert StandingReader(store).bound_actions() == {
+        live["console"]: ("open_path", {"target": "http://localhost:18787/admin"})}
