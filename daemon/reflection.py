@@ -907,12 +907,22 @@ def _stated_dates(text: str, said: date) -> set[str]:
 def _usable(row: sqlite3.Row) -> bool:
     """May this row be evidence: the owner's own words, to the daemon.
 
-    All three are columns (docs/CONTRACTS.md non-negotiable 3). `messages_for_day`
+    All four are columns (docs/CONTRACTS.md non-negotiable 3). `messages_for_day`
     already filters on `quality`, so that clause is redundant today - on purpose:
     this function is the rule, and it must not start depending on what a query
     upstream of it happens to leave out.
+
+    **Not the request of a handed-over task** (`channel = 'delegate'`,
+    `daemon/delegation.py`). That row is `user` and `owner` because the owner
+    asked by voice, and its words are the voice model's paraphrase, written
+    after whatever that model had read. What the owner said is the voice row.
     """
-    return row["role"] == "user" and row["origin"] == "owner" and row["quality"] == "ok"
+    return (
+        row["role"] == "user"
+        and row["origin"] == "owner"
+        and row["quality"] == "ok"
+        and row["channel"] != "delegate"
+    )
 
 
 def eligible(row: sqlite3.Row) -> bool:
