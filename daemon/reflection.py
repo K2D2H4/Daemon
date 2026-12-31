@@ -1498,6 +1498,13 @@ class Reflection:
             return False
         return clock_now() - log.from_iso(every[-1]["ts"]) < self._quiet
 
+    def _going(self, session_id: str, every: Sequence[sqlite3.Row]) -> bool:
+        """`_still_going`, for a session that may have no row at all: a voice
+        session that stored a memory before anything in it was written down."""
+        if every:
+            return self._still_going(session_id, every)
+        return self._open_voice is not None and session_id in self._open_voice()
+
     async def _reflect(self, date: str, *, force: bool = False) -> Result:
         path = artifact_path(self._data_dir, date)
         if path.exists() and not force:
@@ -1531,6 +1538,17 @@ class Reflection:
                 picked[session_id] = not self._still_going(session_id, every)
                 if picked[session_id]:
                     rows.update({int(r["id"]): r for r in every if eligible(r)})
+        # And a conversation of any day that stored a memory nobody has ruled on:
+        # its own pass never ran or could not finish, or an earlier night could
+        # not read the verifier and left it unmarked for exactly this. Read whole
+        # like the others, so the marker it gets means what a marker means.
+        for session_id in self._store.sessions_with_remembered():
+            if session_id in settled or session_id in picked:
+                continue
+            every = self._store.session_rows(session_id)
+            picked[session_id] = not self._going(session_id, every)
+            if picked[session_id]:
+                rows.update({int(r["id"]): r for r in every if eligible(r)})
         sessions = tuple(session_id for session_id, read in picked.items() if read)
         read = sorted(rows.values(), key=lambda row: (row["ts"], int(row["id"])))
 
@@ -1728,6 +1746,7 @@ class Reflection:
         # is about to be refused must not have a say in any of those.
         checked = _check_evidence(conclusion.facts, rows, problems, scope.actions)
         held = self._weigh(remembered)
+        unruled: set[str | None] = set()
         try:
             verified, held = await self._verify(
                 checked,
@@ -1766,7 +1785,11 @@ class Reflection:
             # be remembered is not a proposal, though, and a reply in the wrong
             # shape is not a ruling on it: it is left exactly as it is - waiting
             # if it was waiting, in force if it was - and the next night that
-            # finds it asks again.
+            # finds it asks again. Finding it is the marker's doing: a memory in
+            # force has no column that says nobody checked it, and a marked
+            # session is never read again - so its session is left unmarked
+            # below, and the next night reads it whole (`_reflect`).
+            unruled = {item.row["session_id"] for item in held if item.ruling == "ask"}
             verified = ()
             problems.extend(
                 f"memory #{item.row['id']} could not be checked and was left as it is: "
@@ -1817,6 +1840,8 @@ class Reflection:
                 # leaves a session its own pass may read again, which a duplicate
                 # is the whole cost of. The other order would lose it.
                 for session_id in scope.sessions:
+                    if session_id in unruled:
+                        continue
                     _write_artifact(
                         session_artifact_path(self._data_dir, session_id),
                         _night_marker(session_id, label, scope.artifact.name),

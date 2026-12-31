@@ -504,10 +504,22 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
             settings, session_id, pass_lock, catchup_lock, app.state.open_voice
         )
 
+    def _session_saved(session_id: str) -> bool:
+        # Asked when a voice session closes with nothing of the owner's recorded
+        # in it. A mirror that cannot say costs the booking, not the close: the
+        # night reads a session that holds a memory nobody ruled on.
+        try:
+            with open_store(settings) as mirror:
+                return bool(mirror.entries_for_session(session_id, route="remember"))
+        except Exception:
+            logger.exception("could not tell whether session %s saved a memory", session_id)
+            return False
+
     session_schedule = SessionSchedule(
         quiet=timedelta(minutes=settings.session_quiet_minutes),
         schedule=_book_session_pass,
         run=_run_session_pass,
+        saved=_session_saved,
     )
     app.state.session_schedule = session_schedule
     scheduler.start()

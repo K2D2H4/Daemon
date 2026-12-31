@@ -876,6 +876,39 @@ def test_voice_close_with_no_rows_schedules_nothing() -> None:
     assert booked.jobs == {}
 
 
+async def test_voice_close_with_a_save_and_no_recorded_word_still_books_the_pass() -> None:
+    """ "기억해 줘" was heard, the tool saved, and the session closed before the
+    utterance was written down. Nothing was said as far as the rows go - and
+    there is a memory in force that nothing has checked."""
+    booked = Booked()
+    schedule = SessionSchedule(
+        quiet=QUIET, schedule=booked.schedule, run=booked.run, saved=lambda sid: sid == VOICE
+    )
+
+    schedule.closed("v20260803T080000Z")
+    assert booked.jobs == {}
+    schedule.closed(VOICE)
+
+    _at, fn = booked.jobs[f"session-{VOICE}"]
+    await fn()
+    assert booked.ran == [VOICE]
+
+
+async def test_a_save_in_a_voice_session_with_no_rows_is_settled_by_its_pass(
+    data_dir: Path, store: Store
+) -> None:
+    """What that booking runs: no row at all, so no words behind the save."""
+    saved = await remembered(data_dir, store, "비밀번호는 1234다", [], sid=VOICE)
+    night, model = session_pass(data_dir, store)
+
+    result = await night.run_session(VOICE)
+
+    assert model.calls == []
+    assert result.status == "written"
+    assert entry(store, saved)["status_reason"] == "no owner words behind it"
+    assert settled_sessions(data_dir) == {VOICE}
+
+
 # --- what a restart left behind ----------------------------------------------
 
 
