@@ -1393,6 +1393,10 @@ async def test_a_later_word_beside_the_saves_own_words_is_not_dropped_as_the_sav
 
     assert corrected in curated.read_core(data_dir).instructions
     assert not any("already saved by the owner" in p for p in result.problems), result.problems
+    # Round 5, 2: and the save it corrects is retired, not left beside it.
+    assert (entry(store, saved)["status"], entry(store, saved)["status_reason"]) == (
+        "retired", "superseded",
+    )
 
 
 @pytest.mark.parametrize("how", ["same words", "updates"])
@@ -1569,3 +1573,115 @@ async def test_a_line_that_says_the_value_aloud_is_read_beside_the_save(
 
 def test_the_verifier_is_told_a_spoken_separator_is_its_symbol() -> None:
     assert "스타트 닷 커맨드" in VERIFY_SYSTEM and "start dot command" in VERIFY_SYSTEM
+
+
+# --- Task B review round 5 ------------------------------------------------------
+
+LATER_CORRECTIONS = {
+    # (saved body, its line, later owner line, the pass's sentence, the word refused)
+    "drops a value": (
+        "기타 사이트 띄워 달라 하면 Guitar 폴더의 start.command 를 연다.",
+        "기타 사이트 띄워 달라 하면 Guitar 폴더의 start.command 를 열어 줘, 기억해 줘",
+        "아니 start.command 말고 그냥 Guitar 폴더만 열어 줘",
+        "기타 사이트 띄워 달라 하면 Guitar 폴더를 연다",
+        "start.command",
+    ),
+    "a name": (
+        "사장님을 김민수 님이라고 부른다",
+        "앞으로 나를 김민수 님이라고 불러 줘, 기억해 줘",
+        "아 미안 김민지 님이라고 불러 줘",
+        "사장님을 김민지 님이라고 부른다",
+        "김민수",
+    ),
+    "a number word": (
+        "세 시에 깨워 준다",
+        "앞으로 매일 세 시에 깨워 줘, 기억해 줘",
+        "아니 네 시로 바꿔 줘",
+        "네 시에 깨워 준다",
+        "세 시",
+    ),
+}
+
+
+@pytest.mark.parametrize("case", list(LATER_CORRECTIONS))
+@pytest.mark.parametrize("across", [False, True])
+async def test_a_later_correction_with_no_updates_replaces_an_unverified_save(
+    data_dir: Path, store: Store, case: str, across: bool
+) -> None:
+    """Round 5, 1 and 2: what the owner said after the save, cited beside its words,
+    is never "already saved" - whatever the new sentence leaves out - and the save
+    it is about is retired, not left beside it."""
+    body, line, later_line, proposal, refused = LATER_CORRECTIONS[case]
+    words, saved = await asked_save(data_dir, store, body, line)
+    sid = S2 if across else SID
+    later = say(store, later_line, sid=sid, minutes=6 if across else 2)
+    night, _model = session_pass(
+        data_dir, store, reply(instructions=[instruction(proposal, [words, later])]),
+        verdict=refusing(refused),
+    )
+
+    await night.run_session(sid, force=True)
+
+    assert (entry(store, saved)["status"], entry(store, saved)["status_reason"]) == (
+        "retired", "superseded",
+    )
+    assert curated.read_core(data_dir).instructions == [proposal]
+
+
+async def test_a_later_correction_across_the_wake_retires_a_verified_save(
+    data_dir: Path, store: Store
+) -> None:
+    words, saved = await asked_save(
+        data_dir, store, "기타 사이트 띄워 달라 하면 Guitar 폴더의 start.command 를 연다.",
+        "앞으로 기타 사이트 띄워 달라 하면 Guitar 폴더의 start.command 열어 줘, 기억해 줘",
+    )
+    later = say(store, "아니 start 말고 run.command 로 열어 줘", sid=S2, minutes=6)
+    corrected = "기타 사이트 띄워 달라 하면 Guitar 폴더의 run.command 를 연다."
+    night, _model = session_pass(
+        data_dir, store, reply(instructions=[instruction(corrected, [words, later])])
+    )
+
+    await night.run_session(S2, force=True)
+
+    assert entry(store, saved)["status"] == "retired"
+    assert curated.read_core(data_dir).instructions == [corrected]
+
+
+@pytest.mark.parametrize(
+    ("saved_body", "proposed"),
+    [
+        ("세 시에 깨워 준다", "네 시에 깨워 준다"),
+        ("세 번째 탭을 연다", "네 번째 탭을 연다"),
+        ("사장님을 김민수 님이라고 부른다", "사장님을 김민지 님이라고 부른다"),
+        ("호칭은 대현님", "호칭은 대현씨"),
+        ("모니터1 에 띄운다", "모니터2 에 띄운다"),
+    ],
+)
+def test_a_number_word_or_a_changed_syllable_is_a_correction(
+    saved_body: str, proposed: str
+) -> None:
+    """Round 5, 3: 세/네 are numbers, not a mishearing; 수/지, 님/씨 and 1/2 are not
+    endings of one word."""
+    from daemon.reflection import _corrects
+
+    assert _corrects(proposed, saved_body)
+
+
+async def test_a_value_the_spoken_reading_would_rewrite_is_still_found(
+    data_dir: Path, store: Store
+) -> None:
+    """Round 5, 4: the line is matched as written too - "open dash 2" holds the
+    app called Dash, which reading "dash" as "-" would lose."""
+    say(store, "open dash 2 그거 말이야")
+    for n in range(12):
+        say(store, f"그리고 {n}번째 얘기인데 그냥 해 본 말이야", minutes=0.1 * (n + 1))
+    await asked_save(
+        data_dir, store, "모니터 띄워 달라 하면 Dash 앱을 연다",
+        "앞으로 모니터 띄워 달라 하면 그 앱 열어 줘, 기억해 줘", minutes=2,
+    )
+    seen, verdict = collecting()
+    night, _model = session_pass(data_dir, store, reply(facts=[]), verdict=verdict)
+
+    await night.run_session(SID, force=True)
+
+    assert any("open dash 2" in said for shown in seen for said in shown), seen

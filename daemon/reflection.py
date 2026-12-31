@@ -458,12 +458,20 @@ def _corrects(proposed: str, saved: str) -> bool:
     return any(not any(_sounds_alike(word, other) for other in gone) for word in new)
 
 
+_ENDINGS = frozenset(
+    "은 는 이 가 을 를 의 에 로 으로 와 과 도 만 께 에서 에게 한테 까지 부터 "
+    "처럼 보다 랑 이랑 하고 라고 이라고 이다 다 요 야 고 서 면 며 지 게 기 죠".split()
+)
+"""What may differ between two forms of one word (`_one_word`): a particle or a
+verb ending. Not a digit and not a syllable of the word - 수/지 in 민수/민지,
+님/씨, 1/2 are changes (review round 5)."""
+
+
 def _one_word(a: str, b: str) -> bool:
     """The same word with another ending: "달라"/"달라고", "폴더를"/"폴더의"."""
-    if a.startswith(b) or b.startswith(a):
-        return True
     shared = len(os.path.commonprefix([a, b]))
-    return shared >= 2 and len(a) - shared <= 1 and len(b) - shared <= 1
+    tails = (a[shared:], b[shared:])
+    return shared >= 1 and all(tail == "" or tail in _ENDINGS for tail in tails)
 
 
 def _sounds_alike(a: str, b: str) -> bool:
@@ -474,8 +482,20 @@ def _sounds_alike(a: str, b: str) -> bool:
     swapped = [(x, y) for x, y in zip(a, b, strict=True) if x != y]
     if len(swapped) != 1:
         return False
+    if (a in _NUMBER_WORDS and b in _NUMBER_WORDS) or all(
+        char in _NUMBER_WORDS for char in swapped[0]
+    ):
+        return False
     x, y = (ord(char) - 0xAC00 for char in swapped[0])
     return 0 <= x < 11172 and 0 <= y < 11172 and x % 588 == y % 588
+
+
+_NUMBER_WORDS = frozenset(
+    "하나 둘 셋 넷 다섯 여섯 일곱 여덟 아홉 열 한 두 세 네 "
+    "일 이 삼 사 오 육 칠 팔 구 십 백 천 만".split()
+)
+"""Hangul numbers: 세/네, 셋/넷 differ by a sound and mean another number - never a
+mishearing for `_sounds_alike` (review round 5)."""
 
 
 _SPOKEN_SYMBOLS = (
@@ -2165,7 +2185,8 @@ class Reflection:
         tokens = concrete_tokens(str(row["body"]))
 
         def holds(text: str) -> bool:
-            lowered = spoken_symbols(text).lower()
+            # As written and as spoken: "open dash 2" holds Dash as well.
+            lowered = f"{text}\n{spoken_symbols(text)}".lower()
             return any(token in lowered for token in tokens)
 
         by_session = {sid: self._store.session_rows(sid) for sid in sessions}
@@ -3363,17 +3384,25 @@ class Reflection:
                 )
                 continue
             if fact.updates is None and holder is None:
+                # A save it is about, that it may end: one the verifier refused, or
+                # one it cites beside something the owner said after it - verified
+                # or not, that is a correction and the save is retired, not left
+                # beside it (review round 5).
                 corrected = next(
                     (
                         save
                         for save in same_words
-                        if not _verified(save)
+                        if (not _verified(save) or not rests_on_it(save))
                         and int(save["id"]) in active
                         and _alike(fact.body, str(save["body"]))
                     ),
                     None,
                 )
-                if corrected is not None and not _corrects(fact.body, str(corrected["body"])):
+                if (
+                    corrected is not None
+                    and rests_on_it(corrected)
+                    and not _corrects(fact.body, str(corrected["body"]))
+                ):
                     problems.append(
                         f"not stored, already saved by the owner as #{corrected['id']}: "
                         f"{fact.body}"

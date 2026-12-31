@@ -578,7 +578,12 @@ place - S10's "김대현 님" corrected to "대현 님" - but only one that corr
 (`_corrects`, review round 4): a value or a word the save lacks. One that only rewords it or
 says less, or whose only new word is a one-syllable sound-alike of the save's ("배현" for
 "대현": same vowel and final), leaves the save as it is and is dropped as already saved -
-what the owner asked for is kept when the transcript misheard it (R1). Of two rows that read the same the night keeps
+what the owner asked for is kept when the transcript misheard it (R1). A Hangul number (세/네, 셋/넷)
+is never a sound-alike, and a word counts as the same word with another ending only when what
+differs is a particle or a verb ending (`_ENDINGS`): 민수/민지, 님/씨 and 1/2 are changes (round
+5). None of this holds back a proposal that also cites something the owner said after the save:
+with or without `updates`, verified or not, that is a correction and retires the save it is
+about (`_alike`) rather than standing beside it. Of two rows that read the same the night keeps
 the owner's save, and of two saves the one that cites what was run. The verifier is shown,
 for the save itself, the assistant sentence across the wake that its request points at - the
 same one a pass's own proposal is shown (`Reflection._answered`), which is read off the rows
@@ -591,7 +596,8 @@ address. A fact citing that conversation counts as this one's only beside a line
 that says something - not the wake word or "음 그리고" alone. A standing instruction is never bound to such
 a call either, whatever road it took into force (`StandingReader._candidates`, round 4). A separator said aloud between two Latin words or digits - "dot"/
 "닷"/"점", "slash"/"슬래시", "underscore"/"언더바", "dash"/"대시" - reads as its symbol when a
-line is matched to a save's values (`spoken_symbols`: "start dot command" holds start.command),
+line is matched to a save's values, as written and as read (`spoken_symbols`: "start dot command"
+holds start.command, and "open dash 2" still holds Dash),
 and the verifier is told the same. `NEAR_SESSION` and `session_start` live in
 `daemon/memory/sessions.py`, so the memory layer cuts with them without importing
 `daemon.reflection`.
