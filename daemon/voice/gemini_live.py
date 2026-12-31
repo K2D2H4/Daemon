@@ -280,6 +280,10 @@ def _ssl_context(cafile: str) -> ssl.SSLContext:
     return ssl.create_default_context(cafile=cafile)
 
 
+KEEPALIVE_BYTES = 3200
+"""100 ms at 16 kHz, 16-bit mono."""
+
+
 class GeminiLiveError(Exception):
     """A live session failed. Never carries the API key - see `_redact`."""
 
@@ -556,6 +560,28 @@ class GeminiLiveSession:
 
     async def __aexit__(self, *exc: object) -> None:
         await self.close()
+
+    async def alive(self, within: float) -> bool:
+        """Whether the server answers a ping within `within` seconds.
+
+        For a session that has been held open and silent (daemon/voice/standby.py): a
+        network that changed underneath leaves a socket that looks open from here.
+        """
+        try:
+            async with asyncio.timeout(within):
+                await (await self._require_open().ping())
+        except (ConnectionClosed, GeminiLiveError, OSError, TimeoutError):
+            return False
+        return True
+
+    async def keepalive(self) -> None:
+        """100 ms of digital zero, so the server does not end a silent session.
+
+        Without it a session nobody speaks to is closed after about 120 s, 1008 "Session
+        closed due to client inactivity." (3 of 3, 2026-12-31). A WebSocket ping does not
+        count as activity. Never microphone audio: there is none to send here.
+        """
+        await self.send_audio(bytes(KEEPALIVE_BYTES))
 
     async def close(self) -> None:
         ws, self._ws = self._ws, None

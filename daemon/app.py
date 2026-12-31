@@ -63,6 +63,7 @@ from daemon.tasks import Task
 from daemon.tools.schema import DESKTOP_TOOL_NAME
 
 if TYPE_CHECKING:  # the wake gate, used only in the signatures below
+    from daemon.config import Route
     from daemon.face import FaceBus
     from daemon.memory.curated import CuratedMemory
     from daemon.memory.entities import EntityNotes
@@ -70,6 +71,7 @@ if TYPE_CHECKING:  # the wake gate, used only in the signatures below
     from daemon.proactivity.journal import Journal, Quiet
     from daemon.proactivity.wake_schedule import WakeSchedule
     from daemon.voice.base import AudioIO, SpeechRecognizer
+    from daemon.voice.standby import VoiceStandby
     from daemon.voice.wake import WakeGate
 
 WakeRound = Callable[[], Awaitable[None]]
@@ -218,6 +220,7 @@ def create_app(
     app.state.tools = None
     app.state.tools_status = "not started"
     app.state.voice_runtime = None
+    app.state.voice_standby = None
     app.state.wake_gate = None
     app.state.mcp = None
     # The lip-sync renderer and the sink that feeds it, both absent until the
@@ -303,6 +306,10 @@ def health_payload(state: Any, settings: Settings) -> dict[str, Any]:
         # leaves a daemon that answers Telegram normally and has simply stopped
         # hearing the room, with nothing anywhere saying so.
         "wake_gate": _wake_health(state),
+        # A standby that never holds anything only makes the first word slower.
+        "voice_standby": standby.describe()
+        if (standby := getattr(state, "voice_standby", None)) is not None
+        else "off",
         # macOS: a wake gate can be "running" while the mic is denied, which
         # reads as a quiet room. Naming the grant here is the difference between
         # a diagnosable and an invisible failure (spec §6).
@@ -686,6 +693,13 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
             logger.error("wake gate not started: %s", exc)
             app.state.wake_status = "unavailable"
         else:
+            app.state.voice_standby = _build_voice_standby(
+                settings, app.state.voice_runtime, app.state.face
+            )
+            if app.state.voice_standby is not None:
+                app.state.standby_task = asyncio.create_task(
+                    app.state.voice_standby.run(), name="voice-standby"
+                )
             app.state.wake_task = asyncio.create_task(
                 _wake_forever(
                     settings,
@@ -708,6 +722,8 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
             "ollama_task",
             "loop_task",
             "wake_task",
+            # After the wake loop, which may be holding a session taken from it.
+            "standby_task",
             "reflection_boot_task",
             "delegation_task",
             "lipsync_task",
@@ -2712,6 +2728,179 @@ def _mood_declaration() -> ToolSpec:
     )
 
 
+def _voice_auth(settings: Settings, route: Route) -> Any:
+    """The Vertex transport's credential, or None where the API key is used."""
+    from daemon.voice import vertex
+
+    # One provider for the whole voice mode, not one per session: it caches the
+    # credential and refreshes it as it expires, and a fresh provider per reconnect
+    # would fetch a new token for every attempt.
+    #
+    # Built from the *resolved* route rather than `voice_provider`, and the session
+    # below branches on this object rather than re-reading the setting: two
+    # conditions for one decision is how a `route_overrides` entry pointing
+    # chat_voice at gemini got a Vertex URI with no credential behind it.
+    return (
+        vertex.auth_headers(settings.vertex_credentials_path)
+        if route.provider == "gemini" and settings.gemini_live_transport == "vertex"
+        else None
+    )
+
+
+async def _voice_setup(
+    companion: Companion, face: FaceBus | None
+) -> tuple[str | None, tuple[ToolSpec, ...]]:
+    """What a voice session is opened with: the system instruction and the tools.
+
+    One place, because `VoiceStandby` opens a session ahead of time and `run_voice` takes
+    it only if it was opened with exactly this.
+    """
+    # Seed and learned rules both, same as the text path, and through the same
+    # `Companion.persona` -> `load_persona`: a conversation surface is a
+    # conversation surface. The proactive judge reaches the same two files too,
+    # just not through this path - it builds its own persona block directly
+    # (daemon/proactivity/judge.py, `Judge._persona`), because a background
+    # tick has no `Companion` to ask.
+    seed = await companion.persona()
+    # Owner, always: whoever the microphone hears counts as the owner, because
+    # nothing here can tell people apart (CONTRACTS 10), and the origin gate offers
+    # tools only to the owner. Empty when tools are off, which leaves the
+    # session declaring none and so never yielding a tool call.
+    tool_specs = companion.specs(origin="owner", surface="voice")
+    # `set_mood` is declared here rather than by `Companion.specs`, and only with a
+    # face attached, for two separate reasons. It is not a tool - it never reaches
+    # `ToolRunner` and leaves no audit row (docs/adr/0018, CONTRACTS 12) - so it has
+    # no business in the list a registry builds. And declaring it without a face
+    # would offer the model a switch wired to nothing. This module is the one
+    # allowed to assemble (CONTRACTS 4), and it is the only place that has both.
+    mood_specs = [_mood_declaration()] if face is not None else []
+    tool_specs = (*tool_specs, *mood_specs)
+    # The tool contract rides with the persona in the system instruction, so the
+    # endpoint getting tools inherits the rules the text path already has instead
+    # of being written without them - which is exactly how voice came to have no
+    # index() call (daemon/companion.py, TOOL_CONTRACT). Only when there is a tool
+    # to use: 200 tokens of rules about a capability the model lacks buys nothing.
+    #
+    # `MOOD_VOICE_INSTRUCTION` only when the switch is actually on offer, same
+    # rule: an instruction about a tool the model does not have is pure tax, and
+    # its "never say this out loud" sentence is load-bearing (0/32 spoken aloud,
+    # `evals/voice_set_mood_spike.py`) rather than decorative.
+    instruction_parts = [
+        block
+        for block in (
+            seed,
+            # Through `Companion.tool_rules`, not the bare constant: the method is
+            # what carries the Google account hint, and the constant is how voice
+            # spent 11 of 18 tool calls failing on an invented `user_google_email`
+            # (2026-09-02, daemon/companion.py `tool_rules`).
+            companion.tool_rules(origin="owner", surface="voice") if tool_specs else "",
+            DESKTOP_CONTRACT
+            if any(spec.name == DESKTOP_TOOL_NAME for spec in tool_specs)
+            else "",
+            MOOD_VOICE_INSTRUCTION if mood_specs else "",
+        )
+        if block
+    ]
+    return "\n\n".join(instruction_parts) or None, tool_specs
+
+
+def _voice_session(
+    settings: Settings,
+    route: Route,
+    vertex_auth: Any,
+    system_instruction: str | None,
+    tool_specs: tuple[ToolSpec, ...],
+) -> Any:
+    """One unopened session on the configured provider."""
+    from daemon.voice import vertex
+    from daemon.voice.gemini_live import WS_URL, GeminiLiveSession
+    from daemon.voice.openai_realtime import OpenAIRealtimeSession
+
+    if route.provider == "openai":
+        return OpenAIRealtimeSession(
+            api_key=settings.openai_api_key,
+            model=route.model,
+            system_instruction=system_instruction,
+            tools=tool_specs,
+            voice_name=settings.openai_realtime_voice,
+        )
+    # The Vertex transport, when it is the one configured: a regional URI,
+    # a bearer-token provider called per connect attempt, and the model
+    # named as a project resource. Everything below is identical either
+    # way - the protocol does not change with the endpoint
+    # (daemon/voice/vertex.py, docs/design/vertex-live-transport.md).
+    url = WS_URL
+    auth = vertex_auth
+    model = route.model
+    if auth is not None:
+        url = vertex.ws_url(settings.vertex_location)
+        model = vertex.model_path(
+            settings.vertex_project, settings.vertex_location, route.model
+        )
+    return GeminiLiveSession(
+        api_key=settings.gemini_api_key,
+        model=model,
+        url=url,
+        auth=auth,
+        # The persona, plus the tool contract when tools are on offer. Without
+        # the persona the model answers as a generic assistant, which is the
+        # one voice PLAN 5 says this product must not have.
+        system_instruction=system_instruction,
+        # What the model may reach this turn. Declared in setup, which is what
+        # lets `receive()` ever yield a tool call - a session offered none
+        # cannot be asked for one (daemon/voice/base.py).
+        tools=tool_specs,
+        # Empty and None pass straight through as "leave it to the server",
+        # so an unconfigured install sends no `realtimeInputConfig` at all -
+        # the behaviour every session had before these settings existed.
+        start_sensitivity=settings.voice_start_sensitivity,
+        end_sensitivity=settings.voice_end_sensitivity,
+        prefix_padding_ms=settings.voice_prefix_padding_ms,
+        silence_duration_ms=settings.voice_silence_duration_ms,
+        # Empty passes straight through as "leave it to the server", exactly
+        # as before this setting existed (daemon/voice/gemini_live.py).
+        voice_name=settings.gemini_live_voice,
+    )
+
+
+def _build_voice_standby(
+    settings: Settings, shared: VoiceRuntime | None, face: FaceBus | None
+) -> VoiceStandby | None:
+    """The session kept ready between conversations, or None when it is off or cannot be.
+
+    Needs the prebuilt runtime: the tools are part of the setup, and building them here
+    would be a second set of MCP connections.
+    """
+    from daemon.voice.standby import VoiceStandby
+
+    if not settings.voice_standby:
+        return None
+    route = settings.route_for(Task.CHAT_VOICE)
+    if route.provider != "gemini" or shared is None:
+        logger.warning(
+            "voice standby off: %s",
+            "no prebuilt voice runtime"
+            if shared is None
+            else f"not measured on provider {route.provider!r}",
+        )
+        return None
+    companion = Companion(
+        shared.writer,
+        data_dir=settings.data_dir,
+        owner_name=settings.owner_name,
+        owner_address_form=settings.owner_address_form,
+        tools=shared.tools,
+        shell=settings.tools_shell,
+    )
+    auth = _voice_auth(settings, route)
+
+    async def build() -> tuple[Any, Any]:
+        setup = await _voice_setup(companion, face)
+        return setup, _voice_session(settings, route, auth, *setup)
+
+    return VoiceStandby(build)
+
+
 async def run_voice(
     settings: Settings,
     *,
@@ -2726,6 +2915,7 @@ async def run_voice(
     woke_at: float | None = None,
     catchup_lock: asyncio.Lock | None = None,
     playback_delay: float = 0.0,
+    standby: VoiceStandby | None = None,
 ) -> int:
     """One spoken conversation at this machine, then exit.
 
@@ -2759,9 +2949,8 @@ async def run_voice(
     from daemon.memory.reindex import reindex
     from daemon.memory.store import Store
     from daemon.memory.writer import FileMemoryWriter
-    from daemon.voice import vertex
-    from daemon.voice.gemini_live import WS_URL, GeminiLiveError, GeminiLiveSession
-    from daemon.voice.openai_realtime import OpenAIRealtimeError, OpenAIRealtimeSession
+    from daemon.voice.gemini_live import GeminiLiveError
+    from daemon.voice.openai_realtime import OpenAIRealtimeError
     from daemon.voice.preopen import PreOpenedSession
     from daemon.voice.timing import VoiceTimeline
 
@@ -2786,19 +2975,7 @@ async def run_voice(
     # id - which is more use than anything this function could say about it.
     route = settings.route_for(Task.CHAT_VOICE)
 
-    # One provider for the whole voice mode, not one per session: it caches the
-    # credential and refreshes it as it expires, and a fresh provider per reconnect
-    # would fetch a new token for every attempt.
-    #
-    # Built from the *resolved* route rather than `voice_provider`, and the session
-    # below branches on this object rather than re-reading the setting: two
-    # conditions for one decision is how a `route_overrides` entry pointing
-    # chat_voice at gemini got a Vertex URI with no credential behind it.
-    vertex_auth = (
-        vertex.auth_headers(settings.vertex_credentials_path)
-        if route.provider == "gemini" and settings.gemini_live_transport == "vertex"
-        else None
-    )
+    vertex_auth = _voice_auth(settings, route)
 
     harden_existing(settings.data_dir)
     # `shared` is the resident's boot-once voice runtime (VoiceRuntime): store,
@@ -2942,106 +3119,19 @@ async def run_voice(
                 store, QualitySidecar(settings.data_dir), wake_aliases=settings.wake_aliases
             ),
         )
-        # Seed and learned rules both, same as the text path, and through the same
-        # `Companion.persona` -> `load_persona`: a conversation surface is a
-        # conversation surface. The proactive judge reaches the same two files too,
-        # just not through this path - it builds its own persona block directly
-        # (daemon/proactivity/judge.py, `Judge._persona`), because a background
-        # tick has no `Companion` to ask.
-        seed = await companion.persona()
-        # Owner, always: whoever the microphone hears counts as the owner, because
-        # nothing here can tell people apart (CONTRACTS 10), and the origin gate offers
-        # tools only to the owner. Empty when tools are off, which leaves the
-        # session declaring none and so never yielding a tool call.
-        tool_specs = companion.specs(origin="owner", surface="voice")
-        # `set_mood` is declared here rather than by `Companion.specs`, and only with a
-        # face attached, for two separate reasons. It is not a tool - it never reaches
-        # `ToolRunner` and leaves no audit row (docs/adr/0018, CONTRACTS 12) - so it has
-        # no business in the list a registry builds. And declaring it without a face
-        # would offer the model a switch wired to nothing. This module is the one
-        # allowed to assemble (CONTRACTS 4), and it is the only place that has both.
-        mood_specs = [_mood_declaration()] if face is not None else []
-        tool_specs = (*tool_specs, *mood_specs)
-        # The tool contract rides with the persona in the system instruction, so the
-        # endpoint getting tools inherits the rules the text path already has instead
-        # of being written without them - which is exactly how voice came to have no
-        # index() call (daemon/companion.py, TOOL_CONTRACT). Only when there is a tool
-        # to use: 200 tokens of rules about a capability the model lacks buys nothing.
-        #
-        # `MOOD_VOICE_INSTRUCTION` only when the switch is actually on offer, same
-        # rule: an instruction about a tool the model does not have is pure tax, and
-        # its "never say this out loud" sentence is load-bearing (0/32 spoken aloud,
-        # `evals/voice_set_mood_spike.py`) rather than decorative.
-        instruction_parts = [
-            block
-            for block in (
-                seed,
-                # Through `Companion.tool_rules`, not the bare constant: the method is
-                # what carries the Google account hint, and the constant is how voice
-                # spent 11 of 18 tool calls failing on an invented `user_google_email`
-                # (2026-09-02, daemon/companion.py `tool_rules`).
-                companion.tool_rules(origin="owner", surface="voice") if tool_specs else "",
-                DESKTOP_CONTRACT
-                if any(spec.name == DESKTOP_TOOL_NAME for spec in tool_specs)
-                else "",
-                MOOD_VOICE_INSTRUCTION if mood_specs else "",
-            )
-            if block
-        ]
-        system_instruction = "\n\n".join(instruction_parts) or None
+        system_instruction, tool_specs = await _voice_setup(companion, face)
+
+        def forget_the_last_session() -> None:
+            companion.commands.new_session()
+            if shared is not None and shared.desktop is not None:
+                shared.desktop.new_session()
 
         def new_session() -> Any:
             """A fresh session per attempt. Reconnecting means starting clean: the
             old one carries a half-flushed transcript, a partial-transcript queue
             nobody will read again, and a log filter holding the API key."""
-            companion.commands.new_session()
-            if shared is not None and shared.desktop is not None:
-                shared.desktop.new_session()
-            if route.provider == "openai":
-                return OpenAIRealtimeSession(
-                    api_key=settings.openai_api_key,
-                    model=route.model,
-                    system_instruction=system_instruction,
-                    tools=tool_specs,
-                    voice_name=settings.openai_realtime_voice,
-                )
-            # The Vertex transport, when it is the one configured: a regional URI,
-            # a bearer-token provider called per connect attempt, and the model
-            # named as a project resource. Everything below is identical either
-            # way - the protocol does not change with the endpoint
-            # (daemon/voice/vertex.py, docs/design/vertex-live-transport.md).
-            url = WS_URL
-            auth = vertex_auth
-            model = route.model
-            if auth is not None:
-                url = vertex.ws_url(settings.vertex_location)
-                model = vertex.model_path(
-                    settings.vertex_project, settings.vertex_location, route.model
-                )
-            return GeminiLiveSession(
-                api_key=settings.gemini_api_key,
-                model=model,
-                url=url,
-                auth=auth,
-                # The persona, plus the tool contract when tools are on offer. Without
-                # the persona the model answers as a generic assistant, which is the
-                # one voice PLAN 5 says this product must not have.
-                system_instruction=system_instruction,
-                # What the model may reach this turn. Declared in setup, which is what
-                # lets `receive()` ever yield a tool call - a session offered none
-                # cannot be asked for one (daemon/voice/base.py).
-                tools=tool_specs,
-                # Empty and None pass straight through as "leave it to the server",
-                # so an unconfigured install sends no `realtimeInputConfig` at all -
-                # the behaviour every session had before these settings existed.
-                start_sensitivity=settings.voice_start_sensitivity,
-                end_sensitivity=settings.voice_end_sensitivity,
-                prefix_padding_ms=settings.voice_prefix_padding_ms,
-                silence_duration_ms=settings.voice_silence_duration_ms,
-                # Empty passes straight through as "leave it to the server", exactly
-                # as before this setting existed (daemon/voice/gemini_live.py).
-                voice_name=settings.gemini_live_voice,
-            )
+            forget_the_last_session()
+            return _voice_session(settings, route, vertex_auth, system_instruction, tool_specs)
 
         screen_pump_factory = None
         if screen_share is not None:
@@ -3074,7 +3164,15 @@ async def run_voice(
             # (daemon/voice/preopen.py has the measurement and the three ways this
             # can go wrong). Only the first attempt: a reconnect in
             # `_voice_attempts` builds and opens its own, as before.
-            first_session = PreOpenedSession(new_session(), timeline=timeline)
+            # And no handshake at all when one was kept ready with this very setup.
+            ready = None
+            if standby is not None:
+                ready = await standby.take((system_instruction, tool_specs))
+            if ready is None:
+                first_session = PreOpenedSession(new_session(), timeline=timeline)
+            else:
+                forget_the_last_session()
+                first_session = PreOpenedSession(ready, timeline=timeline, opened=True)
             first_session.start()
             return await _voice_attempts(
                 new_session,
@@ -3600,30 +3698,36 @@ async def _wake_round(
     from daemon.voice.conversation import CALLED_BY_NAME
 
     name_only = _only_the_wake_word(fired)
-    await run_voice(
-        settings,
-        opening_audio=b"" if name_only else fired.pcm,
-        # What being called *means*, not what it sounded like: the recognizer's
-        # rendering is routinely not the name (see CALLED_BY_NAME), and handing that
-        # over made the daemon puzzle over a word nobody said.
-        opening_text=CALLED_BY_NAME if name_only else "",
-        shared=shared,
-        # Only read on the fallback where `shared` is None and `run_voice` builds
-        # its own tool layer: `correct_memory` must wait behind the nightly pass
-        # there too (`_build_tools`).
-        catchup_lock=getattr(state, "catchup_lock", None),
-        # `state` is `app.state` when this round is the resident's own (the
-        # injected-round tests pass none) - the same bus the text loop publishes
-        # to, so the face reflects a spoken turn exactly as it does a typed one.
-        face=getattr(state, "face", None),
-        # And the same state's lip-sync sink, `None` unless `_lifespan` assembled a
-        # renderer. Read here rather than captured when the wake loop started, so
-        # that the switch is a property of the process rather than of the moment the
-        # gate came up.
-        pcm_sink=getattr(state, "face_pcm_sink", None),
-        woke_at=woke_at,
-        playback_delay=getattr(state, "face_playback_delay", 0.0),
-    )
+    standby = getattr(state, "voice_standby", None)
+    try:
+        await run_voice(
+            settings,
+            opening_audio=b"" if name_only else fired.pcm,
+            # What being called *means*, not what it sounded like: the recognizer's
+            # rendering is routinely not the name (see CALLED_BY_NAME), and handing that
+            # over made the daemon puzzle over a word nobody said.
+            opening_text=CALLED_BY_NAME if name_only else "",
+            shared=shared,
+            # Only read on the fallback where `shared` is None and `run_voice` builds
+            # its own tool layer: `correct_memory` must wait behind the nightly pass
+            # there too (`_build_tools`).
+            catchup_lock=getattr(state, "catchup_lock", None),
+            # `state` is `app.state` when this round is the resident's own (the
+            # injected-round tests pass none) - the same bus the text loop publishes
+            # to, so the face reflects a spoken turn exactly as it does a typed one.
+            face=getattr(state, "face", None),
+            # And the same state's lip-sync sink, `None` unless `_lifespan` assembled a
+            # renderer. Read here rather than captured when the wake loop started, so
+            # that the switch is a property of the process rather than of the moment the
+            # gate came up.
+            pcm_sink=getattr(state, "face_pcm_sink", None),
+            woke_at=woke_at,
+            playback_delay=getattr(state, "face_playback_delay", 0.0),
+            standby=standby,
+        )
+    finally:
+        if standby is not None:
+            standby.release()
     # Let the conversation's Voice-Processing unit finish releasing the microphone
     # before the next round opens a fresh capture on it - see WAKE_REARM_SETTLE_SECONDS.
     await asyncio.sleep(WAKE_REARM_SETTLE_SECONDS)

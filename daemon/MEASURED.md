@@ -1413,3 +1413,26 @@ handshake 0.75 s, compose 0.40 s), 24 interleaved trials per arm:
 Not measured: the real engine, which this Mac could not be asked to build while its
 owner was using it. The new `engine build started` line is how to read the real
 build's start and length off the next rounds.
+
+## A session that waits for the wake word
+
+2026-12-31, `gemini-live-1`, API-key transport, the real `run_voice` and `VoiceStandby`
+with the owner's seed and 14 tools; a stand-in audio device whose first `play` takes 0.6 s
+(the engine), no microphone or speaker. Wake word to the first reply reaching the speaker:
+
+| | replied | median | max |
+|---|---|---|---|
+| dialled at the wake word | 24/24 | 1.17 s | 1.54 s |
+| held for over two minutes, then taken | 24/24 | **0.60 s** | 0.69 s |
+
+0.60 s is the stand-in engine: the audio engine is the floor now, not the server.
+
+- **A session sent nothing is closed after about 120 s**, 1008 "Session closed due to client
+  inactivity." (3 of 3; one asked at 120 s still answered). A WebSocket ping every 20 s, which the client
+  library sends anyway, does not count. 100 ms of digital zero a minute does: alive at 270,
+  480 and 570 s, first audio 0.49-0.62 s after being asked.
+- **One held session in 54 never answered** (30 taken seconds after opening, 24 aged),
+  against 0 of 54 dialled. Its messages were not being recorded, it did not come back in the
+  next 48, and the numbers do not separate the arms. Unexplained, not ruled out.
+- Not measured: the resident's own 57-odd tools and continuity block, a real engine beside
+  it, and what a day of waiting costs.
