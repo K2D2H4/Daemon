@@ -53,6 +53,7 @@ from daemon.face_clips import ClipQueue, wanted
 from daemon.llm.base import Provider, ToolSpec
 from daemon.llm.gateway import LLMGateway
 from daemon.loop import ConversationLoop
+from daemon.memory.actions import ActionLog
 from daemon.memory.base import MemoryWriter, Recall
 from daemon.memory.consolidation import Consolidation, ConsolidationResult
 from daemon.memory.sessions import SessionTracker
@@ -538,6 +539,8 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
                 # channel and writer, where nothing above ran - one with no store
                 # behind it to continue from.
                 sessions=text_sessions or _session_tracker(settings, "text"),
+                # None with an injected writer, like the store itself.
+                actions=ActionLog(settings.data_dir, store) if store is not None else None,
             ),
             max_tool_rounds=settings.tools_max_rounds,
             face=app.state.face,
@@ -2969,6 +2972,7 @@ async def run_voice(
                 store, QualitySidecar(settings.data_dir), wake_aliases=settings.wake_aliases
             ),
             sessions=sessions,
+            actions=ActionLog(settings.data_dir, store),
         )
         # Seed and learned rules both, same as the text path, and through the same
         # `Companion.persona` -> `load_persona`: a conversation surface is a

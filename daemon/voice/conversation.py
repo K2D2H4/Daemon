@@ -2070,6 +2070,11 @@ class VoiceConversation:
                 self._result_out_at = self._speech_gate.heard
         finally:
             self._tool_running = False
+            # What she did, into the log - after the response and never before it:
+            # the model says nothing while a call is pending, so a file write there
+            # is silence. Here even when the response could not be sent: the call
+            # ran, and a session that is ending has no later to write it in.
+            await self._companion.write_actions()
         # What ran is not narrated back - not spoken, and no longer logged here
         # either (docs/CONTRACTS.md 12). The owner's ground-truth record is the
         # `tool_calls` audit row the runner writes for every executed call

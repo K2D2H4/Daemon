@@ -651,8 +651,19 @@ class ConversationLoop:
         messages = [Message(role="system", content=block) for block in blocks]
         messages.extend(self._mood_rule())
         turns = [Message(role=item.role, content=replayed(item)) for item in history]
+        # What she did during the window (`Companion.action_notes`) goes in the same
+        # way as the break lines and in the same pass: both are indexes into
+        # `history`. The sort is stable, so at one index the notes stay in the order
+        # they happened and ahead of a break line.
+        splices = sorted(
+            [
+                *self._companion.action_notes(history, now=moment),
+                *_session_breaks_or_empty(history, moment),
+            ],
+            key=lambda splice: splice[0],
+        )
         # Descending, so an earlier insertion does not shift a later index.
-        for index, line in reversed(_session_breaks_or_empty(history, moment)):
+        for index, line in reversed(splices):
             turns.insert(index, Message(role="system", content=line))
         messages.extend(turns)
 

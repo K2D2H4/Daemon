@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from time import perf_counter
 from typing import Any, Protocol
@@ -303,8 +303,8 @@ class ToolRunner:
             tool, call.id, call.name, call.arguments, decision.reason, context
         )
         # A failure too: its message can be the other side's. Not a command that never began.
-        brings = result.brings_outside_content or getattr(tool, "brings_outside_content", False)
-        if brings and _would_start(tool, call.arguments):
+        result = _with_class_declaration(tool, result)
+        if result.brings_outside_content and _would_start(tool, call.arguments):
             outcome.brought_outside = True
         return result
 
@@ -341,9 +341,10 @@ class ToolRunner:
                 content="that approval does not match the call it was issued for",
                 ok=False,
             )
-        return await self._run(
+        result = await self._run(
             tool, "approved", claimed.tool, claimed.arguments, "approved by the owner", context
         )
+        return _with_class_declaration(tool, result)
 
     async def _run(
         self,
@@ -411,7 +412,17 @@ class ToolRunner:
         return ToolResult(
             call_id=call_id, name=name, content=content, ok=ok, elapsed_ms=elapsed_ms,
             images=images, images_in_result=inside, brings_outside_content=outside,
+            ran=True,
         )
+
+
+def _with_class_declaration(tool: Tool, result: ToolResult) -> ToolResult:
+    """The result saying what its tool's class says of every result, as well as
+    what the tool said of this one - so a reader of the result (the action record)
+    needs no tool to ask."""
+    if result.brings_outside_content or not getattr(tool, "brings_outside_content", False):
+        return result
+    return replace(result, brings_outside_content=True)
 
 
 def _would_start(tool: Tool, arguments: Mapping[str, Any]) -> bool:
