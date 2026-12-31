@@ -1858,7 +1858,9 @@ class Reflection:
                     )
                 )
                 continue
-            cited = [int(item) for item in json.loads(row["evidence"])][:MAX_EVIDENCE]
+            # The newest, not the first: the utterance that asked is attached last
+            # (`Remember.bind_late`), and a repeat adds the row that confirmed it.
+            cited = [int(item) for item in json.loads(row["evidence"])][-MAX_EVIDENCE:]
             messages = self._store.messages_by_ids(cited)
             words = [
                 messages[item]["content"]
@@ -1868,7 +1870,7 @@ class Reflection:
             if not words:
                 out.append(_Held(row, ruling="retire", reason="no owner words behind it"))
                 continue
-            done = [int(item) for item in json.loads(row["evidence_actions"])][:MAX_EVIDENCE]
+            done = [int(item) for item in json.loads(row["evidence_actions"])][-MAX_EVIDENCE:]
             if done and session_id is not None:
                 if session_id not in grounds:
                     grounds[session_id] = {int(a["id"]) for a in self._grounds(session_id)}

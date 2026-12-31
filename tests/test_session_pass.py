@@ -588,6 +588,30 @@ async def test_a_supported_active_memory_stays_as_it_was(data_dir: Path, store: 
     assert row["status"] == "active" and row["updated_at"] == before
 
 
+async def test_the_verifier_reads_the_newest_evidence_of_a_stored_memory(
+    data_dir: Path, store: Store
+) -> None:
+    """The utterance that asked is attached last (`Remember.bind_late`). A row
+    with more evidence than the verifier is shown loses its oldest, never that."""
+    earlier = [say(store, f"딴 얘기 {n}", minutes=n) for n in range(9)]
+    asking = say(store, "나 채식해, 기억해 줘", minutes=10)
+    saved = await remembered(data_dir, store, "채식주의자다", [*earlier, asking])
+    night, model = session_pass(
+        data_dir,
+        store,
+        reply(facts=[]),
+        verdict=lambda item: (
+            "supported" if "나 채식해, 기억해 줘" in item["said"] else "unsupported"
+        ),
+    )
+
+    await night.run_session(SID, force=True)
+
+    assert model.asked[0]["said"][-1] == "나 채식해, 기억해 줘"
+    assert len(model.asked[0]["said"]) == 8
+    assert entry(store, saved)["status"] == "active"
+
+
 async def test_remembered_memory_whose_only_row_became_ambient_is_retired(
     data_dir: Path, store: Store
 ) -> None:

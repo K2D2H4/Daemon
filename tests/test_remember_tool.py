@@ -792,6 +792,47 @@ async def test_voice_keeps_what_was_already_said_and_adds_the_utterance(
     assert row["quote"] == "그거 기억해 둬"
 
 
+async def test_a_long_voice_session_still_shows_the_verifier_the_request(
+    voice_tool: Remember, store: Store, voice_sessions: SessionTracker, data_dir: Path
+) -> None:
+    """Nine things said before "기억해 줘". The save keeps room for the utterance
+    that asks, and the session pass reads the newest evidence: with the oldest
+    eight read instead, the request was never shown and the save was retired as
+    unverified in every voice session longer than eight turns."""
+    from conftest import DoubtingModel
+
+    from daemon.config import Route
+    from daemon.reflection import Reflection
+    from daemon.tasks import Task
+
+    earlier = [_say(store, voice_sessions, f"딴 얘기 {n}") for n in range(MAX_EVIDENCE + 1)]
+
+    entry = _saved_id(await voice_tool.run({"what": "해요체로 말한다", "kind": "instruction"}))
+
+    assert json.loads(_entry(store, entry)["evidence"]) == earlier[-(MAX_EVIDENCE - 1) :]
+    asking = _say(store, voice_sessions, "앞으로 해요체로 말해 줘, 기억해 줘")
+    evidence = json.loads(_entry(store, entry)["evidence"])
+    assert evidence == [*earlier[-(MAX_EVIDENCE - 1) :], asking]
+    assert len(evidence) == MAX_EVIDENCE
+
+    model = DoubtingModel(
+        "{}",
+        replies=[json.dumps({"facts": []})],
+        verdict=lambda item: (
+            "supported" if "앞으로 해요체로 말해 줘, 기억해 줘" in item["said"] else "unsupported"
+        ),
+    )
+    gateway = LLMGateway({model.name: model}, {Task.REFLECTION: Route(model.name, "m")})
+    session = voice_sessions.current
+    assert session is not None
+
+    await Reflection(data_dir, store, gateway).run_session(session)
+
+    assert "앞으로 해요체로 말해 줘, 기억해 줘" in model.asked[0]["said"]
+    assert _entry(store, entry)["status"] == "active"
+    assert curated.read_core(data_dir).instructions == ["해요체로 말한다"]
+
+
 async def test_a_spoken_repeat_is_confirmed_by_the_utterance_that_repeated_it(
     voice_tool: Remember, tier: curated.CuratedMemory, store: Store,
     voice_sessions: SessionTracker,

@@ -324,11 +324,15 @@ class Remember:
                 f"{_NOT_SAVED}"
             )
 
+        # Spoken, one place is left for the utterance that asked, which is not
+        # written yet (`bind_late`): the pass that checks this reads
+        # `MAX_EVIDENCE` rows, and that one is the row it most needs.
+        keep = MAX_EVIDENCE - 1 if self._surface == "voice" else MAX_EVIDENCE
         said = [
             row
             for row in self._store.session_rows(session)
             if _usable(row) and not row["reindexed"]
-        ][-MAX_EVIDENCE:]
+        ][-keep:]
         if self._surface == "text" and not said:
             raise ToolError(
                 f"nothing the owner said in this conversation is on record; {_NOT_SAVED}"
