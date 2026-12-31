@@ -30,7 +30,12 @@ from daemon.reflection import (
     session_artifact_path,
     settled_sessions,
 )
-from daemon.session_pass import SessionSchedule, unsettled_sessions, waiting_sessions
+from daemon.session_pass import (
+    VOICE_SETTLE,
+    SessionSchedule,
+    unsettled_sessions,
+    waiting_sessions,
+)
 from daemon.tasks import Task
 
 NOW = datetime(2026, 8, 3, 7, 14, tzinfo=UTC)
@@ -876,7 +881,8 @@ def row(sid: str | None, *, minutes: float = 0, modality: str = "text") -> Logge
     )
 
 
-async def test_text_rows_push_the_one_shot_back() -> None:
+async def test_text_rows_push_the_one_shot_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("daemon.session_pass.clock_now", lambda: NOW)
     booked = Booked()
     schedule = booked.build()
 
@@ -899,7 +905,9 @@ def test_a_row_with_no_session_schedules_nothing() -> None:
     assert booked.jobs == {}
 
 
-async def test_voice_close_schedules_now(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_voice_close_schedules_the_pass_after_the_settle_delay(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr("daemon.session_pass.clock_now", lambda: NOW + timedelta(minutes=3))
     booked = Booked()
     schedule = booked.build()
@@ -911,7 +919,7 @@ async def test_voice_close_schedules_now(monkeypatch: pytest.MonkeyPatch) -> Non
     schedule.closed(VOICE)
 
     at, fn = booked.jobs[f"session-{VOICE}"]
-    assert at == NOW + timedelta(minutes=3)
+    assert at == NOW + timedelta(minutes=3) + VOICE_SETTLE
     await fn()
     assert booked.ran == [VOICE]
 

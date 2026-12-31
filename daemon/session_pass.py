@@ -8,7 +8,9 @@ only the question of *when*: it holds no store and makes no call.
     for `quiet` after it, under the session's own job id, so the next row moves
     that same job instead of adding one. It fires when nothing has been said for
     that long.
-  * **A voice session** ends when it is closed, and its pass is booked for now.
+  * **A voice session** ends when it is closed, and its pass is booked for
+    `VOICE_SETTLE` later - and moved again if the conversation goes on in
+    another session before then (docs/adr/0028, Corrections R2).
 
 Its own detector, on purpose. The wake loop also knows when a conversation
 ended, but only in `wake` mode and behind a daily fuse - and the session pass has
@@ -35,6 +37,13 @@ from daemon.reflection import eligible, settled_sessions
 MARGIN = timedelta(seconds=5)
 """Past the quiet gap by this much, so the pass does not arrive in the very second
 the gap closes and find the conversation, by a rounding, still going."""
+
+VOICE_SETTLE = timedelta(minutes=3)
+"""How long after a voice session closes its pass runs. Not at once: the next
+wake word is usually seconds away and belongs to the same exchange, and the pass
+reads the conversation after as well as the one before
+(`reflection.NEAR_SESSION`). The cost is that a memory waiting to be checked
+waits three minutes longer."""
 
 Schedule = Callable[[str, datetime, Callable[[], Awaitable[None]]], None]
 """`(job id, when, what to run)`. Booking an id a second time moves the job."""
@@ -66,19 +75,32 @@ class SessionSchedule:
         # line in it, has nothing to settle, and is told from a real one here
         # because this object has no store to ask.
         self._spoken: set[str] = set()
+        # The voice sessions that have closed and whose pass has not come due,
+        # with when it is booked for.
+        self._settling: dict[str, datetime] = {}
 
     def touched(self, message_id: int | None, message: LoggedMessage) -> None:
         """A row was written. A typed one pushes its session's pass to `quiet`
         after it; a spoken one is only noted, since a voice session has an end
-        of its own. A row with no session - a proactive line - books nothing."""
+        of its own. A row with no session - a proactive line - books nothing.
+
+        Either kind also holds back a voice session that has just closed
+        (`_hold`): the conversation went on.
+
+        A typed row that arrives late books from when it *arrived*, not from the
+        time it carries. A message sent while the machine slept is stamped with
+        the sender's clock; booked from that, its pass came due in the past and
+        ran while the turn it belonged to was still being answered."""
         session_id = message.session_id
         if session_id is None:
             return
+        self._hold(session_id)
         if message.modality != "text":
             if message.role == "user":
                 self._spoken.add(session_id)
             return
-        self.resumed(session_id, message.ts)
+        now = clock_now()
+        self.resumed(session_id, message.ts if now - message.ts < self._quiet else now)
 
     def resumed(self, session_id: str, last: datetime) -> None:
         """Book a typed session whose newest row was written at `last`. Also what
@@ -86,9 +108,10 @@ class SessionSchedule:
         self._book(session_id, last + self._quiet + MARGIN)
 
     def closed(self, session_id: str) -> None:
-        """A voice session ended: its pass runs now. Unless the owner said
-        nothing in it. A reconnect is a new session with a new id, and gets a
-        pass of its own if anything was said in *it*.
+        """A voice session ended: its pass is booked for `VOICE_SETTLE` from now,
+        and so again is every one that closed before it and has not come due.
+        Unless the owner said nothing in it. A reconnect is a new session with a
+        new id, and gets a pass of its own if anything was said in *it*.
 
         Or unless it saved a memory all the same (`saved`): a spoken `remember`
         runs before its utterance is written down, and a session that closed in
@@ -99,7 +122,32 @@ class SessionSchedule:
         ):
             return
         self._spoken.discard(session_id)
-        self._book(session_id, clock_now())
+        self._hold(session_id)
+        self._settle(session_id)
+
+    def _settle(self, session_id: str) -> None:
+        when = clock_now() + VOICE_SETTLE
+        self._settling[session_id] = when
+        self._book(session_id, when)
+
+    def _hold(self, session_id: str) -> None:
+        """Something happened in `session_id`: every *other* voice session that
+        closed and is still waiting for its pass waits again, from now.
+
+        A wake word a minute later opens a new session, and the two are one
+        exchange to the owner: "기억해 줘" in the first and "띄워 줘" in the
+        second, or the value in the first and "아까 그거 기억해 줘" in the second.
+        In v0.1.104 the first one's pass ran the moment it closed, twelve seconds
+        before the second began, and judged a save whose command had not been
+        run yet. One whose time has already come is not moved: it has run, or is
+        about to.
+        """
+        now = clock_now()
+        for waiting, due in list(self._settling.items()):
+            if due <= now:
+                del self._settling[waiting]
+            elif waiting != session_id:
+                self._settle(waiting)
 
     def _book(self, session_id: str, at: datetime) -> None:
         self._schedule(job_id(session_id), at, partial(self._run, session_id))

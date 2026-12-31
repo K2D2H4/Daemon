@@ -1180,6 +1180,8 @@ def test_a_closed_session_runs_its_pass_through_the_real_scheduler(
         done.set()
 
     monkeypatch.setattr(app_module, "_session_pass", fake_pass)
+    # A voice pass waits `VOICE_SETTLE` for the next wake; not what is under test.
+    monkeypatch.setattr("daemon.session_pass.VOICE_SETTLE", timedelta(0))
     app = create_app(_settings(tmp_path, tools_enabled=False))
 
     with TestClient(app, base_url="http://127.0.0.1"):
@@ -1208,6 +1210,7 @@ def test_a_voice_session_that_only_saved_a_memory_still_gets_its_pass(
         done.set()
 
     monkeypatch.setattr(app_module, "_session_pass", fake_pass)
+    monkeypatch.setattr("daemon.session_pass.VOICE_SETTLE", timedelta(0))
     settings = _settings(tmp_path, tools_enabled=False)
     app = create_app(settings)
 
