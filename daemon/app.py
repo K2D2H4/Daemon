@@ -2627,6 +2627,7 @@ def _build_desktop(settings: Settings, store: Any) -> Any:
                 driver, marks, long_edge=settings.desktop_look_px or settings.screen_max_px
             ),
             confirmations=Confirmations(),
+            skip_same_look=settings.desktop_skip_same_look,
         )
     except Exception as exc:
         # Guarded like the screen tools: losing this must not cost the voice.

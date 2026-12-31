@@ -4555,6 +4555,7 @@ class _Desktop:
         )
         self.looks: list[Look | None | Exception] = []
         self.given: list[Look] = []
+        self.left_out = 0  # looks given without a picture
         # The look at the start of the session, apart from those speech asks for.
         self.starts = 0
         self.start_look: Look | None = None
@@ -4606,6 +4607,9 @@ class _Desktop:
 
     def look_given(self, look: Look) -> None:
         self.given.append(look)
+
+    def spared(self) -> int:
+        return self.left_out
 
     async def shown_after_open(self, content: str) -> ToolOutput | None:
         self.calls.append("shown_after_open")
@@ -4724,6 +4728,37 @@ async def test_a_look_that_could_not_be_sent_is_not_counted(db: Any) -> None:
     async with _talking(it.conv):
         await _hear(it.audio, _ROOM, *_TALK, *[_SPEECH_FRAME] * 20)
     assert it.conv.describe_usage().startswith("0 turn(s), 0 look(s) and 0 picture(s) sent")
+
+
+async def test_a_look_that_left_every_picture_out_is_given_and_nothing_is_sent(db: Any) -> None:
+    """The screens are as the model has them: no pictures go out, and what the look found is
+    what the tool acts on from here."""
+    it = _room(db)
+    same = Look((), "The screens are as in the last pictures you were given.")
+    it.desktop.looks = [same]
+    it.desktop.left_out = 1
+    async with _talking(it.conv):
+        await _hear(it.audio, _ROOM, *_TALK, *[_SPEECH_FRAME] * 20)
+        assert it.desktop.given == [same] and it.session.images == []
+        assert it.conv.describe_usage().startswith(
+            "0 turn(s), 0 look(s) and 0 picture(s) sent, 1 look(s) not sent as nothing new, "
+        )
+
+
+async def test_a_result_made_from_a_look_without_pictures_is_newer_than_a_look_not_yet_sent(
+    db: Any,
+) -> None:
+    """A batch's result that says the screens are as in the last pictures is a look too: the
+    one taken before it, and held back, is not sent after it."""
+    it = _room(db)
+    it.session.images_in_tool_result = True
+    it.desktop.output = ToolOutput("Sent: 1 step.\nThe screens are as in the last pictures.",
+                                   images_in_result=True)
+    async with _talking(it.conv):
+        it.conv._unsent_look = Look((b"older",), "D")
+        await it.session.say(_batch(), it.session.END)
+        assert it.conv._unsent_look is None and it.session.images == []
+        assert it.conv.describe_usage().startswith("1 turn(s), 0 look(s) and 0 picture(s) sent")
 
 
 async def test_a_look_with_nothing_new_sends_nothing(db: Any) -> None:

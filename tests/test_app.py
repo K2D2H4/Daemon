@@ -181,6 +181,16 @@ async def test_the_stills_of_desktop_have_their_own_long_edge_and_see_screens_by
 
 
 @pytest.mark.parametrize(
+    ("settings", "skips"), [({}, True), ({"DAEMON_DESKTOP_SKIP_SAME_LOOK": False}, False)]
+)
+async def test_a_look_that_shows_nothing_new_is_not_sent_unless_that_is_switched_off(
+    tmp_path: Path, drivers: list[_Driver], settings: dict[str, bool], skips: bool
+) -> None:
+    async with _runtime(_voice_settings(tmp_path, **settings)) as runtime:
+        assert runtime.desktop._skip_same is skips
+
+
+@pytest.mark.parametrize(
     ("model", "transport"),
     [
         ("gemini-3.1-flash-live-preview", {}),

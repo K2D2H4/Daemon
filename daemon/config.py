@@ -855,6 +855,12 @@ class Settings(BaseSettings):
     whether a sharper still is read and aimed on better is measured for this tool alone
     (`evals/desktop_field_aim_spike.py`)."""
 
+    desktop_skip_same_look: bool = Field(default=True, alias="DAEMON_DESKTOP_SKIP_SAME_LOOK")
+    """Whether a look whose every display shows exactly what the model was last given is
+    told in words and not sent. It spares the upload; of tokens, by the usage reports seen so
+    far, about 190 for each answer the model gives afterwards (daemon/MEASURED.md). False
+    sends the pictures with every look, as before 2026-12-31."""
+
     face_lipsync_enabled: bool = Field(default=False, alias="DAEMON_FACE_LIPSYNC_ENABLED")
     """Whether the face's mouth is rendered from the audio it is speaking.
 

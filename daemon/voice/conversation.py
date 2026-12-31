@@ -856,9 +856,12 @@ class VoiceConversation:
         the most, and what the server said it counted. Numbers only. Safe to read at
         any time, as `stats` is."""
         usage = self._usage.describe() if self._usage is not None else "no usage is kept"
+        same = ""
+        if self._desktop is not None:
+            same = f"{self._desktop.spared()} look(s) not sent as nothing new, "
         return (
             f"{self.turns} turn(s), {self._looks_sent} look(s) and "
-            f"{self._pictures_sent} picture(s) sent, {usage}"
+            f"{self._pictures_sent} picture(s) sent, {same}{usage}"
         )
 
     async def run(self) -> None:
@@ -2198,10 +2201,12 @@ class VoiceConversation:
             self._pictures_sent += len(result.images)
             if result.images and result.name in (DESKTOP_TOOL_NAME, OPEN_PATH_TOOL_NAME):
                 self._looks_sent += 1
-        if any(result.images for result in results):
+        # `images_in_result` marks a result made from a look, also one that left every
+        # picture out because the screens are as the model has them.
+        if any(result.images or result.images_in_result for result in results):
             self._unsent_look = None  # these are newer
-            if not inside and not self._spoke_over:
-                self._hold_for_answer()  # they ask for it, and the upload took its time
+        if any(result.images for result in results) and not inside and not self._spoke_over:
+            self._hold_for_answer()  # they ask for it, and the upload took its time
 
     async def _shown_after_open(self, results: Sequence[ToolResult]) -> Sequence[ToolResult]:
         """With desktop control on, what `open_path` opened is shown as a batch's result is: the
@@ -2357,10 +2362,11 @@ class VoiceConversation:
             return
         self._unsent_look = None
         try:
-            await session.send_images(look.pictures, look.note, turn_complete=False)
+            if look.pictures:  # or the screens are as the model has them
+                await session.send_images(look.pictures, look.note, turn_complete=False)
+                self._looks_sent += 1
+                self._pictures_sent += len(look.pictures)
             self._desktop.look_given(look)
-            self._looks_sent += 1
-            self._pictures_sent += len(look.pictures)
         except Exception:
             logger.exception("voice: could not hand over a look at the screens")
 

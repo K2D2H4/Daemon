@@ -43,7 +43,9 @@ three of its misses and then said "눌렀어요".
 - **Numbers drawn on the controls hold it.** Three requests in one session, new stills
   before each: numbers 53/54, coordinates 41/54 (p = 0.0009).
 - **Every display, every time.** Sending only the one that changed is 27/27 when the target
-  is on it and 12/27 when it is not.
+  is on it and 12/27 when it is not. (Since 2026-12-31 every display or none: a look on which
+  no display differs from the last pictures the model was given is told in a sentence and
+  not sent. Not run live.)
 
 [`evals/voice_desktop_loop_spike.py`](../../evals/voice_desktop_loop_spike.py), 2026-12-30,
 `gemini-live-1` end to end through the real voice loop, painted screens, ten commits in one day:
@@ -251,9 +253,9 @@ its own tests and reached by no call (`tests/test_reachable.py`, `_not_that`).
 
 **The screens leave the machine.** While a voice session is open, a picture of every
 connected display is sent to Google each time the owner starts speaking and after each
-action. One is taken as the session opens too, and one taken when the owner speaks is not
-sent if it would show nothing new. `daemon setup` and the admin page say this before the
-switch is turned.
+action. One is taken as the session opens too, and one that would show nothing new is not
+sent, when the owner speaks or after an action. `daemon setup` and the admin page say this
+before the switch is turned.
 
 **The room can use it.** On the voice surface every word heard during an open session is
 treated as the owner's, because the speech gate tells a voice from noise and not one person

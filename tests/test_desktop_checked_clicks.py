@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from daemon.desktop.driver import Control, Display
+from daemon.desktop.look import NOTHING_NEW
 from daemon.desktop.plan import Step
 from daemon.desktop.stills import PATCH_SHARE, difference, patch
 from tests.test_desktop_tool import NOTE, Painted, Rig, confirmed, keys, rig
@@ -350,6 +351,7 @@ def test_only_what_is_around_the_point_counts():
 NOTHING = "no visible change on that display — do not assume it worked"
 NOT_NEAR = "the screen changed, though not right around the click"
 REPEATED = "Not sent: this click was just sent and changed nothing. Choose something else from the "
+NOW = "These are the owner's screens now. "
 OR_CHOOSE = (
     "These are the owner's screens now. If they show that what the owner asked for is done, say "
     "what happened and do nothing more; if not, choose again from them."
@@ -367,7 +369,9 @@ async def test_a_click_that_changed_nothing_says_so_and_is_not_repeated():
     out = await it.tool.run(at(750, 230))
     line, note, ending = out.content.split("\n")
     assert line.startswith("Sent: ") and line.endswith(f": {NOTHING}.")
-    assert (note, ending) == (NOTE, OR_CHOOSE) and out.images_in_result
+    # Nothing anywhere: the screens are as the model has them, so no pictures come either.
+    assert (note, ending) == (NOTHING_NEW, OR_CHOOSE.removeprefix(NOW)) and out.images_in_result
+    assert out.images == ()
     # The same place: the same point of the 1000 across, or the one beside it.
     x, y = 750, 230
     sent = len(it.driver.acts())
@@ -569,9 +573,9 @@ async def test_a_batch_that_waits_after_a_click_that_did_nothing_has_one_ending(
     out = await it.tool.run({"steps": steps})
     assert len(it.driver.clicks) == 1 and NOTHING in out.content
     assert out.content.endswith(
-        "\nThe owner's request is not finished: 1 more step waited for these pictures. The last "
-        "click shows no change: if the pictures show that it worked, send it now; if not, choose "
-        "again from them."
+        "\nThe owner's request is not finished: 1 more step waited for this look. The last "
+        "click shows no change: if the last pictures show that it worked, send it now; if not, "
+        "choose again from them."
     )
     assert "do nothing more" not in out.content and "fresh look" not in out.content
 

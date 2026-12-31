@@ -8,12 +8,14 @@ and the batch that waits for the owner's yes
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import Any, Protocol
 
 from daemon.desktop.confirm import Confirmations, Held
-from daemon.desktop.look import Look, Looker
+from daemon.desktop.driver import Display
+from daemon.desktop.look import NOTHING_NEW, Look, Looker, shows_nothing_new
 from daemon.desktop.marks import Seen
 from daemon.desktop.plan import (
     PlanError,
@@ -30,12 +32,15 @@ from daemon.tools.base import Risk, ToolError, ToolOutput
 from daemon.tools.command_gate import ASK_AGAIN
 from daemon.tools.schema import DESKTOP_TOOL_NAME
 
+log = logging.getLogger(__name__)
+
 _ASK_FIRST = (
     "Not sent. This would {what}. Ask the owner, in one short sentence, whether to go "
     "ahead, and then wait. If they clearly say yes, call desktop again with the same steps "
     "and confirmed set to true. If they say no, or anything unclear, do not call: tell them "
     "nothing was done."
 )
+_NOW = "These are the owner's screens now. "
 _AFTER_BATCH = (
     "These are the owner's screens now. If what the owner asked for is not done yet, send the "
     "next step from these pictures; if it is done, say what happened and do nothing more."
@@ -71,6 +76,13 @@ _OR_CHOOSE_AGAIN = (
     "what happened and do nothing more; if not, choose again from them."
 )
 _STILL_CHANGING = "The screen was still changing when these pictures were taken."
+# How the endings above read where the look brought no picture: the screens are as the model
+# has them (`look.NOTHING_NEW` says so before them), and "these" would point at nothing.
+_WITHOUT_PICTURES = (
+    ("waited for these pictures", "waited for this look"),
+    ("these pictures", "the last pictures"),
+    ("the pictures show", "the last pictures show"),
+)
 _NO_PICTURE = "No picture of the screens could be taken, so you cannot see what they show now."
 _FRONT_CHANGED = "Not done: the window in front changed while waiting. Nothing was sent."
 _FRONT_UNREAD = "Not sent: the Mac did not say which window is in front. Tell the owner."
@@ -114,7 +126,14 @@ class DesktopControl(Protocol):
         ...
 
     def look_given(self, look: Look) -> None:
-        """That one has been sent to the model: it may be held back for a while, or dropped."""
+        """That one has been sent to the model: it may be held back for a while, or dropped.
+        One with no pictures has nothing to send and is given as it is: the screens are as
+        the model has them."""
+        ...
+
+    def spared(self) -> int:
+        """The looks of this session that were given without a picture, because the screens
+        were as the model had them."""
         ...
 
     async def shown_after_open(self, content: str) -> ToolOutput | None:
@@ -137,11 +156,18 @@ class DesktopTool:
         looker: Looker,
         confirmations: Confirmations,
         max_batches: int = 20,
+        skip_same_look: bool = True,
     ) -> None:
         self._runner = runner
         self._looker = looker
         self._confirmations = confirmations
         self._max_batches = max_batches
+        self._skip_same = skip_same_look
+        # The displays and the still of each that the model was last given, as captured. A
+        # look is compared with these and never with one that was not sent, so that what is
+        # left out again and again cannot drift away from what the model has.
+        self._theirs: tuple[tuple[Display, ...], tuple[bytes, ...]] | None = None
+        self._spared = 0  # looks given without a picture
         self._running = False
         self._owner_spoke = False
         # Whether `owner_spoke` has been called since the last `new_request`: the next one
@@ -226,11 +252,8 @@ class DesktopTool:
                 self._last_sent = None
                 self._runner.allow_again()
                 look = await self._looker.look(force=True)
-                shown = self._shown(_FRONT_MOVED, look)
-                if look is None:
-                    return shown
-                text = f"{shown.content}\n{_CHOOSE_AGAIN}"
-                return replace(shown, content=text, images_in_result=True)
+                shown = await self._shown(_FRONT_MOVED, look)
+                return shown if look is None else _ended(shown, _CHOOSE_AGAIN)
             if batch == self._last_sent:
                 self._last_sent = None
                 self._runner.allow_again()
@@ -244,11 +267,8 @@ class DesktopTool:
             if not self._runner.has_pictures() and any(_is_pointed(step) for step in batch):
                 self._last_sent = None
                 look = await self._looker.look(force=True)
-                shown = self._shown(_NO_LOOK, look)
-                if look is None:
-                    return shown
-                text = f"{shown.content}\n{_CHOOSE_AGAIN}"
-                return replace(shown, content=text, images_in_result=True)
+                shown = await self._shown(_NO_LOOK, look)
+                return shown if look is None else _ended(shown, _CHOOSE_AGAIN)
             asks = any(map(asks_first, steps, self._runner.names_seen(steps)))
             front = await self._runner.front() if asks else None
             # Nothing is awaited between this and the hold. A point on other pictures than the
@@ -256,11 +276,8 @@ class DesktopTool:
             if asks and (why_not := self._runner.not_on_theirs(steps, decided_on)):
                 self._last_sent = None
                 look = await self._looker.look(force=True)
-                shown = self._shown(f"Not sent: {why_not}.", look)
-                if look is None:
-                    return shown
-                text = f"{shown.content}\n{_CHOOSE_AGAIN}"
-                return replace(shown, content=text, images_in_result=True)
+                shown = await self._shown(f"Not sent: {why_not}.", look)
+                return shown if look is None else _ended(shown, _CHOOSE_AGAIN)
             if asks:
                 if front is None:
                     return ToolOutput(_FRONT_UNREAD)
@@ -343,8 +360,9 @@ class DesktopTool:
             return ToolOutput(text)
         if look is not None and not rested:
             text += f"\n{_STILL_CHANGING}"
-        shown = self._shown(text, look)
-        if not shown.images:
+        # A screen that was still moving is shown whole: one instant of it proves nothing.
+        shown = await self._shown(text, look, whole=not rested)
+        if look is None:
             return shown
         if unstopped:
             steps_left, them = ("1 more step", "it") if waiting == 1 else (
@@ -359,7 +377,7 @@ class DesktopTool:
             note = _OR_CHOOSE_AGAIN
         else:
             note = _AFTER_STOP if report.stopped or self._owner_spoke else _AFTER_BATCH
-        return replace(shown, content=f"{shown.content}\n{note}", images_in_result=True)
+        return _ended(shown, note)
 
     def _is_what_was_held(self, held: Held, steps: Sequence[Step]) -> bool:
         """Whether `steps` are the ones the owner was asked about: the same acts in the same
@@ -398,12 +416,33 @@ class DesktopTool:
         rested = await self._looker.settle(display, ceiling, lambda: self._owner_spoke)
         return await self._looker.look(force=True), rested
 
-    def _shown(self, text: str, look: Look | None) -> ToolOutput:
+    async def _shown(self, text: str, look: Look | None, *, whole: bool = False) -> ToolOutput:
+        """`text` with the look, which counts as given from here: its pictures and which
+        is which, or that the screens are as in the last ones; with `whole`, always the
+        pictures."""
         if look is None:
             return ToolOutput(f"{text}\n{_NO_PICTURE}")
+        look = await self._new_to_them(look, whole=whole)
         self.look_given(look)
         images = tuple(ImageBlock(picture, "image/jpeg") for picture in look.pictures)
         return ToolOutput(f"{text}\n{look.note}", images=images)
+
+    async def _new_to_them(self, look: Look, *, whole: bool = False) -> Look:
+        """`look` without its pictures when every display is as the model was last given it
+        (`look.shows_nothing_new`). As it is when that is switched off, in a session whose
+        model has been given none, and when the displays are others than then. Off the event
+        loop: two stills of each display are decoded."""
+        theirs = self._theirs
+        if not self._skip_same or whole or theirs is None or theirs[0] != look.seen.displays:
+            return look
+        if not theirs[1] or len(theirs[1]) != len(look.seen.pictures):
+            return look  # nothing to compare, and no thread to find that out on
+        try:
+            same = await asyncio.to_thread(shows_nothing_new, look, theirs[1])
+        except Exception:
+            log.warning("desktop: could not compare a look with the last one given", exc_info=True)
+            return look
+        return replace(look, pictures=(), note=NOTHING_NEW) if same else look
 
     def owner_spoke(self) -> None:
         self._owner_spoke = self._words_ran_on = True
@@ -427,6 +466,7 @@ class DesktopTool:
         """A new voice session: its model has seen no pictures and asked no question."""
         self._looker.reset()
         self._runner.given(Seen())
+        self._theirs, self._spared = None, 0
         self._confirmations.take()
         self.new_request()
 
@@ -439,10 +479,21 @@ class DesktopTool:
         # look it was asked on found at its points.
         if self._running or self.confirmation_pending():
             return None
-        return await self._looker.look()
+        look = await self._looker.look()
+        return None if look is None else await self._new_to_them(look)
 
     def look_given(self, look: Look) -> None:
+        # Also one without pictures: the screens are as the model has them, and what the look
+        # found is the newest there is. What the next look is compared with stays the stills
+        # that were sent.
         self._runner.given(look.seen, look.front)
+        if look.pictures:
+            self._theirs = look.seen.displays, look.seen.pictures
+        else:
+            self._spared += 1
+
+    def spared(self) -> int:
+        return self._spared
 
     async def shown_after_open(self, content: str) -> ToolOutput | None:
         # Its result had no pictures, and two seconds later a click and cmd+v went out on those
@@ -453,13 +504,22 @@ class DesktopTool:
         look = await self._looker.look(force=True)
         if look is None:
             return None
-        shown = self._shown(content, look)
-        return replace(shown, content=f"{shown.content}\n{_AFTER_BATCH}", images_in_result=True)
+        return _ended(await self._shown(content, look), _AFTER_BATCH)
 
     async def aclose(self) -> None:
         """Ends the threads. `ToolRunner.aclose` calls it at shutdown."""
         self._runner.close()
         self._looker.close()
+
+
+def _ended(shown: ToolOutput, note: str) -> ToolOutput:
+    """A result that brought a look, with what to do next: by its pictures, or by the last
+    ones the model has where the screens are as those and it brings none."""
+    if not shown.images:
+        note = note.removeprefix(_NOW)
+        for said, instead in _WITHOUT_PICTURES:
+            note = note.replace(said, instead)
+    return replace(shown, content=f"{shown.content}\n{note}", images_in_result=True)
 
 
 def _plan(arguments: Mapping[str, Any]) -> Mapping[str, Any]:
