@@ -32,6 +32,7 @@ class Look:
     pictures: tuple[bytes, ...]  # one JPEG per display, its label drawn on
     note: str  # which picture is which display
     seen: Seen = Seen()  # what it found, and the pictures as they were captured
+    front: tuple[int, int] | None = None  # (pid, window) in front as they were; None: not said
 
 
 class Looker:
@@ -125,6 +126,7 @@ class Looker:
             return None
         # Compared before the listing, not after: a new one replaces what the old one found.
         self._last = None
+        front = await self._front()
         controls = await self._call(
             self._driver.visible_controls, limit_seconds=self._list_seconds
         )
@@ -138,7 +140,17 @@ class Looker:
         drawn = await self._call(_draw_all, pictures, displays)
         if not coming:  # or the controls on their way would wait for the screen to change
             self._last = (displays, pictures, changes)
-        return Look(drawn, _note(displays), seen)
+        return Look(drawn, _note(displays), seen, front)
+
+    async def _front(self) -> tuple[int, int] | None:
+        """The window in front as the pictures were taken, for `BatchRunner.front_moved`. A
+        look is not lost to it: None when the Mac does not say."""
+        try:
+            front = await self._call(self._driver.front)
+        except Exception:
+            log.warning("desktop: could not read what is in front", exc_info=True)
+            return None
+        return front.pid, front.window
 
     async def _call(self, method: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
         """Off the event loop. One that is still running when the look is given up cannot

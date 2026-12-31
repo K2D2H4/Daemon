@@ -182,6 +182,16 @@ from 3642 characters to 2379.
   points - is proof, and the click goes whatever was painted around it; another control there is
   not sent and is named. Only where no control is known do pixels decide, the 120 x 60 points
   around the point. Changed, nothing is sent and new pictures go back.
+- **The window in front is the one the model saw in front** (2026-12-31). Each look records the
+  window in front as its pictures are taken. A batch whose first step that is no `wait` clicks,
+  presses keys, types or scrolls is not sent when another window is in front than on the look
+  the model was last given: one refusal, with new pictures that then count as given. In real use
+  of v0.1.99 `open_path` brought an application forward and two seconds later, with no look
+  since, `wait ; click ; press cmd+v` went out on the pictures from before: the click landed on
+  an unrelated row whose control was the same in the old look and now, so the check above
+  passed, and the paste went into the wrong page. A batch that begins with `open` is as before,
+  and so is everything when the Mac does not say what is in front; where either side has no
+  window number, only the application is compared. A yes to a held batch keeps its own rule.
 - **The daemon finishes a cut batch** where that same check passes for the click that waited, the
   window in front is the same and nothing waits for a yes.
 

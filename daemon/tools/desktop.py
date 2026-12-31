@@ -74,7 +74,8 @@ _STILL_CHANGING = "The screen was still changing when these pictures were taken.
 _NO_PICTURE = "No picture of the screens could be taken, so you cannot see what they show now."
 _FRONT_CHANGED = "Not done: the window in front changed while waiting. Nothing was sent."
 _FRONT_UNREAD = "Not sent: the Mac did not say which window is in front. Tell the owner."
-_BUSY = "Not sent: another batch is still running. Wait for its result."
+_FRONT_MOVED = "Not sent: the window in front changed since the pictures you chose from."
+_BUSY ="Not sent: another batch is still running. Wait for its result."
 _REPEATED = (
     "Not sent: this is the batch that was just sent, with the same steps. If the newest "
     "pictures show it is needed once more, call again."
@@ -215,6 +216,16 @@ class DesktopTool:
                 return ToolOutput(_FRONT_UNREAD if front is None else _FRONT_CHANGED)
             steps, decided_on = held.steps, self._held_on  # as asked, at the points asked about
         else:
+            if await self._runner.front_moved(batch):
+                # Before the repeat rule: sent again from the pictures this brings, it goes.
+                self._last_sent = None
+                self._runner.allow_again()
+                look = await self._looker.look(force=True)
+                shown = self._shown(_FRONT_MOVED, look)
+                if look is None:
+                    return shown
+                text = f"{shown.content}\n{_CHOOSE_AGAIN}"
+                return replace(shown, content=text, images_in_result=True)
             if batch == self._last_sent:
                 self._last_sent = None
                 self._runner.allow_again()
@@ -426,7 +437,7 @@ class DesktopTool:
         return await self._looker.look()
 
     def look_given(self, look: Look) -> None:
-        self._runner.given(look.seen)
+        self._runner.given(look.seen, look.front)
 
     async def aclose(self) -> None:
         """Ends the threads. `ToolRunner.aclose` calls it at shutdown."""

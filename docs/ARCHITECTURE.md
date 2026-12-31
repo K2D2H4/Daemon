@@ -178,7 +178,8 @@ have it.
    `DesktopDriver` protocol, and stops before the next one if the owner speaks, uses the
    keyboard or a mouse button, or the window changes. A click is a point, 0-1000 on the picture of
    a display, and is sent only while it is on what the model's look showed there: the same
-   control, or where none is known the same pixels.
+   control, or where none is known the same pixels. A batch that begins by acting in the window
+   in front is not sent at all when that is another window than on the look the model has.
 5. **The rest of a cut batch.** After a fresh look `daemon/tools/desktop.py` sends the click
    that waited, and what follows it up to the next cut, without asking the model again. It
    does so only if `BatchRunner.goes_on` finds that click on what it was on, with
