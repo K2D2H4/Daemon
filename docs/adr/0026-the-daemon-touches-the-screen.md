@@ -43,7 +43,9 @@ three of its misses and then said "눌렀어요".
 - **Numbers drawn on the controls hold it.** Three requests in one session, new stills
   before each: numbers 53/54, coordinates 41/54 (p = 0.0009).
 - **Every display, every time.** Sending only the one that changed is 27/27 when the target
-  is on it and 12/27 when it is not.
+  is on it and 12/27 when it is not. (Since 2026-12-31 it can be every display or none,
+  `DAEMON_DESKTOP_SKIP_SAME_LOOK`: a look on which no display differs from the last pictures
+  the model was given is told in a sentence and not sent. Off by default, not run live.)
 
 [`evals/voice_desktop_loop_spike.py`](../../evals/voice_desktop_loop_spike.py), 2026-12-30,
 `gemini-live-1` end to end through the real voice loop, painted screens, ten commits in one day:

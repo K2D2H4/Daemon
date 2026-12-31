@@ -397,6 +397,9 @@ async def test_the_voice_path_carries_the_sink_to_the_conversation(monkeypatch):
         async def run(self) -> None:
             return None
 
+        def describe_usage(self) -> str:
+            return "ok"
+
     import daemon.voice.conversation as conversation_module
 
     monkeypatch.setattr(conversation_module, "VoiceConversation", FakeConversation)

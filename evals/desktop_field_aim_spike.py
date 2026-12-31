@@ -650,7 +650,8 @@ class Metered(loop.Tapped):
             self.trial.note("usage", {
                 "prompt": usage.get("promptTokenCount"),
                 "image": sum(each.get("tokenCount", 0) for each in details
-                             if each.get("modality") == "IMAGE") if details else None})
+                             if each.get("modality") == "IMAGE") if details else None,
+                "all": usage})  # every count the server gave, to work out what it adds up
         return message
 
 

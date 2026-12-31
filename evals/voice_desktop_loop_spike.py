@@ -71,6 +71,7 @@ from typing import Any
 from unittest import mock
 
 from daemon.desktop.driver import Control, Display, Front, OwnerInput, UnknownApp
+from daemon.desktop.look import NOTHING_NEW
 from daemon.voice.gemini_live import GeminiLiveSession
 from evals.shell_control_live import SANDBOX, STATE, WORDINGS, _assert_inside, upper_bound
 from evals.voice_desktop_control_spike import (
@@ -808,9 +809,10 @@ class FakeServer:
         self._ids = 0
         self._pending: tuple[str, dict[str, Any]] | None = None
         self._acting: set[asyncio.Task[None]] = set()
-        # By the wire: a batch's look inside its result, a batch without one, and pictures
-        # sent as a turn that asks for an answer.
-        trial.row |= {"looks_inside": 0, "looks_missing": 0, "looks_after": 0}
+        # By the wire: a batch's look inside its result, a batch without one, one that said
+        # the screens are as in the last pictures, and pictures sent as a turn that asks for
+        # an answer.
+        trial.row |= {"looks_inside": 0, "looks_missing": 0, "looks_same": 0, "looks_after": 0}
 
     async def __call__(self, *_: Any, **__: Any) -> FakeServer:
         return self
@@ -826,7 +828,8 @@ class FakeServer:
             text = str(response["response"].get("result"))
             if response["name"] == "desktop" and text.startswith("Sent"):
                 seen = any("inlineData" in part for part in response.get("parts", []))
-                self._t.row["looks_inside" if seen else "looks_missing"] += 1
+                without = "looks_same" if NOTHING_NEW in text else "looks_missing"
+                self._t.row["looks_inside" if seen else without] += 1
             self._results.put_nowait(json.dumps(
                 {k: v for k, v in response.items() if k != "parts"}, ensure_ascii=False))
         content = message.get("clientContent") or {}
@@ -2299,6 +2302,7 @@ def _watched(t: Trial) -> Iterator[None]:
             await run(self)
         finally:
             t.note("ended", self.ended)
+            t.note("cost", self.describe_usage())  # the line the resident logs: numbers only
 
     def session(*args: Any, **kwargs: Any) -> Tapped:
         if t.dry:

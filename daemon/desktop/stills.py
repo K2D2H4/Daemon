@@ -29,6 +29,16 @@ never stops, and is a sixth of it."""
 _LEVEL = 8  # of 255, in the channel that differs most
 
 
+def shows_the_same(one: bytes, other: bytes) -> bool:
+    """Whether two stills of a display show the same: not one pixel differs by more than
+    `_LEVEL`. For leaving a picture out of what the model is sent, where `REST_SHARE` is far
+    too much: of a 1536 by 864 still it is 1,327 pixels, and a typed "장보기 목록" is 429 of
+    them, one letter 66, a tick in a checkbox 45 (painted and compared, daemon/MEASURED.md).
+    A caret that has blinked is 19 and does bring the picture again: no share tells it from
+    a letter. 8 ms a display at that size, 21 ms at 2560."""
+    return difference(one, other) == 0.0
+
+
 def one_picture(driver: DesktopDriver, display: int, long_edge: int) -> bytes:
     """Of the display with that index alone where the driver can: half the time."""
     alone = getattr(driver, "capture_one", None)

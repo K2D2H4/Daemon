@@ -573,11 +573,19 @@ at 2048 also pressed 보내기 as a fifth step, labelled `send`: nobody asked fo
 counted the same 13256 image tokens for a look of 132 KB and of 306 KB (median; larger sums in
 runs with more than one look), so it is not shown that a sharper still reaches the model as
 one. No image had been counted before the first call in any run (0/24), though the look was
-sent before it in all: what that count says about arrival is not known. So nothing here argues
+sent before it in all: what that count says about arrival is not known. (Read again since: the
+13256 is not one look. A report comes once, at the end of a turn, and adds up every answer the
+model gave in it, 6,532 image tokens after two looks and 6,724 after three, which is also why
+none had been counted before the first call. [MEASURED.md](../daemon/MEASURED.md), "What a
+voice session is billed for".) So nothing here argues
 for another default, and the window was too easy. `--theme dark` is the harder one and **has not
 been run live**; `--dry` passes on both.
 
 Read `typed` in the trace before quoting the first column: the words are a floor.
+
+Since 2026-12-31 every session of this spike and of the loop spike ends its transcript with
+`cost`, the line the resident logs as `voice usage:`, and a `usage` event here keeps every count
+the server gave (`all`). Not run live since.
 
 ## voice_look_delivery_spike.py
 
