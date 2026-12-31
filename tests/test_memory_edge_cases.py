@@ -536,6 +536,73 @@ async def test_a_request_for_what_the_wake_before_showed_is_extracted_from_it(
     assert any("context" in problem for problem in live.passes[second].problems)
 
 
+SAVED_FROM_BEFORE = "기타 사이트 띄워 달라 하면 Guitar 폴더의 start.command 를 연다."
+
+
+class ProposesOverTheSave(ReadsWhatItIsShown):
+    """`ReadsWhatItIsShown`, whose instruction names the owner's own save in
+    `updates` (or takes its key): S9 of round 2, where session 2's pass replaced the
+    `remember` row with its own wording and dropped what the owner had it say."""
+
+    replaces: int | None = None
+    key: str | None = None
+
+    async def complete(self, messages: list[Message], **kwargs: Any) -> Completion:
+        done = await super().complete(messages, **kwargs)
+        if messages[0].content != SYSTEM:
+            return done
+        reply = json.loads(done.text)
+        for item in reply["instructions"]:
+            item["updates"], item["key"] = self.replaces, self.key
+        return Completion(text=json.dumps(reply, ensure_ascii=False), model=done.model)
+
+
+@pytest.mark.parametrize("how", ["updates", "key", "same request"])
+async def test_a_pass_never_replaces_what_the_owner_asked_to_be_saved(
+    data_dir: Path, store: Store, tier: curated.CuratedMemory, frozen: list[datetime], how: str
+) -> None:
+    """Task B review round 3, the S9 shape made deterministic: the owner's save
+    stays as they had it - no rewording, no second row - and the pass's own
+    proposal on it is dropped as already saved by the owner. The save is verified
+    on its own, with the sentence across the wake that "아까 그거" points at."""
+    live = Live(data_dir, store, tier, frozen)
+    live.model = ProposesOverTheSave("{}", verdict=literal)
+    gateway = LLMGateway({live.model.name: live.model},
+                         {Task.REFLECTION: Route(live.model.name, "m")})
+    live.reflection = Reflection(data_dir, store, gateway, open_voice=set)
+    await live.at(0)
+    first = live.open()
+    await live.owner(SHOW_FOLDER)
+    await live.at(5)
+    await live.call("run_command", command="ls ~/Guitar")
+    await live.daemon(NAMED_IT)
+    await live.at(10)
+    live.close()
+    await live.at(55)
+    second = live.open()
+    reply = await live.call("remember", what=SAVED_FROM_BEFORE, kind="instruction")
+    saved = saved_id(reply)
+    if how == "updates":
+        live.model.replaces = saved
+    elif how == "key":
+        store.conn.execute("UPDATE memory_entries SET supersession_key = 'guitar_site' "
+                           "WHERE id = ?", (saved,))
+        store.conn.commit()
+        live.model.key = "guitar_site"
+    await live.owner(KEEP_FROM_BEFORE)
+    await live.daemon("네, 기억해 둘게요.")
+    await live.at(65)
+    live.close()
+
+    assert sorted(await live.at(600)) == sorted([f"session-{first}", f"session-{second}"])
+    assert curated.read_core(data_dir).instructions == [SAVED_FROM_BEFORE]
+    assert status(store, saved) == ("active", None)
+    assert any("already saved by the owner" in problem
+               for problem in live.passes[second].problems), live.passes[second].problems
+    said = shown_for(live.model, SAVED_FROM_BEFORE)
+    assert any(line.startswith(ASSISTANT_SAID) and "start.command" in line for line in said), said
+
+
 async def test_a_wake_further_back_than_the_window_is_not_read_as_context(
     data_dir: Path, store: Store, tier: curated.CuratedMemory, frozen: list[datetime]
 ) -> None:

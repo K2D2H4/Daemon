@@ -2115,14 +2115,18 @@ class Reflection:
         ]
         cut = min(firsts, default=None)
 
-        # The assistant's sentence a confirming line answers.
+        # The assistant's sentence a confirming line answers - across a wake too,
+        # as a pass's own proposal is shown it (`_answered`): "벨라 그리고 아까 그거
+        # 기억해 줘" opens a session, and what it points at is the last line of the
+        # one before. Without it the owner's own save stayed unverified while the
+        # pass's rewording of it verified (Task B review round 3, S9).
+        window = [other for sid in sessions for other in by_session[sid]]
         answered: dict[int, sqlite3.Row] = {}
         for r in sorted(picked.values(), key=lambda r: (r["ts"], int(r["id"])), reverse=True):
             if len(answered) >= MAX_ASSISTANT_SHOWN or not _POINTS_RE.search(r["content"]):
                 continue
-            rows = by_session.get(r["session_id"]) or []
-            index = next((i for i, other in enumerate(rows) if other["id"] == r["id"]), 0)
-            before = rows[index - 1] if index > 0 else None
+            index = next((i for i, other in enumerate(window) if other["id"] == r["id"]), 0)
+            before = window[index - 1] if index > 0 else None
             if (
                 before is not None
                 and before["role"] == "assistant"
@@ -3152,6 +3156,9 @@ class Reflection:
         rule_keys = {
             fact.key for fact in conclusion.facts if fact.kind == "instruction" and fact.key
         }
+        saves = [
+            row for row in rows if row["route"] == "remember" and asked_for(self._store, row)
+        ]
         facts = []
         for fact in conclusion.facts:
             is_rule = fact.kind == "instruction"
@@ -3190,6 +3197,33 @@ class Reflection:
                     f"stored without the key: {fact.body}"
                 )
                 fact, holder = replace(fact, key=None), None
+            # **What the owner asked to be saved is theirs** (Task B review round
+            # 3): a pass may confirm it, never replace or reword it. In S9 a
+            # session's pass replaced a `remember` row with its own wording and
+            # dropped the "open_path" the owner's save carried. A proposal that
+            # would end one is about the same thing, and is dropped.
+            # So is one resting on the words the save was asked in.
+            owners_save = next(
+                (
+                    target
+                    for target in (by_id.get(fact.updates) if fact.updates else None, holder)
+                    if target is not None and int(target["id"]) in {int(s["id"]) for s in saves}
+                ),
+                None,
+            ) or next(
+                (
+                    save
+                    for save in saves
+                    if _is_rule(save) == is_rule
+                    and set(fact.evidence) & set(json.loads(save["evidence"]))
+                ),
+                None,
+            )
+            if owners_save is not None:
+                problems.append(
+                    f"not stored, already saved by the owner as #{owners_save['id']}: {fact.body}"
+                )
+                continue
             if is_rule:
                 said = min(
                     (said_at[cited] for cited in fact.evidence if cited in said_at), default=None
@@ -3377,7 +3411,16 @@ class Reflection:
                 same.setdefault(" ".join(row["body"].split()), []).append(row)
             duplicates: list[tuple[sqlite3.Row, sqlite3.Row]] = []
             for rows in same.values():
-                keep = max(rows, key=lambda row: (row["origin"] != "untrusted", int(row["id"])))
+                # What the owner asked to be saved is the one left (Task B review
+                # round 3): a pass never retires it.
+                keep = max(
+                    rows,
+                    key=lambda row: (
+                        len(rows) > 1 and row["route"] == "remember" and self._asked(row),
+                        row["origin"] != "untrusted",
+                        int(row["id"]),
+                    ),
+                )
                 duplicates += [(row, keep) for row in rows if row is not keep]
             going = {int(row["id"]) for row, _keep in duplicates}
 

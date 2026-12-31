@@ -399,6 +399,33 @@ async def test_a_fresh_state_or_a_trait_expires_on_the_owners_words(
     assert status(store, fresh) == "expired"
 
 
+async def test_a_merge_never_ends_what_the_owner_asked_to_be_saved(
+    data_dir: Path, store: Store, curated: CuratedMemory, notes: EntityNotes
+) -> None:
+    """Task B review round 3: a pass may confirm the owner's own save, never put
+    another row in its place - the weekly pass included."""
+    asked = said(store, "우리 강아지 이름은 키위야, 기억해 줘", days_ago=10)
+    saved = await curated.add(
+        "강아지 이름은 키위다", kind="trait", origin="owner", route="remember",
+        session_kind="interactive", evidence=(asked,), quote="우리 강아지 이름은 키위야, 기억해 줘",
+        observed_at=NOW - timedelta(days=10), now=NOW - timedelta(days=10),
+    )
+    other = await fact(curated, "강아지 키위를 키운다", kind="trait", days_ago=60)
+    run, _ = pass_for(
+        data_dir, store, curated, notes,
+        reply(
+            {"id": saved, "action": "merge", "target": other, "evidence": [asked]},
+            {"id": other, "action": "keep"},
+        ),
+    )
+
+    result = await run.run(NOW)
+
+    assert status(store, saved) == "active"
+    assert result.applied == []
+    assert any("already saved by the owner" in why for _p, why in result.rejected), result.rejected
+
+
 async def test_merge_retires_duplicate_pointing_at_winner(
     data_dir: Path, store: Store, curated: CuratedMemory, notes: EntityNotes
 ) -> None:

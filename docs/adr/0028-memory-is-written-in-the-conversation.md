@@ -551,3 +551,21 @@ loop. Measured on this Mac (`daemon/MEASURED.md`): about 3 ms per write at 1,000
 (131 KB) and about 33 ms at 10,000 (1.3 MB), nearly all of it the render. Left uncapped
 because the history is the source of truth for what the daemon used to believe; what the live
 file's history grows by per month is not measured.
+
+## Corrections (2027-01-01) — a pass never replaces the owner's save
+
+**Found live in S9.** Once a session's pass could read the conversation before it, its own
+wording of "아까 그거 기억해 줘" verified while the `remember` row the owner asked for did not,
+and the pass replaced that row with its wording in 4 of 10 runs, dropping the "open_path" the
+save carried (`daemon/MEASURED.md`).
+
+**Ruled.** No pass - session, nightly, weekly - supersedes, updates or rewords a `remember` row
+that `standing.asked_for` reads as asked for. It may confirm it or add evidence. A proposal
+that names one in `updates`, takes its key, or (same class) cites the words it was asked in
+is dropped as "already saved by the owner". The weekly pass refuses a merge or retirement of
+one, and of two rows that read the same the night keeps the owner's. The verifier is shown,
+for the save itself, the assistant sentence across the wake that its request points at - the
+same one a pass's own proposal is shown (`Reflection._answered`).
+
+**Not ruled out.** The night still writes a remembered "내일" out as a date
+(`CuratedMemory.reword`): code, not a model's wording, and it changes no other value.

@@ -95,6 +95,7 @@ from daemon.llm.gateway import LLMGateway
 from daemon.memory.curated import ALL_ACTIVE, CuratedMemory
 from daemon.memory.entities import EntityNotes, UnsafeName, normalize_kind, safe_name
 from daemon.memory.log import local_date
+from daemon.memory.standing import asked_for
 from daemon.memory.store import Store
 from daemon.reflection import MAX_EVIDENCE, _usable, extract_json, verify_claims
 from daemon.tasks import Task
@@ -1171,6 +1172,16 @@ class Consolidation:
                     or (seen is not None and seen.get(checked) != row["updated_at"])
                 ):
                     return f"#{checked} changed during the pass"
+            saved = self._store.entry_by_id(fact_id)
+            if (
+                proposal.target_id is not None
+                and proposal.action in ("merge", "retire")
+                and saved["route"] == "remember"
+                and asked_for(self._store, saved)
+            ):
+                # What the owner asked to be saved is confirmed, never replaced by
+                # another row (Task B review round 3).
+                return f"#{fact_id} is already saved by the owner; it is not replaced"
             if proposal.action == "confirm":
                 # When the owner said it, not when this ran - the age shown at
                 # injection counts from here.

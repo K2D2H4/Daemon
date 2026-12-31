@@ -2560,6 +2560,23 @@ async def test_nightly_merges_exact_duplicates(data_dir: Path, store: Store) -> 
     assert "연희동에 산다" in artifact(data_dir).split("## 정돈")[1]
 
 
+async def test_nightly_keeps_the_owners_save_of_a_duplicate(data_dir: Path, store: Store) -> None:
+    """Task B review round 3: what the owner asked to be saved is never what the
+    night retires; of two rows that read the same, theirs is the one left."""
+    memory = curated.CuratedMemory(data_dir, store)
+    words = record(store, "연희동에 살아, 기억해 줘")
+    asked = await memory.add(
+        "연희동에 산다", kind="trait", origin="owner", route="remember",
+        evidence=[words], quote="연희동에 살아, 기억해 줘", now=NOW - timedelta(days=2),
+    )
+    later = await memory.add("연희동에 산다", kind="trait", route="session", now=NOW)
+
+    await pass_for(data_dir, store, NO_FACTS).run(DAY)
+
+    assert store.entry_by_id(asked)["status"] == "active"
+    assert store.entry_by_id(later)["status_reason"] == "duplicate"
+
+
 async def test_nightly_makes_a_remembered_tomorrow_absolute(
     data_dir: Path, store: Store, seoul: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
