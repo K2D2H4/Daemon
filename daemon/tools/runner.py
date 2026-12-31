@@ -87,6 +87,9 @@ class TurnContext:
     commands: CommandGate | None = None
     """What this conversation has read, and the command waiting for a yes. `Companion`
     always gives one."""
+    remembered: Callable[[str, Mapping[str, Any]], bool] | None = None
+    """Whether a call is the one a standing instruction in force rests on
+    (`Companion.remembered_call`). Such a call is not held for what was read."""
     kind: str = ""
     """What sort of turn this is, when that changes what may run:
     `policy.WAKE_TURN` or `policy.VOICE_TURN`. It is not written to the audit row,
@@ -291,7 +294,12 @@ class ToolRunner:
             and tool.asks_after_outside_content(call.arguments)
         ):
             destroys = hasattr(tool, "destroys") and tool.destroys(call.arguments)
-            why = context.commands.must_wait(preview, confirmed=confirmed, destroys=destroys)
+            remembered = context.remembered is not None and context.remembered(
+                call.name, call.arguments
+            )
+            why = context.commands.must_wait(
+                preview, confirmed=confirmed, destroys=destroys, remembered=remembered
+            )
         if why:
             self._audit.record_tool_call(
                 tool=call.name,

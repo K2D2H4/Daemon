@@ -1624,3 +1624,23 @@ reference. Since then `daemon/voice/usage.py` keeps the totals and the resident 
 - Not measured: any of this through the voice loop with the three changes in; a session of
   several requests; what the model does with a result that says the screens are as in the last
   pictures; whether the count falls when the window slides; the Realtime API's reports; prices.
+
+## A tier write that awaits loses the next write
+
+`CuratedMemory`'s rewrite of `data/memory/core.md` used to hand the file write to a thread
+while the mirror's write transaction stayed open. The audit's probe (2027-01-01, temp store,
+two connections as the resident has them, the file write slowed to 5, 50 and 200 ms) got the
+same answer at every speed: an action record and an owner utterance written on the *other*
+connection in that window both failed `database is locked` after 0.34 s - in the markdown, not
+in the mirror - and the save itself was 0.34 s late. The length of the write does not matter:
+the second writer waits in sqlite's busy handler (`busy_timeout` 300 ms), which blocks the
+event loop, so the holder cannot reach its commit either. Fixed by doing the write on the loop
+with nothing awaited between insert and commit (docs/adr/0028, corrections of 2027-01-01).
+
+- **What that costs the loop.** The live `data/memory/core.md` (4,548 bytes) written 200 times with
+  `fs.write_private_replace` - temp file, fsync, rename, fsync of the directory - on this Mac's
+  APFS volume: median 0.20 ms, p95 0.27 ms, max 0.34 ms, two runs alike. macOS `fsync` does not
+  force the drive's cache (that is `F_FULLFSYNC`), which is why it is that cheap.
+- Not measured: Linux or a slow disk, a file ten times the size, and what a voice turn feels
+  end to end - a save inside a spoken tool call now holds the loop for the write, where it used
+  to yield.

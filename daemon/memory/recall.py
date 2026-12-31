@@ -291,7 +291,9 @@ class Hit:
     """Whose it is, in the sense its kind has: `owner` or `assistant` for a message
     (the row's origin when a `user` row is not the owner's), the tool for an
     action, the status (`retired`, `expired`) for a history row, the entity's name
-    for a note. Empty for a fact in force."""
+    for a note. `instruction` for a standing instruction in force, which the
+    recall tool labels 지시 (docs/adr/0028, corrections of 2027-01-01, R8); empty
+    for a fact in force."""
     session_id: str | None
     ref: int | str
     """The row's id in its own table: `messages`, `actions`, `memory_entries`,
@@ -1256,7 +1258,7 @@ def _entry_hit(row: sqlite3.Row) -> Hit:
         "history" if ended else "fact",
         from_iso(row["updated_at"]),
         row["body"],
-        row["status"] if ended else "",
+        row["status"] if ended else "instruction" if row["kind"] == "instruction" else "",
         row["session_id"],
         row["id"],
     )

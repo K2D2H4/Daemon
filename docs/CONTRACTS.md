@@ -46,7 +46,10 @@ daemon/
                       implementation of the machine probes, not two.
     mcp.py            MCP client; the only file that imports the `mcp` package
     desktop.py        the `desktop` tool: voice only, nested by name (below)
-    command_gate.py   CommandGate: a command waits for a yes after a read (rule 10)
+    command_gate.py   CommandGate: a command waits for a yes after a read (rule 10),
+                      except the call a remembered instruction is bound to (adr/0028)
+    launch.py         what a launcher (.command, .app) is: run_command refuses one,
+                      open_path starts it and leaves it running
     runner.py         ToolRunner: decide -> open the audit row -> execute -> complete it
   desktop/            the engine under tools/desktop.py: takes a checked batch, returns
                       what happened. Knows nothing of the model, the voice session or

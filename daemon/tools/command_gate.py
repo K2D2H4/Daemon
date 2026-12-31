@@ -78,12 +78,21 @@ class CommandGate:
         if not maybe_noise:
             self._this_turn = False
 
-    def must_wait(self, what: str, *, confirmed: bool, destroys: bool = False) -> str:
+    def must_wait(
+        self, what: str, *, confirmed: bool, destroys: bool = False, remembered: bool = False
+    ) -> str:
         """Why this call is held rather than run, or "". In a marked turn, or when it `destroys`,
-        each yes is good for one run. Otherwise a call that was confirmed is not held again."""
+        each yes is good for one run. Otherwise a call that was confirmed is not held again.
+
+        `remembered` is the caller's word that this is, argument for argument, the call a
+        standing instruction of the owner's rests on: they said yes to it when they asked
+        for it to be done from now on, so what has been read since does not hold it. A
+        call that `destroys` is held all the same."""
         held = self._held.get(what)
         if destroys:
             why = DELETES
+        elif remembered:
+            return ""
         elif self._this_turn or self._every_turn:
             why = READ
         elif held is not None:

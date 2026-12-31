@@ -177,7 +177,9 @@ in the file the daemon wrote - it sets no importance, no date and no owner.
 like `importance`. After a rebuild every memory is `route = 'nightly'` with no quote, a
 "don't bring up" is forgotten, and action records come back with `outside = 0`,
 `reindexed = 1` and an `r…` session guessed from the gaps (`Store.assign_sessions`) — so,
-like every rebuilt message, they are searchable and are not evidence.
+like every rebuilt message, they are searchable and are not evidence. *(Corrected
+2027-01-01: `valid_until`, `no_mention` and an owner's restore now come back, from three
+marks in the stamp - see Corrections, R9.)*
 
 ### 5. Passes hold the write lock only while writing
 
@@ -217,7 +219,8 @@ Two more frozen files changed during the work, also additively (`git diff 8f1cb1
 * **`Store.active_entries` leaves instructions out by default.** Every caller older than
   v12 means "the facts"; an instruction read as one would be aged, consolidated and
   injected as something the owner is. `kinds=` asks for the others and
-  `Store.active_instructions` returns them newest first.
+  `Store.active_instructions` returns them newest first - by when the owner said them,
+  since the corrections of 2027-01-01 (R4), not by `updated_at`.
 * `status = 'active'` is still the only filter injection and recall need: `pending` is
   excluded by every existing query without a change.
 * v12 by itself changes no behaviour. Until the later steps land, no row has a session, no
@@ -340,3 +343,102 @@ with "replaced by #N" and Restore brings it back. Every other item narrows what 
 Not done here: the voice-path minors of R10 and R4–R6, R8's other half and R9 (the
 companion branch). R11's admin line is only the reason text on a
 kept row; a pending row kept under R1 still has no "keep" button, only Wrong.
+
+## Corrections (2027-01-01) — injection & durability
+
+An audit of v0.1.104 against the owner's bar - "기억해 달라고 했으면 기억해야 한다" - found
+that a memory saved correctly could still fail to be *applied*: lost from a voice call that
+reconnected, outranked by an older instruction it had corrected, followed into a launch
+that killed what it started, cut out of the prompt, or dropped from the mirror. These are
+the rulings on that half (R4, R5, R6, R8 except `remember`'s `until` check, R9, and the voice
+minors of R10). The verification half (R1-R3, R7, R10) is recorded separately. No frozen
+file changed: not `daemon/memory/schema.sql`, not `daemon/tasks.py`, no protocol base file. One
+protocol that is not frozen did: `StandingMemory` in `daemon/companion.py` gains
+`bound_actions()`.
+
+**R4. Instructions are ordered by when the owner said them.** `Store.active_instructions`,
+the render of `data/memory/core.md` and the wake's block sort by `observed_at` (else `created_at`), never
+`updated_at`, which a promote, an admin restore and a rebuild all move. The live case: #25
+and #26 (said 16:00 and 16:02) restored at 16:07 had gone above #29 (said 16:06). A rebuild
+dates a restored line just under the line above it in the file, and an admin restore of an
+instruction whose replacement is still active returns 409, as a keyed fact's does. *If
+wrong:* an instruction the owner re-said later without the model naming the old one in
+`replaces` is still below an older one it contradicts - the order is when it was first said,
+not when it was last confirmed.
+
+**R5. A voice call runs on the standing memory as it is now.** The system instruction is
+built again for every `new_session()` attempt, reconnects included: a socket the server ends
+after ten minutes no longer comes back on minute zero's instructions. A change made while
+the call is open - saved in it or by text, restored in the admin, ruled on by a pass - is
+pushed as the whole list under `[상시 지시 갱신 …]` with `send_context`, only at a quiet
+boundary (not while the model generates, a tool round is open, the owner speaks, or in the
+seconds before an answer begins), checked at every turn boundary and every 2 s. A memory
+that cannot be read is never sent as "everything withdrawn". The continuity header now says
+manner comes from the persona *and the 상시 지시*, and that what the owner asked from now on
+is in that list. *If wrong:* the update is `clientContent` mid-call, which a model may answer
+aloud despite "이 글에는 대답하지 않는다", and each reconnect reads the store twice more.
+**Voice latency is not measured** with either change: the rebuild per attempt is two indexed
+reads, the poll one, but neither was timed through `VoiceConversation` on a real call.
+
+**R6. A remembered launch works.** `run_command` refuses a bare `.command`/`.app` path with a
+pointer to `open_path` (`daemon/tools/launch.py`), and a command stopped at its timeout says
+the same; `open_path` starts it as a double-click does and owns nothing it starts. An
+instruction is bound to the last `open_path`/`run_command` of its own conversation whose
+target its words name (`StandingReader.bound_actions`), only when it is active, the owner's,
+and asked for (a cue from R1's list in the quote or its evidence); the line shows it, a bare
+launcher shown as the `open_path` it is to be followed with:
+`→ open_path(target="/Users/…/start.command")`. The command gate does not hold that exact
+call (tool and target; the model's `effect` label is not compared) for what was read since -
+in a delegated task or a voice call marked by its continuity window - but a delete is held
+all the same. `remember`'s description and the memory rules say a launch instruction names
+`open_path`. *If wrong:* a call bound by a loose name match ("start.command" in the words,
+a different `start.command` run in the same conversation) is shown and runs without a
+question after a read; the owner asked for "this" in that conversation, and only the exact
+target is exempt. The prompt wording is unmeasured.
+
+**R8 (this half). Instruction text and caps.** No 400-character cut on an instruction line.
+`_fit` skips a line that does not fit and keeps packing, and the note names the cut ids
+("자리가 모자라 줄을 싣지 못한 지시: #12, #7 - 여전히 유효하다"); one long procedure no longer
+takes every older instruction out with it. The recall tool labels an instruction hit `지시`.
+A day word that is an instruction's own span - followed by 부터, 까지 or 만 - is written as a
+date ("내일부터 요체로" → "1월 2일부터 요체로"); trigger words ("'오늘 일정' 하면") are left as
+said. "오늘만" / "이번 주만" with no `until` ends that day or that Sunday. *If wrong:* a
+procedure longer than the whole 2,000-character budget is never shown, only named; and
+"내일까지" anchors the text but sets no end date (only the two "만" forms do).
+
+**R9. Durability.**
+* No `await` between a tier write's insert and its commit: `data/memory/core.md` is written on the loop.
+  Before, another connection's write in that window failed "database is locked" after
+  300 ms and was lost from the mirror (the owner's utterance, an action record). Cost:
+  about 0.2 ms of loop per write for a live-size file on this Mac (`daemon/MEASURED.md`);
+  not measured on a slow disk.
+* Boot reconciles `data/memory/core.md` against the mirror even when the mirror has rows: a save whose
+  mirror commit was lost (killed between fsync and commit) is put back instead of being
+  dropped by the next rewrite. Run on a copy of the live snapshot it restored and withdrew
+  nothing. Entities and persona rules are still restored only into an empty mirror.
+* `reindex` matches a file's records to rows by (time, content) as a multiset, bounded by
+  the count gap, so a record lost in the middle is the one restored, not the last one
+  duplicated.
+* Stamps carry three marks that `rebuild` reads back: `~YYYY-MM-DD` (`valid_until`),
+  `먼저 꺼내지 않음` (`no_mention`) and `사장님 복원` (an owner's restore), only before the
+  quoted words and never under `## 이력`. This widens §4's exception to 0022 §3: each mark
+  can only end a row, hush it or keep the owner's own ruling - none raises a rank, changes
+  whose words it is or brings an ended fact back. A line the owner deletes by hand under
+  `## 상시 지시` is withdrawn (`removed from core.md by hand`, by the owner, into `## 이력`);
+  a line they reword (similarity ≥ 0.6) replaces the one it was. Only when that heading is
+  in the file.
+
+  *If wrong:* a `~date` typed into the file now ends that line on that date, and a line lost
+  from `## 상시 지시` by anything other than the owner - a bad merge, an editor that
+  truncates - withdraws an instruction at the next boot, visibly, in `## 이력`.
+
+**R10 (voice minors).** The fallback voice path (no prebuilt runtime, and `daemon voice`)
+now books its session's pass and is seen by `open_voice()`, so a sweep cannot settle a call
+still being spoken in. A session whose handshake fails is closed, not reported as open.
+
+**Not done here, and why.** The audit's J8 (a contradiction saved without `replaces`), J9 (a
+re-run pass undoing a restore), the remember-side `until` check and the rest of R10 belong to
+the verification half. J11 (the default `pipeline` proactive judge sees no standing
+instructions), J12 (a procedure saved as a fact lands in the fenced block), J13 (the admin
+chat-test has no persona or standing block) and J14 (`remember` says "from your next reply"
+while `VOICE_MANNER` says from the next sentence) are minor and had no ruling; they stand.

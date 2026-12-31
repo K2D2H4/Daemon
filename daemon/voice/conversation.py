@@ -208,6 +208,14 @@ EMPTY_TURN_PAUSE_SECONDS = 0.2
 """Breathing room between turn boundaries while waiting for that first answer, so
 the wait cannot become the busy loop `EMPTY_TURNS_ALLOWED` warns about."""
 
+STANDING_POLL_SECONDS = 2.0
+"""How often a session in progress asks whether the standing instructions are still
+the ones it was given (`Companion.standing_update`): one indexed read of
+`memory_entries`, no model call. It is also asked at every turn boundary; this is
+for the change that no turn of the call made - an instruction typed, restored in
+the admin or ruled on by a pass while the call sat quiet - so that it is in front
+of the model before the owner's next request and not one answer after it."""
+
 PREFETCH_MIN_CHARS = 4
 """Below this a query is mostly noise, and one embedder call per syllable buys
 nothing."""
@@ -895,8 +903,10 @@ class VoiceConversation:
         # timestamps `_record` stamps rows with. See `_settle_record`.
         opened_at = clock.now()
         self._companion.open_session(opened_at)
+        entered = False
         try:
             async with self._session as session:
+                entered = True
                 self._usage = getattr(session, "usage", None)
                 if not preopened:
                     self._timeline.mark("setup complete")
@@ -954,6 +964,9 @@ class VoiceConversation:
                     self._forward_microphone(session, microphone), name="voice-microphone"
                 )
                 watch = asyncio.create_task(self._watch_partials(session), name="voice-prefetch")
+                standing = asyncio.create_task(
+                    self._watch_standing(session), name="voice-standing"
+                )
                 self._reports = voice_reports.begin()
                 report = asyncio.create_task(self._tell_results(session), name="voice-report")
                 # Only when there is a bus to publish to (`face` is `None` for a
@@ -968,7 +981,7 @@ class VoiceConversation:
                     await self._receive(session)
                 finally:
                     tasks = (pump, watch) if face_pump is None else (pump, watch, face_pump)
-                    tasks = (*tasks, report)
+                    tasks = (*tasks, report, standing)
                     # From here a result goes the way it did without a session.
                     voice_reports.end(self._reports)
                     for task in tasks:
@@ -1005,6 +1018,11 @@ class VoiceConversation:
                     with contextlib.suppress(asyncio.CancelledError):
                         await asyncio.shield(self._settle_record(session, opened_at))
         finally:
+            if not entered:
+                # The handshake failed, so `_settle_record` - which closes the
+                # session on every path that got inside - never ran, and the id
+                # opened above would be reported as a conversation still going on.
+                self._companion.close_session()
             # `==`, not `is`: a bound method is a fresh object on every attribute
             # access, so an identity check here is always False and the hook would
             # outlive the conversation - which is the thing this line exists to stop.
@@ -1244,6 +1262,7 @@ class VoiceConversation:
         # thing the *owner* got an answer to would vanish from the log instead.
         self._skip_opening_record = False
         await self._flush_deferred(session)
+        await self._tell_standing(session, turn_ended=True)
         if answered:
             await self._send_look(session)
         self.ended = getattr(session, "ended", None)
@@ -1973,6 +1992,60 @@ class VoiceConversation:
             await session.send_context(self._companion.recall_block(items, curated=False))
         except Exception:
             logger.exception("voice: recall could not be put in front of the model")
+
+    async def _watch_standing(self, session: VoiceSession) -> None:
+        """Between turns, while nothing is being said: see `STANDING_POLL_SECONDS`."""
+        while True:
+            await asyncio.sleep(STANDING_POLL_SECONDS)
+            await self._tell_standing(session)
+
+    async def _tell_standing(self, session: VoiceSession, *, turn_ended: bool = False) -> None:
+        """Give the session the standing instructions in force now, when they are
+        not the ones it was last given.
+
+        **Only when nothing can be cut off by it** (`_quiet_for_context`): it is
+        `clientContent`, which ends an answer being generated. A change that lands
+        mid-answer - a spoken `remember` is exactly that - waits for the turn
+        boundary, where `_one_turn` calls this with `turn_ended`.
+
+        Never fails the turn: an update that could not be sent is tried again at
+        the next check, and a reconnect opens on the current list anyway.
+        """
+        if not self._quiet_for_context(turn_ended=turn_ended):
+            return
+        block = self._companion.standing_update()
+        if block is None:
+            return
+        try:
+            await session.send_context(block)
+        except Exception:
+            self._companion.standing_update_lost()
+            logger.exception("voice: the changed standing instructions could not be sent")
+
+    def _quiet_for_context(self, *, turn_ended: bool) -> bool:
+        """Whether context that asks for no answer can go out without costing one.
+
+        `_floor_is_free`'s reading of the wire, less what only matters to a turn
+        that *is* answered: the speaker may still be playing, since nothing more is
+        generated for what it plays. Not while the model generates or a tool round
+        is open; not while the owner speaks; and not in the seconds after they
+        stop, when the answer is being generated and no audio of it has arrived to
+        say so. At a turn boundary that last one is known to be over.
+        """
+        if self._generating or self._answering_tool:
+            return False
+        if self._tool_running or self._batch_running or self._owes_tool_answer():
+            return False
+        gate = self._speech_gate
+        if gate is not None and (gate.open or gate.onset is not None):
+            return False  # the owner is speaking
+        if turn_ended:
+            return True
+        closed = self._gate_closed_at
+        if closed is not None and time.monotonic() - closed < ANSWER_PATIENCE_SECONDS:
+            return False  # they have just stopped, and the answer has not begun
+        loop = asyncio.get_running_loop()
+        return not (self._awaiting_answer(loop) and self._awaiting_since != self._answered_wait)
 
     async def _flush_deferred(self, session: VoiceSession) -> None:
         """Send what was held back while the model was talking.

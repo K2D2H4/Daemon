@@ -53,6 +53,7 @@ from daemon.llm.base import ToolSpec
 from daemon.proactivity.base import Presence
 from daemon.tools.base import Risk, ToolError, ToolOutput
 from daemon.tools.extract import DOC_MAX_BYTES, DOC_MAX_UNCOMPRESSED, extract_document
+from daemon.tools.launch import bare_launcher
 
 logger = logging.getLogger(__name__)
 
@@ -561,6 +562,18 @@ class RunCommand:
         raw = arguments.get("command")
         if not isinstance(raw, str) or not raw.strip():
             raise ToolError("command must be a non-empty string")
+        launcher = bare_launcher(raw)
+        if launcher is not None:
+            # A launcher starts something that is meant to keep running, and a
+            # command here is stopped at its timeout and when the turn is cancelled.
+            # Measured on the owner's guitar site (docs/adr/0028, corrections of
+            # 2027-01-01): the page opened and its server was gone 20 seconds later.
+            raise ToolError(
+                f"{launcher} is a launcher, and a command run here is stopped when it "
+                "has not exited by its timeout: this opens with open_path, which starts "
+                "it the way a double-click does and leaves it running. Call open_path "
+                f"with target {launcher}."
+            )
         if self._shell:
             if arguments.get("effect") not in COMMAND_EFFECTS:
                 raise ToolError(
@@ -655,7 +668,8 @@ class RunCommand:
                 await asyncio.wait_for(process.wait(), timeout=1)
             raise ToolError(
                 f"`{' '.join(argv)}` was still running after {timeout:.0f}s and was "
-                "stopped. Nothing about the result is known."
+                "stopped. Nothing about the result is known. Something that is meant to "
+                "keep running (an app, a launcher script) is started with open_path."
             ) from None
 
         output = _ends(head, dropped, tail, self._max_output)
@@ -674,7 +688,10 @@ class OpenPath:
         name="open_path",
         description=(
             "Open a file, folder, application or URL with whatever this computer "
-            "uses by default. Depending on the settings, the owner is asked first."
+            "uses by default. Depending on the settings, the owner is asked first. "
+            "Also how to start a launcher script (.command) or an app that keeps "
+            "running: it starts as a double-click would and is not stopped when the "
+            "turn ends, which a run_command is."
         ),
         parameters={
             "type": "object",

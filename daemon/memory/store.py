@@ -1926,17 +1926,23 @@ class Store:
         ).fetchall()
 
     def active_instructions(self, limit: int = 30) -> list[sqlite3.Row]:
-        """Standing instructions in force, newest first.
+        """Standing instructions in force, the one the owner said last first.
 
         Not `active_entries`' order: when a budget cuts this list, the one that
         must survive is the latest thing the owner asked for, not the one a model
         scored highest. An instruction given an end date leaves on it, as a fact
         does.
+
+        "Last" is when it was said (`observed_at`, or `created_at` on a row with
+        none), never `updated_at`: a promote, a restore and a rebuild all move
+        that, and the prompt reads the upper line as the one that wins - an older
+        instruction put back would overrule the one that corrected it
+        (docs/adr/0028, corrections of 2027-01-01).
         """
         return self.conn.execute(
             "SELECT * FROM memory_entries WHERE status = 'active' AND kind = 'instruction' "
             "AND (valid_until IS NULL OR valid_until >= ?) "
-            "ORDER BY updated_at DESC, id DESC LIMIT ?",
+            "ORDER BY COALESCE(observed_at, created_at) DESC, id DESC LIMIT ?",
             (local_date(clock.now()), limit),
         ).fetchall()
 

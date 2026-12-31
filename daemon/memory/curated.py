@@ -68,18 +68,39 @@ non-negotiable 3 trade as `importance`, with the same recorded price: after a
 `daemon reindex` every fact reads "확인 안 됨" until a pass re-confirms it, an
 expired fact is merely `retired`, and "→ #41" is gone because row ids do not
 survive.
+
+## Three marks in a stamp that are read back (docs/adr/0028, corrections 2027-01-01)
+
+`~2027-01-03` (the row's `valid_until`), `먼저 꺼내지 않음` (`no_mention`) and
+`사장님 복원` (the owner put it back). They are on the line of a row in force or
+waiting, never in `## 이력`, and `rebuild` gives them to the row it restores.
+Without them a rebuild turned "이번 주말까지만 반말로" into an instruction with no
+end, brought a memory the owner had hushed back up, and let the weekly pass
+expire again what the owner had restored. Each can only take something out of a
+prompt or keep the owner's own ruling: none raises a row's rank, changes whose
+words it is or brings an ended fact back, which is what non-negotiable 3 is
+about. The price is the sentence above: a `~date` typed into the file by hand
+now does end that line on that date. Only what stands before the quoted words is
+read, so the owner's sentence cannot carry a mark.
+
+## `## 상시 지시` edited by hand
+
+`rebuild` reads that section as the owner's ruling on which instructions are in
+force: a line that is gone is withdrawn, a line whose words changed replaces the
+one it was. Only when the heading is in the file, and only that section - a
+fact's line that is gone is left alone, as before.
 """
 
 from __future__ import annotations
 
-import asyncio
+import difflib
 import json
 import logging
 import re
 import sqlite3
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Literal
 
@@ -123,6 +144,23 @@ file has no stamps at all: cutting at the last dash would silently shorten a fac
 the owner stated. Loose about what *follows* the word, because the owner may edit
 a stamp and the edit must still be thrown away rather than welded onto the body."""
 
+NO_MENTION_MARK = "먼저 꺼내지 않음"
+OWNER_RESTORE_MARK = "사장님 복원"
+_UNTIL_MARK_RE = re.compile(r"~(\d{4}-\d{2}-\d{2})")
+"""The three marks a stamp carries that `rebuild` reads back (module docstring)."""
+
+OWNER_RESTORE = "owner_restore"
+"""`memory_entries.status_reason` when the owner puts an ended fact back - the
+word `admin/routes.py` writes, which cannot be imported from here."""
+
+HAND_REMOVED = "removed from core.md by hand"
+"""`status_reason` of an instruction whose line the owner deleted from the file."""
+
+EDIT_SIMILARITY = 0.6
+"""How alike a new line under `## 상시 지시` and an instruction that is gone from
+it must be for the first to be the second, reworded. A corrected path or a fixed
+typo is above 0.9; two different instructions are well under this."""
+
 MAX_INJECTED = 50
 """Injection budget, in entries. The tier is unconditional, so this is the only
 thing standing between it and the context window."""
@@ -153,6 +191,55 @@ class ParsedCore:
     history: list[str] = field(default_factory=list)
     instructions: list[str] = field(default_factory=list)
     pending: list[str] = field(default_factory=list)
+    marks: dict[tuple[str, str], StampMarks] = field(default_factory=dict, compare=False)
+    """The marks read off a stamp, by (heading, body), for the bullets that had
+    any. Nothing under `## 이력` is in it."""
+    has_instructions_heading: bool = field(default=False, compare=False)
+    """Whether `## 상시 지시` is in the file at all: without it the file says
+    nothing about which instructions are in force."""
+
+
+@dataclass(frozen=True)
+class StampMarks:
+    """What a stamp says that a rebuild gives back to the row (module docstring)."""
+
+    valid_until: str | None = None
+    no_mention: bool = False
+    owner_restore: bool = False
+
+
+def _marks_of(row: sqlite3.Row) -> str:
+    """The marks of one row, as the end of its stamp before any quote."""
+    parts = []
+    if row["valid_until"]:
+        parts.append(f"~{row['valid_until']}")
+    if row["no_mention"]:
+        parts.append(NO_MENTION_MARK)
+    if row["status_by"] == "owner" and row["status_reason"] == OWNER_RESTORE:
+        parts.append(OWNER_RESTORE_MARK)
+    return "".join(f", {part}" for part in parts)
+
+
+def _read_marks(stamp_text: str) -> StampMarks | None:
+    """The marks in one stamp, or None when it has none. Only what stands before
+    the quoted words, and only whole comma-separated parts."""
+    until = None
+    no_mention = restored = False
+    for part in stamp_text.split('"', 1)[0].split(","):
+        part = part.strip()
+        dated = _UNTIL_MARK_RE.fullmatch(part)
+        if dated:
+            try:
+                until = date.fromisoformat(dated[1]).isoformat()
+            except ValueError:
+                pass
+        elif part == NO_MENTION_MARK:
+            no_mention = True
+        elif part == OWNER_RESTORE_MARK:
+            restored = True
+    if until is None and not no_mention and not restored:
+        return None
+    return StampMarks(valid_until=until, no_mention=no_mention, owner_restore=restored)
 
 
 def stamp(row: sqlite3.Row, today: date) -> str:
@@ -219,7 +306,7 @@ def _instruction_stamp(row: sqlite3.Row, today: date) -> str:
 
     Display only, like every stamp: `parse` drops all of it.
     """
-    text = f"지시, {_month_day(row['created_at'], today)}"
+    text = f"지시, {_month_day(row['created_at'], today)}{_marks_of(row)}"
     quote = _one_line(row["quote"] or "").replace("—", "-")
     return f'{text} "{quote}"' if quote else text
 
@@ -264,10 +351,14 @@ def render(
         lines.append(f"- {_one_line(row['body'])}{_STAMP_SEP}{_instruction_stamp(row, today)}")
     lines += ["", NOW_HEADING, ""]
     for row in active:
-        lines.append(f"- {_one_line(row['body'])}{_STAMP_SEP}{stamp(row, today)}")
+        lines.append(
+            f"- {_one_line(row['body'])}{_STAMP_SEP}{stamp(row, today)}{_marks_of(row)}"
+        )
     lines += ["", PENDING_HEADING, ""]
     for row in pending:
-        lines.append(f"- {_one_line(row['body'])}{_STAMP_SEP}{_pending_stamp(row, today)}")
+        lines.append(
+            f"- {_one_line(row['body'])}{_STAMP_SEP}{_pending_stamp(row, today)}{_marks_of(row)}"
+        )
     lines += ["", HISTORY_HEADING, ""]
     for row in history:
         lines.append(f"- {_one_line(row['body'])}{_STAMP_SEP}{_history_stamp(row, today)}")
@@ -280,9 +371,10 @@ def parse(text: str) -> ParsedCore:
     is the source of truth, so a hand-mangled file must degrade to fewer entries,
     never to an exception that fails every future reflection.
 
-    Stamps are stripped and **nothing in them is read**: not the kind, not the
-    date, not the successor, not the quoted words (module docstring). The four
-    headings are read, and nothing else is.
+    Stamps are stripped, and of what is in one only the three marks are read
+    (`StampMarks`, module docstring): not the kind, not the date it was confirmed or
+    stored, not the successor, not the quoted words. The four headings are read,
+    and nothing else is.
 
     Bullets are active until one of the other three headings says otherwise, so a
     file from before v10 - no headings, no stamps - parses as all active, a file
@@ -301,18 +393,33 @@ def parse(text: str) -> ParsedCore:
         PENDING_HEADING: pending,
         HISTORY_HEADING: history,
     }
+    marks: dict[tuple[str, str], StampMarks] = {}
     target = active
+    heading = NOW_HEADING
+    seen_instructions = False
     for raw in text.split("\n"):
         line = raw.rstrip()
         if line in sections:
-            target = sections[line]
+            target, heading = sections[line], line
+            seen_instructions = seen_instructions or line == INSTRUCTIONS_HEADING
             continue
         match = _BULLET_RE.match(line)
         if match:
+            stamped = _STAMP_RE.search(match["body"])
             body = _STAMP_RE.sub("", match["body"]).strip()
             if body:
                 target.append(body)
-    return ParsedCore(active=active, history=history, instructions=instructions, pending=pending)
+                found = _read_marks(stamped[0]) if stamped else None
+                if found is not None and heading != HISTORY_HEADING:
+                    marks[(heading, body)] = found
+    return ParsedCore(
+        active=active,
+        history=history,
+        instructions=instructions,
+        pending=pending,
+        marks=marks,
+        has_instructions_heading=seen_instructions,
+    )
 
 
 def read_core(data_dir: Path) -> ParsedCore:
@@ -736,10 +843,6 @@ class CuratedMemory:
         kept it. Expiring first puts it under `## 이력` in the same rewrite.
         """
         try:
-            # Rendered on this thread because a sqlite connection belongs to the
-            # thread that made it (see store.Store); only the write, which fsyncs
-            # twice, is worth handing to the executor.
-            #
             # Inside the guard, not before it: these run on the connection that
             # is already mid-transaction, so a failure here leaves the caller's
             # change open. `reflection.Reflection.run` commits this same
@@ -747,12 +850,19 @@ class CuratedMemory:
             # markdown behind it - the unrecoverable direction.
             self._store.expire_due(local_date(moment), commit=False)
             text = _render_from(self._store, moment)
-            await asyncio.to_thread(write_private_replace, core_path(self._data_dir), text)
+            # **No await between step 1 and the commit** (docs/adr/0028,
+            # corrections of 2027-01-01). The write used to go to a thread, and
+            # that await let the loop run another connection's insert - the
+            # owner's next utterance, an action record - while this one held the
+            # write lock. sqlite's busy handler then blocked the loop for its
+            # 300 ms, in which this coroutine could not reach its commit either,
+            # and the other write failed "database is locked": in the markdown,
+            # never in the mirror. So the two fsyncs are paid on the loop
+            # (measured in daemon/MEASURED.md), and nothing runs in between.
+            write_private_replace(core_path(self._data_dir), text)
         except BaseException:
-            # BaseException because the await above is a cancellation point, and a
-            # daemon shutting down mid-pass must not leave the transaction open
-            # either - `app.py` cancels the reflection catch-up task on every
-            # lifespan exit.
+            # BaseException: a KeyboardInterrupt in the write must not leave the
+            # transaction open either.
             self._store.conn.rollback()
             raise
         self._store.conn.commit()
@@ -770,11 +880,11 @@ def _render_from(store: Store, moment: datetime) -> str:
     # `kinds="instructions"` with this rewrite's date, not the store's dedicated
     # read for instructions in force, which filters by the clock's: an
     # instruction whose `valid_until` falls between the two would be in no
-    # section while still active. Sorted here into that read's order, newest
-    # first.
+    # section while still active. Sorted here into that read's order, the one
+    # said last first.
     instructions = sorted(
         store.active_entries(ALL_ACTIVE, today=today, kinds="instructions"),
-        key=lambda row: (row["updated_at"], row["id"]),
+        key=lambda row: (row["observed_at"] or row["created_at"], row["id"]),
         reverse=True,
     )
     return render(
@@ -846,17 +956,28 @@ def rebuild(data_dir: Path, store: Store) -> int:
     the ones waiting.
     """
     parsed = read_core(data_dir)
-    if not (parsed.active or parsed.history or parsed.instructions or parsed.pending):
+    if not (
+        parsed.active
+        or parsed.history
+        or parsed.instructions
+        or parsed.pending
+        or parsed.has_instructions_heading
+    ):
         return 0
     # Straight from the table rather than through `active_entries`, which hides a
     # row past its `valid_until`: that row is still active in the mirror, and
     # counting it as missing would insert a second copy with no date at all.
+    # Compared as the file shows a body (`_one_line`), which is what `parse`
+    # gives back for it.
     active: set[str] = set()
-    instructions: set[str] = set()
-    for row in store.conn.execute("SELECT body, kind FROM memory_entries WHERE status = 'active'"):
-        (instructions if row["kind"] == "instruction" else active).add(row["body"])
-    waiting = {row["body"] for row in store.pending_entries(ALL_ACTIVE)}
-    ended = {row["body"] for row in store.history_entries(limit=ALL_ACTIVE)}
+    in_force: dict[str, sqlite3.Row] = {}
+    for row in store.conn.execute("SELECT * FROM memory_entries WHERE status = 'active'"):
+        if row["kind"] == "instruction":
+            in_force[_one_line(row["body"])] = row
+        else:
+            active.add(_one_line(row["body"]))
+    waiting = {_one_line(row["body"]) for row in store.pending_entries(ALL_ACTIVE)}
+    ended = {_one_line(row["body"]) for row in store.history_entries(limit=ALL_ACTIVE)}
     moment = clock_now()
     restored = 0
     for body in parsed.history:
@@ -867,7 +988,8 @@ def rebuild(data_dir: Path, store: Store) -> int:
     for body in parsed.active:
         if body in active:
             continue
-        store.insert_entry(
+        active.add(body)
+        new_id = store.insert_entry(
             body=body,
             importance=5,
             trigger_phrases=(),
@@ -875,16 +997,50 @@ def rebuild(data_dir: Path, store: Store) -> int:
             session_kind="reflection",
             modality="text",
             now=moment,
+            valid_until=_until_of(parsed, NOW_HEADING, body),
         )
+        _apply_marks(store, new_id, parsed.marks.get((NOW_HEADING, body)))
         restored += 1
-    # Oldest first. The file lists instructions newest first and every rebuilt
-    # row gets the same timestamp, so the id is all that orders them when they
-    # are read for injection: the newest has to be inserted last.
-    for body in reversed(parsed.instructions):
-        if body in instructions:
+
+    # `## 상시 지시` is read as the owner's ruling on what is in force (module
+    # docstring). A row past its date is not "gone from the file": the rewrite
+    # that follows the date moves it to `## 이력` by itself.
+    today = local_date(moment)
+    listed = set(parsed.instructions)
+    gone = [
+        row
+        for body, row in in_force.items()
+        if parsed.has_instructions_heading
+        and body not in listed
+        and not (row["valid_until"] is not None and row["valid_until"] < today)
+    ]
+    added = [body for body in parsed.instructions if body not in in_force]
+    reworded = _reworded(added, gone)
+    # The file lists instructions with the one said last on top, and that order
+    # is the precedence the prompt states. A restored line is therefore dated
+    # just before the line above it - or now, when it is the top one - and a
+    # reworded one keeps the moment the line it replaces was said. Never the
+    # rebuild's clock for all of them, which would put an old instruction back
+    # above every one still in the mirror. Inserted oldest first, so that lines
+    # given the same second are still ordered by id.
+    above: datetime | None = None
+    missing: list[tuple[str, datetime]] = []
+    seen: set[str] = set()
+    for body in parsed.instructions:
+        if body in seen:
             continue
-        instructions.add(body)
-        store.insert_entry(
+        seen.add(body)
+        if body in in_force:
+            above = _said(in_force[body])
+        elif body in reworded:
+            above = _said(reworded[body])
+            missing.append((body, above))
+        else:
+            above = moment if above is None else above - timedelta(seconds=1)
+            missing.append((body, above))
+    for body, when in reversed(missing):
+        old = reworded.get(body)
+        new_id = store.insert_entry(
             body=body,
             importance=5,
             trigger_phrases=(),
@@ -893,13 +1049,25 @@ def rebuild(data_dir: Path, store: Store) -> int:
             modality="text",
             now=moment,
             kind="instruction",
+            observed_at=when,
+            supersedes=int(old["id"]) if old is not None else None,
+            valid_until=_until_of(parsed, INSTRUCTIONS_HEADING, body),
         )
+        _apply_marks(store, new_id, parsed.marks.get((INSTRUCTIONS_HEADING, body)))
         restored += 1
+    replaced = {int(row["id"]) for row in reworded.values()}
+    withdrawn = 0
+    for row in gone:
+        if int(row["id"]) in replaced:
+            continue
+        withdrawn += store.set_entry_status(
+            int(row["id"]), "retired", when=moment, reason=HAND_REMOVED, by="owner"
+        )
     for body in parsed.pending:
         if body in waiting:
             continue
         waiting.add(body)
-        store.insert_entry(
+        new_id = store.insert_entry(
             body=body,
             importance=5,
             trigger_phrases=(),
@@ -908,8 +1076,20 @@ def rebuild(data_dir: Path, store: Store) -> int:
             modality="text",
             now=moment,
             status="pending",
+            valid_until=_until_of(parsed, PENDING_HEADING, body),
         )
+        _apply_marks(store, new_id, parsed.marks.get((PENDING_HEADING, body)))
         restored += 1
+    if withdrawn or replaced:
+        # The owner's edit is now in the mirror; the file gets the lines it does
+        # not have yet - what was withdrawn or replaced, under `## 이력`.
+        write_private_replace(core_path(data_dir), _render_from(store, moment))
+        logger.warning(
+            "core.md was edited by hand under %s: %d instruction(s) withdrawn, %d reworded",
+            INSTRUCTIONS_HEADING,
+            withdrawn,
+            len(replaced),
+        )
     if restored:
         logger.warning(
             "restored %d curated entry(ies) from core.md; their importance, "
@@ -920,3 +1100,51 @@ def rebuild(data_dir: Path, store: Store) -> int:
             restored,
         )
     return restored
+
+
+def _said(row: sqlite3.Row) -> datetime:
+    """When the owner said an instruction: what orders the list
+    (`Store.active_instructions`)."""
+    return parse_iso(row["observed_at"] or row["created_at"])
+
+
+def _until_of(parsed: ParsedCore, heading: str, body: str) -> str | None:
+    found = parsed.marks.get((heading, body))
+    return found.valid_until if found is not None else None
+
+
+def _apply_marks(store: Store, entry_id: int, found: StampMarks | None) -> None:
+    """Give a restored row the two marks `insert_entry` has no argument for."""
+    if found is None:
+        return
+    if found.no_mention:
+        store.set_entry_no_mention(entry_id, True)
+    if found.owner_restore:
+        store.conn.execute(
+            "UPDATE memory_entries SET status_reason = ?, status_by = 'owner' WHERE id = ?",
+            (OWNER_RESTORE, entry_id),
+        )
+        store.conn.commit()
+
+
+def _reworded(added: Sequence[str], gone: Sequence[sqlite3.Row]) -> dict[str, sqlite3.Row]:
+    """Which new line is which missing instruction with its words changed: each new
+    line with the missing one most like it, closest pairs first, each used once."""
+    scored = sorted(
+        (
+            (difflib.SequenceMatcher(None, body, _one_line(row["body"])).ratio(), body, n)
+            for body in added
+            for n, row in enumerate(gone)
+        ),
+        reverse=True,
+    )
+    pairs: dict[str, sqlite3.Row] = {}
+    used: set[int] = set()
+    for ratio, body, n in scored:
+        if ratio < EDIT_SIMILARITY:
+            break
+        if body in pairs or n in used:
+            continue
+        pairs[body] = gone[n]
+        used.add(n)
+    return pairs

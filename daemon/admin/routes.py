@@ -647,6 +647,19 @@ async def memory_fact_status(request: Request, fact_id: int) -> JSONResponse:
                     ),
                 ) from None
             try:
+                replacement = _instruction_replacement(store, fact_id)
+                if status == "active" and replacement is not None:
+                    # An instruction saved by `remember` has no supersession key,
+                    # so the index below never refuses this: both would be in
+                    # force, the old one and the one that corrected it.
+                    raise HTTPException(
+                        status_code=409,
+                        detail=(
+                            f"fact {fact_id} was replaced by fact {replacement}, which "
+                            "is still active. Mark that one wrong or outdated first, "
+                            "then restore this one."
+                        ),
+                    )
                 changed = await CuratedMemory(settings.data_dir, store).set_status(
                     fact_id,
                     status,
@@ -719,6 +732,24 @@ async def memory_fact_mention(request: Request, fact_id: int) -> JSONResponse:
             lock.release()
     # False only means the flag already had that value.
     return JSONResponse({"id": fact_id, "no_mention": flag, "changed": changed})
+
+
+def _instruction_replacement(store: Any, fact_id: int) -> int | None:
+    """The id of the active standing instruction that replaced this ended one, or
+    None when it is not an instruction, was not replaced, or what replaced it has
+    ended too."""
+    row = store.entry_by_id(fact_id)
+    if (
+        row is None
+        or row["kind"] != "instruction"
+        or row["status"] == "active"
+        or row["superseded_by"] is None
+    ):
+        return None
+    successor = store.entry_by_id(int(row["superseded_by"]))
+    if successor is None or successor["status"] != "active":
+        return None
+    return int(successor["id"])
 
 
 def _key_holder(store: Any, fact_id: int) -> int | None:

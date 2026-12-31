@@ -201,9 +201,12 @@ def test_a_fact_whose_date_passed_while_the_daemon_was_down_is_history_after_boo
         io.close()
 
 
-def test_boot_never_restores_over_a_mirror_that_has_memories(tmp_path: Path) -> None:
-    """A line in core.md the mirror does not hold is not read back into a
-    populated mirror: only an empty one is restored from the file."""
+def test_boot_puts_back_a_line_the_populated_mirror_does_not_hold(tmp_path: Path) -> None:
+    """core.md is written before the mirror commits, so a process killed between
+    the two boots with a line the mirror lacks. It used to be left out of a
+    populated mirror, and the next rewrite of the file dropped it (docs/adr/0028,
+    corrections of 2027-01-01). It comes back as a rebuilt row; what the mirror
+    already holds is untouched."""
     from daemon.app import DB_FILENAME, _build_io
     from daemon.memory.curated import core_path
 
@@ -225,7 +228,8 @@ def test_boot_never_restores_over_a_mirror_that_has_memories(tmp_path: Path) -> 
 
     io = _build_io(settings)
     try:
-        assert [row["body"] for row in io.store.active_entries()] == ["강아지 이름은 키위다"]
+        rows = {row["body"]: row["origin"] for row in io.store.active_entries()}
+        assert rows == {"강아지 이름은 키위다": "agent", "고양이를 키운다": "system"}
     finally:
         io.close()
 
