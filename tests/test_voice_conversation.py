@@ -6629,3 +6629,24 @@ async def test_the_resident_voice_runtime_owns_one_tracker_for_every_wake_round(
         store.close()
     assert len(rows) == 2 and all(row is not None and row.startswith("v") for row in rows)
     assert closed == rows, "each wake round is opened and closed on the runtime's tracker"
+
+
+async def test_a_standalone_voice_run_restores_memory_into_an_empty_mirror(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`daemon voice` builds its own mirror, so it restores core.md as boot does
+    (docs/CONTRACTS.md 1): a save in that session must not erase what was there."""
+    from daemon import app as app_module
+
+    core = tmp_path / "memory" / "core.md"
+    core.parent.mkdir(parents=True, exist_ok=True)
+    core.write_text("## 상시 지시\n\n- 해요체로 말한다\n", encoding="utf-8")
+
+    code, _seen, _captured = await _run_voice_capturing(_voice_settings(tmp_path), monkeypatch)
+
+    assert code == 0
+    store = Store.open(tmp_path / app_module.DB_FILENAME)
+    try:
+        assert [row["body"] for row in store.active_instructions(10)] == ["해요체로 말한다"]
+    finally:
+        store.close()

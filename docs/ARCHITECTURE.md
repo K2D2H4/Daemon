@@ -509,8 +509,9 @@ run once at boot and inside every rewrite). Each bullet ends in a stamp such as
 a rebuild restores bodies and history but never a kind or a date.
 
 That is also why `daemon reindex` now restores all three tiers rather than just
-messages. (Boot replays only the log - messages and action records; the curated
-tier, entity notes and persona rules come back with `daemon reindex`.) A rebuild that only replayed the log would drop every curated fact and
+messages. Boot (and a standalone `daemon voice`) replays the log, and when the
+mirror holds no memory at all it runs those same three rebuilds, so a lost database
+never gets `data/memory/core.md` rewritten from nothing. A rebuild that only replayed the log would drop every curated fact and
 every entity note — the exact loss non-negotiable 1 exists to make impossible.
 What it cannot restore is provenance: rebuilt facts come back with default
 importance, no supersession key, and `origin='system'`, which is deliberately

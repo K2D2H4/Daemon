@@ -956,6 +956,31 @@ def _build_channel(settings: Settings, store: Any) -> Channel:
     )
 
 
+def _restore_curated(data_dir: Path, store: Store) -> None:
+    """After `reindex`, which replays only the log: put back what `core.md`, the
+    entity notes and `learned.md` hold when the mirror has no memory at all.
+
+    `core.md` is rewritten whole from the mirror, so booting on a lost database
+    without this would erase every earlier memory at the next write
+    (docs/CONTRACTS.md 1). The same three calls as `daemon reindex`. Only into an
+    empty mirror: a populated one is never touched from the files here.
+    """
+    from daemon.memory.curated import core_path
+    from daemon.memory.curated import rebuild as rebuild_curated
+    from daemon.memory.entities import rebuild as rebuild_entities
+    from daemon.persona.rules import rebuild as rebuild_persona_rules
+
+    if not core_path(data_dir).exists():
+        return
+    if store.conn.execute("SELECT 1 FROM memory_entries LIMIT 1").fetchone() is not None:
+        return
+    restored = rebuild_curated(data_dir, store)
+    rebuild_entities(data_dir, store)
+    rebuild_persona_rules(data_dir, store)
+    if restored:
+        logger.info("restored %d memory entry(ies) from core.md into an empty mirror", restored)
+
+
 def _build_io(settings: Settings) -> _IO:
     """Wire the concrete channel, memory writer and recall, plus their teardown.
 
@@ -985,6 +1010,8 @@ def _build_io(settings: Settings) -> _IO:
         # crash between the two writes, or a deleted database. Without this the
         # markdown being the source of truth is a claim nothing acts on.
         reindex(settings.data_dir, store)
+        # Before anything can rewrite core.md, the expiry below included.
+        _restore_curated(settings.data_dir, store)
         # A fact whose hard end passed while the process was down - a flight, a
         # deadline - moves to history before the first turn, in core.md and then
         # the mirror. Not fatal: `Store.active_entries` applies the same date
@@ -3182,6 +3209,7 @@ async def run_voice(
     try:
         if owns:
             reindex(settings.data_dir, store)
+            _restore_curated(settings.data_dir, store)
             writer = FileMemoryWriter(settings.data_dir, store)
             recall, _status, embedder = _build_recall(settings, store)
         else:

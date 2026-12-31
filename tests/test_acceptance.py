@@ -201,6 +201,35 @@ def test_a_fact_whose_date_passed_while_the_daemon_was_down_is_history_after_boo
         io.close()
 
 
+def test_boot_never_restores_over_a_mirror_that_has_memories(tmp_path: Path) -> None:
+    """A line in core.md the mirror does not hold is not read back into a
+    populated mirror: only an empty one is restored from the file."""
+    from daemon.app import DB_FILENAME, _build_io
+    from daemon.memory.curated import core_path
+
+    settings = _settings(tmp_path)
+    seeded = Store.open(settings.data_dir / DB_FILENAME)
+    seeded.insert_entry(
+        body="강아지 이름은 키위다",
+        importance=5,
+        trigger_phrases=(),
+        origin="agent",
+        session_kind="reflection",
+        modality="text",
+        now=datetime(2026, 8, 1, 3, 0, tzinfo=UTC),
+    )
+    seeded.close()
+    path = core_path(settings.data_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("## 지금\n\n- 고양이를 키운다\n", encoding="utf-8")
+
+    io = _build_io(settings)
+    try:
+        assert [row["body"] for row in io.store.active_entries()] == ["강아지 이름은 키위다"]
+    finally:
+        io.close()
+
+
 def test_the_lifespan_actually_starts_the_conversation_loop(tmp_path: Path) -> None:
     """/health reporting `conversation_loop: running` is the only external sign
     that the daemon is not a healthy-looking process with no inbound path.

@@ -35,7 +35,6 @@ import pytest
 from daemon import clock
 from daemon.app import DB_FILENAME, create_app
 from daemon.channels.telegram import TelegramChannel as PRISTINE_CHANNEL
-from daemon.cli import _reindex
 from daemon.companion import STANDING_HEADER
 from daemon.config import Settings
 from daemon.llm.base import Completion, Message, ToolCall
@@ -1512,8 +1511,8 @@ async def test_restart_keeps_the_instruction(
 async def test_deleting_sqlite_keeps_instructions_and_action_records(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The markdown is the source of truth: `daemon reindex` rebuilds the mirror
-    from it. Boot alone brings back messages and action records but not core.md."""
+    """The markdown is the source of truth: boot alone rebuilds the mirror from
+    it, so a save made afterwards does not rewrite core.md without the old ones."""
     workspace = tmp_path / "workspace"
     workspace.mkdir(exist_ok=True)
     notes = workspace / "notes.md"
@@ -1534,20 +1533,31 @@ async def test_deleting_sqlite_keeps_instructions_and_action_records(
 
     for name in (DB_FILENAME, f"{DB_FILENAME}-wal", f"{DB_FILENAME}-shm"):
         (tmp_path / name).unlink(missing_ok=True)
-    _reindex(settings_for(tmp_path))
 
     api = FakeTelegram()
-    model = ScriptedModel({})
+    other = ToolCall(
+        id="m2", name="remember", arguments={"what": "커피는 안 마신다", "kind": "fact"}
+    )
+    model = ScriptedModel({"커피": [other]})
     app = boot(monkeypatch, settings_for(tmp_path), model, api)
     async with app.router.lifespan_context(app):
         api.send(3, "오늘 뭐 하지")
         await api.wait_for_reply(1)
+        assert instruction_in_the_system_prompt(model.prompts[-1])
+        assert any("read_file" in line for line in action_lines(model.prompts[-1]))
+        api.send(4, "나 커피 안 마셔")
+        await api.wait_for_reply(2)
+
+    core = (tmp_path / "memory" / "core.md").read_text(encoding="utf-8")
+    assert INSTRUCTION in core.split("## 상시 지시")[1].split("\n## ")[0]
+    assert "커피는 안 마신다" in core
 
     assert [
         (row["kind"], row["status"], row["body"])
-        for row in mirror(tmp_path, "SELECT * FROM memory_entries")
-    ] == [("instruction", "active", INSTRUCTION)]
+        for row in mirror(tmp_path, "SELECT * FROM memory_entries ORDER BY id")
+    ] == [
+        ("instruction", "active", INSTRUCTION),
+        ("trait", "active", "커피는 안 마신다"),
+    ]
     tools = [r["tool"] for r in mirror(tmp_path, "SELECT * FROM actions ORDER BY ts, id")]
-    assert tools == ["remember", "read_file"]
-    assert instruction_in_the_system_prompt(model.prompts[-1])
-    assert any("read_file" in line for line in action_lines(model.prompts[-1]))
+    assert tools == ["remember", "read_file", "remember"]
