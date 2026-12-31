@@ -2604,7 +2604,9 @@ def _build_desktop(settings: Settings, store: Any) -> Any:
         return DesktopTool(
             # One `Marks`: a number means what the newest look drew it on.
             BatchRunner(driver, marks=marks),
-            looker=Looker(driver, marks, long_edge=settings.screen_max_px),
+            looker=Looker(
+                driver, marks, long_edge=settings.desktop_look_px or settings.screen_max_px
+            ),
             confirmations=Confirmations(),
         )
     except Exception as exc:
