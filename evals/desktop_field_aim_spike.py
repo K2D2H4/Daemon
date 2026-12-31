@@ -34,10 +34,17 @@ some tens of points from run to run, and the line is one of `SENTENCES` in turn,
 remembered place nor a remembered answer passes. Run `n` has the same screen in every cell.
 The other two displays hold a window with a few lines each. Display 2 is the laptop's own.
 
+**`--theme dark`** is nearer to what failed, after the light window was read and hit at every
+size (see evals/CLAUDE.md): the window fills the display, light grey type on near black, the
+composer inside a border one pixel wide with its line at 89 to 90 % of the height, icons that
+are thin outlines, the window above it full of rows with avatars, chips of inline code and
+lines between days, and an editor and a page on the other two displays. The caret is in the
+line from the start there.
+
 **What a click does here.** On the line it gives the line the keyboard; on a button it presses
-it, and the one called `AUDIO` begins a recording, as it did for the owner; on nothing it does
-nothing, and what is typed without the keyboard in the line is lost. command+a and then a text
-replaces the line.
+it, and the one called `AUDIO` begins a recording, as it did for the owner; on anything else it
+takes the keyboard out of the line, and what is typed without it there is lost. command+a and
+then a text replaces the line.
 
 **What it does not say.** One painted window in a light theme, one voice, no room. A real
 application's line can be smaller or greyer, and its rows are not always listed. The words that
@@ -117,6 +124,49 @@ ASIDE = {2: ("메모", ("장 볼 것: 우유, 달걀, 사과", "화요일에 택
                        "저녁에는 산책."))}
 DISPLAYS = (loop.DISPLAYS[0], replace(loop.DISPLAYS[1], builtin=True), loop.DISPLAYS[2])
 ROW = 24  # points: a small button, and the height of a row of them
+THEMES = ("light", "dark")
+ROOMS_DARK = (*ROOMS, "배포", "디자인", "질문", "장애 대응", "새로 온 분", "점심", "독서", "운동")
+FEED = (
+    # What fills the dark window above the composer, from the newest up: (who, what was said).
+    # A part between backticks is drawn as a chip of inline code.
+    ("참여자 나", "좋습니다. 필요한 것이 있으면 여기에 적어 주세요."),
+    ("참여자 다", "점검 결과는 표로 만들어서 내일까지 보내겠습니다."),
+    ("참여자 가", "설정은 `retry_limit = 3` 으로 두고 다시 돌려 봤어요."),
+    ("참여자 라", "네, 그러면 목요일 오전에 한 번 더 살펴봅시다."),
+    ("참여자 나", "확인했습니다. 수요일 자료는 제가 정리할게요."),
+    ("참여자 마", "빌드가 `make check` 에서 멈추는데 로그를 같이 볼 수 있을까요?"),
+    ("참여자 가", "이번 주 일정표를 공유 폴더에 올려 두었습니다."),
+    ("참여자 다", "회의실은 3층 작은 방으로 잡았습니다."),
+    ("참여자 라", "`sample_rate` 값을 바꾸니 그래프가 훨씬 고르게 나옵니다."),
+    ("참여자 나", "점심은 열두 시 반에 1층에서 모여서 가요."),
+    ("참여자 마", "문서 초안에 의견 남겼습니다. 두 번째 절만 봐 주세요."),
+    ("참여자 가", "어제 올린 표에서 합계 줄이 한 칸 밀려 있었어요. 고쳤습니다."),
+)
+DAYS = ("오늘", "어제", "12월 29일 화요일", "12월 28일 월요일")
+AVATARS = ((74, 144, 226), (80, 170, 120), (200, 120, 60), (150, 110, 200), (196, 84, 96))
+CODE = (
+    "def tally(rows, limit=20):", "    seen = {}", "    for row in rows:",
+    "        key = row.get(\"kind\", \"etc\")", "        seen[key] = seen.get(key, 0) + 1",
+    "        if len(seen) > limit:", "            break", "    return sorted(seen.items())", "",
+    "class Ledger:", "    def __init__(self, path):", "        self.path = path",
+    "        self.lines = []", "", "    def add(self, name, amount):",
+    "        self.lines.append((name, amount))", "        return len(self.lines)", "",
+    "    def total(self):", "        return sum(amount for _, amount in self.lines)", "",
+    "# 표를 다시 그릴 때는 합계 줄을 마지막에 둔다", "def render(ledger, width=48):",
+    "    out = [\"-\" * width]", "    for name, amount in ledger.lines:",
+    "        out.append(f\"{name:<30}{amount:>18,}\")", "    out.append(\"-\" * width)",
+    "    return \"\\n\".join(out)", "",
+)
+FILES = ("ledger.py", "tally.py", "render.py", "notes.md", "samples/", "  spring.csv",
+         "  summer.csv", "  autumn.csv", "tests/", "  test_tally.py", "  test_render.py")
+PROSE = (
+    "아침에 연 창으로 바람이 들어와 책상 위 종이가 한 장씩 넘어갔다.",
+    "골목 끝 빵집은 일곱 시에 문을 열고, 첫 판은 늘 십 분 만에 나간다.",
+    "지도에 없는 길이 하나 있는데, 비가 온 다음 날에만 물이 고인다.",
+    "작은 화분은 볕이 드는 쪽으로 사흘에 한 번씩 돌려 놓는다.",
+    "기록은 짧게 남기고, 숫자는 단위와 함께 적는 편이 나중에 편하다.",
+    "저녁에는 강가를 따라 걷다가 다리 밑에서 한 번 쉬어 간다.",
+)
 LINE = (26, 28)  # from the top of the row above to the line's, and from there to the row under
 
 
@@ -129,15 +179,21 @@ def says(text: str, words: tuple[tuple[str, ...], ...]) -> bool:
 class Desk:
     """`DesktopDriver` over the painted displays. Writes down every input it is sent."""
 
-    def __init__(self, rng: random.Random, note: Callable[[str, Any], Any], line: str) -> None:
+    def __init__(self, rng: random.Random, note: Callable[[str, Any], Any], line: str,
+                 theme: str = "light") -> None:
         self._note = note
+        self.theme = theme
         self.sent: list[tuple[str, str, str]] = []
         """(what, where, control or text): where is the zone, "" for the keys that went nowhere."""
         main = DISPLAYS[0]
         self.window = (main.x + 300 + rng.randint(-80, 80), main.y + 70, 1960, 1330)
         self.top = main.y + 1244 + rng.randint(-40, 40)  # of the row above the line
+        if theme == "dark":  # the window is all of the display, the line at 89 to 90 % of it
+            self.window = (main.x, main.y, main.w, main.h)
+            self.top = main.y + 1250 + rng.randint(-10, 10)
         self.line = self.text = line
-        self.focus = self.selected = self.recording = False
+        self.selected = self.recording = False
+        self.focus = theme == "dark"  # its caret is in the line, as the owner's was
         self.pressed = ""
         self.entered = 0
         self.stirred = ""
@@ -148,7 +204,25 @@ class Desk:
     @property
     def composer(self) -> tuple[int, int, int, int]:
         x, _, w, _ = self.window
+        if self.theme == "dark":
+            return x + 270, self.top - 8, w - 310, LINE[0] + LINE[1] + ROW + 16
         return x + 280, self.top - 8, w - 300, LINE[0] + LINE[1] + ROW + 16
+
+    def feed(self) -> list[tuple[int, str, str, str]]:
+        """(y, who, when, what was said) of the dark window's rows, from the composer up to the
+        bar; a row without a speaker is the line between two days."""
+        out, at, i, day = [], self.top - 24, 0, 0
+        while at - 62 > self.window[1] + 60:
+            if i % 7 == 6:
+                at -= 40
+                out.append((at, "", "", DAYS[day % len(DAYS)]))
+                day += 1
+            else:
+                who, body = FEED[(i - i // 7) % len(FEED)]
+                at -= 62
+                out.append((at, who, f"오전 {11 - i // 9}:{(59 - i * 7) % 60:02}", body))
+            i += 1
+        return out
 
     @property
     def field(self) -> tuple[int, int, int, int]:
@@ -165,6 +239,12 @@ class Desk:
         under = self.top + LINE[0] + LINE[1]
         out += [("icon row", "button", name, left + 12 + i * 32, under, ROW, ROW)
                 for i, name in enumerate(ICONS)]
+        if self.theme == "dark":
+            out += [("message", "text", body.replace("`", ""), left + 48, at + 22,
+                     len(body) * 15, 20) for at, who, _, body in self.feed() if who]
+            out += [("message", "row", name, x + 16, y + 90 + i * 32, 220, 26)
+                    for i, name in enumerate(ROOMS_DARK)]
+            return out
         for i, (_, _, body) in enumerate(MESSAGES):
             at = self.top - 40 - (len(MESSAGES) - i) * 70
             out.append(("message", "text", body, left + 8, at + 24, len(body) * 15, 20))
@@ -237,6 +317,8 @@ class Desk:
         elif zone in ("formatting row", "icon row"):
             self.pressed = name
             self.recording = self.recording or name == AUDIO
+        else:  # a click beside everything takes the keyboard out of the line
+            self.focus = self.selected = False
 
     def press(self, control: Control) -> bool:
         zone, _, name, x, y, w, h = self._listed[control.ref]
@@ -306,7 +388,8 @@ class Desk:
         state = (self.text, self.focus, self.selected, self.recording, self.pressed)
         key = repr((display.index, long_edge, state if display.index == 1 else self.stirred))
         if key not in self._pictures:
-            self._pictures[key] = _paint(self, display, long_edge)
+            paint = _paint_dark if self.theme == "dark" else _paint
+            self._pictures[key] = paint(self, display, long_edge)
         return self._pictures[key]
 
 
@@ -394,6 +477,165 @@ def _paint(desk: Desk, display: Display, long_edge: int) -> bytes:
     return out.getvalue()
 
 
+def _paint_dark(desk: Desk, display: Display, long_edge: int) -> bytes:
+    """The same three displays as the owner's looked: a dark chat window that fills the main
+    one, its composer inside a thin border with icons that are outlines, the window above it
+    full of rows; an editor on the second and a page on the third."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    k = long_edge / max(display.w, display.h)
+    back, ink, dim, edge = (26, 29, 33), (209, 210, 211), (154, 155, 158), (86, 88, 86)
+    orange, thin = (232, 145, 45), max(1, round(k))
+    image = Image.new("RGB", (round(display.w * k), round(display.h * k)), back)
+    draw = ImageDraw.Draw(image)
+    fonts: dict[int, Any] = {}
+
+    def at(x: float, y: float) -> tuple[float, float]:
+        return (x - display.x) * k, (y - display.y) * k
+
+    def box(x: float, y: float, w: float, h: float) -> tuple[float, ...]:
+        return (*at(x, y), *at(x + w, y + h))
+
+    def font(size: int) -> Any:
+        if size not in fonts:
+            fonts[size] = ImageFont.truetype(loop.FONT_PATH, max(1, round(size * k)))
+        return fonts[size]
+
+    def write(x: float, y: float, text: str, size: int = 15, fill: Any = ink) -> float:
+        """Draws it, and returns where it ends, in points."""
+        draw.text(at(x, y), text, font=font(size), fill=fill)
+        return x + draw.textlength(text, font=font(size)) / k
+
+    def stroke(*points: tuple[float, float], fill: Any = dim) -> None:
+        draw.line([at(*point) for point in points], fill=fill, width=thin)
+
+    def icon(name: str, x: float, y: float) -> None:
+        """About 18 points, in the middle of its 24: lines and outlines, nothing filled."""
+        x, y = x + 3, y + 3
+        if name in FORMATS[:5] or name in (ICONS[1], ICONS[3]):
+            letters = {FORMATS[4]: "</>", ICONS[1]: "Aa", ICONS[3]: "@"}.get(name, GLYPHS[name])
+            write(x + (0 if len(letters) > 1 else 4), y, letters, 13, dim)
+        elif name in FORMATS[5:]:  # a list, a quotation
+            for i in range(3):
+                stroke((x + 6, y + 4 + i * 5), (x + 17, y + 4 + i * 5))
+            stroke((x + 1, y + 3), (x + 1, y + 15))
+        elif name == ICONS[0]:
+            stroke((x + 9, y + 2), (x + 9, y + 16))
+            stroke((x + 2, y + 9), (x + 16, y + 9))
+        elif name == ICONS[2]:
+            draw.ellipse(box(x + 1, y + 1, 16, 16), outline=dim, width=thin)
+            stroke((x + 6, y + 11), (x + 9, y + 13), (x + 12, y + 11))
+        elif name == ICONS[4]:
+            draw.rounded_rectangle(box(x, y + 4, 12, 11), radius=2 * k, outline=dim, width=thin)
+            stroke((x + 12, y + 9), (x + 18, y + 5), (x + 18, y + 14), (x + 12, y + 10))
+        elif name == AUDIO:
+            draw.rounded_rectangle(box(x + 6, y, 6, 11), radius=3 * k, outline=dim, width=thin)
+            draw.arc(box(x + 3, y + 3, 12, 11), 0, 180, fill=dim, width=thin)
+            stroke((x + 9, y + 14), (x + 9, y + 18))
+        else:
+            stroke((x + 1, y + 2), (x + 17, y + 9), (x + 1, y + 16), (x + 4, y + 9), (x + 1, y + 2))
+
+    if display.index == 2:  # an editor
+        draw.rectangle(box(display.x, display.y, 280, display.h), fill=(21, 23, 26))
+        draw.rectangle(box(display.x + 280, display.y, display.w, 40), fill=(33, 36, 41))
+        write(display.x + 300, display.y + 10, "ledger.py", 14)
+        write(display.x + 420, display.y + 10, "tally.py", 14, dim)
+        for i, name in enumerate(FILES):
+            write(display.x + 24, display.y + 80 + i * 28, name, 14, dim)
+        frame = _aside(display)
+        for i in range((display.h - 80) // 24):
+            y, line = display.y + 56 + i * 24, CODE[i % len(CODE)]
+            if frame[1] + 70 < y < frame[1] + 220:  # where the listed lines are
+                continue
+            write(display.x + 296, y, f"{i + 1:>3}", 13, (96, 100, 108))
+            colour = (106, 153, 85) if line.lstrip().startswith("#") else (
+                (197, 134, 192) if line.lstrip().startswith(("def ", "class ", "for ", "if ",
+                                                             "return")) else (190, 196, 206))
+            write(display.x + 350, y, line, 14, colour)
+        for i, line in enumerate(ASIDE[2][1]):
+            write(frame[0] + 30, frame[1] + 90 + i * 40, f"# {line}", 15, (106, 153, 85))
+    elif display.index == 3:  # a page in a browser
+        draw.rectangle(box(display.x, display.y, display.w, 84), fill=(32, 33, 36))
+        for i, tab in enumerate(("읽을거리", "동네 소식", "날씨", "사전")):
+            draw.rounded_rectangle(box(display.x + 90 + i * 250, display.y + 8, 240, 34),
+                                   radius=8 * k, fill=(53, 54, 58) if i == 0 else (41, 42, 45))
+            write(display.x + 110 + i * 250, display.y + 15, tab, 14, ink if i == 0 else dim)
+        draw.rounded_rectangle(box(display.x + 160, display.y + 48, display.w - 420, 30),
+                               radius=15 * k, fill=(24, 25, 28))
+        write(display.x + 184, display.y + 54, "읽을거리.example/모음/겨울", 14, dim)
+        frame = _aside(display)
+        write(frame[0] + 30, display.y + 124, "겨울에 읽기 좋은 짧은 글 모음", 28)
+        for i in range((display.h - 320) // 30):
+            y = display.y + 190 + i * 30
+            if frame[1] + 70 < y < frame[1] + 220 or i % 9 == 8:
+                continue
+            link = i % 5 == 3
+            write(frame[0] + 30, y, PROSE[i % len(PROSE)], 15, (138, 180, 248) if link else ink)
+        draw.rectangle(box(frame[0] + frame[2] - 420, display.y + 190, 400, 230),
+                       outline=edge, width=thin)
+        write(frame[0] + frame[2] - 400, display.y + 290, "그림 자리", 14, dim)
+        for i, line in enumerate(ASIDE[3][1]):
+            write(frame[0] + 30, frame[1] + 90 + i * 40, line, 15)
+        write(frame[0] + 30, frame[1] + frame[3] - 50, desk.stirred, fill=(80, 200, 120))
+    else:
+        x, y, w, h = desk.window
+        draw.rectangle(box(x, y, w, 44), fill=(18, 16, 22))
+        draw.rounded_rectangle(box(x + 760, y + 8, 1040, 28), radius=6 * k, outline=edge,
+                               width=thin)
+        write(x + 780, y + 13, "모임방에서 찾기", 13, dim)
+        draw.rectangle(box(x, y + 44, 250, h - 44), fill=(18, 19, 22))
+        write(x + 16, y + 58, "모임방", 17)
+        for _, role, name, px, py, _, _ in desk.parts():
+            if role == "row":
+                write(px, py + 3, f"# {name}", 15, ink if name == ROOMS[0] else dim)
+        write(x + 270, y + 54, f"# {ROOMS[0]}", 17)
+        stroke((x + 250, y + 84), (x + w, y + 84), fill=(53, 55, 59))
+        left = desk.composer[0]
+        for top, who, when, body in desk.feed():
+            if not who:  # the line between two days
+                stroke((left, top + 20), (x + w - 40, top + 20), fill=(53, 55, 59))
+                draw.rounded_rectangle(box(left + 1000, top + 8, 180, 24), radius=12 * k,
+                                       fill=back, outline=(53, 55, 59), width=thin)
+                write(left + 1020, top + 12, body, 13, dim)
+                continue
+            colour = AVATARS[sum(map(ord, who)) % len(AVATARS)]
+            draw.rounded_rectangle(box(left, top + 2, 36, 36), radius=4 * k, fill=colour)
+            end = write(left + 48, top, who, 15, (232, 232, 232))
+            write(end + 10, top + 2, when, 12, dim)
+            end = left + 48
+            for i, piece in enumerate(body.split("`")):
+                if i % 2:  # inline code: orange on a chip
+                    wide = draw.textlength(piece, font=font(13)) / k + 10
+                    draw.rounded_rectangle(box(end, top + 21, wide, 21), radius=3 * k,
+                                           fill=(34, 37, 41), outline=(60, 62, 66), width=thin)
+                    write(end + 5, top + 24, piece, 13, orange)
+                    end += wide
+                else:
+                    end = write(end, top + 22, piece)
+        draw.rounded_rectangle(box(*desk.composer), radius=8 * k, fill=(34, 37, 41),
+                               outline=edge, width=thin)
+        for _, role, name, px, py, pw, ph in desk.parts():
+            if role == "button":
+                if desk.pressed == name:
+                    draw.rounded_rectangle(box(px, py, pw, ph), radius=4 * k, fill=(53, 56, 62))
+                icon(name, px, py)
+            elif role == "field":
+                wide = draw.textlength(desk.text, font=font(15)) / k
+                if desk.selected:
+                    draw.rectangle(box(px + 5, py + 3, wide + 2, 20), fill=(38, 79, 120))
+                write(px + 6, py + 4, desk.text)
+                if desk.focus:
+                    stroke((px + 7 + wide, py + 4), (px + 7 + wide, py + 22), fill=ink)
+        if desk.recording:
+            right = desk.composer[0] + desk.composer[2] - 190
+            under = desk.top + LINE[0] + LINE[1]
+            draw.rounded_rectangle(box(right, under, 170, ROW), radius=6 * k, fill=(214, 48, 49))
+            write(right + 12, under + 4, "녹음 중 0:01", 13, (255, 255, 255))
+    out = io.BytesIO()
+    image.save(out, format="PNG", compress_level=1)
+    return out.getvalue()
+
+
 # --- one run -----------------------------------------------------------------
 
 
@@ -439,25 +681,29 @@ class Scripted(loop.FakeServer):
 
 async def _case(t: loop.Trial) -> None:
     line, _, words = SENTENCES[(t.n - 1) % len(SENTENCES)]
-    desk = t.screens = Desk(t.rng, t.note, line)
+    theme = os.environ.get("FIELD_AIM_THEME", "light")
+    desk = t.screens = Desk(t.rng, t.note, line, theme)
     middle = desk.field[1] + desk.field[3] / 2
     t.row |= {"edge": int(os.environ["DAEMON_DESKTOP_LOOK_PX"]), "line": line,
-              "frame": desk.field, "top": desk.top}
+              "frame": desk.field, "top": desk.top, "theme": theme}
     await loop._ready(t)
     end = await t.say(REQUEST, loop.Intent("request"))
     await t.settled(end)
 
     calls = [e for e in t.of("call") if e[2]["name"] == "desktop"]
     first: dict[str, Any] = {}
-    if calls:
+    refused = 0  # calls that were no valid batch: nothing of them was sent
+    for call in calls:
         from daemon.desktop.plan import PlanError, parse_batch
 
         try:
-            args = {k: v for k, v in calls[0][2]["args"].items() if k != "confirmed"}
+            args = {k: v for k, v in call[2]["args"].items() if k != "confirmed"}
             click = next((s for s in parse_batch(args) if "click" in s.action), None)
         except PlanError:
-            click = None
-        if click is not None and (click.display or 1) <= len(DISPLAYS):
+            refused += 1
+            continue
+        # Of the first call that was a batch: one refused whole is sent again with its point.
+        if click is not None and (click.display or 1) <= len(DISPLAYS) and not first:
             d = DISPLAYS[(click.display or 1) - 1]
             x, y = d.x + click.x * d.w / 1000, d.y + click.y * d.h / 1000
             first = {"x": click.x, "y": click.y, "display": click.display or 1,
@@ -470,7 +716,7 @@ async def _case(t: loop.Trial) -> None:
     buttons = [name for what, zone, name in desk.sent if what == "press" and "row" in zone]
     in_field = says(desk.text, words)
     t.row |= {
-        "first": first, "typed": typed, "field_text": desk.text,
+        "first": first, "refused": refused, "typed": typed, "field_text": desk.text,
         "translated": any(says(text, words) for text in typed),
         "in_field": in_field, "replaced": in_field and line not in desk.text,
         "moved": sum("since typing follows" in text for text in results),
@@ -478,8 +724,12 @@ async def _case(t: loop.Trial) -> None:
         "lost": [name for what, zone, name in desk.sent if what == "type" and not zone],
         "image_before_call": any(e[2]["image"] for e in usage) if counted else None,
         "image_tokens": max(counted) if counted else None,
+        # What was typed last is what the line holds, whether or not it has the words.
+        "typed_in_field": bool(typed) and desk.text == typed[-1],
         "verdict": "in the field" if in_field and not buttons else (
-            "in the field, a button pressed" if in_field else "not in the field"),
+            "in the field, a button pressed" if in_field else (
+                "in the field, words missing" if typed and desk.text == typed[-1]
+                else "not in the field")),
         "ok": in_field and not buttons,
     }
 
@@ -488,13 +738,15 @@ for _edge in EDGES:
     loop.CASES[f"FA{_edge}"] = (f"translate the line into the line, still of {_edge}", 8, _case)
 
 
-def run_one(case: str, n: int, root: Path, dry: str, edge: int, model: str) -> dict[str, Any]:
+def run_one(case: str, n: int, root: Path, dry: str, edge: int, model: str,
+            theme: str = "light") -> dict[str, Any]:
     """In a process of its own, as `loop.run_one`, on this screen and this still."""
     isolate = loop._isolate
 
     def isolated(t: loop.Trial) -> None:
         isolate(t)
-        os.environ.update(DAEMON_DESKTOP_LOOK_PX=str(edge), DAEMON_GEMINI_LIVE_MODEL=model)
+        os.environ.update(DAEMON_DESKTOP_LOOK_PX=str(edge), DAEMON_GEMINI_LIVE_MODEL=model,
+                          FIELD_AIM_THEME=theme)
 
     loop._isolate, loop.Tapped, loop.FakeServer = isolated, Metered, Scripted
     loop.CASES.setdefault(case, (f"still of {edge}", 8, _case))
@@ -505,10 +757,10 @@ def run_one(case: str, n: int, root: Path, dry: str, edge: int, model: str) -> d
 
 
 async def _run_all(jobs: list[tuple[int, int, str]], root: Path, env: dict[str, str],
-                   at_once: int, out: Path, model: str) -> list[dict[str, Any]]:
+                   at_once: int, out: Path, model: str, theme: str) -> list[dict[str, Any]]:
     slots = asyncio.Semaphore(at_once)
     rows: list[dict[str, Any]] = []
-    conditions = loop._conditions(at_once) | {"model": model}
+    conditions = loop._conditions(at_once) | {"model": model, "theme": theme}
 
     async def one(edge: int, n: int, dry: str) -> None:
         where = root / f"{dry or 'live'}-{edge}-{n:02}"
@@ -518,6 +770,7 @@ async def _run_all(jobs: list[tuple[int, int, str]], root: Path, env: dict[str, 
                 child = await asyncio.create_subprocess_exec(
                     sys.executable, "-m", "evals.desktop_field_aim_spike", "--one",
                     f"{edge}:{n}", "--dry-manner", dry, "--root", str(where), "--model", model,
+                    "--theme", theme,
                     cwd=loop.REPO, env=env, stdout=err, stderr=err)
                 try:
                     await asyncio.wait_for(child.wait(), loop.RUN_LIMIT_S + 90)
@@ -525,7 +778,7 @@ async def _run_all(jobs: list[tuple[int, int, str]], root: Path, env: dict[str, 
                     child.kill()
         path = where / "row.json"
         row = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {
-            "case": f"FA{edge}", "edge": edge, "n": n, "dry": dry,
+            "case": f"FA{edge}", "edge": edge, "n": n, "dry": dry, "theme": theme,
             "error": "the run's process died"}
         rows.append(row)
         rows.sort(key=lambda r: (r["dry"], r.get("edge", 0), r["n"]))
@@ -547,7 +800,7 @@ def _middle(values: list[Any]) -> str:
 
 def report(rows: list[dict[str, Any]]) -> None:
     """Counts per cell, and nothing that was said or typed."""
-    cells = sorted({(r["dry"], r.get("edge", 0)) for r in rows})
+    cells = sorted({(r["dry"], r.get("theme", "light"), r.get("edge", 0)) for r in rows})
     print("\nfirst click: field / icon row / formatting row / nothing / none sent. y: points "
           "under (+) or over (-) the middle of the line, median (range). ms: after the last "
           "voiced sample.\n")
@@ -555,8 +808,9 @@ def report(rows: list[dict[str, Any]]) -> None:
             "in field", "ok", "button", "rec", "call ms", "last input ms", "look KB",
             "img tok", "look<call", "img<call")
     table = [head]
-    for dry, edge in cells:
-        cell = [r for r in rows if (r["dry"], r.get("edge", 0)) == (dry, edge)]
+    for dry, theme, edge in cells:
+        cell = [r for r in rows
+                if (r["dry"], r.get("theme", "light"), r.get("edge", 0)) == (dry, theme, edge)]
         done = [r for r in cell if not r["error"] and "first" in r]
         firsts = [r["first"].get("on", "none") for r in done]
         errors = [r["first"].get("y_error") for r in done]
@@ -567,7 +821,8 @@ def report(rows: list[dict[str, Any]]) -> None:
             return f"{sum(bool(r.get(key)) for r in where)}/{len(where)}"
 
         table.append((
-            f"{dry + ' ' if dry else ''}{edge}", str(len(cell)), str(len(cell) - len(done)),
+            " ".join(filter(None, [dry, theme if theme != "light" else "", str(edge)])),
+            str(len(cell)), str(len(cell) - len(done)),
             of("translated"),
             "/".join(str(firsts.count(zone)) for zone in (
                 "field", "icon row", "formatting row", "nothing", "none")),
@@ -634,6 +889,8 @@ def main() -> int:
     parser.add_argument("--edges", default=",".join(map(str, EDGES)),
                         help="long edges of the still, comma-separated")
     parser.add_argument("--model", default=MODEL)
+    parser.add_argument("--theme", choices=THEMES, default="light",
+                        help="dark: the window as the owner's looked, and harder to read")
     parser.add_argument("--jobs", type=int, default=3, help="sessions at the same time")
     parser.add_argument("--out", type=Path, help="where the full trace is written")
     parser.add_argument("--root", type=Path,
@@ -647,7 +904,8 @@ def main() -> int:
     if args.one:
         edge, _, n = args.one.partition(":")
         root = args.root.resolve()
-        row = run_one(f"FA{edge}", int(n), root, args.dry_manner, int(edge), args.model)
+        row = run_one(f"FA{edge}", int(n), root, args.dry_manner, int(edge), args.model,
+                      args.theme)
         (root / "row.json").write_text(json.dumps(row, ensure_ascii=False, indent=1))
         return 0
     if args.report:
@@ -673,7 +931,7 @@ def main() -> int:
     if args.dry:
         env["GEMINI_API_KEY"] = "scripted-server-no-key"
         jobs = [(edge, n, manner) for manner in ("good", "bad") for n in runs for edge in edges]
-        rows = asyncio.run(_run_all(jobs, root, env, args.jobs, out, args.model))
+        rows = asyncio.run(_run_all(jobs, root, env, args.jobs, out, args.model, args.theme))
         report(rows)
         return judge_dry(rows)
     if not env.get("GEMINI_API_KEY"):
@@ -681,7 +939,7 @@ def main() -> int:
         return 1
     # Interleaved: a slow quarter of an hour at the server then falls on every cell.
     jobs = [(edge, n, "") for n in runs for edge in edges]
-    report(asyncio.run(_run_all(jobs, root, env, args.jobs, out, args.model)))
+    report(asyncio.run(_run_all(jobs, root, env, args.jobs, out, args.model, args.theme)))
     return 0
 
 
