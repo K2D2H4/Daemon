@@ -61,7 +61,11 @@ class ToolResult:
     images_in_result: bool = False
     """`ToolOutput`'s, for the voice loop."""
     brings_outside_content: bool = False
-    """`ToolOutput`'s, for the runner."""
+    """Whether this result may hold words that are not the owner's: `ToolOutput`'s
+    say for the one result, or the tool's class declaration. The runner fills it."""
+    ran: bool = False
+    """The tool was started. False for a call that was refused, is waiting for an
+    approval or was held for a yes - and for a name no tool answers to."""
 
 
 @dataclass(frozen=True, slots=True)

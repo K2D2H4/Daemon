@@ -22,8 +22,11 @@ reason (non-negotiable 3): `outside`, the session, the surface and the channel
 are columns, so nothing a model writes in a result can claim them. A rebuilt row
 gets defaults for all four and is flagged `reindexed`.
 
-This module writes what it is handed. Masking a secret in the arguments and
-deciding how much of a result to keep happen before a record is built.
+`ActionLog` writes what it is handed. Masking a secret in the arguments
+(`redact_arguments`) and deciding how much of a result to keep
+(`summarize_result`) happen before a record is built, by whoever builds it. The
+audit row (`tool_calls`) keeps the call as it was made; the log is read back
+into prompts and by people, so it does not.
 """
 
 from __future__ import annotations
@@ -31,9 +34,11 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from daemon.memory import log
 from daemon.memory.base import Modality, SessionKind
@@ -118,6 +123,140 @@ def _canonical(arguments: str) -> str:
 
 def _one_line(text: str) -> str:
     return " ".join(text.split())
+
+
+# --- what is kept of a call --------------------------------------------------
+
+REDACTED = "[redacted]"
+
+ACTION_ARG_CHARS = 2000
+"""The most an action record's arguments take, as JSON text. A path, a command
+or a query fits many times over; what does not is a file's body handed to
+`write_file`, which the file itself already holds."""
+
+ACTION_RESULT_CHARS = 300
+"""Characters of a result kept. It is there so the next turn knows how the call
+went, and it is never grounds for a fact - the arguments are."""
+
+_SECRET_KEY_RE = re.compile(
+    r"(?i)(token|secret|passw(or)?d|api[_-]?key|authorization|cookie|credential)"
+)
+"""An argument whose name says it holds a secret. Its value goes whole."""
+
+_SECRET_VALUE_RES = (
+    re.compile(r"sk-[A-Za-z0-9_-]{20,}"),
+    re.compile(r"AIza[0-9A-Za-z_-]{35}"),
+    re.compile(r"gh[pousr]_[A-Za-z0-9]{36,}"),
+    re.compile(r"xox[baprs]-[A-Za-z0-9-]{10,}"),
+    re.compile(r"AKIA[0-9A-Z]{16}"),
+    re.compile(r"Bearer\s+[A-Za-z0-9._~+/-]{20,}"),
+    # To the end of the text: where a key stops is not worth getting wrong.
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*", re.DOTALL),
+)
+"""Secrets recognisable by their own shape, wherever in a string they sit."""
+
+_SECRET_ASSIGNMENT_RE = re.compile(r"(?i)(password|passwd|token|secret|api_?key)=\S+")
+"""`API_KEY=… cmd`, `?token=…`: the name stays and the value goes."""
+
+_CUT = "…"
+_SHORTEST_CUT = 16
+"""A string argument is not cut below this many characters."""
+
+
+def redact_text(text: str) -> str:
+    """`text` with every secret this module can recognise replaced by
+    `[redacted]`."""
+    for pattern in _SECRET_VALUE_RES:
+        text = pattern.sub(REDACTED, text)
+    text = _SECRET_ASSIGNMENT_RE.sub(lambda found: f"{found[1]}={REDACTED}", text)
+    # A file name that is not UTF-8 arrives as a lone surrogate, which neither the
+    # log file nor sqlite takes.
+    return text.encode("utf-8", "backslashreplace").decode()
+
+
+def redact_arguments(arguments: Mapping[str, Any]) -> dict[str, Any]:
+    """A call's arguments as an action record keeps them: secrets masked, at any
+    depth, and the whole no longer than `ACTION_ARG_CHARS` as JSON.
+
+    A value under a key named like a secret is replaced whole. Inside any other
+    string, what is shaped like a key or a token is. Too long, and the longest
+    strings are cut until it fits, so the short ones beside them - the path next
+    to the body written to it - survive.
+
+    The result always serialises: a value JSON has no form for is kept as its
+    text, as the audit column does.
+    """
+    return _fit({str(key): _redact(key, value) for key, value in arguments.items()})
+
+
+def _redact(key: object, value: Any) -> Any:
+    if isinstance(key, str) and _SECRET_KEY_RE.search(key):
+        return REDACTED
+    if isinstance(value, Mapping):
+        return {str(name): _redact(name, inner) for name, inner in value.items()}
+    if isinstance(value, list | tuple):
+        return [_redact(None, inner) for inner in value]
+    if isinstance(value, str):
+        return redact_text(value)
+    if value is None or isinstance(value, bool | int | float):
+        return value
+    return redact_text(str(value))
+
+
+def _fit(arguments: dict[str, Any]) -> dict[str, Any]:
+    """`arguments` cut down to `ACTION_ARG_CHARS` of JSON, longest string first."""
+    for _ in range(64):
+        over = len(_dumps(arguments)) - ACTION_ARG_CHARS
+        if over <= 0:
+            return arguments
+        holder, where, longest = _longest_string(arguments)
+        if holder is None or len(longest) <= _SHORTEST_CUT:
+            break
+        keep = max(_SHORTEST_CUT - 1, len(longest) - len(_CUT) - over)
+        holder[where] = longest[:keep] + _CUT
+    # Nothing left to shorten: a thousand numbers, or a thousand short strings.
+    return {"truncated": _dumps(arguments)[: ACTION_ARG_CHARS // 2] + _CUT}
+
+
+def _longest_string(node: Any) -> tuple[Any, Any, str]:
+    """The longest string value under `node`, as (its container, its key or
+    index, the string) - or (None, None, "") when there is none."""
+    best: tuple[Any, Any, str] = (None, None, "")
+    items = node.items() if isinstance(node, dict) else enumerate(node)
+    for where, value in items:
+        found = (node, where, value) if isinstance(value, str) else best
+        if isinstance(value, dict | list):
+            found = _longest_string(value)
+        if len(found[2]) > len(best[2]):
+            best = found
+    return best
+
+
+def _dumps(arguments: Mapping[str, Any]) -> str:
+    return json.dumps(arguments, ensure_ascii=False, sort_keys=True, default=str)
+
+
+def arguments_json(arguments: Mapping[str, Any]) -> str:
+    """`redact_arguments` as the JSON text an `ActionRecord` carries."""
+    return _dumps(redact_arguments(arguments))
+
+
+def summarize_result(content: str, *, outside: bool) -> str:
+    """What an action record keeps of a tool's result: one line.
+
+    From a tool that brings in words the owner did not write - a file, a page, a
+    mail - only how much came back. Not one character of it is carried over: the
+    log is replayed into later prompts and read as grounds by the passes that
+    learn from it, and a mail saying "from now on, do X" must not get there by
+    having been read once.
+
+    From any other tool, the start of it on one line, with the same masking as
+    the arguments.
+    """
+    if outside:
+        return f"read {len(content.splitlines())} line(s), {len(content)} chars"
+    # Masked before it is cut, or a token straddling the cut would keep its head.
+    return _one_line(redact_text(content))[:ACTION_RESULT_CHARS]
 
 
 class ActionLog:

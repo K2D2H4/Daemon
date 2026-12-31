@@ -69,10 +69,6 @@ PENDING_CLASSES: dict[str, str] = {
     # the check exists: built, unit-tested and constructed by nothing, until this file
     # failing on them the moment `daemon/app.py` assembled them moved them into
     # WIRED_CLASSES below.
-    "ActionLog": (
-        "M2 living memory (docs/adr/0027) - Task 4 builds it in `daemon/app.py` and "
-        "hands it to `Companion(actions=...)`; until then no tool call leaves a record"
-    ),
 }
 
 V12 = "M2 living memory, schema v12 (docs/adr/0027): built ahead of its caller"
@@ -109,8 +105,9 @@ PENDING_WIRING = {
     # `set_entry_no_mention`. `core.md` reads its instructions through `active_entries`
     # with the rewrite's own date, so `active_instructions` is still Task 5's.
     "active_instructions": (f"{V12} - Task 5 (standing block)", {"store.py"}),
-    # What Task 2 built on top of those and nothing calls yet. `ActionLog` itself is in
-    # PENDING_CLASSES, which is why its module may mention `actions_between` below.
+    # What Task 2 built on top of those and nothing calls yet. `ActionLog` and
+    # `actions_between` were here until Task 4: `daemon/app.py` builds the log for both
+    # companions, and `Companion.action_notes` reads the window back through it.
     # `CuratedMemory.promote` is unreachable too, until the session pass (Task 9) calls
     # it, and is not listed for the reason `session_rows` is not: "promote" is a
     # substring of `promote_entry` and a word three other modules already write.
@@ -124,10 +121,6 @@ PENDING_WIRING = {
     "sessions_between": (f"{V12} - Task 9 (nightly pick-up)", {"store.py"}),
     "entries_for_session": (f"{V12} - Task 9 (session pass)", {"store.py"}),
     "tool_calls_between": (f"{V12} - Task 9 (session pass)", {"store.py"}),
-    "actions_between": (
-        f"{V12} - Task 4 (recent window) or Task 9; `ActionLog.between` wraps it, uncalled",
-        {"store.py", "actions.py"},
-    ),
 }
 """Built, tested, and called by nothing - declared the way PENDING_CLASSES declares
 an unbuilt class, because these are functions and that dict only holds types.
@@ -232,6 +225,10 @@ WIRED_CLASSES = (
     # constructs it for the Monday job and the boot catch-up; it is also the
     # first thing in daemon/ to call `EntityNotes.merge` and `set_entity_kind`.
     "Consolidation",
+    # Living memory (docs/adr/0027). `app._lifespan` and `app.run_voice` each hand
+    # one to their `Companion(actions=...)`, which is what writes a tool call on the
+    # owner's turn into the log and reads the recent ones back into the window.
+    "ActionLog",
     # The wake gate, built by `app.wake_events` - which is also what
     # `daemon wake test` drives. Being *named* here is not enough on its own: this
     # file only asks whether something calls `WakeGate(...)`, and it was called with
