@@ -765,3 +765,109 @@ async def test_retiring_a_rule_does_not_let_next_weeks_pass_revive_it(
 
     assert second.skipped.startswith("not enough observations")
     assert store.active_persona_rules() == []
+
+
+# --- standing instructions (docs/adr/0027) -----------------------------------
+
+
+async def test_evolve_prompt_lists_standing_instructions(data_dir: Path, store: Store) -> None:
+    """What the owner asked for directly is shown beside the rules, so the pass
+    neither restates it as a rule of its own nor infers one against it."""
+    add_observations(store, 10)
+    asked: list[str] = []
+
+    def instructions() -> list[str]:
+        asked.append("read")
+        return ["해요체로 말한다", "설정은 관리 화면에서 바꾼다"]
+
+    provider = FakeProvider(FULL_REPLY)
+    evolution = PersonaEvolution(
+        data_dir, store, gateway_for(provider), min_observations=5, instructions=instructions
+    )
+    await evolution.run(now=NOW)
+
+    prompt = provider.calls[0][-1].content
+    heading = "# 사장님이 직접 준 상시 지시 (이와 겹치거나 어긋나는 규칙은 만들지 않는다)"
+    assert f"{heading}\n- 해요체로 말한다\n- 설정은 관리 화면에서 바꾼다\n" in prompt
+    # After the rules and before the observations, which stay last.
+    assert prompt.index("# 지금 활성인 규칙") < prompt.index(heading)
+    assert prompt.index(heading) < prompt.index("# 아직 규칙으로 정리되지 않은 관찰")
+    assert asked == ["read"]
+
+
+async def test_no_standing_instruction_adds_no_heading_and_a_skipped_pass_reads_none(
+    data_dir: Path, store: Store
+) -> None:
+    add_observations(store, 10)
+    provider = FakeProvider(FULL_REPLY)
+    await PersonaEvolution(
+        data_dir, store, gateway_for(provider), min_observations=5, instructions=lambda: []
+    ).run(now=NOW)
+    assert "상시 지시" not in provider.calls[0][-1].content
+
+    def never() -> list[str]:
+        raise AssertionError("a pass that makes no call must not read the instructions")
+
+    skipped = await PersonaEvolution(
+        data_dir, store, gateway_for(FakeProvider(FULL_REPLY)), instructions=never
+    ).run(now=NOW)
+    assert skipped.skipped == "already run this week"
+
+
+async def test_the_write_lock_is_free_during_the_model_call_and_held_for_the_write(
+    data_dir: Path, store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A correction made while the model is out must not be refused, and one made
+    while `learned.md` is being written must wait rather than meet a locked
+    database - so the lock is taken for the write and for nothing else."""
+    import asyncio
+
+    add_observations(store, 10)
+    lock = asyncio.Lock()
+    seen: dict[str, bool] = {}
+
+    class Watching(FakeProvider):
+        async def complete(self, messages: Any, **kwargs: Any) -> Any:
+            seen["model call"] = lock.locked()
+            return await super().complete(messages, **kwargs)
+
+    rules = LearnedRules(data_dir, store)
+    real_add = rules.add
+
+    async def watched_add(*args: Any, **kwargs: Any) -> Any:
+        seen["write"] = lock.locked()
+        return await real_add(*args, **kwargs)
+
+    monkeypatch.setattr(rules, "add", watched_add)
+    evolution = PersonaEvolution(
+        data_dir, store, gateway_for(Watching(FULL_REPLY)),
+        min_observations=5, rules=rules, write_lock=lock,
+    )
+    result = await asyncio.wait_for(evolution.run(now=NOW), timeout=5)
+
+    assert result.added == 1
+    assert seen == {"model call": False, "write": True}
+    assert not lock.locked()
+
+
+async def test_a_write_that_fails_lets_go_of_the_write_lock(
+    data_dir: Path, store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    add_observations(store, 10)
+    lock = asyncio.Lock()
+    rules = LearnedRules(data_dir, store)
+
+    async def diverged(*args: Any, **kwargs: Any) -> Any:
+        raise LearnedFileDiverged(["손으로 쓴 규칙"])
+
+    monkeypatch.setattr(rules, "add", diverged)
+    evolution = PersonaEvolution(
+        data_dir, store, gateway_for(FakeProvider(FULL_REPLY)),
+        min_observations=5, rules=rules, write_lock=lock,
+    )
+    result = await asyncio.wait_for(evolution.run(now=NOW), timeout=5)
+
+    assert result.added == 0 and result.problems
+    assert not lock.locked()

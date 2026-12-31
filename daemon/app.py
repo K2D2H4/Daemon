@@ -184,7 +184,7 @@ land before evolution reads them."""
 CONSOLIDATION_MINUTE = 30
 """Weekly memory consolidation: the same Monday, half an hour after persona
 evolution starts. Beside it rather than on top of it only so the two logs read
-in order - both take `catchup_lock`, so the minute decides nothing about safety,
+in order - both take `pass_lock`, so the minute decides nothing about safety,
 and the order between them does not matter: one reads observations, the other
 the curated tier."""
 
@@ -335,17 +335,29 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.gateway = gateway
 
     scheduler = AsyncIOScheduler(timezone="UTC")
-    # One lock shared by the two catch-up crons and the boot task below. Each cron's
-    # `max_instances=1` only stops it overlapping *itself*; it says nothing about the
-    # boot task, which fires at startup and can land on top of a ~04:00 cron with a
-    # backlog. Two `run(date)` for one day would double-write the append-only
-    # reflection artifact and double-insert its observations (append-only, no dedup),
-    # corrupting the M4 log clock (docs/PLAN.md 8.1). Whoever acquires it second finds
-    # the day's artifact/diary already written and skips.
-    catchup_lock = asyncio.Lock()
+    # Two locks, because "one tidy-up pass at a time" and "one writer of core.md
+    # at a time" stopped being the same thing once memory is written in the
+    # conversation (docs/adr/0027).
+    #
+    # `pass_lock` is shared by the catch-up crons and the boot task below, and held
+    # for a whole run. Each cron's `max_instances=1` only stops it overlapping
+    # *itself*; it says nothing about the boot task, which fires at startup and can
+    # land on top of a ~04:00 cron with a backlog. Two `run(date)` for one day would
+    # double-write the append-only reflection artifact and double-insert its
+    # observations (append-only, no dedup), corrupting the M4 log clock
+    # (docs/PLAN.md 8.1). Whoever acquires it second finds the day's artifact/diary
+    # already written and skips. The conversation never takes this one.
+    pass_lock = asyncio.Lock()
     # Exposed so the admin's "run now" buttons take the very same lock. Without
     # this they would be a third writer beside the cron and the boot task, and the
     # comment above says what two `run(date)` for one day costs.
+    app.state.pass_lock = pass_lock
+    # `catchup_lock` (the name is kept) is the lock for writing `core.md`:
+    # `correct_memory` and the admin's fact buttons wait three seconds for it. A
+    # pass used to hold it across its model calls - minutes - and a correction
+    # made meanwhile was refused. Now a pass takes it only for the stretch that
+    # writes, and reads again what it is about to change once it has it.
+    catchup_lock = asyncio.Lock()
     app.state.catchup_lock = catchup_lock
     # Local time, not UTC: "overnight" is a fact about the person asleep next to
     # the machine, and a UTC 04:00 lands mid-afternoon in KST. The 5-minute
@@ -356,7 +368,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         hour=REFLECT_HOUR,
         minute=0,
         timezone=None,
-        args=[settings, catchup_lock],
+        args=[settings, pass_lock, catchup_lock],
         id="reflection",
         # A pass that overruns until the next night's must not stack up, and a
         # machine that was asleep at 04:00 should still reflect when it wakes -
@@ -372,7 +384,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         hour=PERSONA_HOUR,
         minute=0,
         timezone=None,
-        args=[settings, catchup_lock],
+        args=[settings, pass_lock, catchup_lock],
         id="persona-evolution",
         # Same guards as reflection: an overrunning pass must not stack, and a
         # machine asleep on Monday morning should still evolve when it wakes -
@@ -389,7 +401,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         hour=PERSONA_HOUR,
         minute=CONSOLIDATION_MINUTE,
         timezone=None,
-        args=[settings, catchup_lock],
+        args=[settings, pass_lock, catchup_lock],
         id="memory-consolidation",
         # Same guards again. `Consolidation.run`'s weekly artifact makes a late
         # or repeated fire a no-op at zero model cost, and a week the model
@@ -670,7 +682,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         # catch-up reads the mirror `_build_io` has just rebuilt from markdown - if
         # that failed (`memory is None`) there is nothing to read.
         app.state.reflection_boot_task = asyncio.create_task(
-            _boot_catchup(settings, catchup_lock), name="reflection-boot-catchup"
+            _boot_catchup(settings, pass_lock, catchup_lock), name="reflection-boot-catchup"
         )
 
     # The face's second mouth, if it is switched on and assembled. Built before the
@@ -1529,7 +1541,9 @@ async def build_wake(
     return wake, close
 
 
-async def build_reflection(settings: Settings) -> tuple[Reflection, Callable[[], Awaitable[None]]]:
+async def build_reflection(
+    settings: Settings, *, write_lock: asyncio.Lock | None = None
+) -> tuple[Reflection, Callable[[], Awaitable[None]]]:
     """A `Reflection` and the coroutine that releases what it holds.
 
     Assembled here because this is the only file allowed to import concrete
@@ -1537,6 +1551,9 @@ async def build_reflection(settings: Settings) -> tuple[Reflection, Callable[[],
     scheduler runs. Returning the closer rather than a context manager keeps it
     usable from both a CLI command and a scheduled job without one of them
     pretending to be the other.
+
+    `write_lock` is `app.state.catchup_lock` inside the resident, and None from
+    the CLI - another process, which the lock does not reach.
     """
     from daemon.fs import harden_existing
     from daemon.memory.store import Store
@@ -1554,18 +1571,18 @@ async def build_reflection(settings: Settings) -> tuple[Reflection, Callable[[],
                 with suppress(Exception):
                     await closer()
 
-    return Reflection(settings.data_dir, store, gateway), close
+    return Reflection(settings.data_dir, store, gateway, write_lock=write_lock), close
 
 
 async def build_consolidation(
-    settings: Settings,
+    settings: Settings, *, write_lock: asyncio.Lock | None = None
 ) -> tuple[Consolidation, Callable[[], Awaitable[None]]]:
     """A `Consolidation` and the coroutine that releases what it holds.
 
     `build_reflection` again, and its own `Store` for the reason that one has
     one: the pass rewrites `core.md` with a transaction held open across an
     fsync, and doing that on the connection the conversation loop writes through
-    would put a turn's insert inside it.
+    would put a turn's insert inside it. `write_lock` as in `build_reflection`.
     """
     from daemon.fs import harden_existing
     from daemon.memory.curated import CuratedMemory
@@ -1592,6 +1609,7 @@ async def build_consolidation(
             gateway,
             CuratedMemory(settings.data_dir, store),
             EntityNotes(settings.data_dir, store),
+            write_lock=write_lock,
         ),
         close,
     )
@@ -1636,14 +1654,14 @@ async def build_memory_review(
 
 
 async def build_persona_evolution(
-    settings: Settings,
+    settings: Settings, *, write_lock: asyncio.Lock | None = None
 ) -> tuple[PersonaEvolution, Callable[[], Awaitable[None]]]:
     """A `PersonaEvolution` and the coroutine that releases what it holds.
 
     Follows `build_reflection` exactly, for the same reason: this is the only
     file allowed to import concrete providers, and `daemon persona evolve` needs
     the same object the Monday scheduler job runs - a scheduled pass nobody can
-    run by hand is a pass nobody can verify.
+    run by hand is a pass nobody can verify. `write_lock` as in `build_reflection`.
     """
     from daemon.fs import harden_existing
     from daemon.memory.store import Store
@@ -1670,6 +1688,10 @@ async def build_persona_evolution(
             max_new=settings.persona_max_new_per_cycle,
             min_observations=settings.persona_min_observations,
             proactive_scope=settings.proactive_mode == "wake",
+            # What the owner asked for directly, so the pass does not infer a
+            # rule that repeats or contradicts it.
+            instructions=lambda: [row["body"] for row in store.active_instructions()],
+            write_lock=write_lock,
         ),
         close,
     )
@@ -2354,7 +2376,7 @@ async def _proactive_wake_poll(
 
 
 async def run_reflection_now(
-    settings: Settings, lock: asyncio.Lock | None
+    settings: Settings, lock: asyncio.Lock | None, write_lock: asyncio.Lock | None = None
 ) -> list[Result]:
     """Reflect on every unreflected day, and *raise* if it could not.
 
@@ -2363,17 +2385,27 @@ async def run_reflection_now(
     button press has a person waiting for the answer, and swallowing there would
     report success for a pass that never reached the model.
 
-    `lock` is `app.state.catchup_lock`: the same one the cron and the boot task
-    take, because this is a third writer of the same append-only artifact.
+    `lock` is `app.state.pass_lock`: the same one the cron and the boot task
+    take, because this is a third writer of the same append-only artifact. It is
+    held for the whole run, and nothing in a conversation waits on it.
 
-    After the days are reflected on, and under the same lock, how each message she
-    sent first landed is written down as observations (`_observe_outcomes`).
+    `write_lock` is `app.state.catchup_lock`, the lock for writing `core.md`. It
+    is not held around the pass: the pass is handed it and holds it only while
+    it writes (`Reflection._reflect`), so a correction made while the model is
+    out is not refused.
+
+    After the days are reflected on, and under the same `lock`, how each message
+    she sent first landed is written down as observations (`_observe_outcomes`).
+    That is a sqlite write on a connection of its own, so it takes `write_lock`
+    for its moment too: a correction holds its transaction open across a file
+    fsync, and a write landing inside that fails on a locked database.
     """
-    reflection_pass, close = await build_reflection(settings)
+    reflection_pass, close = await build_reflection(settings, write_lock=write_lock)
     try:
         async with lock if lock is not None else nullcontext():
             results = await reflection_pass.catch_up()
-            _observe_outcomes(settings)
+            async with write_lock if write_lock is not None else nullcontext():
+                _observe_outcomes(settings)
             return results
     finally:
         with suppress(Exception):
@@ -2405,15 +2437,26 @@ def _observe_outcomes(settings: Settings) -> None:
 
 
 async def run_persona_evolution_now(
-    settings: Settings, lock: asyncio.Lock | None, *, force: bool = False
+    settings: Settings,
+    lock: asyncio.Lock | None,
+    write_lock: asyncio.Lock | None = None,
+    *,
+    force: bool = False,
 ) -> EvolutionResult:
     """Run the weekly pass now, and raise if it could not. Same split as
     `run_reflection_now`, same reason.
 
-    `lock` is `app.state.catchup_lock` here too: two `run()` in one week would
+    `lock` is `app.state.pass_lock` here too: two `run()` in one week would
     both write the week's diary and re-consume observations.
+
+    `write_lock` is `app.state.catchup_lock`, handed to the pass as it is to the
+    other two. The pass never writes `core.md`, but its one write holds a sqlite
+    transaction open across a file fsync, and it takes the lock for that
+    stretch so a correction arriving then waits instead of failing on a locked
+    database (`PersonaEvolution.__init__`). What else writes `learned.md` - the
+    admin's rule retirement - takes `pass_lock`.
     """
-    evolution, close = await build_persona_evolution(settings)
+    evolution, close = await build_persona_evolution(settings, write_lock=write_lock)
     try:
         async with lock if lock is not None else nullcontext():
             return await evolution.run(force=force)
@@ -2423,20 +2466,26 @@ async def run_persona_evolution_now(
 
 
 async def run_consolidation_now(
-    settings: Settings, lock: asyncio.Lock | None, *, force: bool = False
+    settings: Settings,
+    lock: asyncio.Lock | None,
+    write_lock: asyncio.Lock | None = None,
+    *,
+    force: bool = False,
 ) -> ConsolidationResult:
     """Run the weekly memory pass now, and raise if it could not. Same split as
     `run_reflection_now`.
 
-    `lock` is `app.state.catchup_lock`, held for the whole run, the model call
-    included: the pass rules on the sheet it read, and `correct_memory` - which
-    takes this lock with a three-second wait - changing a fact between the read
-    and the write is the race the lock is for. The cost is a correction made
-    while the call is out being told to try again in a moment.
+    `lock` is `app.state.pass_lock`, held for the whole run. `write_lock` is
+    `app.state.catchup_lock` and is handed to the pass, which holds it only for
+    the stretch that writes. The pass rules on the sheet it read, and
+    `correct_memory` changing a fact while the model call is out is no longer
+    kept out by a lock: the correction goes through, and the pass reads each
+    fact again before it writes and drops the ruling on one that changed
+    (`Consolidation._apply`).
     """
     from daemon.clock import now as clock_now
 
-    consolidation, close = await build_consolidation(settings)
+    consolidation, close = await build_consolidation(settings, write_lock=write_lock)
     try:
         async with lock if lock is not None else nullcontext():
             return await consolidation.run(clock_now(), force=force)
@@ -2445,7 +2494,11 @@ async def run_consolidation_now(
             await close()
 
 
-async def _consolidation_tick(settings: Settings, lock: asyncio.Lock | None = None) -> None:
+async def _consolidation_tick(
+    settings: Settings,
+    lock: asyncio.Lock | None = None,
+    write_lock: asyncio.Lock | None = None,
+) -> None:
     """The weekly memory pass. Catches everything, same reason as the others.
 
     Logged at INFO whatever happened: `skipped` and `unavailable` are the two
@@ -2453,7 +2506,7 @@ async def _consolidation_tick(settings: Settings, lock: asyncio.Lock | None = No
     that never fired.
     """
     try:
-        result = await run_consolidation_now(settings, lock)
+        result = await run_consolidation_now(settings, lock, write_lock)
     except Exception as exc:  # noqa: BLE001 - the tick must survive a bad config
         logger.error("memory consolidation tick failed: %s", exc)
         return
@@ -2470,7 +2523,11 @@ async def _consolidation_tick(settings: Settings, lock: asyncio.Lock | None = No
     )
 
 
-async def _reflect_tick(settings: Settings, lock: asyncio.Lock | None = None) -> None:
+async def _reflect_tick(
+    settings: Settings,
+    lock: asyncio.Lock | None = None,
+    write_lock: asyncio.Lock | None = None,
+) -> None:
     """The scheduled pass. Catches everything: a job that raises inside
     APScheduler is logged once and then the schedule carries on, which reads as a
     working reflection loop that has silently done nothing for a month.
@@ -2479,7 +2536,7 @@ async def _reflect_tick(settings: Settings, lock: asyncio.Lock | None = None) ->
     needs the failure. This wrapper is the swallowing half.
     """
     try:
-        results = await run_reflection_now(settings, lock)
+        results = await run_reflection_now(settings, lock, write_lock)
     except Exception as exc:  # noqa: BLE001 - the tick must survive a bad config
         logger.error("reflection tick failed: %s", exc)
         return
@@ -2496,7 +2553,11 @@ async def _reflect_tick(settings: Settings, lock: asyncio.Lock | None = None) ->
         )
 
 
-async def _persona_tick(settings: Settings, lock: asyncio.Lock | None = None) -> None:
+async def _persona_tick(
+    settings: Settings,
+    lock: asyncio.Lock | None = None,
+    write_lock: asyncio.Lock | None = None,
+) -> None:
     """The weekly persona-evolution pass. Catches everything, same reason as
     reflection and the proactive tick.
 
@@ -2505,7 +2566,7 @@ async def _persona_tick(settings: Settings, lock: asyncio.Lock | None = None) ->
     without opening sqlite.
     """
     try:
-        result = await run_persona_evolution_now(settings, lock)
+        result = await run_persona_evolution_now(settings, lock, write_lock)
     except Exception as exc:  # noqa: BLE001 - the tick must survive a bad config
         logger.error("persona evolution tick failed: %s", exc)
         return
@@ -2523,7 +2584,9 @@ async def _persona_tick(settings: Settings, lock: asyncio.Lock | None = None) ->
     )
 
 
-async def _boot_catchup(settings: Settings, lock: asyncio.Lock) -> None:
+async def _boot_catchup(
+    settings: Settings, lock: asyncio.Lock, write_lock: asyncio.Lock | None = None
+) -> None:
     """Run the reflection and persona passes once at startup.
 
     The 04:00 reflection cron and the Monday 05:00 persona cron are local-time
@@ -2537,19 +2600,20 @@ async def _boot_catchup(settings: Settings, lock: asyncio.Lock) -> None:
     persona reads the observations this catch-up has just written. Neither pass needs
     a guard for "was it already run": reflection's per-day artifact and persona's
     weekly diary already make each a no-op when nothing is pending, at zero model
-    cost, and `lock` covers the one race a boot near 04:00 introduces.
+    cost, and `lock` (`pass_lock`) covers the one race a boot near 04:00
+    introduces. `write_lock` (`catchup_lock`) is only passed on to the passes.
 
     Both ticks already catch and log their own failures; this wrapper is
     defence-in-depth, so nothing can escape as an unretrieved exception on a
     background task.
     """
     try:
-        await _reflect_tick(settings, lock)
-        await _persona_tick(settings, lock)
+        await _reflect_tick(settings, lock, write_lock)
+        await _persona_tick(settings, lock, write_lock)
         # Last, and for the same machine-was-off reason. Its weekly artifact is
         # the "already ran" guard; a week the model was unreachable left none,
         # which is exactly the week this retries.
-        await _consolidation_tick(settings, lock)
+        await _consolidation_tick(settings, lock, write_lock)
     except Exception:
         logger.exception("boot catch-up failed")
 

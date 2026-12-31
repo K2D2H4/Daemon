@@ -37,10 +37,13 @@ was concluded.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import re
 import sqlite3
+from collections.abc import Callable, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -149,6 +152,8 @@ class PersonaEvolution:
         proactive_max_new: int = 2,
         proactive_max_active: int = 10,
         proactive_scope: bool = True,
+        instructions: Callable[[], list[str]] | None = None,
+        write_lock: asyncio.Lock | None = None,
     ) -> None:
         """`max_active` and `max_new` bound the persona-scope rules she infers;
         `proactive_max_active` and `proactive_max_new` bound the ones about when
@@ -158,7 +163,19 @@ class PersonaEvolution:
         `proactive_scope=False` is pipeline mode (ADR 0024): no wake exists to
         read a rule under `## 먼저 말 걸 때`, and `load_persona` drops that
         section, so every proposal is a persona rule and only the persona caps
-        apply - one scope, as before the wake."""
+        apply - one scope, as before the wake.
+
+        `instructions` returns the standing instructions in force - what the
+        owner asked for directly (`memory_entries.kind = 'instruction'`). They are
+        shown to the model so it neither restates one as a rule of its own nor
+        infers a rule against one. Read when the prompt is built, not here.
+
+        `write_lock` is `app.state.catchup_lock`. This pass never writes
+        `core.md`, but `LearnedRules.add` holds a sqlite transaction open across
+        the fsync of `learned.md`, and a correction starting inside that window
+        on another connection waits out sqlite's busy timeout and fails with
+        "database is locked". Taken for that write alone - never across the
+        model call - so the correction waits a moment instead."""
         self._data_dir = data_dir
         self._store = store
         self._gateway = gateway
@@ -169,6 +186,8 @@ class PersonaEvolution:
         self._proactive_scope = proactive_scope
         self._min_observations = min_observations
         self._rules = rules or LearnedRules(data_dir, store)
+        self._instructions = instructions
+        self._write_lock = write_lock
 
     def diary_path(self, date: str) -> Path:
         return self._data_dir / DIARY_SUBDIR / f"{date}.md"
@@ -268,7 +287,8 @@ class PersonaEvolution:
         # --- the one model call ------------------------------------------------
         seed = await read_file(seed_path(self._data_dir))
         active_bodies = [row["body"] for row in active_rows]
-        prompt = _context(seed, active_bodies, unconsumed)
+        instructions = self._instructions() if self._instructions is not None else []
+        prompt = _context(seed, active_bodies, unconsumed, instructions)
         system = SYSTEM if self._proactive_scope else SYSTEM_ONE_SCOPE
 
         try:
@@ -377,7 +397,10 @@ class PersonaEvolution:
         problems.extend(evidence_problems)
 
         try:
-            added_ids = await self._rules.add(winners, now=moment) if winners else []
+            # The pass's only write to sqlite and to `learned.md`, and the only
+            # stretch it holds the write lock for.
+            async with self._write_lock if self._write_lock is not None else nullcontext():
+                added_ids = await self._rules.add(winners, now=moment) if winners else []
         except LearnedFileDiverged as exc:
             # Gate 4 already checks this before the model is ever called, so
             # reaching this is a race rather than the normal path - but
@@ -429,10 +452,23 @@ class PersonaEvolution:
 
 # --- the prompt --------------------------------------------------------------
 
+INSTRUCTIONS_HEADER = "# 사장님이 직접 준 상시 지시 (이와 겹치거나 어긋나는 규칙은 만들지 않는다)"
 
-def _context(seed: str, active_bodies: list[str], observations: list[sqlite3.Row]) -> str:
+
+def _context(
+    seed: str,
+    active_bodies: list[str],
+    observations: list[sqlite3.Row],
+    instructions: Sequence[str] = (),
+) -> str:
     lines = ["# 정체성 (고정, 앵커)", seed or "(비어 있음)", "", "# 지금 활성인 규칙"]
     lines += [f"- {body}" for body in active_bodies] if active_bodies else ["(아직 없음)"]
+    if instructions:
+        # The owner's own words outrank anything inferred from watching them, and
+        # they are already in every prompt: a rule that repeats one is noise, and
+        # one that contradicts it is the model overruling the owner.
+        lines += ["", INSTRUCTIONS_HEADER]
+        lines += [f"- {body}" for body in instructions]
     lines += ["", "# 아직 규칙으로 정리되지 않은 관찰"]
     lines += [f"- (id={row['id']}) {row['body']}" for row in observations]
     return "\n".join(lines)

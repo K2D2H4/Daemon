@@ -103,7 +103,8 @@ PENDING_WIRING = {
     # `count_actions_for_log_file`, `ActionLog` calls `insert_action`, and `core.md` is
     # rendered from `pending_entries` and changed through `promote_entry` and
     # `set_entry_no_mention`. `core.md` reads its instructions through `active_entries`
-    # with the rewrite's own date; Task 5's `StandingReader` calls `active_instructions`.
+    # with the rewrite's own date; Task 5's `StandingReader` and Task 7's weekly passes
+    # call `active_instructions`.
     # What Task 2 built on top of those and nothing calls yet. `ActionLog` and
     # `actions_between` were here until Task 4: `daemon/app.py` builds the log for both
     # companions, and `Companion.action_notes` reads the window back through it.

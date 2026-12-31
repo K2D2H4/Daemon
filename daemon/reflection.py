@@ -41,11 +41,13 @@ prose that does not exist.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
 import sqlite3
 from collections.abc import Sequence
+from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -54,6 +56,7 @@ from uuid import uuid4
 
 from daemon.clock import local as clock_local
 from daemon.clock import now as clock_now
+from daemon.clock import parse_iso
 from daemon.fs import secure_dir, write_private_replace
 from daemon.llm.base import Message, ProviderError
 from daemon.llm.gateway import LLMGateway
@@ -1102,12 +1105,19 @@ class Reflection:
         *,
         curated: CuratedMemory | None = None,
         notes: EntityNotes | None = None,
+        write_lock: asyncio.Lock | None = None,
     ) -> None:
+        """`write_lock` is `app.state.catchup_lock`, the lock every `core.md`
+        write takes. It is held only from the last look at the tier to the last
+        write - never across a model call - so a correction or a `remember` made
+        while the model is out goes through, and the pass then yields to it
+        (`_drop_changed`). None only where no other writer shares this process."""
         self._data_dir = data_dir
         self._store = store
         self._gateway = gateway
         self._curated = curated or CuratedMemory(data_dir, store)
         self._notes = notes or EntityNotes(data_dir, store)
+        self._write_lock = write_lock
 
     async def run(self, date: str, *, force: bool = False) -> Result:
         """Reflect on one local day, and record that it ran.
@@ -1128,28 +1138,38 @@ class Reflection:
             # the gateway raises that is not ProviderError - is the one outcome this
             # row exists to make visible, and it was the one outcome that left none:
             # the exception used to travel straight past the record below.
+            async with self._writing():
+                self._store.record_reflection_run(
+                    date=date,
+                    status="failed",
+                    messages_read=0,
+                    facts=0,
+                    entities=0,
+                    observations=0,
+                    detail=f"{type(exc).__name__}: {exc}",
+                    now=clock_now(),
+                )
+            raise
+        # Under the write lock although it is not a `core.md` write: a correction
+        # holds its transaction open across the fsync of that file, and this
+        # insert on another connection would wait out sqlite's busy timeout on
+        # the event loop and then fail a night that had already been written.
+        async with self._writing():
             self._store.record_reflection_run(
-                date=date,
-                status="failed",
-                messages_read=0,
-                facts=0,
-                entities=0,
-                observations=0,
-                detail=f"{type(exc).__name__}: {exc}",
+                date=result.date,
+                status=result.status,
+                messages_read=result.messages_read,
+                facts=result.facts,
+                entities=result.entities,
+                observations=result.observations,
+                detail=result.detail,
                 now=clock_now(),
             )
-            raise
-        self._store.record_reflection_run(
-            date=result.date,
-            status=result.status,
-            messages_read=result.messages_read,
-            facts=result.facts,
-            entities=result.entities,
-            observations=result.observations,
-            detail=result.detail,
-            now=clock_now(),
-        )
         return result
+
+    def _writing(self) -> AbstractAsyncContextManager[object]:
+        """The write lock, or nothing where no other writer shares the process."""
+        return self._write_lock if self._write_lock is not None else nullcontext()
 
     async def _reflect(self, date: str, *, force: bool = False) -> Result:
         path = artifact_path(self._data_dir, date)
@@ -1163,6 +1183,11 @@ class Reflection:
         # Read once, used twice and differently: the usage summary rides into the
         # conversation call, the content digest is the second call's entire input.
         tool_rows = self._store.tool_calls_for_day(date)
+        # The tier as the model is about to be shown it, and when. No lock is
+        # held from here to the writes, so both are kept to tell, just before
+        # writing, what the conversation changed in between.
+        started_at = clock_now()
+        known = self._store.active_entries(MAX_INJECTED)
 
         try:
             completion = await self._gateway.complete(
@@ -1171,7 +1196,7 @@ class Reflection:
                     Message(role="system", content=SYSTEM),
                     Message(
                         role="user",
-                        content=self._known_facts()
+                        content=self._known_facts(known)
                         + _tool_usage(tool_rows)
                         + _day_line(date)
                         + _transcript(rows),
@@ -1221,26 +1246,32 @@ class Reflection:
         conclusion = replace(
             conclusion, facts=tuple(_one_per_key(list(verified), problems))
         )
-        conclusion = self._resolve_updates(conclusion, problems)
-        # After `_resolve_updates`, so the active set that call sees is the one the
-        # owner's own facts are competing over. An untrusted fact is an addition
-        # and never a retirement, so it cannot move that ground either way.
+        # The last model call, and still before the write lock. An untrusted fact
+        # is an addition and never a retirement, so it needs nothing settled
+        # first: `pending` is only the bodies it must not repeat.
         tool_facts = await self._tool_facts(date, tool_rows, problems, conclusion.facts)
-        # The artifact goes down first: it is the markdown record of what this pass
-        # concluded, and everything below it is a mirror of that.
-        _write_artifact(
-            path,
-            render_artifact(
-                date,
-                conclusion,
-                messages_read=len(rows),
-                tool_facts=tool_facts,
-                problems=problems,
-            ),
-        )
 
-        applied = await self._apply(conclusion, date, problems, rows)
-        applied["tool_facts"] = await self._apply_tool_facts(tool_facts, problems)
+        # Every model call is behind us; from here to the last write nothing else
+        # may write the tier. What a fact displaces is decided inside the lock,
+        # against the tier as it is now and not as the model was shown it.
+        async with self._writing():
+            conclusion = self._drop_changed(conclusion, known, started_at, problems)
+            conclusion = self._resolve_updates(conclusion, problems)
+            # The artifact goes down first: it is the markdown record of what this
+            # pass concluded, and everything below it is a mirror of that.
+            _write_artifact(
+                path,
+                render_artifact(
+                    date,
+                    conclusion,
+                    messages_read=len(rows),
+                    tool_facts=tool_facts,
+                    problems=problems,
+                ),
+            )
+
+            applied = await self._apply(conclusion, date, problems, rows)
+            applied["tool_facts"] = await self._apply_tool_facts(tool_facts, problems)
         return Result(
             date=date,
             status="written",
@@ -1460,6 +1491,84 @@ class Reflection:
                 problems.append(f"could not record tool fact: {exc}")
         return applied
 
+    def _drop_changed(
+        self,
+        conclusion: Conclusion,
+        known: Sequence[sqlite3.Row],
+        started_at: datetime,
+        problems: list[str],
+    ) -> Conclusion:
+        """Refuse every fact that would displace something the conversation
+        changed while this pass's model calls were out. Called with the write
+        lock held, just before anything is written.
+
+        The pass ruled on the tier as `known` showed it. A correction, an admin
+        button or a `remember` since then is the owner speaking more recently
+        than the transcript this pass read, so it wins: the pass's fact is not
+        stored at all, rather than stored beside or on top of it.
+
+        Two things a fact can displace, and so two checks. The row its `updates`
+        names; and the row holding its `key`, which `insert_entry` retires
+        whether or not the model knew it was there - a fact remembered during the
+        pass under the same key is exactly that row.
+
+        The key is checked against who holds it now *and* who held it when the
+        model was shown the tier. The second half is the one that is easy to
+        miss: the owner retires "스타벅스에서 일한다" (key `job`) while the model is
+        out, and the model - which was shown it as true - restates it under `job`
+        with no `updates`. Nobody holds the key any more, so looking only at the
+        current holder would store the very fact the owner just took back.
+
+        "Changed" is read off the row, not off a clock alone. A row the model
+        was shown has changed if it is no longer active or its `updated_at` is
+        not the one that was shown. A row that was not shown has only the clock:
+        it changed if its `updated_at` is not before the second the pass began.
+        `updated_at` is whole seconds, so that second is a tie, and a tie goes to
+        the conversation - the pass drops a fact it might have kept rather than
+        overwrite one the owner might just have given. An id that names no row at
+        all is not this function's: `_resolve_updates` reports it.
+        """
+        shown = {int(row["id"]): row["updated_at"] for row in known}
+        began = started_at.replace(microsecond=0)
+
+        def changed(row: sqlite3.Row) -> bool:
+            before = shown.get(int(row["id"]))
+            if before is not None:
+                return row["status"] != "active" or row["updated_at"] != before
+            return parse_iso(row["updated_at"]) >= began
+
+        def moved_under(key: str) -> int | None:
+            """The id of a changed row that holds `key` now or held it when shown."""
+            holder = self._store.active_entry_for_key(key)
+            if holder is not None and changed(holder):
+                return int(holder["id"])
+            for row in known:
+                if row["supersession_key"] != key:
+                    continue
+                now = self._store.entry_by_id(int(row["id"]))
+                if now is None or changed(now):
+                    return int(row["id"])
+            return None
+
+        facts = []
+        for fact in conclusion.facts:
+            target = None if fact.updates is None else self._store.entry_by_id(fact.updates)
+            if target is not None and changed(target):
+                problems.append(
+                    f"fact #{fact.updates} changed during the pass, so what would "
+                    f"have replaced it was not stored: {fact.body}"
+                )
+                continue
+            moved = moved_under(fact.key) if fact.key else None
+            if moved is not None:
+                problems.append(
+                    f"fact #{moved} ({fact.key}) changed during the pass, so "
+                    f"what would have replaced it was not stored: {fact.body}"
+                )
+                continue
+            facts.append(fact)
+        return replace(conclusion, facts=tuple(facts))
+
     def _resolve_updates(self, conclusion: Conclusion, problems: list[str]) -> Conclusion:
         """Strip every `updates` that does not name a fact this pass can retire.
 
@@ -1506,7 +1615,7 @@ class Reflection:
             facts.append(fact)
         return replace(conclusion, facts=tuple(facts))
 
-    def _known_facts(self) -> str:
+    def _known_facts(self, known: Sequence[sqlite3.Row]) -> str:
         """The curated tier, numbered, ahead of the transcript.
 
         Without this the pass was write-only with respect to memory: supersession
@@ -1518,7 +1627,6 @@ class Reflection:
         Empty when nothing is known yet, header included, rather than an empty
         section the model has to interpret.
         """
-        known = self._store.active_entries(MAX_INJECTED)
         if not known:
             return ""
         lines = [KNOWN_HEADER, *(f"{row['id']}: {row['body']}" for row in known), "", ""]

@@ -1101,13 +1101,16 @@ def test_the_weekly_job_runs_beside_persona_and_shares_the_lock(tmp_path: Path) 
     with TestClient(app, base_url="http://127.0.0.1"):
         job = app.state.scheduler.get_job("memory-consolidation")
         assert job is not None
-        # The very lock `correct_memory`, the nightly pass and the persona pass
-        # take - identity, because a fresh Lock would serialise nothing.
-        assert job.args[1] is app.state.catchup_lock
+        # The very lock the nightly pass and the persona pass hold for a run -
+        # identity, because a fresh Lock would serialise nothing - and then the
+        # one `correct_memory` waits on, which this pass takes only to write.
+        assert job.args[1] is app.state.pass_lock
+        assert job.args[2] is app.state.catchup_lock
+        assert app.state.pass_lock is not app.state.catchup_lock
         assert str(job.trigger.fields[job.trigger.FIELD_NAMES.index("day_of_week")]) == PERSONA_DAY
 
 
-async def test_run_now_holds_the_lock_for_the_whole_pass_and_the_tick_swallows(
+async def test_run_now_holds_the_pass_lock_not_the_write_lock_and_the_tick_swallows(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     import asyncio
@@ -1116,6 +1119,7 @@ async def test_run_now_holds_the_lock_for_the_whole_pass_and_the_tick_swallows(
 
     held, release = asyncio.Event(), asyncio.Event()
     closed = False
+    handed: list[Any] = []
 
     class Slow:
         async def run(self, now: datetime, *, force: bool = False) -> cons.ConsolidationResult:
@@ -1123,7 +1127,9 @@ async def test_run_now_holds_the_lock_for_the_whole_pass_and_the_tick_swallows(
             await release.wait()
             return cons.ConsolidationResult([], [], [], tmp_path / "x.md", status="skipped")
 
-    async def build(settings: Any) -> Any:
+    async def build(settings: Any, *, write_lock: Any = None) -> Any:
+        handed.append(write_lock)
+
         async def close() -> None:
             nonlocal closed
             closed = True
@@ -1131,15 +1137,20 @@ async def test_run_now_holds_the_lock_for_the_whole_pass_and_the_tick_swallows(
         return Slow(), close
 
     monkeypatch.setattr(app_mod, "build_consolidation", build)
-    lock = asyncio.Lock()
-    task = asyncio.create_task(app_mod.run_consolidation_now(_settings(tmp_path), lock))
+    lock, write_lock = asyncio.Lock(), asyncio.Lock()
+    task = asyncio.create_task(
+        app_mod.run_consolidation_now(_settings(tmp_path), lock, write_lock)
+    )
     await asyncio.wait_for(held.wait(), timeout=2)
+    # The pass lock for the whole run; the write lock handed on and left free,
+    # so a correction made while the model is out is not refused.
     assert lock.locked()
+    assert not write_lock.locked() and handed == [write_lock]
     release.set()
     result = await asyncio.wait_for(task, timeout=2)
     assert result.status == "skipped" and not lock.locked() and closed
 
-    async def boom(settings: Any) -> Any:
+    async def boom(settings: Any, *, write_lock: Any = None) -> Any:
         raise RuntimeError("no provider")
 
     monkeypatch.setattr(app_mod, "build_consolidation", boom)
@@ -1214,3 +1225,190 @@ def test_the_memory_tab_puts_the_profile_first_and_in_english() -> None:
     # Silkscreen has no Hangul: admin copy is English only.
     assert not any("\uac00" <= ch <= "\ud7a3" for ch in card)
     assert "read-only" in card
+
+
+# --- the write lock is held only while writing (docs/adr/0027) ---------------
+
+
+class HeldDoubting(DoubtingModel):
+    """`DoubtingModel` whose proposing call waits for the test: `out` is set once
+    it is in flight, and it answers when `release` is."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        import asyncio
+
+        super().__init__(*args, **kwargs)
+        self.out = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def complete(self, messages: list[Any], **kwargs: Any) -> Any:
+        if messages[0].content == cons.SYSTEM:
+            self.out.set()
+            await self.release.wait()
+        return await super().complete(messages, **kwargs)
+
+
+async def held_pass(
+    data_dir: Path, store: Store, curated: CuratedMemory, notes: EntityNotes, text: str
+) -> tuple[Any, Any, HeldDoubting]:
+    import asyncio
+
+    lock = asyncio.Lock()
+    provider = HeldDoubting(text)
+    gateway = LLMGateway({provider.name: provider}, {Task.REFLECTION: Route(provider.name, "m")})
+    run = Consolidation(data_dir, store, gateway, curated, notes, write_lock=lock)
+    running = asyncio.create_task(run.run(NOW))
+    await asyncio.wait_for(provider.out.wait(), timeout=2)
+    # Here, so that a pass holding the lock fails the tests below rather than
+    # hanging them: they go on to take the lock themselves.
+    assert not lock.locked(), "the pass must not hold the write lock across a model call"
+    return running, lock, provider
+
+
+async def test_consolidation_rejects_a_ruling_on_a_fact_changed_during_its_call(
+    data_dir: Path, store: Store, curated: CuratedMemory, notes: EntityNotes
+) -> None:
+    import asyncio
+
+    from daemon.tools.memory_tool import CorrectMemory
+
+    stale = await fact(curated, "이직을 준비 중이다", days_ago=300)
+    back = await fact(curated, "수영을 배우고 있다", kind=None, days_ago=200)
+    other = await fact(curated, "오래된 일 하나", days_ago=250)
+    text = reply(
+        {"id": stale, "action": "expire"},
+        {"id": back, "action": "rekind", "kind": "state"},
+        {"id": other, "action": "expire"},
+    )
+    running, lock, provider = await held_pass(data_dir, store, curated, notes, text)
+
+    # While the model is out the lock is free, so the correction is not refused.
+    tool = CorrectMemory(curated, store, lock=lock, lock_timeout=0.05)
+    await tool.run({"fact_id": stale, "action": "retire"})
+    # And a change that leaves the fact active again: the owner marks it wrong
+    # and then restores it from the admin page. Active, but not the row the
+    # model was shown.
+    async with lock:
+        for to, why in (("retired", "owner"), ("active", "owner_restore")):
+            assert await curated.set_status(
+                back, to, reason=why, by="owner", now=NOW + timedelta(minutes=5)  # type: ignore[arg-type]
+            )
+    provider.release.set()
+    result = await asyncio.wait_for(running, timeout=2)
+
+    rejected = {p.fact_id: why for p, why in result.rejected}
+    assert "changed during the pass" in rejected[stale]
+    assert "changed during the pass" in rejected[back]
+    # The correction stands as the owner made it - `retired`, not the pass's
+    # `expired` - and the restored fact was not re-kinded behind the owner.
+    assert status(store, stale) == "retired"
+    assert store.entry_by_id(stale)["status_by"] == "correction"
+    assert status(store, back) == "active" and store.entry_by_id(back)["kind"] is None
+    # What nobody touched is still ruled on.
+    assert [p.fact_id for p in result.applied] == [other]
+    assert status(store, other) == "expired"
+    assert not lock.locked()
+
+
+async def test_a_merge_into_a_fact_changed_during_the_call_is_rejected(
+    data_dir: Path, store: Store, curated: CuratedMemory, notes: EntityNotes
+) -> None:
+    import asyncio
+
+    cited = said(store, "나 개발자로 일해", days_ago=2)
+    winner = await fact(curated, "개발자로 일한다", days_ago=30, evidence=(cited,))
+    twin = await fact(curated, "개발 일을 한다", days_ago=40, evidence=(cited,))
+    text = reply(
+        {"id": winner, "action": "keep"},
+        {"id": twin, "action": "merge", "target": winner, "evidence": [cited]},
+    )
+    running, lock, provider = await held_pass(data_dir, store, curated, notes, text)
+    async with lock:
+        await curated.set_status(
+            winner, "retired", reason="owner_correction", by="correction",
+            now=NOW + timedelta(minutes=5),
+        )
+    provider.release.set()
+    result = await asyncio.wait_for(running, timeout=2)
+
+    # Merging into a fact the owner has since taken back would leave neither.
+    assert [(p.fact_id, why) for p, why in result.rejected] == [
+        (twin, f"#{winner} changed during the pass")
+    ]
+    assert status(store, twin) == "active"
+
+
+async def test_a_rekind_by_the_pass_does_not_block_a_merge_into_the_same_fact(
+    data_dir: Path, store: Store, curated: CuratedMemory, notes: EntityNotes
+) -> None:
+    """The second look compares each row against what the model was shown, so the
+    pass's own earlier change to a row must not read as someone else's. A re-kind
+    leaves `updated_at` alone (`Store.set_entry_kind`), which is why it does not;
+    this pins that the two stay in step."""
+    cited = said(store, "나 개발자로 일해", days_ago=2)
+    winner = await fact(curated, "개발자로 일한다", kind=None, days_ago=30, evidence=(cited,))
+    twin = await fact(curated, "개발 일을 한다", days_ago=40, evidence=(cited,))
+    run, _ = pass_for(
+        data_dir, store, curated, notes,
+        reply(
+            {"id": winner, "action": "rekind", "kind": "state"},
+            {"id": twin, "action": "merge", "target": winner, "evidence": [cited]},
+        ),
+    )
+    result = await run.run(NOW)
+
+    assert result.rejected == []
+    assert store.entry_by_id(winner)["kind"] == "state"
+    assert status(store, twin) == "retired"
+
+
+# --- standing instructions (docs/adr/0027) -----------------------------------
+
+
+async def test_consolidation_never_rules_on_an_instruction(
+    data_dir: Path, store: Store, curated: CuratedMemory, notes: EntityNotes
+) -> None:
+    cited = said(store, "앞으로 해요체로 말해 줘", days_ago=2)
+    polite = await curated.add(
+        "해요체로 말한다", kind="instruction", evidence=(cited,), now=NOW - timedelta(days=2)
+    )
+    job = await fact(curated, "이직을 준비 중이다", days_ago=300)
+    twin = await fact(curated, "해요체를 원한다", days_ago=40, evidence=(cited,))
+    run, provider = pass_for(
+        data_dir, store, curated, notes,
+        reply(
+            {"id": job, "action": "keep"},
+            # Ruled on directly, and named as what a fact merges into.
+            {"id": polite, "action": "expire", "reason": "오래됨"},
+            {"id": twin, "action": "merge", "target": polite, "evidence": [cited]},
+        ),
+    )
+    result = await run.run(NOW)
+
+    shown = json.loads(provider.calls[0][-1].content)
+    # Shown for reference under its own heading, and not among what is ruled on.
+    heading = "# 상시 지시 (참고, 판정하지 않는다)"
+    assert shown[heading] == [{"id": polite, "body": "해요체로 말한다"}]
+    assert {item["id"] for item in shown["facts"]} == {job, twin}
+    # A reply that rules on one is not void - the facts were each ruled on once -
+    # but that ruling, and the merge into it, are refused by name.
+    assert result.status == "written" and result.applied == []
+    rejected = {p.fact_id: why for p, why in result.rejected}
+    assert rejected[polite] == cons.INSTRUCTION_NOT_RULED
+    assert rejected[twin] == f"#{polite} is not another active fact"
+    assert status(store, polite) == "active" and status(store, twin) == "active"
+    assert "해요체로 말한다" in core_path(data_dir).read_text(encoding="utf-8")
+    # Not filed in the profile either: USER.md is what the owner *is*.
+    assert "해요체로 말한다" not in cons.profile_path(data_dir).read_text(encoding="utf-8")
+
+
+async def test_a_sheet_with_no_instruction_shows_no_instruction_heading(
+    data_dir: Path, store: Store, curated: CuratedMemory, notes: EntityNotes
+) -> None:
+    job = await fact(curated, "이직을 준비 중이다", days_ago=300)
+    run, provider = pass_for(
+        data_dir, store, curated, notes, reply({"id": job, "action": "keep"})
+    )
+    await run.run(NOW)
+
+    assert "상시 지시" not in provider.calls[0][-1].content

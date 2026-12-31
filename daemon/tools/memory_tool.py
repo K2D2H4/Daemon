@@ -63,9 +63,11 @@ _NOTE_PREVIEW = 80
 
 LOCK_WAIT_SECONDS = 3.0
 """How long a correction waits for the curated tier's writer lock before it gives
-up. The nightly pass holds that lock across its model calls - minutes - and a
-turn, a spoken one above all, cannot sit silent for that long. Past this the
-model is told to try again shortly and nothing is changed, which is the honest
+up. The nightly and weekly passes take that lock only for the stretch that
+writes `core.md` - not across their model calls, as they once did - so the wait
+is normally a few file writes long. It is still bounded: a turn, a spoken one
+above all, cannot sit silent behind a writer that is stuck. Past this the model
+is told to try again shortly and nothing is changed, which is the honest
 answer: the fact is still in the sheet and the owner hears so."""
 
 
