@@ -1992,8 +1992,7 @@ class Reflection:
                     return
                 picked.setdefault(int(r["id"]), r)
 
-        # 1. What it cites. A line that says nothing is passed over unless it is
-        #    all there is.
+        # 1. What it cites, every line of it, up to `MAX_SAID`.
         mine = owners([cited[item] for item in cited_ids if item in cited])
         take(mine)
         # 2. The lines that hold its values, or the request, wherever they are.

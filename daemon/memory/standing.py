@@ -42,9 +42,10 @@ is true and a row limit never cuts first, unseen."""
 _KEEP_REQUEST = re.compile(
     r"기억\s?해\s?(?:줘|둬|놔|놓|두|줄|주)"  # 기억해 줘 / 둬 / 놔 / 놓고 / 두고 / 줄래 / 주세요
     r"|기억해(?=\s*(?:[.!~]|$))"  # 기억해. - the plain imperative, not 기억해?
+    r"|기억해(?=\s*,)(?![^?]*\?)"  # 기억해, 금요일 회의야 - not 기억해, 아니면 잊었어?
     r"|잊지\s?마"
-    r"|저장\s?해"
-    r"|메모\s?해"
+    # Not 저장해도 돼? / 저장해야 하나? / 메모해? - 메모해 줄래? still asks.
+    r"|메모\s?해(?!\s?(?:도|야))(?!\s*\?)"
     r"|적어\s?(?:둬|놔|줘)"
     r"|알아\s?(?:둬|놔)"
     r"|챙겨\s?(?:둬|놔|줘)"
@@ -62,6 +63,12 @@ _FROM_NOW_ON = re.compile(
 "앞으로 이거 실행해 주면 돼". Not "앞으로 가 봐" or "앞으로 뭐 해?"."""
 
 
+_SAVE_REQUEST = re.compile(r"저장\s?해(?!\s?(?:도|야))(?!\s*\?)")
+_A_FILE = re.compile(r"파일|문서|\.[A-Za-z0-9]{2,4}(?![A-Za-z0-9])")
+""""이 파일 저장해 줘", "report.pdf 저장해": saving a file, not keeping a memory. Only
+for 저장해, the word a file is saved with."""
+
+
 def asks_to_remember(text: str) -> bool:
     """Does this sentence of the owner's ask for something to be kept (docs/adr/0028,
     corrections of 2027-01-01, R1 and review round 1).
@@ -70,13 +77,19 @@ def asks_to_remember(text: str) -> bool:
     둬", "챙겨 둬/놔/줘", "꼭 기억" and "잊지 말고" with no question after them, and
     "앞으로 / 다음부터 / 이제부터" with a request. Not a quiz or a recollection -
     "기억나?", "강아지 이름 기억해?", "기억하지?", "기억함" - and not a word that merely
-    holds the letters: 적어도, 메모리, 메모장, 저장소.
+    holds the letters: 적어도, 메모리, 메모장, 저장소. Not "저장해도 돼?", "저장해야 하나?"
+    or "메모해?", and not "저장해" said about a file ("이 파일 저장해 줘"). "기억해," with
+    a comma after it asks too ("기억해, 금요일 회의야"), unless a question follows.
 
     The one definition: reflection reads a save as asked for by it, and this module
     binds a call only to an instruction that was. Read off one sentence, the one the
     save was bound to, never off the rest of what it cites.
     """
-    return bool(_KEEP_REQUEST.search(text) or _FROM_NOW_ON.search(text))
+    return bool(
+        _KEEP_REQUEST.search(text)
+        or _FROM_NOW_ON.search(text)
+        or (_SAVE_REQUEST.search(text) and not _A_FILE.search(text))
+    )
 
 
 def _usable(row: sqlite3.Row) -> bool:

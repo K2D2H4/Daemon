@@ -271,8 +271,9 @@ correcting it. A night does not re-ask a pending row kept this way. Rows nobody 
 keep the old rule.
 *If wrong:* a save the model made up on a turn whose words ask to keep something else
 stays in force with a visible reason until the owner presses Wrong. That is the direction
-the owner chose. A request phrased outside the list ("이거 꼭 챙겨 둬") is read as not
-asked, and is withdrawn on `unsupported` as before.
+the owner chose. A request phrased outside the list is read as not asked, and is withdrawn
+on `unsupported` as before. ("이거 꼭 챙겨 둬", the example here at first, is on the list
+since Task B's review round 1.)
 
 **R2. The verifier sees the whole window, read at pass time** (`Reflection._read_beside`).
 Not only what the tool captured at save time, which in the incident was taken before the
@@ -535,7 +536,10 @@ the empty list, so "every instruction withdrawn" is sent again; a test drives th
 with no turn boundary after the change. The note naming instructions that did not fit names
 the first ones and "외 N개", within the ceiling - with hundreds cut it used to be longer than
 the ceiling itself. `asks_to_remember` also reads "챙겨 둬/놔/줘", "꼭 기억" and "잊지 말고",
-not when a question follows them.
+not when a question follows them; and since review round 2 "기억해," with a comma after it,
+but not "저장해도 돼?", "저장해야 하나?", "메모해?" or a file's "저장해" ("이 파일 저장해
+줘"). A call is bound only to an instruction that rule reads as asked for with its evidence -
+`standing.asked_for`, which the passes read by too.
 
 **`## 이력` is not capped, and what that costs.** Every ended memory stays in the file
 (up to `ALL_ACTIVE`, 10,000 rows), and every tier write renders and writes all of it on the
