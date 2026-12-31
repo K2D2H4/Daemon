@@ -79,6 +79,66 @@ def asks_to_remember(text: str) -> bool:
     return bool(_KEEP_REQUEST.search(text) or _FROM_NOW_ON.search(text))
 
 
+def _usable(row: sqlite3.Row) -> bool:
+    """May this row be evidence: the owner's own words, to the daemon.
+
+    All four are columns (docs/CONTRACTS.md non-negotiable 3). `messages_for_day`
+    already filters on `quality`, so that clause is redundant today - on purpose:
+    this function is the rule, and it must not start depending on what a query
+    upstream of it happens to leave out.
+
+    **Not the request of a handed-over task** (`channel = 'delegate'`,
+    `daemon/delegation.py`). That row is `user` and `owner` because the owner
+    asked by voice, and its words are the voice model's paraphrase, written
+    after whatever that model had read. What the owner said is the voice row.
+    """
+    return (
+        row["role"] == "user"
+        and row["origin"] == "owner"
+        and row["quality"] == "ok"
+        and row["channel"] != "delegate"
+    )
+
+
+def eligible(row: sqlite3.Row) -> bool:
+    """May this row be read by a pass at all. `Store.messages_for_day`'s filter,
+    for rows that were fetched by session instead of by day - its docstring has
+    the reason for each clause."""
+    return (
+        row["session_kind"] in ("interactive", "voice")
+        and row["origin"] != "untrusted"
+        and not row["reindexed"]
+        and row["quality"] == "ok"
+    )
+
+
+def asked_for(store: Store, row: sqlite3.Row) -> bool:
+    """Did the owner ask for this memory to be kept (docs/adr/0028, Corrections R1,
+    review rounds 1 and 2). The one rule: a pass reads a save as asked for by it
+    (`Reflection._asked`), and only such an instruction is bound to a call
+    (`StandingReader.bound_actions`).
+
+    Read off one sentence: the one it was bound to - its quote, which is the
+    typed turn's message or the spoken utterance bound after the call - and only
+    while a row it cites with those words is still the owner's usable words. Never
+    off the other rows it cites: a spoken save cites the conversation's last few
+    lines, and in v0.1.104 "이것도 좀 기억해줄래?", the request behind one save, sat
+    among the rows of the next two, which nobody had asked to keep. A quote that
+    matches no such row asks for nothing."""
+    quote = str(row["quote"] or "")
+    if not quote:
+        return False
+    ids = [int(item) for item in json.loads(row["evidence"])]
+    cited = store.messages_by_ids(ids)
+    return any(
+        str(cited[item]["content"]).startswith(quote)
+        and _usable(cited[item])
+        and eligible(cited[item])
+        for item in ids
+        if item in cited
+    ) and asks_to_remember(quote)
+
+
 BINDABLE_TOOLS = ("open_path", "run_command")
 """The calls an instruction can be bound to: what "X 하면 이거 실행해 줘" points at."""
 
@@ -170,10 +230,8 @@ class StandingReader:
             return None
 
     def _asked(self, row: sqlite3.Row) -> bool:
-        # The sentence the save was bound to - its quote - and not the other rows
-        # it cites: a spoken save cites the conversation's last few lines, and the
-        # request behind one save sat among those of the next (review round 1).
-        return asks_to_remember(str(row["quote"] or ""))
+        # The rule a pass reads it by, evidence included (review round 2).
+        return asked_for(self._store, row)
 
     def _candidates(self, row: sqlite3.Row) -> tuple[list[sqlite3.Row], list[sqlite3.Row]]:
         """The calls the save cites, and the other calls of its conversation."""

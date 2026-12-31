@@ -72,7 +72,13 @@ from daemon.memory.curated import ALL_ACTIVE, MAX_INJECTED, CuratedMemory
 from daemon.memory.curated import expire_due as expire_due_facts
 from daemon.memory.entities import EntityNotes, UnsafeName
 from daemon.memory.sessions import SESSION_QUIET
-from daemon.memory.standing import asks_to_remember, freeze_bindings
+from daemon.memory.standing import (
+    _usable,
+    asked_for,
+    asks_to_remember,
+    eligible,
+    freeze_bindings,
+)
 from daemon.memory.store import Store
 from daemon.memory.timeparse import AFTER_RE as _AFTER_RE
 from daemon.memory.timeparse import ISO_IN_TEXT_RE as _ISO_IN_TEXT_RE
@@ -1095,39 +1101,6 @@ def _owner_final(row: sqlite3.Row) -> bool:
     Corrections R3): no pass reads such a row again to decide whether it should
     exist."""
     return row["status_by"] == "owner" or bool(row["no_mention"])
-
-
-def _usable(row: sqlite3.Row) -> bool:
-    """May this row be evidence: the owner's own words, to the daemon.
-
-    All four are columns (docs/CONTRACTS.md non-negotiable 3). `messages_for_day`
-    already filters on `quality`, so that clause is redundant today - on purpose:
-    this function is the rule, and it must not start depending on what a query
-    upstream of it happens to leave out.
-
-    **Not the request of a handed-over task** (`channel = 'delegate'`,
-    `daemon/delegation.py`). That row is `user` and `owner` because the owner
-    asked by voice, and its words are the voice model's paraphrase, written
-    after whatever that model had read. What the owner said is the voice row.
-    """
-    return (
-        row["role"] == "user"
-        and row["origin"] == "owner"
-        and row["quality"] == "ok"
-        and row["channel"] != "delegate"
-    )
-
-
-def eligible(row: sqlite3.Row) -> bool:
-    """May this row be read by a pass at all. `Store.messages_for_day`'s filter,
-    for rows that were fetched by session instead of by day - its docstring has
-    the reason for each clause."""
-    return (
-        row["session_kind"] in ("interactive", "voice")
-        and row["origin"] != "untrusted"
-        and not row["reindexed"]
-        and row["quality"] == "ok"
-    )
 
 
 def _check_evidence(
@@ -2402,29 +2375,9 @@ class Reflection:
         return out
 
     def _asked(self, row: sqlite3.Row) -> bool:
-        """Did the owner ask for this memory to be kept (docs/adr/0028,
-        Corrections R1, review round 1).
-
-        Read off one sentence: the one it was bound to - its quote, which is the
-        typed turn's message or the spoken utterance bound after the call -
-        and only while a row it cites with those words is still the owner's
-        usable words. Never off the other rows it cites: a spoken save cites the
-        conversation's last few lines, and in v0.1.104 "이것도 좀 기억해줄래?",
-        the request behind one save, sat among the rows of the next two, which
-        nobody had asked to keep. A quote that matches no such row asks for
-        nothing."""
-        quote = str(row["quote"] or "")
-        if not quote:
-            return False
-        ids = [int(item) for item in json.loads(row["evidence"])]
-        cited = self._store.messages_by_ids(ids)
-        return any(
-            str(cited[item]["content"]).startswith(quote)
-            and _usable(cited[item])
-            and eligible(cited[item])
-            for item in ids
-            if item in cited
-        ) and asks_to_remember(quote)
+        """Did the owner ask for this memory to be kept: `standing.asked_for`,
+        the rule the binding of a call reads too."""
+        return asked_for(self._store, row)
 
     async def _settle_held(
         self, held: Sequence[_Held], route: str, problems: list[str]

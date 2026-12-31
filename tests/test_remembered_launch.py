@@ -36,6 +36,7 @@ from daemon import clock
 from daemon.companion import MEMORY_RULES, Companion, render_standing
 from daemon.llm.base import ToolCall
 from daemon.memory import curated
+from daemon.memory.base import LoggedMessage
 from daemon.memory.sessions import SessionTracker
 from daemon.memory.standing import StandingReader, freeze_bindings
 from daemon.memory.store import Store
@@ -234,10 +235,19 @@ def _act(store: Store, tool: str, arguments: dict[str, Any], *, seconds: int, se
 
 async def _instruct(tier: curated.CuratedMemory, body: str, *, quote: str, session: str = SID,
                     minutes: int = 0, **kw: Any) -> int:
+    """A spoken save as `remember` leaves it: the owner's utterance on record, and
+    the save bound to it as its quote and its evidence - what `standing.asked_for`
+    reads (review round 2)."""
     at = T0 + timedelta(minutes=minutes)
+    said = tier._store.insert_message(
+        LoggedMessage(ts=at, role="user", content=quote, origin="owner", session_kind="voice",
+                      modality="voice", channel="voice", session_id=session),
+        log_file="memory/log/2026-12-31.md",
+    )
     return await tier.add(body, kind="instruction", origin=kw.pop("origin", "owner"),
                           session_kind="voice", modality="voice", route="remember",
-                          session_id=session, observed_at=at, quote=quote, now=at, **kw)
+                          session_id=session, observed_at=at, quote=quote, evidence=[said],
+                          now=at, **kw)
 
 
 GUITAR_BODY = ("사용자가 기타 연습용 사이트를 열어달라고 하면 /Users/gimdaehyeon/Guitar 폴더의 "
@@ -442,6 +452,25 @@ async def test_only_an_instruction_the_owner_asked_for_and_that_is_in_force_exem
 
     assert _held(held) == READ
     assert not _listening(launcher.port)
+
+
+@pytest.mark.parametrize("lost", ["no row", "overheard"])
+async def test_a_quote_with_no_usable_words_of_the_owners_binds_nothing(
+    data_dir: Path, store: Store, lost: str
+) -> None:
+    """The rule a pass reads "asked" by, evidence included (review round 2): a quote
+    that is no longer the owner's usable words asks for nothing here either."""
+    entry = await _instruct(curated.CuratedMemory(data_dir, store), GUITAR_BODY,
+                            quote=GUITAR_QUOTE)
+    [said] = json.loads(store.entry_by_id(entry)["evidence"])
+    if lost == "no row":
+        store.conn.execute("UPDATE memory_entries SET evidence = '[]' WHERE id = ?", (entry,))
+    else:
+        store.set_message_quality(said, "ambient", "not addressed to the daemon",
+                                  by="classifier")
+    _act(store, "open_path", {"target": GUITAR}, seconds=10)
+
+    assert StandingReader(store).bound_actions() == {}
 
 
 def test_the_gate_itself_never_lets_a_delete_through() -> None:
