@@ -664,11 +664,21 @@ async def test_lock_held_past_the_wait_is_a_tool_error_and_nothing_is_saved(
 
     await lock.acquire()
     try:
-        with pytest.raises(ToolError, match="was not saved"):
+        with pytest.raises(ToolError, match="was not saved") as failed:
             await tool.run({"what": "연희동에 산다", "kind": "fact"})
     finally:
         lock.release()
 
+    # The model is told what to say, and not to offer what it cannot do: "다시
+    # 저장해 둘게요" after a failed save is a promise nothing stands behind
+    # (evals/memory_scenarios.py, scenario 7).
+    told = str(failed.value)
+    assert "do not promise" in told.lower()
+    # Only when the owner asked for it to be remembered. A save the model chose to
+    # make on its own was never announced, and its failure is not either.
+    assert "if the owner asked you to remember" in told.lower()
+    assert "say nothing about it" in told.lower()
+    assert "try again" not in told.lower()
     assert _entries(store) == []
     assert _core(data_dir) == ""
     # And it is given back: the next call, with the lock free, saves.
@@ -1142,3 +1152,15 @@ async def test_a_typed_remember_goes_through_the_real_loop_into_the_next_turn(
         assert row["quote"] == "앞으로는 다나까 말고 해요체로 말해 줘"
     finally:
         store.close()
+
+
+def test_the_description_sends_when_to_speak_first_to_its_own_tool(
+    tier: curated.CuratedMemory, store: Store, sessions: SessionTracker
+) -> None:
+    """"먼저 말 걸지 마" is a rule about the proactive loop, which reads
+    `proactive_preference`'s file and not the standing instructions."""
+    description = Remember(tier, store, sessions, surface="text").spec.description
+    assert "proactive_preference" in description
+    assert "먼저 말 걸지 마" in description
+    # And nothing is said about a save before the tool has answered.
+    assert "until it returns" in description

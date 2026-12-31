@@ -296,6 +296,7 @@ def test_a_store_that_cannot_be_read_costs_the_block_not_the_turn(tmp_path: Path
 def test_the_honesty_rule_is_the_agreed_sentence() -> None:
     assert MEMORY_HONESTY == (
         "기억에 대해서는 사실대로 말한다. '기억했어요', '기억해 둘게요'는 이번 턴에 "
-        "remember 도구가 성공했을 때만 말한다. 저장하지 못했으면 못 했다고 말하고, "
+        "remember 도구가 성공했을 때만 말한다. 도구의 결과를 받기 전에는 기억하겠다는 "
+        "말을 먼저 하지 않는다. 저장하지 못했으면 못 했다고 말하고, "
         "찾아봤는데 없으면 없다고 말한다."
     )

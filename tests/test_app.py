@@ -34,7 +34,12 @@ from daemon.app import (
     open_store,
     run_reflection_now,
 )
-from daemon.companion import DESKTOP_CONTRACT, MEMORY_HONESTY, TOOL_CONTRACT
+from daemon.companion import (
+    DESKTOP_CONTRACT,
+    MEMORY_HONESTY,
+    TOOL_CONTRACT,
+    VOICE_MANNER,
+)
 from daemon.config import Settings
 from daemon.desktop.confirm import CONFIRM_TTL_SECONDS
 from daemon.desktop.driver import Control, Display
@@ -365,8 +370,12 @@ async def test_voice_system_instruction_carries_instructions_and_facts(
         instruction.index("[known-about-user:"),
         instruction.index(MEMORY_HONESTY),
         instruction.index(TOOL_CONTRACT[:40]),
+        instruction.index(VOICE_MANNER),
     ]
     assert order == sorted(order)
+    # Last: it is about the sentence being spoken, and the block nearest the turn
+    # is the one a model applies.
+    assert instruction.endswith(VOICE_MANNER)
 
 
 async def test_a_voice_session_with_nothing_remembered_still_has_the_honesty_rule(
@@ -384,7 +393,10 @@ async def test_a_voice_session_with_nothing_remembered_still_has_the_honesty_rul
     await app_module.run_voice(_voice_settings(tmp_path))
 
     assert MEMORY_HONESTY in offered["system_instruction"]
-    assert "상시 지시" not in offered["system_instruction"]
+    # A manner asked for in this very conversation has no standing instruction yet.
+    assert offered["system_instruction"].endswith(VOICE_MANNER)
+    # The block's own header: `VOICE_MANNER` names the standing instructions too.
+    assert "[상시 지시 -" not in offered["system_instruction"]
     assert "known-about-user" not in offered["system_instruction"]
 
 

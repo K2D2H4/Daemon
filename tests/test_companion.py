@@ -1920,3 +1920,20 @@ def test_the_text_surface_does_not_change_what_voice_opened_with() -> None:
     companion.standing_block()
 
     assert companion.recall_block([fact], curated=False) == ""
+
+
+def test_the_honesty_rule_forbids_the_promise_before_the_result() -> None:
+    """"네, 기억해 둘게요" was spoken before `remember` had answered, and then the
+    save failed (evals/memory_scenarios.py, scenario 7)."""
+    from daemon.companion import MEMORY_HONESTY
+
+    assert "결과를 받기 전에는" in MEMORY_HONESTY
+
+
+def test_the_voice_manner_rule_says_what_each_register_is() -> None:
+    """Told only "요체로", the live voice model ended one sentence in '-요' and the
+    next in '-습니다' in half the runs; told what 요체 *is*, it did not."""
+    from daemon.companion import VOICE_MANNER
+
+    for word in ("요체", "'-요'", "'-습니다'", "반말", "합쇼체", "상시 지시"):
+        assert word in VOICE_MANNER, word

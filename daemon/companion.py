@@ -191,13 +191,43 @@ docs/design/2026-12-31-living-memory-design.md D)."""
 
 MEMORY_HONESTY = (
     "기억에 대해서는 사실대로 말한다. '기억했어요', '기억해 둘게요'는 이번 턴에 "
-    "remember 도구가 성공했을 때만 말한다. 저장하지 못했으면 못 했다고 말하고, "
+    "remember 도구가 성공했을 때만 말한다. 도구의 결과를 받기 전에는 기억하겠다는 "
+    "말을 먼저 하지 않는다. 저장하지 못했으면 못 했다고 말하고, "
     "찾아봤는데 없으면 없다고 말한다."
 )
 """On every surface, whoever is speaking and whether or not there is anything to
 remember with. 2026-12-30: "기억해 줄래?" was answered "네, 기억해 둘게요" by a
 daemon that had no way to store anything, and the next day it had no record
-(docs/design/2026-12-31-living-memory-design.md F)."""
+(docs/design/2026-12-31-living-memory-design.md F).
+
+"결과를 받기 전에는": the live voice model speaks before it calls, and "네, 기억해
+둘게요" was out before a save that then failed - 3 runs of 20 without the sentence,
+0 of 20 with it (evals/memory_scenarios.py scenario 7; p = 0.23, so a direction and
+not a proof)."""
+
+VOICE_MANNER = (
+    "[말투] 사장님이 말투를 정해 주면(이 대화에서든 위 상시 지시에서든) 그 말투가 "
+    "정체성 글의 말투를 대신하고, 그 말을 들은 바로 다음 문장부터 쓴다. 요체·해요체는 "
+    "모든 문장을 '-요'로 끝내는 것이다: '-습니다', '-ㅂ니다', '-십시오'로 끝나는 "
+    "문장을 하나도 섞지 않는다('좋습니다'가 아니라 '좋아요', '추천합니다'가 아니라 "
+    "'추천해요'). 반말은 '-요'도 '-습니다'도 붙이지 않는다. 다나까·합쇼체는 모든 "
+    "문장을 '-습니다', '-ㅂ니다', '-ㅂ니까'로 끝낸다."
+)
+"""The last block of a voice session's instruction, with or without anything
+remembered: what each register *is*, and that the owner's choice of one replaces
+the persona's from the next sentence.
+
+The owner's complaint was "다나까 말고 요체로" not holding out loud. With the
+instruction stored and in the session's opening, `gemini-live-1` still answered
+"…어떠세요? …좋습니다." - one sentence each way - in about half the runs, and in the
+session where it was asked, where no standing instruction exists yet, just as
+often. Saying that the instruction outranks the persona did nothing, at the end of
+the instruction, in the standing header or in `remember`'s reply (11/20, 9/20 and
+11/20 against 10/20). Saying what 요체 is did (`daemon/MEASURED.md`, "A register
+has to be defined, not named").
+
+Voice only: the text model held the register 20/20 without it. Last, because it is
+about the sentence being spoken."""
 
 REMEMBER_TOOL_NAME = "remember"
 """`daemon/tools/remember_tool.py`'s name, spelled here and not imported: this module
