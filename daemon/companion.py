@@ -1483,23 +1483,39 @@ def _fit(lines: Sequence[str], cap: int, ids: Sequence[int | None] | None = None
             if len(line) + 1 <= room:
                 room -= len(line) + 1
                 kept.append(index)
-        note = _left_out(lines, kept, ids)
         used = sum(len(lines[index]) + 1 for index in kept)
+        note = _left_out(lines, kept, ids, room=cap - used - 1)
         if used + len(note) + 1 <= cap:
             return kept
         reserve = max(reserve + 1, len(note) + 1)
     return []
 
 
-def _left_out(lines: Sequence[str], kept: Sequence[int], ids: Sequence[int | None] | None) -> str:
-    """The note for what `_fit` left out: how many, or - for instructions - which."""
+def _left_out(
+    lines: Sequence[str],
+    kept: Sequence[int],
+    ids: Sequence[int | None] | None,
+    *,
+    room: int,
+) -> str:
+    """The note for what `_fit` left out: how many, or - for instructions - which.
+
+    Within `room` characters when it can be (review round 1): as many of the cut
+    ids as fit, from the top, then how many more - with hundreds cut, naming every
+    one made the note longer than the ceiling it was the note for."""
     shown = set(kept)
     cut = [index for index in range(len(lines)) if index not in shown]
     named = [ids[index] for index in cut if ids is not None and ids[index] is not None]
-    if ids is not None and len(named) == len(cut):
-        listed = ", ".join(f"#{entry_id}" for entry_id in named)
-        return f"(자리가 모자라 줄을 싣지 못한 지시: {listed} - 여전히 유효하다, recall 로 찾는다)"
-    return f"({len(cut)}개 더 있다 - recall 로 찾는다)"
+    if ids is None or len(named) != len(cut):
+        return f"({len(cut)}개 더 있다 - recall 로 찾는다)"
+    tail = " - 여전히 유효하다, recall 로 찾는다)"
+    for count in range(len(named), 0, -1):
+        listed = ", ".join(f"#{entry_id}" for entry_id in named[:count])
+        rest = f" 외 {len(named) - count}개" if count < len(named) else ""
+        note = f"(자리가 모자라 줄을 싣지 못한 지시: {listed}{rest}{tail}"
+        if len(note) <= room:
+            return note
+    return f"(자리가 모자라 줄을 싣지 못한 지시 {len(named)}개{tail}"
 
 
 def within(lines: Sequence[str], cap: int, *, ids: Sequence[int | None] | None = None) -> list[str]:
@@ -1509,7 +1525,8 @@ def within(lines: Sequence[str], cap: int, *, ids: Sequence[int | None] | None =
     kept = _fit(lines, cap, ids)
     if len(kept) == len(lines):
         return list(lines)
-    return [*(lines[index] for index in kept), _left_out(lines, kept, ids)]
+    used = sum(len(lines[index]) + 1 for index in kept)
+    return [*(lines[index] for index in kept), _left_out(lines, kept, ids, room=cap - used - 1)]
 
 
 def fact_line(item: RecalledItem, now: datetime) -> str:

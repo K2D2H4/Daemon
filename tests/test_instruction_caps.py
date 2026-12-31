@@ -17,7 +17,12 @@ from typing import Any
 
 import pytest
 
-from daemon.companion import STANDING_HEADER, STANDING_INSTRUCTION_CHARS, render_standing
+from daemon.companion import (
+    STANDING_HEADER,
+    STANDING_INSTRUCTION_CHARS,
+    render_standing,
+    within,
+)
 from daemon.memory import curated
 from daemon.memory.recall import MemoryRecall
 from daemon.memory.standing import StandingReader
@@ -78,6 +83,28 @@ async def test_a_long_instruction_is_never_cut_and_hides_nothing_older(
     for line in lines[1:]:
         if line.startswith(f"- [#{long}] "):
             assert line.endswith(LAST_STEP)
+
+
+@pytest.mark.parametrize("cut", [3, 400])
+def test_the_note_naming_what_was_cut_stays_within_the_cap(cut: int) -> None:
+    """With hundreds of lines cut, a note naming all of them was longer than the
+    ceiling itself (review round 1, minor 9): it names the first ones, then how many
+    more."""
+    cap = 300
+    ids = list(range(1, 7 + cut))
+    lines = [f"- [#{n}] " + "가" * 40 for n in ids]
+
+    shown = within(lines, cap, ids=ids)
+
+    assert sum(len(line) + 1 for line in shown) <= cap
+    assert shown[:-1] == lines[: len(shown) - 1], "from the top"
+    note = shown[-1]
+    assert note.startswith("(자리가 모자라 줄을 싣지 못한 지시")
+    named = [int(n) for n in re.findall(r"#(\d+)", note)]
+    shown_ids = [int(re.match(r"- \[#(\d+)\]", line).group(1)) for line in shown[:-1]]
+    assert named == [n for n in ids if n not in shown_ids][: len(named)]
+    if len(named) < len(ids) - len(shown_ids):
+        assert f"외 {len(ids) - len(shown_ids) - len(named)}개" in note
 
 
 async def test_the_wake_cuts_the_same_way(data_dir: Path, store: Store) -> None:
