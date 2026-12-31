@@ -14,7 +14,7 @@ what bounds it is the whole design:
     own message was set aside (`ambient`, `noise`) is refused here
     (`memory_tool.owner_turn_row`).
   * **The tool picks the evidence, not the model.** This session's rows that are
-    the owner's words to the daemon (`reflection._usable`), and the action records
+    the owner's words to the daemon (`standing._usable`), and the action records
     of this session whose *arguments* the owner's request shaped. Never a result:
     a command's output is somebody else's text as often as not. The model names
     neither, so it cannot cite a sentence that does not say what it claims.
@@ -450,7 +450,8 @@ class Remember:
                     f"{'standing instruction' if same['kind'] == 'instruction' else 'fact'}, "
                     f"so it cannot replace #{ends}; {_NOT_SAVED}. Leave `replaces` out"
                 )
-            if not (pending and same["kind"] == "instruction"):
+            held = pending and same["kind"] == "instruction"
+            if not held:
                 # Said again: the message that said so confirms it - and, said over
                 # the one that replaced it (review round 1), ends that one, in the
                 # same rewrite of core.md.
@@ -461,7 +462,13 @@ class Remember:
                     )
                 )
                 self._wait_for_the_utterance(entry_id, session, repeat=True)
-            logger.info("remember: fact %d said again, confirmed", entry_id)
+            logger.info(
+                "remember: #%d said again, %s",
+                entry_id,
+                "left as it was: this conversation read outside text"
+                if held
+                else "confirmed",
+            )
             if pending and ends is not None:
                 return (
                     f"already remembered as #{entry_id}; #{ends} is not replaced, because "

@@ -79,7 +79,7 @@ entity whose name appears only in rows set aside as overheard is listed and kept
 
 `Consolidation._rule` and the parsers are private names of
 `daemon/memory/consolidation.py`, imported here for the reason that module gives
-for importing `reflection._usable`: a second copy of the rule that decides when
+for importing `standing._usable`: a second copy of the rule that decides when
 a fact may end is how one of the two stops being the rule.
 """
 

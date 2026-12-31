@@ -890,12 +890,22 @@ class CuratedMemory:
         over the one that replaced it. One rewrite for both, so nothing can land
         between the confirmation and the replacement (review round 2).
         """
-        for message_id in message_ids:
-            self._store.confirm_entry(entry_id, message_id, when, commit=False)
-        if ends is not None and self._store.set_entry_status(
-            ends, "retired", when=now, reason="superseded", by="correction", commit=False
-        ):
-            self._store.set_entry_successor(ends, entry_id, commit=False)
+        try:
+            for message_id in message_ids:
+                self._store.confirm_entry(entry_id, message_id, when, commit=False)
+            # Re-read here, as `supersede` does: only a memory still in force is
+            # ended - `set_entry_status` would retire one waiting to be checked too.
+            row = self._store.entry_by_id(ends) if ends is not None else None
+            if row is not None and row["status"] == "active" and self._store.set_entry_status(
+                int(row["id"]), "retired", when=now, reason="superseded", by="correction",
+                commit=False,
+            ):
+                self._store.set_entry_successor(int(row["id"]), entry_id, commit=False)
+        except BaseException:
+            # The changes above are uncommitted on this connection: left there, the
+            # next commit of anything would make them durable with no markdown.
+            self._store.conn.rollback()
+            raise
         await self._write_then_commit(now)
 
     async def set_kind(

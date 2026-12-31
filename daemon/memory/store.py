@@ -1411,7 +1411,7 @@ class Store:
 
         Unfiltered on purpose - overheard rows, forwarded rows and rebuilt ones
         all come back. Which of them may be evidence is the reader's rule
-        (`reflection._usable`), and a reader cannot apply it to rows it was never
+        (`standing._usable`), and a reader cannot apply it to rows it was never
         handed.
         """
         return self.conn.execute(
@@ -3091,7 +3091,7 @@ class Store:
         the newest `limit` of it.
 
         The weekly pass's window (`daemon/memory/consolidation.py`). The same
-        three columns reflection's evidence rule reads (`reflection._usable`),
+        three columns reflection's evidence rule reads (`standing._usable`),
         applied in the query so that nothing else is even shown: `role='user'`,
         `origin='owner'`, `quality='ok'`, in a session the owner was part of.
         Nor a row rebuilt from the markdown (`reindexed`), for the reason
@@ -3115,7 +3115,7 @@ class Store:
         For the one-time review (`daemon/memory/review.py`), which asks of each
         entity whether its name was ever said to the daemon or only overheard,
         so it needs the set-aside rows as well as the `ok` ones and applies
-        `reflection._usable` itself. A substring, not FTS: a name is matched
+        `standing._usable` itself. A substring, not FTS: a name is matched
         inside "유젯에서" and "UJET.cx", which whole-token search misses.
         `lower()` folds ASCII only, which is all the folding a name here needs -
         Hangul has no case.

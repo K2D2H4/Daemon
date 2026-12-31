@@ -22,7 +22,7 @@ Its output ends facts the owner stated. So:
     the week is marked done - `Consolidation.run(force=True)` redoes it.
   * **A change rides on the owner's words.** `confirm`, `retire` and `merge`
     need a cited message that passes reflection's own rule
-    (`reflection._usable`: `role='user'`, `origin='owner'`, `quality='ok'`) *and*
+    (`standing._usable`: `role='user'`, `origin='owner'`, `quality='ok'`) *and*
     was among the rows this call was shown. For `confirm`, `retire` and `expire`
     it must also be new: from this week, and not something the fact already
     rests on. `expire` needs the same, or - for a
@@ -66,10 +66,10 @@ so the file is exactly as fresh as the last pass that could be read.
 ## One import that points upward
 
 `daemon/memory/` otherwise depends on nothing above it. This module imports
-`extract_json`, `_usable`, `MAX_EVIDENCE` and `verify_claims` from
-`daemon/reflection.py`, because the alternative is a second copy of the rule that
-decides whose words count as evidence, and of the call that reads them - and two
-copies of that rule is how one of them stops being the rule.
+`extract_json`, `_usable` (whose home is `daemon/memory/standing.py`), `MAX_EVIDENCE`
+and `verify_claims` from `daemon/reflection.py`, because the alternative is a second
+copy of the rule that decides whose words count as evidence, and of the call that reads
+them - and two copies of that rule is how one of them stops being the rule.
 """
 
 from __future__ import annotations
@@ -1041,7 +1041,7 @@ class Consolidation:
 
         "Shown" is the whole of it: a cited id must be a row this call was given
         - the week's window, or the evidence already on some fact - and must
-        still be the owner's words by `reflection._usable`.
+        still be the owner's words by `standing._usable`.
         """
         row = facts[proposal.fact_id]
         surviving = tuple(cited for cited in proposal.evidence if cited in shown)

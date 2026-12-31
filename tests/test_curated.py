@@ -1086,3 +1086,34 @@ async def test_a_failed_withdrawal_leaves_both_memories_as_they_were(
     # Already withdrawn: nothing written, nothing left open.
     assert await tier.withdraw(new, reason="again", by="session", now=DEC_31) is None
     assert not store.conn.in_transaction
+
+
+async def test_confirm_ends_only_a_memory_still_in_force(tier: curated.CuratedMemory) -> None:
+    """`confirm(ends=)` re-checks what it ends (Task B review round 2): a row waiting
+    to be checked is not retired by a repeat of another."""
+    kept = await tier.add("존댓말로 말한다", kind="instruction", origin="owner", now=NOW)
+    waiting = await tier.add("반말로 말한다", kind="instruction", origin="owner",
+                             status="pending", now=NOW)
+
+    await tier.confirm(kept, [1], NOW, now=NOW, ends=waiting)
+
+    row = tier._store.entry_by_id(waiting)
+    assert (row["status"], row["superseded_by"]) == ("pending", None)
+
+
+async def test_confirm_that_fails_while_ending_leaves_nothing_pending(
+    tier: curated.CuratedMemory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    kept = await tier.add("존댓말로 말한다", kind="instruction", origin="owner", now=NOW)
+    ended = await tier.add("반말로 말한다", kind="instruction", origin="owner", now=NOW)
+
+    def broken(*args: Any, **kwargs: Any) -> None:
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(tier._store, "set_entry_successor", broken)
+    with pytest.raises(sqlite3.OperationalError):
+        await tier.confirm(kept, [1], NOW, now=NOW, ends=ended)
+
+    assert not tier._store.conn.in_transaction
+    assert tier._store.entry_by_id(ended)["status"] == "active"
+    assert tier._store.entry_by_id(kept)["evidence"] == "[]"
