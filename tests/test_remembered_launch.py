@@ -309,6 +309,18 @@ def test_the_companion_puts_the_call_in_the_prompt(store: Store, live: dict[str,
     assert f'→ open_path(target="{GUITAR}")' in companion.standing_opening()[0]
 
 
+def test_the_wake_block_shows_the_call_as_the_other_surfaces_do(
+    store: Store, live: dict[str, int]
+) -> None:
+    """She speaks first from the same lines she answers from (review round 1, minor 5)."""
+    from daemon.proactivity.wake_context import _instructions_block
+
+    block = _instructions_block(T0 + timedelta(hours=1), store)
+
+    assert f'→ open_path(target="{GUITAR}")' in block
+    assert '→ open_path(target="http://localhost:18787/admin")' in block
+
+
 # --- and that call is not held for a yes after a read ---------------------------------------
 #
 # Driven through `Companion.run_tools`, the way both endpoints call tools, with the

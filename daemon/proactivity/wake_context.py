@@ -22,11 +22,18 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from daemon import timesense
-from daemon.companion import STANDING_INSTRUCTION_CHARS, fact_line, instruction_line, within
+from daemon.companion import (
+    STANDING_INSTRUCTION_CHARS,
+    as_launched,
+    fact_line,
+    instruction_line,
+    within,
+)
 from daemon.memory.base import RecalledItem
 from daemon.memory.consolidation import PROFILE_FILE
 from daemon.memory.entities import proactive_eligible
 from daemon.memory.log import from_iso, local_date, utc_iso
+from daemon.memory.standing import StandingReader
 from daemon.memory.store import Store, instruction_said
 from daemon.proactivity import agenda, candidates, rails, topics
 from daemon.proactivity.base import Reading
@@ -363,6 +370,16 @@ def _instructions_block(now: datetime, store: Store) -> str:
         key=lambda row: (instruction_said(row), row["id"]),
         reverse=True,
     )
+    try:
+        # With the call each is followed with, as the chat prompt and the voice
+        # opening show it (review round 1); a read that fails costs the arrows only.
+        calls = {
+            entry_id: as_launched(tool, arguments)
+            for entry_id, (tool, arguments) in StandingReader(store).bound_actions().items()
+        }
+    except Exception:
+        logger.exception("wake: the calls instructions are bound to could not be read")
+        calls = {}
     lines = []
     ids = []
     for row in rows:
@@ -371,7 +388,7 @@ def _instructions_block(now: datetime, store: Store) -> str:
                 "wake: instruction %s has an untrusted origin and is not shown", row["id"]
             )
             continue
-        lines.append(instruction_line(row["id"], row["body"]))
+        lines.append(instruction_line(row["id"], row["body"], calls.get(int(row["id"]))))
         ids.append(int(row["id"]))
     body = within(lines, STANDING_INSTRUCTION_CHARS, ids=ids)
     return "\n".join(["## 상시 지시", *(body or ["(없다)"])])
