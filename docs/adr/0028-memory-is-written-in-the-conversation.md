@@ -590,7 +590,10 @@ sentence ("반말로", "네", run.command), or naming a word or value it drops f
 아니, 바꿔, 그만 (round 7): "님 빼고 그냥 대현이라고 불러" does, "start.command 잘 되네" does not.
 A line with a word that puts something in another's place (바꿔, 말고, 대신, 아니, 하지 마, 그만,
 빼) beside any word of the new sentence counts too: "3시로 바꿔" ends "3시 반" for "3시"; "3시
-좋다" does not. The line is read as written and as spoken ("start dot command 말고").
+좋다" does not - and with no such line, a sentence on the save's words whose every word and value is
+the save's (`_says_no_more`: "매일 3시에" of "매일 3시 반에") is already saved, not a second row;
+another memory asked for in the same line has words of its own and is still stored. The line is
+read as written and as spoken ("start dot command 말고").
 "고마워" or "오늘 날씨 진짜 좋다" cited beside the save's words leaves it as it is. Words are
 compared with spacing set aside (`_missing`: "대현님" is "대현 님", "띄워달라" is "띄워 달라"),
 never by a substring of the text with its spaces taken out - "김대현" is still not "대현". Of two rows that read the same the night keeps

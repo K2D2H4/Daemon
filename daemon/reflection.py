@@ -456,6 +456,13 @@ def _corrects(proposed: str, saved: str) -> bool:
     return any(not any(_sounds_alike(word, other) for other in gone) for word in new)
 
 
+def _says_no_more(proposed: str, saved: str) -> bool:
+    """Every word and value of `proposed` is one of `saved`'s, spacing aside."""
+    return not _new_values(proposed, saved) and not _missing(
+        _WORD_RE.findall(proposed.lower()), _WORD_RE.findall(saved.lower())
+    )
+
+
 def _new_values(proposed: str, saved: str) -> list[str]:
     """The values of `proposed` that `saved` does not hold, spacing aside
     ("start.command를" is "start.command 를")."""
@@ -3443,6 +3450,20 @@ class Reflection:
                         if _verified(save)
                         and rests_on_it(save)
                         and _same_memory(fact.body, str(save["body"]))
+                    ),
+                    None,
+                )
+            if owners_save is None:
+                # Nor a second row that says no more than the save, on its words:
+                # every word and value of the sentence is the save's ("매일 3시에"
+                # of "매일 3시 반에"). Another memory asked for in the same line -
+                # the dog's name beside the meeting - has words of its own (round 7
+                # ruling).
+                owners_save = next(
+                    (
+                        save
+                        for save in same_words
+                        if rests_on_it(save) and _says_no_more(fact.body, str(save["body"]))
                     ),
                     None,
                 )

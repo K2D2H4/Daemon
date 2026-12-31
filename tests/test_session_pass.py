@@ -1877,4 +1877,6 @@ async def test_a_later_line_changing_it_in_the_sentences_words_ends_the_save(
     await night.run_session(SID, force=True)
 
     assert (entry(store, saved)["status"] == "retired") is ends
-    assert (body in curated.read_core(data_dir).instructions) is not ends
+    # Kept, it is the only one: a sentence that says no more than the save, on
+    # the save's words, is already saved (round 7 ruling) - not a second row.
+    assert curated.read_core(data_dir).instructions == [proposal if ends else body]
