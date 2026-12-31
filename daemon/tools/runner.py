@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from time import perf_counter
@@ -108,6 +108,10 @@ class Outcome:
     """A tool ran whose result may not be the owner's words."""
 
 
+AfterCall = Callable[[ToolCall, ToolResult], Awaitable[None]]
+"""What `ToolRunner.execute` awaits as each call finishes."""
+
+
 class ToolRunner:
     def __init__(
         self, registry: Registry, policy: ToolPolicy, audit: AuditStore, face: FaceBus | None = None
@@ -138,24 +142,32 @@ class ToolRunner:
         that could not also have audited it."""
         return self._policy.claim(command, sender_id=sender_id)
 
-    async def execute(self, calls: Sequence[ToolCall], context: TurnContext) -> Outcome:
+    async def execute(
+        self, calls: Sequence[ToolCall], context: TurnContext, *, after: AfterCall | None = None
+    ) -> Outcome:
         """Run one round of tool calls, in the order the model asked for them.
 
         Restores the activity state the tool call found, rather than assuming idle.
         This is important because tool execution happens inside a turn that is already
         `thinking` — dropping to idle afterwards would read as the daemon giving up
         mid-reply.
+
+        `after` is awaited with each call and its result as that call finishes,
+        before the next one starts: what the caller writes down about a call is
+        then on record for the call that follows it in the same round.
         """
         if self._face is None:
-            return await self._execute(calls, context)
+            return await self._execute(calls, context, after)
         before = self._face.state.activity
         self._face.set_activity("working")
         try:
-            return await self._execute(calls, context)
+            return await self._execute(calls, context, after)
         finally:
             self._face.set_activity(before)
 
-    async def _execute(self, calls: Sequence[ToolCall], context: TurnContext) -> Outcome:
+    async def _execute(
+        self, calls: Sequence[ToolCall], context: TurnContext, after: AfterCall | None = None
+    ) -> Outcome:
         """Run one round of tool calls, in the order the model asked for them.
 
         Sequential rather than concurrent, and that is a decision rather than an
@@ -184,7 +196,10 @@ class ToolRunner:
                     )
                 )
                 continue
-            outcome.results.append(await self._one(tool, call, context, outcome))
+            result = await self._one(tool, call, context, outcome)
+            outcome.results.append(result)
+            if after is not None:
+                await after(call, result)
         # After the round: the model wrote these calls before it saw any of the results.
         if outcome.brought_outside and context.commands is not None:
             context.commands.read_outside()

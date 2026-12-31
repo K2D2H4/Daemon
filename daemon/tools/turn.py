@@ -34,6 +34,29 @@ def add(name: str) -> None:
         counts[name] = counts.get(name, 0) + 1
 
 
+_message: ContextVar[int | None] = ContextVar("daemon_turn_message", default=None)
+
+
+def answering(message_id: int | None) -> None:
+    """Say which row of the log this turn answers: the id of the message just
+    recorded, or None when it could not be resolved. `Companion.record` does, for
+    every typed user row."""
+    _message.set(message_id)
+
+
+def answered() -> int | None:
+    """The row this turn answers, or None when nobody said - a spoken turn, whose
+    utterance is written after its calls, and a caller that began no turn.
+
+    Why this exists (docs/adr/0028, Corrections R10): a tool that acts on the
+    owner's word used to take "the newest row of the log" for it. Any row another
+    surface wrote while the model was thinking - a voice reply, a proactive line,
+    a delegated task's rows - took its place, and a typed "기억해 줘" was refused
+    as resting on no words of the owner's.
+    """
+    return _message.get()
+
+
 def on_channel(name: str) -> None:
     """Say which channel the calls about to run came in on. `Companion.run_tools`
     does, for every round on every surface."""

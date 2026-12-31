@@ -1354,10 +1354,12 @@ class _Ran:
     def __len__(self) -> int:
         return 1
 
-    async def execute(self, calls: Any, context: Any) -> Outcome:
-        return Outcome(
-            results=[ToolResult(call.id, call.name, "했다", ran=True) for call in calls]
-        )
+    async def execute(self, calls: Any, context: Any, *, after: Any = None) -> Outcome:
+        results = [ToolResult(call.id, call.name, "했다", ran=True) for call in calls]
+        for call, result in zip(calls, results, strict=True):
+            if after is not None:
+                await after(call, result)
+        return Outcome(results=results)
 
 
 def _acting(

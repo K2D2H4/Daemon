@@ -753,6 +753,10 @@ class Companion:
             message = replace(message, session_id=self._sessions.stamp(message.ts))
         await self._memory.record(message)
         message_id = self._recorded_id(message)
+        if message.role == "user" and message.session_kind == "interactive":
+            # The row this typed turn answers, by id: by the time a tool asks,
+            # the newest row of the log may be another surface's (`tools/turn.py`).
+            turn.answering(message_id)
         if message_id is not None:
             self._label_at_the_door(message, message_id)
             if self._recall is not None:
@@ -781,6 +785,15 @@ class Companion:
         """The session the last recorded row went into, or the open voice session.
         None with no tracker, before the first row, and once a session is closed."""
         return self._sessions.current if self._sessions is not None else None
+
+    def session_at(self, moment: datetime) -> str | None:
+        """The session a row arriving at `moment` belongs to, or None with no
+        tracker. For a caller whose row carries a time that is not when it
+        arrived: a Telegram message sent while the machine slept is stamped with
+        Telegram's date, and sessioned by that it joined a conversation that had
+        already been gone over, where no pass ever read it (docs/adr/0028,
+        Corrections R10). `record` leaves a row that already has a session alone."""
+        return self._sessions.stamp(moment) if self._sessions is not None else None
 
     def open_session(self, at: datetime) -> str | None:
         """A conversation with a beginning has begun - a voice session. Returns its
@@ -1029,7 +1042,16 @@ class Companion:
         """
         assert self._tools is not None  # only reachable when specs() was non-empty
         turn.on_channel(channel)
-        outcome = await self._tools.execute(
+
+        async def note(call: ToolCall, result: ToolResult) -> None:
+            # As each call finishes, before the next one runs: "이거 실행해 주고
+            # 앞으로도 그렇게 해 줘" is `run_command` and `remember` in one reply,
+            # and written after the round the save could not cite the command.
+            await self._note_action(
+                call.arguments, result, origin=origin, channel=channel, surface=surface
+            )
+
+        return await self._tools.execute(
             calls,
             TurnContext(
                 origin=origin,
@@ -1038,13 +1060,8 @@ class Companion:
                 commands=self.commands,
                 kind=VOICE_TURN if surface == "voice" else "",
             ),
+            after=note,
         )
-        # One result per call, in the order asked.
-        for call, result in zip(calls, outcome.results, strict=False):
-            await self._note_action(
-                call.arguments, result, origin=origin, channel=channel, surface=surface
-            )
-        return outcome
 
     async def _note_action(
         self,
