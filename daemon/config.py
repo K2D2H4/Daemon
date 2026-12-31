@@ -465,6 +465,12 @@ class Settings(BaseSettings):
     `interruptions` is what says whether a lower value cost anything - fewer seconds
     to the first answer is only a win if the count of interruptions did not move."""
 
+    voice_standby: bool = Field(default=False, alias="DAEMON_VOICE_STANDBY")
+    """Keep one hosted session set up and silent between conversations, so the wake word
+    does not wait about a second for one (daemon/voice/standby.py, docs/adr/0027). No
+    microphone audio is sent before the wake word; the persona and the tool list are.
+    Off by default because what an idle session costs is not documented. Gemini only."""
+
     voice_barge_in: bool = Field(default=True, alias="DAEMON_VOICE_BARGE_IN")
     """Whether the owner can cut the daemon off mid-answer by speaking.
 
