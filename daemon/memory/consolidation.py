@@ -1075,6 +1075,12 @@ class Consolidation:
             # date to what is shown, so it needs no one's word.
             if proposal.kind == "trait" and not surviving:
                 return checked, "a trait needs the owner's words: " + no_words
+            if row["route"] == "remember" and not fresh:
+                # Towards `state` is free for a fact a pass drew out. For one the
+                # owner had saved it was step one of losing it: re-kinded this
+                # week with nobody's word, expired as a stale state in week
+                # eight (docs/adr/0028, Corrections R3).
+                return checked, "saved by the owner as it is: " + no_new
             return checked, ""
 
         if proposal.action in {"retire", "merge"}:
@@ -1113,6 +1119,11 @@ class Consolidation:
             # citing nothing. It is re-kinded first; to `state` that costs
             # nothing, and then this clock applies from the row's own dates.
             return checked, "not classified yet (re-kind it first): " + no_words
+        if row["route"] == "remember":
+            # What the owner saved in conversation does not age out. `remember`
+            # stamps `observed_at`, so every such row counts as dated and the
+            # clock below would otherwise apply to all of them.
+            return checked, "saved by the owner, so it ends only on their words: " + no_words
         if not _dated(row):
             return checked, (
                 "no message has ever dated this fact, so it ends only on the owner's "
