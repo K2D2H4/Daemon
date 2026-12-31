@@ -69,6 +69,10 @@ PENDING_CLASSES: dict[str, str] = {
     # the check exists: built, unit-tested and constructed by nothing, until this file
     # failing on them the moment `daemon/app.py` assembled them moved them into
     # WIRED_CLASSES below.
+    "ActionLog": (
+        "M2 living memory (docs/adr/0027) - Task 4 builds it in `daemon/app.py` and "
+        "hands it to `Companion(actions=...)`; until then no tool call leaves a record"
+    ),
 }
 
 V12 = "M2 living memory, schema v12 (docs/adr/0027): built ahead of its caller"
@@ -100,13 +104,18 @@ PENDING_WIRING = {
     # named here calls it. `session_rows` is the same and is not listed: the name is a
     # substring of `voice_session_rows`, which two modules already call.
     "last_session": (f"{V12} - Task 3 (SessionTracker seed)", {"store.py"}),
-    "assign_sessions": (f"{V12} - Task 2 (reindex)", {"store.py", "sessions.py"}),
-    "insert_action": (f"{V12} - Task 2 (ActionLog)", {"store.py"}),
-    "count_actions_for_log_file": (f"{V12} - Task 2 (reindex)", {"store.py"}),
-    "active_instructions": (f"{V12} - Task 2 (core.md) and Task 5 (standing block)", {"store.py"}),
-    "pending_entries": (f"{V12} - Task 2 (core.md)", {"store.py"}),
-    "promote_entry": (f"{V12} - Task 2 (CuratedMemory.promote)", {"store.py"}),
-    "set_entry_no_mention": (f"{V12} - Task 2 (CuratedMemory.set_no_mention)", {"store.py"}),
+    # Task 2 closed six of them: `daemon reindex` calls `assign_sessions` and
+    # `count_actions_for_log_file`, `ActionLog` calls `insert_action`, and `core.md` is
+    # rendered from `pending_entries` and changed through `promote_entry` and
+    # `set_entry_no_mention`. `core.md` reads its instructions through `active_entries`
+    # with the rewrite's own date, so `active_instructions` is still Task 5's.
+    "active_instructions": (f"{V12} - Task 5 (standing block)", {"store.py"}),
+    # What Task 2 built on top of those and nothing calls yet. `ActionLog` itself is in
+    # PENDING_CLASSES, which is why its module may mention `actions_between` below.
+    # `CuratedMemory.promote` is unreachable too, until the session pass (Task 9) calls
+    # it, and is not listed for the reason `session_rows` is not: "promote" is a
+    # substring of `promote_entry` and a word three other modules already write.
+    "set_no_mention": (f"{V12} - Task 10 (admin: don't bring up)", {"curated.py"}),
     "search_actions_fts": (f"{V12} - Task 6 (recall lookup)", {"store.py"}),
     "search_entries_fts": (f"{V12} - Task 6 (recall lookup)", {"store.py"}),
     "actions_by_ids": (f"{V12} - Task 6 (recall lookup)", {"store.py"}),
@@ -116,7 +125,10 @@ PENDING_WIRING = {
     "sessions_between": (f"{V12} - Task 9 (nightly pick-up)", {"store.py"}),
     "entries_for_session": (f"{V12} - Task 9 (session pass)", {"store.py"}),
     "tool_calls_between": (f"{V12} - Task 9 (session pass)", {"store.py"}),
-    "actions_between": (f"{V12} - Task 4 (recent window) or Task 9", {"store.py"}),
+    "actions_between": (
+        f"{V12} - Task 4 (recent window) or Task 9; `ActionLog.between` wraps it, uncalled",
+        {"store.py", "actions.py"},
+    ),
 }
 """Built, tested, and called by nothing - declared the way PENDING_CLASSES declares
 an unbuilt class, because these are functions and that dict only holds types.

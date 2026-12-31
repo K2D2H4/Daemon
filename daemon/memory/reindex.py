@@ -25,6 +25,15 @@ inferred origin from an observed one.
 
 What is recovered although the log does not hold it: the door's quality labels,
 from their own sidecar. See `_reapply_labels`.
+
+Since docs/adr/0027 a day's file holds two kinds of record that go to two tables:
+`user` / `assistant` to `messages`, `action` to `actions`. Each kind is compared
+with its own mirror count and gets its own missing tail. One count for the file
+would be wrong in both directions - a missing action would be "repaired" by
+inserting the last message a second time. A rebuilt action record is
+`reindexed = 1` like a rebuilt message, with `outside = 0` and the default
+surface: searchable, and not evidence. Last, everything rebuilt is given a guessed
+session (`Store.assign_sessions`), because the markdown keeps none.
 """
 
 from __future__ import annotations
@@ -32,7 +41,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from daemon.memory import log
+from daemon.memory import actions, log, sessions
 from daemon.memory.base import LoggedMessage
 from daemon.memory.quality import SIDECAR_PATH, QualitySidecar
 from daemon.memory.store import Store
@@ -44,12 +53,15 @@ REBUILT_CHANNEL = "unknown"
 
 
 def reindex(data_dir: Path, store: Store) -> int:
-    """Insert every markdown record the mirror is missing. Returns the count."""
+    """Insert every markdown record the mirror is missing. Returns how many
+    *messages* that was; restored action records are logged, not counted here,
+    so the number keeps meaning what its callers print it as."""
     log_dir = data_dir / log.LOG_SUBDIR
     if not log_dir.exists():
         return 0
 
     inserted = 0
+    restored_actions = 0
     files: list[str] = []
     for path in sorted(log_dir.glob("*.md")):
         records = log.read(path)
@@ -57,12 +69,16 @@ def reindex(data_dir: Path, store: Store) -> int:
             continue
         relative = path.relative_to(data_dir).as_posix()
         files.append(relative)
+        restored_actions += _reindex_actions(
+            store, [record for record in records if record.role == actions.ROLE], relative
+        )
+        said = [record for record in records if record.role != actions.ROLE]
         mirrored = store.count_for_log_file(relative)
-        for record in records[mirrored:]:
+        for record in said[mirrored:]:
             store.insert_message(
                 LoggedMessage(
                     ts=record.ts,
-                    role=record.role,
+                    role="user" if record.role == "user" else "assistant",
                     content=record.content,
                     # Inferred, not observed: the user's own turns are the user's,
                     # and anything the assistant said came from the agent. Both
@@ -83,8 +99,62 @@ def reindex(data_dir: Path, store: Store) -> int:
             "rows is inferred, not observed",
             inserted,
         )
+    if restored_actions:
+        logger.warning(
+            "reindexed %d action record(s) the mirror was missing; they are marked "
+            "rebuilt and are not evidence",
+            restored_actions,
+        )
     _reapply_labels(data_dir, store, files)
+    # After both kinds are in: a session is cut from the gaps in one timeline of
+    # messages and action records together. Only rebuilt rows with no session are
+    # touched, so a healthy mirror is left exactly as it was.
+    store.assign_sessions(sessions.SESSION_QUIET)
     return inserted
+
+
+def _reindex_actions(store: Store, records: list[log.LogRecord], relative: str) -> int:
+    """Mirror the tail of one file's action records, returning how many landed.
+
+    A record whose body cannot be read (`actions.parse_body`) is left out before
+    the count is compared, not after: it never has a row, so counting it would
+    make the file look one short on every run and re-insert the last readable
+    record each time.
+
+    `outside` is 0 and the surface is a default because the markdown carries
+    neither (docs/adr/0027 section 4). That is the safe reading only together
+    with `reindexed = 1`, which is what tells a reader not to rest anything on
+    the row.
+    """
+    readable = []
+    for record in records:
+        parsed = actions.parse_body(record.content)
+        if parsed is None:
+            # The timestamp only, never the body - it may quote the owner.
+            logger.warning(
+                "reindex: skipping an action record that cannot be read (%s in %s)",
+                log.utc_iso(record.ts),
+                relative,
+            )
+            continue
+        readable.append((record.ts, parsed))
+    mirrored = store.count_actions_for_log_file(relative)
+    for ts, (tool, arguments, ok, result) in readable[mirrored:]:
+        store.insert_action(
+            ts=ts,
+            tool=tool,
+            arguments=arguments,
+            result=result,
+            ok=ok,
+            outside=False,
+            session_id=None,
+            session_kind="interactive",
+            modality="text",
+            channel=REBUILT_CHANNEL,
+            log_file=relative,
+            reindexed=True,
+        )
+    return len(readable[mirrored:])
 
 
 def _reapply_labels(data_dir: Path, store: Store, files: list[str]) -> int:

@@ -10,6 +10,18 @@ One file per *local* calendar day, `memory/log/YYYY-MM-DD.md`:
     ## 2026-08-02T17:00:09Z assistant
     맛있었어?
 
+and, since docs/adr/0027, a third kind of record for what she did:
+
+    ## 2026-12-30T11:32:05Z action
+    run_command {"command": "open ~/Guitar/start.command"}
+    ok: (one line of result)
+
+This module knows an `action` record only as a role with a body. What the two
+lines of that body mean is `daemon/memory/actions.py`'s, and its mirror is the
+`actions` table rather than `messages` - a command is not something that was
+said. A build older than 0027 reads an `action` heading as part of the record
+before it; nothing is lost from the file, it is mis-read there.
+
 Why this shape, and why it re-parses (docs/CONTRACTS.md non-negotiable 1 makes
 this file the original, so a later reflection pass has to be able to read it
 back exactly):
@@ -61,7 +73,8 @@ logger = logging.getLogger(__name__)
 LOG_SUBDIR = Path("memory") / "log"
 
 _TS = r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z"
-_ROLE = r"user|assistant"
+_ROLE = r"user|assistant|action"
+ROLES = frozenset(_ROLE.split("|"))
 
 RECORD_RE = re.compile(rf"^## ({_TS}) ({_ROLE})$")
 """A record heading. Anchored both ends on purpose - see the module docstring."""
@@ -74,7 +87,7 @@ class LogRecord:
     """What the markdown alone can tell us. Provenance is not in here by design."""
 
     ts: datetime
-    role: Literal["user", "assistant"]
+    role: Literal["user", "assistant", "action"]
     content: str
 
 
@@ -125,7 +138,11 @@ def log_path(data_dir: Path, ts: datetime) -> Path:
 
 def render(message: LoggedMessage) -> str:
     """One record, newline-terminated."""
-    return f"## {utc_iso(message.ts)} {message.role}\n{_escape(message.content)}\n"
+    return _render(message.ts, message.role, message.content)
+
+
+def _render(ts: datetime, role: str, content: str) -> str:
+    return f"## {utc_iso(ts)} {role}\n{_escape(content)}\n"
 
 
 def read(path: Path) -> list[LogRecord]:
@@ -186,7 +203,13 @@ def _push(records: list[LogRecord], heading: re.Match[str], body: list[str]) -> 
 def _record(heading: re.Match[str], body: list[str]) -> LogRecord:
     while body and not body[-1].strip():
         body.pop()  # the blank line separating records is structure, not content
-    role: Literal["user", "assistant"] = "user" if heading[2] == "user" else "assistant"
+    role: Literal["user", "assistant", "action"]
+    if heading[2] == "user":
+        role = "user"
+    elif heading[2] == "action":
+        role = "action"
+    else:
+        role = "assistant"
     return LogRecord(ts=from_iso(heading[1]), role=role, content=_unescape("\n".join(body)))
 
 
@@ -236,9 +259,28 @@ def _lock_for(path: Path) -> asyncio.Lock:
 async def append(data_dir: Path, message: LoggedMessage) -> str:
     """Append one record and return the log file's path relative to `data_dir`,
     which is what the sqlite mirror stores to point back at the original."""
-    path = log_path(data_dir, message.ts)
+    return await append_record(data_dir, message.ts, message.role, message.content)
+
+
+async def append_record(data_dir: Path, ts: datetime, role: str, content: str) -> str:
+    """Append one record of any role and return the log file's path relative to
+    `data_dir`.
+
+    The one way into the file, for what was said (`append`) and for what was done
+    (`daemon/memory/actions.py`): both kinds interleave in one day's file, so they
+    have to share one lock, one flock and one fsync or their order on disk stops
+    being the order they happened in.
+
+    A role the parser does not know is refused before anything is written. Its
+    heading would not be read back as one, so the record would be swallowed into
+    the body of the record before it - in a message's case, into the owner's
+    words.
+    """
+    if role not in ROLES:
+        raise ValueError(f"the log has no {role!r} records")
+    path = log_path(data_dir, ts)
     async with _lock_for(path):
-        await asyncio.to_thread(_append_blocking, path, render(message), local_date(message.ts))
+        await asyncio.to_thread(_append_blocking, path, _render(ts, role, content), local_date(ts))
     return path.relative_to(data_dir).as_posix()
 
 
