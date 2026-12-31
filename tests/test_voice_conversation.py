@@ -6494,6 +6494,44 @@ async def test_a_result_waits_while_the_owner_is_speaking_and_for_the_answer_the
         assert _RESULT in it.session.texts[0]
 
 
+async def test_a_result_does_not_wait_for_an_answer_given_before_its_transcript_came(
+    db: Any, reports: Any
+) -> None:
+    """Gemini hands a turn's transcripts over when its answer is done, the owner's first.
+    Live (DR of the loop spike, 12 of 12): the result of a task that finished during
+    such a turn waited ANSWER_PATIENCE_SECONDS from that transcript, with nothing owed."""
+    it = _delegating(db)
+    async with _talking(it.conv):
+        await _delegated(it)
+        await _hear(it.audio, *_TALK, *_HANGOVER)
+        await it.session.say(b"\0" * 48, _said("오늘 날씨 어때?"), _said("맑아요.", "assistant"))
+        await it.session.say(it.session.END)
+        reports.finished(7, _RESULT, written=True)
+        await _until(lambda: it.session.texts)
+
+
+async def test_a_result_waits_for_the_answer_to_a_transcript_that_came_before_it(
+    db: Any, reports: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(conversation_module, "TOOL_ANSWER_HOLD_SECONDS", 0.05)
+    it = _delegating(db, vad=False)
+    async with _talking(it.conv):
+        await _delegated(it)
+        await it.session.say(_said("오늘 날씨 어때?"))
+        await it.session.say(it.session.END)
+        reports.finished(7, _RESULT, written=True)
+        await asyncio.sleep(0.15)
+        assert it.session.texts == [], "heard, and not answered yet"
+        # Words before a tool call are no answer to what the tool was called for.
+        await it.session.say(b"\0" * 48, _held("h1"), _said("번호 알려 줘."))
+        await it.session.say(it.session.END)
+        await asyncio.sleep(0.25)
+        assert it.session.texts == [], "the answer to the tool is owed"
+        await it.session.say(b"\0" * 48, _said("4827번이에요.", "assistant"))
+        await it.session.say(it.session.END)
+        await _until(lambda: it.session.texts)
+
+
 async def test_a_result_waits_while_a_tool_has_the_floor(db: Any, reports: Any) -> None:
     it = _delegating(db)
     async with _talking(it.conv):

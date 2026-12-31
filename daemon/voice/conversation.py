@@ -554,6 +554,10 @@ class VoiceConversation:
         opened on the daemon's own line (`_owner_spoke`). Cleared when the speech gate opens,
         or with no gate when a user transcript is recorded."""
         self._report_unanswered = False
+        self._turn_spoke = False
+        """Whether the model has spoken in this turn since its last tool call."""
+        self._answered_wait: float | None = None
+        """The `_awaiting_since` of a transcript that came after its answer began."""
         """Whether the owner's next utterance is the first since such a result. What a
         command gate has been told was read then stays read through that utterance: it is the
         first turn in which a command can follow the result at all."""
@@ -1133,12 +1137,13 @@ class VoiceConversation:
         """
         loop = asyncio.get_running_loop()
         produced = answered = False
+        self._turn_spoke = False
         stream = session.receive()
         try:
             async for item in stream:
                 produced = True
                 if isinstance(item, bytes):
-                    answered = True
+                    answered = self._turn_spoke = True
                     starts_a_turn = not self._generating
                     self._generating = True
                     # Answered. Anything after this is the ordinary empty-turn rule's
@@ -1182,7 +1187,7 @@ class VoiceConversation:
                 elif isinstance(item, Interrupted):
                     await self._barge_in(session)
                 elif isinstance(item, ToolCall):
-                    answered = False
+                    answered = self._turn_spoke = False
                     await self._run_tool_call(session, item)
                 else:
                     await self._on_transcript(session, item)
@@ -1687,6 +1692,10 @@ class VoiceConversation:
             # The owner has finished saying something, so an answer is owed from here
             # (`_awaiting_answer`).
             self._awaiting_since = asyncio.get_running_loop().time()
+            # Unless it has begun: Gemini hands a turn's transcripts over when its answer
+            # is done. The stamp is kept as it was for the empty turns that follow, and
+            # `_floor_is_free` is told that nothing is owed for this one.
+            self._answered_wait = self._awaiting_since if self._turn_spoke else None
             # Whether the answer to this turn is already being heard. Read once and
             # used twice: it decides the hold immediately below for one reason and
             # the face publisher under it for another, and they must agree - both are
@@ -2230,7 +2239,7 @@ class VoiceConversation:
         closed = self._gate_closed_at
         if closed is not None and time.monotonic() - closed < ANSWER_PATIENCE_SECONDS:
             return False  # they have just stopped, and the answer has not begun
-        if self._awaiting_answer(loop):
+        if self._awaiting_answer(loop) and self._awaiting_since != self._answered_wait:
             return False
         if self._generating or self._held is not None:
             return False
