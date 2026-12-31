@@ -71,8 +71,6 @@ PENDING_CLASSES: dict[str, str] = {
     # WIRED_CLASSES below.
 }
 
-V12 = "M2 living memory, schema v12 (docs/adr/0027): built ahead of its caller"
-
 PENDING_WIRING = {
     # `send_tool_response` was here through PR-2a and is gone now: PR-2b wired it,
     # `daemon/voice/conversation.py` calls it, and `test_declared_wiring_gaps_are_still_gaps`
