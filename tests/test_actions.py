@@ -551,6 +551,28 @@ def test_a_quoted_secret_with_spaces_across_a_cut_leaves_no_words_behind(where: 
             assert word not in kept and word not in summary, (lead, word)
 
 
+@pytest.mark.parametrize("length", [600, 1100, 1500, 3000, 3999])
+def test_a_long_url_password_is_read_to_its_end_before_anything_is_cut(length: int) -> None:
+    """The margin read past the cut has to be longer than the longest password the
+    URL rule will match. At 1000 it was not: a 1500-character token beginning just
+    before the cut had no `@` in what was read, so it was not a password yet."""
+    password = "Zq7" * (length // 3)
+    url = f" git clone https://x:{password}@host.test/r.git "
+    for start in (3000, 3900, 3999, 4400):
+        text = ("가 " * 5000)[:start] + url + "가 " * 3000
+
+        assert "Zq7" not in actions.read_text(text), start
+        assert "Zq7" not in actions.summarize_result(text, outside=False), start
+
+    # And with only a little room left for the value that holds it.
+    text = url.strip() + " 가" * 3000
+    for room in (200, 400, 1000):
+        assert "Zq7" not in actions.read_text(text, room), room
+        used = ("x " * 2000)[: 4000 - room]
+        kept = actions.redact_arguments({"files": ["가 " * 1995, used, text]})
+        assert "Zq7" not in json.dumps(kept), room
+
+
 def test_a_value_that_gets_only_the_last_of_the_room_is_left_out_whole() -> None:
     """Two long values use nearly all of it. Twenty characters of a third would be
     the start of whatever it holds - a URL up to its password, most of a key."""

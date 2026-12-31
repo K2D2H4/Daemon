@@ -165,6 +165,10 @@ _VALUE = r"""(?:"[^"]*(?:"|\Z)|'[^']*(?:'|\Z)|\S+)"""
 that never closes takes the rest of the text with it: read as one word it would
 leave every word after the first behind."""
 
+_URL_PASSWORD_CHARS = 4000
+"""The longest password read in a URL: a token stands in for one often enough
+(CodeArtifact, a JWT in a git remote). `TEXT_READ_MARGIN` has to stay above it."""
+
 _NAME_CHARS = 200
 """The longest name read in front of a secret. Longer than any real one -
 `SPRING_SECURITY_OAUTH2_CLIENT_REGISTRATION_GOOGLE_CLIENT_SECRET` is 63 - and
@@ -179,7 +183,8 @@ _NAMED_SECRETS: tuple[tuple[re.Pattern[str], str], ...] = (
     # password may hold an `@`, so it runs to the last one before the host.
     (
         re.compile(
-            r"(?i)(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,30}://[^/\s:@]{0,200}):[^\s/]{1,4000}@"
+            r"(?i)(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,30}://[^/\s:@]{0,200})"
+            rf":[^\s/]{{1,{_URL_PASSWORD_CHARS}}}@"
         ),
         rf"\1:{REDACTED}@",
     ),
@@ -249,10 +254,15 @@ TEXT_READ_CHARS = 4000
 `ACTION_RESULT_CHARS`: more than either can hold, so what is past it would have
 been cut anyway - and masking costs what is kept, not what came in."""
 
-TEXT_READ_MARGIN = 1000
+TEXT_READ_MARGIN = _URL_PASSWORD_CHARS + 500
 """How much further than that a long text is read. A secret that crosses the
 point where the kept part ends has to be seen whole to be masked whole, so the
-cut is made after the masking and never before it."""
+cut is made after the masking and never before it.
+
+Longer than the longest secret a pattern here will match, which is a URL's
+password: that one is only a password once its closing `@` has been read, and at
+a margin of 1000 a 1500-character token beginning just before the cut was kept
+as text. The rest of the 500 is the scheme, the user and the host."""
 
 _SMALLEST_READ = 200
 """With less room than this left, a longer value is left out and not started."""
