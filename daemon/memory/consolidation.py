@@ -97,7 +97,14 @@ from daemon.memory.entities import EntityNotes, UnsafeName, normalize_kind, safe
 from daemon.memory.log import local_date
 from daemon.memory.standing import asked_for
 from daemon.memory.store import Store
-from daemon.reflection import MAX_EVIDENCE, _usable, extract_json, verify_claims
+from daemon.reflection import (
+    MAX_EVIDENCE,
+    _stated_at,
+    _usable,
+    _verified,
+    extract_json,
+    verify_claims,
+)
 from daemon.tasks import Task
 
 logger = logging.getLogger(__name__)
@@ -1178,9 +1185,19 @@ class Consolidation:
                 and proposal.action in ("merge", "retire")
                 and saved["route"] == "remember"
                 and asked_for(self._store, saved)
+                and _verified(saved)
+                and (
+                    set(proposal.evidence) & set(json.loads(saved["evidence"]))
+                    or all(
+                        parse_iso(shown[cited]["ts"]) <= _stated_at(saved)
+                        for cited in proposal.evidence
+                        if cited in shown
+                    )
+                )
             ):
                 # What the owner asked to be saved is confirmed, never replaced by
-                # another row (Task B review round 3).
+                # another row on nothing they said after it (Task B review round 3,
+                # the rule `Reflection._resolve_updates` keeps).
                 return f"#{fact_id} is already saved by the owner; it is not replaced"
             if proposal.action == "confirm":
                 # When the owner said it, not when this ran - the age shown at

@@ -426,6 +426,33 @@ async def test_a_merge_never_ends_what_the_owner_asked_to_be_saved(
     assert any("already saved by the owner" in why for _p, why in result.rejected), result.rejected
 
 
+async def test_a_later_word_of_the_owners_may_retire_their_save(
+    data_dir: Path, store: Store, curated: CuratedMemory, notes: EntityNotes
+) -> None:
+    """Review round 3, I1: immune only from what rests on nothing said after it."""
+    asked = said(store, "우리 강아지 이름은 키위야, 기억해 줘", days_ago=10)
+    saved = await curated.add(
+        "강아지 이름은 키위다", kind="trait", origin="owner", route="remember",
+        session_kind="interactive", evidence=(asked,), quote="우리 강아지 이름은 키위야, 기억해 줘",
+        observed_at=NOW - timedelta(days=10), now=NOW - timedelta(days=10),
+    )
+    renamed = said(store, "강아지 이름 망고로 바꿨어", days_ago=2)
+    other = await fact(curated, "강아지 이름은 망고다", kind="trait", days_ago=2,
+                       evidence=(renamed,))
+    run, _ = pass_for(
+        data_dir, store, curated, notes,
+        reply(
+            {"id": saved, "action": "retire", "target": other, "evidence": [renamed]},
+            {"id": other, "action": "keep"},
+        ),
+    )
+
+    result = await run.run(NOW)
+
+    assert [(p.action, p.fact_id) for p in result.applied] == [("retire", saved)], result.rejected
+    assert status(store, saved) == "retired"
+
+
 async def test_merge_retires_duplicate_pointing_at_winner(
     data_dir: Path, store: Store, curated: CuratedMemory, notes: EntityNotes
 ) -> None:

@@ -2577,6 +2577,37 @@ async def test_nightly_keeps_the_owners_save_of_a_duplicate(data_dir: Path, stor
     assert store.entry_by_id(later)["status_reason"] == "duplicate"
 
 
+async def test_nightly_keeps_the_save_that_cites_what_was_run_of_two_alike(
+    data_dir: Path, store: Store
+) -> None:
+    """M3 of review round 3: two saves the owner asked for, in the same words; the
+    one that cites what was run is left, not merely the newer. (Instructions that
+    read alike are never tidied; they are the owner's to sort out.)"""
+    memory = curated.CuratedMemory(data_dir, store)
+    line = "기타 연습은 Guitar 폴더 start.command 로 해, 기억해 줘"
+    words = record(store, line)
+    bound = await memory.add(
+        "기타 연습은 Guitar 폴더의 start.command 로 한다", kind="trait",
+        origin="owner", route="remember", evidence=[words], quote=line,
+        now=NOW - timedelta(days=2),
+    )
+    ran = store.insert_action(
+        ts=NOW, tool="open_path", arguments='{"target": "/Users/me/Guitar/start.command"}',
+        result="", ok=True, outside=False, session_id=None, session_kind="interactive",
+        modality="text", channel="telegram", log_file=f"memory/log/{DAY}.md",
+    )
+    store.set_entry_evidence_actions(bound, [ran])
+    newer = await memory.add(
+        "기타 연습은 Guitar 폴더의 start.command 로 한다", kind="trait",
+        origin="owner", route="remember", evidence=[words], quote=line, now=NOW,
+    )
+
+    await pass_for(data_dir, store, NO_FACTS).run(DAY)
+
+    assert store.entry_by_id(bound)["status"] == "active"
+    assert store.entry_by_id(newer)["status_reason"] == "duplicate"
+
+
 async def test_nightly_makes_a_remembered_tomorrow_absolute(
     data_dir: Path, store: Store, seoul: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -539,37 +539,17 @@ async def test_a_request_for_what_the_wake_before_showed_is_extracted_from_it(
 SAVED_FROM_BEFORE = "기타 사이트 띄워 달라 하면 Guitar 폴더의 start.command 를 연다."
 
 
-class ProposesOverTheSave(ReadsWhatItIsShown):
-    """`ReadsWhatItIsShown`, whose instruction names the owner's own save in
-    `updates` (or takes its key): S9 of round 2, where session 2's pass replaced the
-    `remember` row with its own wording and dropped what the owner had it say."""
-
-    replaces: int | None = None
-    key: str | None = None
-
-    async def complete(self, messages: list[Message], **kwargs: Any) -> Completion:
-        done = await super().complete(messages, **kwargs)
-        if messages[0].content != SYSTEM:
-            return done
-        reply = json.loads(done.text)
-        for item in reply["instructions"]:
-            item["updates"], item["key"] = self.replaces, self.key
-        return Completion(text=json.dumps(reply, ensure_ascii=False), model=done.model)
-
-
-@pytest.mark.parametrize("how", ["updates", "key", "same request"])
 async def test_a_pass_never_replaces_what_the_owner_asked_to_be_saved(
-    data_dir: Path, store: Store, tier: curated.CuratedMemory, frozen: list[datetime], how: str
+    data_dir: Path, store: Store, tier: curated.CuratedMemory, frozen: list[datetime]
 ) -> None:
     """Task B review round 3, the S9 shape made deterministic: the owner's save
     stays as they had it - no rewording, no second row - and the pass's own
-    proposal on it is dropped as already saved by the owner. The save is verified
-    on its own, with the sentence across the wake that "아까 그거" points at."""
-    live = Live(data_dir, store, tier, frozen)
-    live.model = ProposesOverTheSave("{}", verdict=literal)
-    gateway = LLMGateway({live.model.name: live.model},
-                         {Task.REFLECTION: Route(live.model.name, "m")})
-    live.reflection = Reflection(data_dir, store, gateway, open_voice=set)
+    wording of the same request is dropped as already saved by the owner. The
+    save is verified on its own, with the sentence across the wake that "아까 그거"
+    points at. (The `updates`/key guard, with nothing of the save's cited:
+    `tests/test_session_pass.py`. S9 has no such line - `remember` cites every
+    owner line before the request.)"""
+    live = reading(Live(data_dir, store, tier, frozen), data_dir)
     await live.at(0)
     first = live.open()
     await live.owner(SHOW_FOLDER)
@@ -582,13 +562,6 @@ async def test_a_pass_never_replaces_what_the_owner_asked_to_be_saved(
     second = live.open()
     reply = await live.call("remember", what=SAVED_FROM_BEFORE, kind="instruction")
     saved = saved_id(reply)
-    if how == "updates":
-        live.model.replaces = saved
-    elif how == "key":
-        store.conn.execute("UPDATE memory_entries SET supersession_key = 'guitar_site' "
-                           "WHERE id = ?", (saved,))
-        store.conn.commit()
-        live.model.key = "guitar_site"
     await live.owner(KEEP_FROM_BEFORE)
     await live.daemon("네, 기억해 둘게요.")
     await live.at(65)
@@ -761,6 +734,9 @@ def test_a_request_to_keep_something_is_asked(words: str) -> None:
         # Review round 3: the colon form is the comma form, question and all.
         "기억해: 강아지 이름 뭐였지?",
         "잊지 마?",
+        # M5: and politely.
+        "잊지 마요?",
+        "잊지 마세요?",
         "아, 이직 준비는 일단은 스탑했고 지금은 아마 1월 중순쯤부터 "
         "사이드 프로젝트 하나 시작할 예정이야.",
         "테크레디에서 일은 계속하고 있는데 현재 직장 겸업으로 아마 "

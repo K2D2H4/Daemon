@@ -559,19 +559,34 @@ wording of "아까 그거 기억해 줘" verified while the `remember` row the o
 and the pass replaced that row with its wording in 4 of 10 runs, dropping the "open_path" the
 save carried (`daemon/MEASURED.md`).
 
-**Ruled.** No pass - session, nightly, weekly - supersedes, updates or rewords a `remember` row
-that `standing.asked_for` reads as asked for. It may confirm it or add evidence. A proposal
-that names one in `updates`, takes its key, or (same class) cites the words it was asked in
-and reads as the save - as alike as a reworded line (`EDIT_SIMILARITY`) or holding one of its
-values - is dropped as "already saved by the owner". One line can ask for two memories: the
-one `remember` missed is still stored. The weekly pass refuses a merge or retirement of
-one, and of two rows that read the same the night keeps the owner's. The verifier is shown,
+**Ruled.** An asked save - a `remember` row `standing.asked_for` reads as asked for - that
+verified, or that the owner has said again since, is immune to any pass (session, nightly,
+weekly) acting on nothing the owner said after it: a proposal whose cited lines overlap the
+save's evidence, or are all at or before its `observed_at`. Such a proposal that names it in
+`updates` or takes its key, or (same class) cites the words it was asked in and says the
+same thing, is dropped as "already saved by the owner"; the weekly pass refuses a merge or
+retirement of it on such words. "Says the same thing" (`Reflection._same_memory`): one of
+the save's values, or as alike as a reworded line (`EDIT_SIMILARITY`) with every word of the
+save still in it, so a one-word correction - "반말로" for "요체로", "대현" for "김대현" - is
+not the same. One line can ask for two memories: the one `remember` missed is still stored.
+What the owner says later is not immune: "이제부터 반말로", days after, ends the save by the
+rule that an instruction replaces what was said before it. Nor is a save the verifier refused
+and only kept as asked (`KEPT_ASKED`): a proposal about it (`_alike`) that verifies takes its
+place - S10's "김대현 님" corrected to "대현 님". Of two rows that read the same the night keeps
+the owner's save, and of two saves the one that cites what was run. The verifier is shown,
 for the save itself, the assistant sentence across the wake that its request points at - the
-same one a pass's own proposal is shown (`Reflection._answered`).
+same one a pass's own proposal is shown (`Reflection._answered`), which is read off the rows
+as they happened, never one a pass may not read.
+
+**The conversation before, and outside text.** When a pass reads the conversation before, the
+calls of this one are cut from the first outside text of either (`Reflection._grounds`), as
+the assistant's sentences are: a page read there and an address opened here is the page's
+address. A fact citing that conversation counts as this one's only beside a line of this one
+that says something - not the wake word or "음 그리고" alone.
 
 `asks_to_remember` reads "기억해:" before what it is to keep as it reads "기억해," (unless a
-question follows), as it already read "기억해!", "기억해." and "기억해~"; "잊지 마?" is not a
-request.
+question follows), as it already read "기억해!", "기억해." and "기억해~"; "잊지 마?", "잊지
+마요?" and "잊지 마세요?" are not requests.
 
 **Not ruled out.** The night still writes a remembered "내일" out as a date
 (`CuratedMemory.reword`): code, not a model's wording, and it changes no other value.

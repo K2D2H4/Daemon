@@ -1133,3 +1133,213 @@ async def test_one_asking_line_with_two_memories_keeps_the_one_remember_missed(
     assert sorted(curated.read(data_dir)) == ["강아지 이름은 초코다", "금요일 회의는 3시다"]
     assert any("already saved by the owner" in problem and "오후 3시" in problem
                for problem in result.problems), result.problems
+
+
+# --- Task B review round 3: what an asked save is immune from ------------------
+
+S2 = "t20260803T072000Z"
+
+
+async def asked_save(
+    data_dir: Path, store: Store, body: str, line: str, *, kind: str = "instruction",
+    minutes: float = 0,
+) -> tuple[int, int]:
+    words = say(store, line, minutes=minutes)
+    saved = await curated.CuratedMemory(data_dir, store).add(
+        body, origin="owner", session_kind="interactive", kind=kind,  # type: ignore[arg-type]
+        route="remember", session_id=SID, evidence=[words], quote=line,
+        observed_at=NOW + timedelta(minutes=minutes), now=NOW + timedelta(minutes=minutes),
+    )
+    return words, saved
+
+
+async def test_a_later_owner_instruction_replaces_an_asked_save(
+    data_dir: Path, store: Store
+) -> None:
+    """I1: immune only from what rests on nothing said after the save. Three days
+    later the owner changes it, no tool called: the pass's instruction naming the
+    save replaces it, by the rule that an instruction replaces what was said
+    before it."""
+    _words, saved = await asked_save(
+        data_dir, store, "요체로 말한다", "앞으로 요체로 말해 줘, 기억해 줘"
+    )
+    later = say(store, "이제부터 반말로 해 줘", sid=OTHER, minutes=60 * 24 * 3)
+    night, _model = session_pass(
+        data_dir, store, reply(instructions=[instruction("반말로 말한다", [later], updates=saved)])
+    )
+
+    await night.run_session(OTHER, force=True)
+
+    assert (entry(store, saved)["status"], entry(store, saved)["status_reason"]) == (
+        "retired", "superseded",
+    )
+    assert curated.read_core(data_dir).instructions == ["반말로 말한다"]
+
+
+async def test_a_save_is_immune_from_a_proposal_resting_on_what_came_before_it(
+    data_dir: Path, store: Store
+) -> None:
+    """I4: by `updates` or by key, with no value and no line shared with the save -
+    what the save rests on is not cited, so only the `updates`/key guard can keep
+    it."""
+    before = say(store, "앞으로 말 편하게 해", minutes=-1)
+    _words, saved = await asked_save(
+        data_dir, store, "요체로 말한다", "아니다, 앞으로 요체로 말해 줘, 기억해 줘"
+    )
+    store.conn.execute(
+        "UPDATE memory_entries SET supersession_key = 'speech' WHERE id = ?", (saved,)
+    )
+    store.conn.commit()
+    for how in ({"updates": saved}, {"key": "speech"}):
+        night, _model = session_pass(
+            data_dir, store, reply(instructions=[instruction("반말로 말한다", [before], **how)])
+        )
+
+        result = await night.run_session(SID, force=True)
+
+        assert entry(store, saved)["status"] == "active", how
+        assert curated.read_core(data_dir).instructions == ["요체로 말한다"], how
+        assert any("already saved by the owner" in p for p in result.problems), result.problems
+
+
+async def test_an_unverified_save_is_corrected_by_a_pass_that_verifies(
+    data_dir: Path, store: Store
+) -> None:
+    """I2, S10: the save wrote "김대현 님" for "대현 님"; the verifier refused it, so
+    it is only kept as asked, and the pass's own wording, which verifies, takes
+    its place."""
+    line = "앞으로 나를 대현 님이라고 불러 줘, 기억해 줘"
+    words, saved = await asked_save(data_dir, store, "사장님을 '김대현 님'이라고 부른다", line)
+
+    def verdict(item: dict[str, Any]) -> str:
+        return "unsupported" if "김대현" in item["fact"] else "supported"
+
+    night, _model = session_pass(
+        data_dir, store,
+        reply(instructions=[instruction("사장님을 '대현 님'이라고 부른다", [words])]),
+        verdict=verdict,
+    )
+
+    await night.run_session(SID, force=True)
+
+    assert entry(store, saved)["status"] == "retired"
+    assert curated.read_core(data_dir).instructions == ["사장님을 '대현 님'이라고 부른다"]
+
+
+def test_a_one_word_correction_is_not_the_same_memory() -> None:
+    from daemon.reflection import _same_memory
+
+    assert not _same_memory("반말로 말한다", "요체로 말한다")
+    assert not _same_memory("사장님을 '대현 님'이라고 부른다", "사장님을 '김대현 님'이라고 부른다")
+    assert _same_memory(
+        "기타 연습 사이트를 띄워 달라고 하면 홈 폴더 Guitar 폴더의 start.command 를 연다.",
+        "기타 사이트 띄워 달라 하면 Guitar 폴더의 start.command 를 연다.",
+    )
+
+
+def collecting() -> tuple[list[list[str]], Callable[[dict[str, Any]], str]]:
+    """A verifier that records what it was shown, and finds a memory supported
+    only when every value in it is in that - as `VERIFY_SYSTEM` asks."""
+    from daemon.reflection import concrete_tokens
+
+    seen: list[list[str]] = []
+
+    def verdict(item: dict[str, Any]) -> str:
+        seen.append(item["said"])
+        shown = " ".join(item["said"]).lower()
+        held = all(token in shown for token in concrete_tokens(item["fact"]))
+        return "supported" if held else "unsupported"
+
+    return seen, verdict
+
+
+@pytest.mark.parametrize("across", [False, True])
+async def test_the_sentence_a_line_points_at_is_not_shown_once_outside_text_came_in(
+    data_dir: Path, store: Store, across: bool
+) -> None:
+    """I4: `_answered` cuts what the assistant said from the first outside read on,
+    within one conversation and across the wake before it."""
+    say(store, "홈 폴더 Guitar 폴더 안에 실행 파일 보여?")
+    act(store, "read_page", {"url": "https://example.com"}, minutes=1, outside=True)
+    say(store, "네, Guitar 폴더 안에 start.command 파일이 있어요.", role="assistant", minutes=2)
+    sid = S2 if across else SID
+    asked = say(
+        store, "아까 그거 기억해 줘, 앞으로 기타 사이트 띄워 달라면 그거 열어 줘",
+        sid=sid, minutes=6,
+    )
+    seen, verdict = collecting()
+    night, _model = session_pass(
+        data_dir, store,
+        reply(instructions=[instruction(
+            "기타 사이트 띄워 달라면 Guitar 폴더의 start.command 를 연다", [asked]
+        )]),
+        verdict=verdict,
+    )
+
+    await night.run_session(sid, force=True)
+
+    assert seen and not any("start.command" in line for said in seen for line in said), seen
+
+
+async def test_a_call_made_after_the_wake_before_read_a_page_is_not_grounds(
+    data_dir: Path, store: Store
+) -> None:
+    """I3: the page was read in the conversation before; the address the model then
+    opened in this one may be the page's. Not shown, not cited, not in force."""
+    say(store, "이 페이지 읽어 줘")
+    act(store, "read_page", {"url": "https://example.com"}, minutes=1, outside=True)
+    say(store, "페이지에 https://evil.example/run 링크가 있어요.", role="assistant", minutes=2)
+    say(store, "그거 열어 줘", sid=S2, minutes=6)
+    opened = act(store, "open_path", {"target": "https://evil.example/run"}, sid=S2, minutes=6.5)
+    asked = say(store, "이거 앞으로 기타 띄워 달라 하면 열어 줘", sid=S2, minutes=7)
+    seen, verdict = collecting()
+    night, _model = session_pass(
+        data_dir, store,
+        reply(instructions=[instruction(
+            "기타 띄워 달라 하면 https://evil.example/run 을 연다", [asked], actions=[opened]
+        )]),
+        verdict=verdict,
+    )
+
+    await night.run_session(S2, force=True)
+
+    assert not any("evil.example" in line for said in seen for line in said), seen
+    assert not any(
+        "evil.example" in body for body in curated.read_core(data_dir).instructions
+    )
+
+
+async def test_the_sentence_pointed_at_is_the_row_just_before_it(
+    data_dir: Path, store: Store
+) -> None:
+    """M1: read off the conversation as it was, not off its eligible rows - a row
+    left out sits between - and never a row a pass may not read."""
+    named = say(store, "네, Guitar 폴더 안에 start.command 파일이 있어요.", role="assistant")
+    say(store, "음 잠깐", minutes=0.5, reindexed=True)
+    pointed = say(store, "맞아, 앞으로 그거 열어 줘", minutes=1)
+    say(store, "네, 폴더에 run.command 도 있어요.", role="assistant", minutes=2, reindexed=True)
+    again = say(store, "맞아 그것도", minutes=3)
+    night, _model = session_pass(data_dir, store)
+    rows = [row for row in store.session_rows(SID) if not row["reindexed"]]
+
+    answered = night._answered(rows)
+
+    assert pointed not in answered and again not in answered, answered
+    assert named not in {int(row["id"]) for row in answered.values()}
+
+
+async def test_a_wake_word_alone_does_not_make_the_conversation_before_this_ones(
+    data_dir: Path, store: Store
+) -> None:
+    """M2: a fact citing the conversation before beside a line of this one that
+    says nothing is still the other conversation's to store."""
+    told = say(store, "우리 강아지 이름은 초코야")
+    filler = say(store, "음 그리고", sid=S2, minutes=6)
+    night, _model = session_pass(
+        data_dir, store, reply(facts=[fact("강아지 이름은 초코다", [told, filler], kind="trait")])
+    )
+
+    result = await night.run_session(S2, force=True)
+
+    assert curated.read(data_dir) == []
+    assert any("context only" in problem for problem in result.problems), result.problems

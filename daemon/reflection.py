@@ -412,16 +412,39 @@ def concrete_tokens(body: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(found))
 
 
-def _same_memory(proposed: str, saved: str) -> bool:
-    """Whether a pass's sentence reads as a save it cites the request of: as alike
+def _alike(proposed: str, saved: str) -> bool:
+    """Whether a pass's sentence is about a save it cites the request of: as alike
     as a reworded line (`EDIT_SIMILARITY`), or holding one of the save's values
     (`concrete_tokens`). "기억해, 금요일 회의 3시, 그리고 강아지 이름은 초코" asks for
-    two; `remember` keeping the meeting does not make the dog's name a copy."""
-    ratio = difflib.SequenceMatcher(None, " ".join(proposed.split()), " ".join(saved.split()))
-    lowered = proposed.lower()
-    return ratio.ratio() >= EDIT_SIMILARITY or any(
-        token in lowered for token in concrete_tokens(saved)
+    two; `remember` keeping the meeting does not make the dog's name about it."""
+    return any(token in proposed.lower() for token in concrete_tokens(saved)) or (
+        _similarity(proposed, saved) >= EDIT_SIMILARITY
     )
+
+
+def _same_memory(proposed: str, saved: str) -> bool:
+    """Whether it says what the save says: one of the save's values, or as alike as
+    a reworded line with every word of the save still in it - a word may take
+    another ending, "달라" in "달라고". A one-word correction is not the same
+    memory: "반말로" for "요체로", "대현" for "김대현" (review round 3, I2)."""
+    if any(token in proposed.lower() for token in concrete_tokens(saved)):
+        return True
+    if _similarity(proposed, saved) < EDIT_SIMILARITY:
+        return False
+    words = _WORD_RE.findall(proposed.lower())
+    return all(
+        any(word.startswith(said) or said.startswith(word) for word in words)
+        for said in _WORD_RE.findall(saved.lower())
+    )
+
+
+_WORD_RE = re.compile(r"\w+")
+
+
+def _similarity(proposed: str, saved: str) -> float:
+    return difflib.SequenceMatcher(
+        None, " ".join(proposed.split()), " ".join(saved.split())
+    ).ratio()
 
 
 def is_filler(text: str, names: Sequence[str] = ()) -> bool:
@@ -1139,6 +1162,7 @@ def _check_evidence(
     actions: Sequence[sqlite3.Row] = (),
     context: Sequence[sqlite3.Row] = (),
     context_actions: Sequence[sqlite3.Row] = (),
+    names: Sequence[str] = (),
 ) -> tuple[Fact, ...]:
     """The deterministic half of "verified before stored" (design §3, step 1).
 
@@ -1177,7 +1201,8 @@ def _check_evidence(
     "아까 그거" was. Its owner lines and actions may be cited beside one of this
     conversation's lines, and a fact that cites none of this conversation's is
     dropped: what that conversation said is its own pass's to store, and
-    storing it here too is a second copy.
+    storing it here too is a second copy. A line of this one that says nothing
+    (`is_filler`: the wake word, "음 그리고") does not count (review round 3, M2).
     """
     here = {int(row["id"]) for row in rows if _usable(row)}
     usable = {int(row["id"]): row for row in [*context, *rows] if _usable(row)}
@@ -1188,7 +1213,10 @@ def _check_evidence(
             problems.append(f"event, not curated: {fact.body}")
             continue
         surviving = tuple(cited for cited in fact.evidence if cited in usable)
-        if surviving and not any(cited in here for cited in surviving):
+        if context and surviving and not any(
+            cited in here and not is_filler(usable[cited]["content"], names)
+            for cited in surviving
+        ):
             problems.append(
                 "context only, not stored (cited only the conversation before, "
                 f"whose own pass reads it): {fact.body}"
@@ -1726,7 +1754,7 @@ class Reflection:
             label=session_id,
             date=log.local_date(first),
             rows=rows,
-            actions=self._grounds(session_id),
+            actions=self._grounds(session_id, earlier),
             tool_rows=self._store.tool_calls_between(first, last) if rows else [],
             artifact=path,
             route="session",
@@ -1912,7 +1940,7 @@ class Reflection:
                 out.append(row)
         return out
 
-    def _grounds(self, session_id: str) -> list[sqlite3.Row]:
+    def _grounds(self, session_id: str, earlier: str | None = None) -> list[sqlite3.Row]:
         """A session's action records that may be shown to a model and cited.
 
         By column, never by what the arguments say (docs/CONTRACTS.md 3):
@@ -1931,12 +1959,23 @@ class Reflection:
             it. The cut the tool makes for its own evidence.
 
         The same cut `daemon/memory/recall.py` makes for the owner's `recall`.
+
+        With `earlier`, the conversation a pass reads before this one, the cut is
+        the first outside text of either - the one `_answered` makes: a page read
+        there, an address opened here, is the page's address (review round 3, I3).
         """
         actions = self._store.actions_for_session(session_id)
-        firsts = [(row["ts"], int(row["id"])) for row in actions if row["outside"]]
+        read = [*([earlier] if earlier is not None else []), session_id]
+        firsts = [
+            (row["ts"], int(row["id"]))
+            for sid in read
+            for row in self._store.actions_for_session(sid)
+            if row["outside"]
+        ]
         firsts += [
             (row["ts"], 0)
-            for row in self._store.session_rows(session_id)
+            for sid in read
+            for row in self._store.session_rows(sid)
             if row["origin"] == "untrusted"
         ]
         cut = min(firsts, default=None)
@@ -1978,11 +2017,19 @@ class Reflection:
             if r["origin"] == "untrusted"
         ]
         cut = min(firsts, default=None)
+        # The row just before, as the conversations happened - not the eligible
+        # rows, where one left out would make a sentence further back the one
+        # just before (review round 3, M1).
+        given = {int(row["id"]) for row in rows}
+        order = list(dict.fromkeys(row["session_id"] for row in rows))
+        raw = [r for sid in order if sid is not None for r in self._store.session_rows(sid)]
         answered: dict[int, sqlite3.Row] = {}
-        for before, row in zip(rows, rows[1:], strict=False):
+        for before, row in zip(raw, raw[1:], strict=False):
             if (
-                _usable(row)
+                int(row["id"]) in given
+                and _usable(row)
                 and _POINTS_RE.search(row["content"])
+                and eligible(before)
                 and before["role"] == "assistant"
                 and before["origin"] == "agent"
                 and before["channel"] != "delegate"
@@ -2319,7 +2366,8 @@ class Reflection:
         # known", and the artifact is rendered from the conclusion. A fact that
         # is about to be refused must not have a say in any of those.
         checked = _check_evidence(
-            conclusion.facts, rows, problems, scope.actions, scope.before, scope.before_actions
+            conclusion.facts, rows, problems, scope.actions, scope.before, scope.before_actions,
+            self._wake_names,
         )
         try:
             verified, _ = await self._verify(
@@ -3172,6 +3220,7 @@ class Reflection:
         saves = [
             row for row in rows if row["route"] == "remember" and asked_for(self._store, row)
         ]
+        save_ids = {int(row["id"]) for row in saves}
         facts = []
         for fact in conclusion.facts:
             is_rule = fact.kind == "instruction"
@@ -3211,34 +3260,66 @@ class Reflection:
                 )
                 fact, holder = replace(fact, key=None), None
             # **What the owner asked to be saved is theirs** (Task B review round
-            # 3): a pass may confirm it, never replace or reword it. In S9 a
-            # session's pass replaced a `remember` row with its own wording and
-            # dropped the "open_path" the owner's save carried. A proposal that
-            # would end one is about the same thing, and is dropped.
-            # So is one resting on the words the save was asked in that reads as
-            # the save itself - one line can ask for two memories (`_same_memory`).
+            # 3): in S9 a session's pass replaced a `remember` row with its own
+            # wording and dropped the "open_path" the owner's save carried. A save
+            # that verified, or that the owner said again, is immune to a proposal
+            # resting on nothing said after it (I1): naming it in `updates`,
+            # taking its key, or citing the words it was asked in and saying the
+            # same (`_same_memory` - one line can ask for two memories). What the
+            # owner says later ends it by the rule below. One the verifier refused
+            # and only kept as asked loses to a proposal about it that verified:
+            # S10's "김대현 님" for "대현 님" (I2).
+            cited = set(fact.evidence)
+
+            def rests_on_it(save: sqlite3.Row, cited: set[int] = cited) -> bool:
+                return bool(cited & set(json.loads(save["evidence"]))) or all(
+                    said_at[item] <= _stated_at(save) for item in cited if item in said_at
+                )
+
+            targets = [by_id.get(fact.updates) if fact.updates is not None else None, holder]
             owners_save = next(
                 (
                     target
-                    for target in (by_id.get(fact.updates) if fact.updates else None, holder)
-                    if target is not None and int(target["id"]) in {int(s["id"]) for s in saves}
-                ),
-                None,
-            ) or next(
-                (
-                    save
-                    for save in saves
-                    if _is_rule(save) == is_rule
-                    and set(fact.evidence) & set(json.loads(save["evidence"]))
-                    and _same_memory(fact.body, str(save["body"]))
+                    for target in targets
+                    if target is not None
+                    and int(target["id"]) in save_ids
+                    and _verified(target)
+                    and rests_on_it(target)
                 ),
                 None,
             )
+            same_words = [
+                save
+                for save in saves
+                if _is_rule(save) == is_rule and cited & set(json.loads(save["evidence"]))
+            ]
+            if owners_save is None:
+                owners_save = next(
+                    (
+                        save
+                        for save in same_words
+                        if _verified(save) and _same_memory(fact.body, str(save["body"]))
+                    ),
+                    None,
+                )
             if owners_save is not None:
                 problems.append(
                     f"not stored, already saved by the owner as #{owners_save['id']}: {fact.body}"
                 )
                 continue
+            if fact.updates is None and holder is None:
+                corrected = next(
+                    (
+                        save
+                        for save in same_words
+                        if not _verified(save)
+                        and int(save["id"]) in active
+                        and _alike(fact.body, str(save["body"]))
+                    ),
+                    None,
+                )
+                if corrected is not None:
+                    fact = replace(fact, updates=int(corrected["id"]))
             if is_rule:
                 said = min(
                     (said_at[cited] for cited in fact.evidence if cited in said_at), default=None
@@ -3427,11 +3508,18 @@ class Reflection:
             duplicates: list[tuple[sqlite3.Row, sqlite3.Row]] = []
             for rows in same.values():
                 # What the owner asked to be saved is the one left (Task B review
-                # round 3): a pass never retires it.
+                # round 3): a pass never retires it. Of two such, the one that
+                # cites what was run (M3).
+                asked = {
+                    int(row["id"])
+                    for row in rows
+                    if len(rows) > 1 and row["route"] == "remember" and self._asked(row)
+                }
                 keep = max(
                     rows,
                     key=lambda row: (
-                        len(rows) > 1 and row["route"] == "remember" and self._asked(row),
+                        int(row["id"]) in asked,
+                        int(row["id"]) in asked and row["evidence_actions"] not in (None, "[]"),
                         row["origin"] != "untrusted",
                         int(row["id"]),
                     ),
@@ -3516,6 +3604,16 @@ def _night_marker(session_id: str, date: str, artifact: str) -> str:
 
 def _is_rule(row: sqlite3.Row) -> bool:
     return bool(row["kind"] == "instruction")
+
+
+def _verified(row: sqlite3.Row) -> bool:
+    """A save the verifier did not refuse - kept only as asked (`KEPT_ASKED`) - or
+    one the owner said again since (review round 3, I2)."""
+    return (
+        not str(row["status_reason"] or "").startswith(KEPT_ASKED)
+        # It starts equal to `observed_at` (`Store.insert_entry`).
+        or row["last_confirmed_at"] not in (None, row["observed_at"])
+    )
 
 
 def _stated_at(row: sqlite3.Row) -> datetime:
