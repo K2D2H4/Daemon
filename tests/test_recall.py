@@ -21,11 +21,10 @@ from typing import Literal
 import numpy as np
 import pytest
 
-from daemon.llm.base import Embedder, ProviderError
+from daemon.llm.base import Embedder, EmbedderRefused, ProviderError
 from daemon.memory.base import LoggedMessage, Recall
 from daemon.memory.curated import MAX_INJECTED
 from daemon.memory.recall import (
-    BACKFILL_GIVE_UP,
     DAY_ROWS,
     ENTITY_BOOST,
     FACT_SOURCE_BOOST,
@@ -1372,21 +1371,39 @@ async def test_lookup_fills_a_range_of_days_from_its_newest_end(store: Store, se
     ]
 
 
+@pytest.mark.parametrize("rows", [1, 8, 11])
+async def test_lookup_fills_a_range_of_days_with_all_of_a_few_rows(
+    store: Store, seoul: None, rows: int
+) -> None:
+    for index in range(rows):
+        line(store, f"{index}번째 말", days_ago=3.0 - index / 10)
+    recall = MemoryRecall(store, None, now=NOW)
+    today = NOW.astimezone().date()
+
+    hits = await recall.lookup("", when=(today - timedelta(days=4), today))
+
+    assert [hit.text for hit in hits] == [f"{index}번째 말" for index in range(rows)]
+
+
 # --- backfill: one row the embedder refuses does not stop the rest -------------
 
 
 class PickyEmbedder(GramEmbedder):
-    """Refuses a batch holding a text longer than `longest` or one that says
-    "poison", the way Ollama answers HTTP 400 for the whole request."""
+    """Refuses a request holding a text longer than `longest` or one that says
+    "poison", the way Ollama answers HTTP 400 for the whole batch. A text that
+    says "느린" times out instead while `slow` is set."""
 
     def __init__(self, *, longest: int = 10_000) -> None:
         super().__init__()
         self.longest = longest
+        self.slow = False
 
     async def embed(self, texts: list[str]) -> list[list[float]]:
         self.calls.append(list(texts))
         if any(len(text) > self.longest or "poison" in text for text in texts):
-            raise ProviderError("the input length exceeds the context length")
+            raise EmbedderRefused("the input length exceeds the context length")
+        if self.slow and any("느린" in text for text in texts):
+            raise ProviderError("ollama embedder unreachable: timed out")
         return [self._one(text) for text in texts]
 
 
@@ -1406,34 +1423,74 @@ async def test_backfill_embeds_past_a_message_the_embedder_finds_too_long(store:
     assert len(shortened[-1]) <= 4_000 and long_id in store.load_embeddings("fake-gram")[0]
 
 
-async def test_backfill_skips_a_message_that_never_embeds_and_does_not_meet_it_again(
+async def test_backfill_goes_on_past_refused_rows_however_many_stand_together(
     store: Store,
 ) -> None:
+    for index in range(4):
+        add(store, f"오래된 이야기 {index}")
+    for index in range(5):
+        add(store, f"poison {index}")
+    add(store, "새 이야기")
+    recall = MemoryRecall(store, PickyEmbedder(), now=NOW)
+
+    assert await recall.backfill() == 5
+    assert len(store.load_embeddings("fake-gram")[0]) == 5
+
+
+async def test_a_refused_row_does_not_make_backfill_report_less_than_was_there(
+    store: Store,
+) -> None:
+    """The startup loop (`app._backfill`) reads a short count as "nothing left"."""
     add(store, "가장 오래된 이야기")
     add(store, "오래된 이야기")
     add(store, "poison")
     embedder = PickyEmbedder()
     recall = MemoryRecall(store, embedder, now=NOW)
 
-    # Newest first, two at a time: the refused row is in the first window.
-    assert await recall.backfill(limit=2) == 1
-    assert await recall.backfill(limit=2) == 1
+    # Newest first, two at a time: the refused row is in the first window, and the
+    # row behind the window is fetched in its place.
+    assert await recall.backfill(limit=2) == 2
     assert len(store.load_embeddings("fake-gram")[0]) == 2
+    # And it is not met again.
     asked = len(embedder.calls)
     assert await recall.backfill(limit=2) == 0
     assert len(embedder.calls) == asked
 
 
-async def test_backfill_against_a_dead_embedder_gives_up_quickly(store: Store) -> None:
-    """Every row fails then, and asking for each of five hundred in turn would be
-    five hundred timeouts at startup. None of them is written off either."""
+async def test_backfill_against_a_dead_embedder_stops_at_once(store: Store) -> None:
+    """An outage is not a refusal: asking for each of five hundred rows in turn
+    would be five hundred timeouts at startup. None of them is written off."""
     for index in range(40):
         add(store, f"메시지 {index}")
     embedder = GramEmbedder(fail=True)
     recall = MemoryRecall(store, embedder, now=NOW)
 
     assert await recall.backfill() == 0
-    assert len(embedder.calls) <= 1 + BACKFILL_GIVE_UP
+    assert len(embedder.calls) == 1
 
     embedder.fail = False
     assert await recall.backfill() == 40
+
+
+async def test_a_timeout_on_one_row_neither_shortens_it_nor_loses_what_landed(
+    store: Store,
+) -> None:
+    """Shortening is the answer to a refusal. A row that merely timed out would
+    otherwise be stored for good as the vector of its first half."""
+    add(store, "poison")
+    slow = "느린 " + "가" * 6_000
+    add(store, slow)
+    add(store, "새 이야기")
+    embedder = PickyEmbedder()
+    embedder.slow = True
+    recall = MemoryRecall(store, embedder, now=NOW)
+
+    # The batch is refused for the poison row; singly, the newest lands and the
+    # slow one ends the run.
+    assert await recall.backfill() == 1
+    assert [call for call in embedder.calls if "느린" in call[0] and len(call) == 1] == [[slow]]
+
+    embedder.slow = False
+    assert await recall.backfill() == 1
+    assert embedder.calls[-2:] == [[slow], ["poison"]]
+    assert len(store.load_embeddings("fake-gram")[0]) == 2

@@ -28,7 +28,7 @@ from typing import Any
 import httpx
 import numpy as np
 
-from daemon.llm.base import ProviderError
+from daemon.llm.base import EmbedderRefused, ProviderError
 
 DEFAULT_MODEL = "bge-m3"
 
@@ -44,6 +44,11 @@ KNOWN_DIMENSIONS: dict[str, int] = {
 }
 """Width for models we can name up front, so `dimensions` is readable before the
 first call. An unlisted model reports 0 until it has answered once."""
+
+REFUSED_STATUSES = frozenset({400, 413})
+"""What Ollama answers when the request is the problem. Measured 2026-12-31: HTTP
+400 `the input length exceeds the context length` for one 12,240-character text,
+though far longer ones embed - its own truncation miscounts some input."""
 
 MAX_BATCH = 64
 """Ollama loads the whole batch into memory at once; a backfill over a year of
@@ -96,6 +101,11 @@ class OllamaEmbedder:
         except httpx.HTTPError as exc:
             raise ProviderError(f"ollama embedder unreachable at {url}: {exc}") from exc
 
+        if response.status_code in REFUSED_STATUSES:
+            raise EmbedderRefused(
+                f"ollama embedder returned HTTP {response.status_code} "
+                f"{response.text[:200]}"
+            )
         if response.status_code >= 400:
             raise ProviderError(
                 f"ollama embedder returned HTTP {response.status_code} "

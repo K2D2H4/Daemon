@@ -87,7 +87,7 @@ import numpy as np
 
 from daemon.clock import local as clock_local
 from daemon.clock import now as clock_now
-from daemon.llm.base import Embedder
+from daemon.llm.base import Embedder, EmbedderRefused
 from daemon.memory import timeparse
 from daemon.memory.base import RecalledItem
 from daemon.memory.curated import MAX_INJECTED
@@ -111,11 +111,6 @@ MAX_QUERY_TOKENS = 32
 """A pasted wall of text would otherwise become a 400-term FTS query."""
 
 BACKFILL_BATCH = 32
-
-BACKFILL_GIVE_UP = 3
-"""Rows in a row that fail one at a time before a backfill concludes the embedder
-is down and stops. Without it a cold Ollama at startup would be asked for each of
-five hundred rows in turn, every one a timeout."""
 
 SHORTEN_FLOOR = 2000
 """A row longer than this that the embedder refuses is tried again by its first
@@ -615,10 +610,12 @@ class MemoryRecall:
           'delegate'`). The last two have no session id to ask about.
 
         What it does not leave out, because no column says anything against it:
-        the daemon's line and any action with no session id on the owner's own
-        surfaces (every row older than schema v12), and the owner-origin request
-        row of a delegated task. A row the door set aside (`quality`) is left
-        out either way.
+        the daemon's line with no session id on the owner's own surfaces (a row
+        older than schema v12), and the owner-origin request row of a delegated
+        task. Nor an action with no session id, which nothing writes: action
+        records began with v12 and carry their turn's session, and a delegated
+        task records none. A row the door set aside (`quality`) is left out
+        either way.
         """
         moment = now or self._now or clock_now()
         span = when or timeparse.date_range(query, clock_local(moment))
@@ -709,7 +706,7 @@ class MemoryRecall:
             room = max(DAY_ROWS - len(hits), 0)
             # One day is read from its morning. A longer range is asked for what
             # came last in it.
-            hits += rest[:room] if span[0] == span[1] else rest[len(rest) - room :]
+            hits += rest[:room] if span[0] == span[1] else rest[max(len(rest) - room, 0) :]
         hits.sort(key=_reading_order)
         return hits
 
@@ -1023,78 +1020,88 @@ class MemoryRecall:
         `index` heals itself. Reports what it managed rather than raising: a cold
         Ollama at startup should not stop the daemon from serving text.
 
-        A batch the embedder refuses is asked for again one row at a time, because
-        one row can fail the request for all of them and the rows come newest
-        first: stopping there would stop every later run at the same batch and
-        leave everything older unembedded for good. A row that fails alone is
-        tried by its beginning (`SHORTEN_FLOOR`), then logged and left out of
-        this process's later runs once a row after it has proved the embedder is
-        answering. `BACKFILL_GIVE_UP` such rows on end with no success between
-        them is a dead embedder instead: the run stops and writes none of them
-        off.
+        Returns fewer than `limit` only when nothing embeddable is left or the
+        embedder stopped answering, which is how the startup loop reads it.
+
+        A batch the embedder refuses (`EmbedderRefused`) is asked for again one
+        row at a time, because one row can fail the request for all of them and
+        the rows come newest first: stopping there would stop every later run at
+        the same batch and leave everything older unembedded for good. A row
+        refused alone is tried by its beginning (`SHORTEN_FLOOR`); refused still,
+        it is logged, left out of this process's later runs, and the row behind
+        the window is fetched in its place. Any other failure is an outage: the
+        run stops with what it has landed, writes nothing off and shortens
+        nothing - a row that timed out is not one to store by its first half.
         """
         if self._embedder is None:
             return 0
-        rows = [
-            row
-            for row in self._store.messages_without_embedding(
-                self._embedder.model, limit + len(self._unembeddable)
-            )
-            if int(row["id"]) not in self._unembeddable
-        ][:limit]
         done = 0
-        for start in range(0, len(rows), BACKFILL_BATCH):
-            batch = rows[start : start + BACKFILL_BATCH]
-            try:
-                vectors = await self._embedder.embed([row["content"] for row in batch])
-            except Exception as exc:  # noqa: BLE001 - partial progress is progress
-                logger.warning("recall: backfill batch failed, trying its rows singly (%s)", exc)
-                landed = await self._backfill_singly(batch)
-                if landed is None:
-                    logger.warning("recall: backfill stopped after %d message(s)", done)
-                    break
-                done += landed
-                continue
-            for row, vector in zip(batch, vectors, strict=False):
-                self._land(int(row["id"]), vector)
-                done += 1
+        while done < limit:
+            want = limit - done
+            rows = [
+                row
+                for row in self._store.messages_without_embedding(
+                    self._embedder.model, want + len(self._unembeddable)
+                )
+                if int(row["id"]) not in self._unembeddable
+            ][:want]
+            settled = done + len(self._unembeddable)
+            for start in range(0, len(rows), BACKFILL_BATCH):
+                batch = rows[start : start + BACKFILL_BATCH]
+                try:
+                    vectors = await self._embedder.embed([row["content"] for row in batch])
+                except EmbedderRefused as exc:
+                    logger.warning("recall: backfill batch refused, trying rows singly (%s)", exc)
+                    landed, answering = await self._backfill_singly(batch)
+                    done += landed
+                    if not answering:
+                        return done
+                    continue
+                except Exception as exc:  # noqa: BLE001 - partial progress is progress
+                    logger.warning("recall: backfill stopped after %d message(s) (%s)", done, exc)
+                    return done
+                for row, vector in zip(batch, vectors, strict=False):
+                    self._land(int(row["id"]), vector)
+                    done += 1
+            if done + len(self._unembeddable) == settled:
+                # Nothing left, or a pass that settled no row: do not spin on it.
+                break
         return done
 
-    async def _backfill_singly(self, batch: list[sqlite3.Row]) -> int | None:
-        """Embed a refused batch row by row, returning how many landed, or None
-        when the embedder is not answering at all."""
+    async def _backfill_singly(self, batch: list[sqlite3.Row]) -> tuple[int, bool]:
+        """Embed a refused batch row by row: how many landed, and whether the
+        embedder was still answering at the end."""
         done = 0
-        failed: list[int] = []
         for row in batch:
-            vector = await self._embed_alone(row["content"])
+            message_id = int(row["id"])
+            try:
+                vector = await self._embed_alone(row["content"])
+            except Exception as exc:  # noqa: BLE001 - an outage; `backfill` says why
+                logger.warning("recall: backfill stopped at message %d (%s)", message_id, exc)
+                return done, False
             if vector is None:
-                failed.append(int(row["id"]))
-                if len(failed) == BACKFILL_GIVE_UP:
-                    return None
-                continue
-            # The embedder answers, so the rows before this one failed on their own.
-            for message_id in failed:
                 logger.warning("recall: message %d cannot be embedded; skipping it", message_id)
-            self._unembeddable.update(failed)
-            failed.clear()
-            self._land(int(row["id"]), vector)
+                self._unembeddable.add(message_id)
+                continue
+            self._land(message_id, vector)
             done += 1
-        return done
+        return done, True
 
     async def _embed_alone(self, content: str) -> list[float] | None:
-        """One text's vector, by a shorter beginning if the whole is refused."""
+        """One text's vector, by a shorter beginning while the embedder refuses
+        the whole; None when it refuses the shortest. Anything but a refusal is
+        the caller's to handle."""
         assert self._embedder is not None
         text = content
         while True:
             try:
                 vectors = await self._embedder.embed([text])
-            except Exception:  # noqa: BLE001 - the caller counts and reports it
-                vectors = []
-            if vectors:
-                return vectors[0]
-            if len(text) <= SHORTEN_FLOOR:
-                return None
-            text = text[: max(len(text) // 2, SHORTEN_FLOOR)]
+            except EmbedderRefused:
+                if len(text) <= SHORTEN_FLOOR:
+                    return None
+                text = text[: max(len(text) // 2, SHORTEN_FLOOR)]
+                continue
+            return vectors[0] if vectors else None
 
     def _land(self, message_id: int, vector: list[float]) -> None:
         assert self._embedder is not None

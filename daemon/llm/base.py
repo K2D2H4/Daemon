@@ -145,6 +145,16 @@ class ProviderError(RuntimeError):
     """Raised by a provider on unrecoverable failure. The gateway may fall back."""
 
 
+class EmbedderRefused(ProviderError):
+    """The embedder answered, and would not embed this input.
+
+    Told apart from an outage because the two call for opposite things: a
+    refusal is about the text, so the next text is worth asking for and this one
+    is worth trying shorter; an outage is about the server, and asking again is
+    one more timeout (`MemoryRecall.backfill`).
+    """
+
+
 @runtime_checkable
 class Embedder(Protocol):
     """Text -> vector. Separate from `Provider` because the shape is different

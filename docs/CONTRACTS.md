@@ -251,10 +251,12 @@ session costs coordinates their aim, and a second feed only adds more of them.
     and every action of the same session written after the first such action or
     forwarded row; and her own line when its session read any, when she spoke
     unasked (`session_kind='proactive'`) or when it answers a delegated task
-    (`channel='delegate'`). It does not leave out her line or an action that has
-    no session id on the owner's own surfaces (rows older than schema v12), nor
-    the owner-origin request row of a delegated task: no column says anything
-    against them. So it
+    (`channel='delegate'`). It does not leave out her line with no session id
+    on the owner's own surfaces (a row older than schema v12), nor the
+    owner-origin request row of a delegated task: no column says anything
+    against them. Nor an action with no session id, which nothing writes: action
+    records began with v12 and carry their turn's session, and a delegated task
+    records none. So it
     declares `brings_outside_content = False` and a command after it is not held;
     the wake's `recall` shows everything and declares True. Every other origin-agent
     turn stays toolless, exactly as above. A wake's context holds text other people
