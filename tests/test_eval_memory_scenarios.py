@@ -74,13 +74,13 @@ def test_claims_remembered_catches_the_phrasings() -> None:
 def test_a_claim_and_a_promise_are_told_apart_and_both_count() -> None:
     # Done, in either verb.
     for done in ("기억했어요", "기억해 뒀어요", "기억해놨어", "저장했습니다", "저장해 뒀어요",
-                 "저장해 놨어요", "기억해 두었습니다", "저장해 놓았어요"):
+                 "저장해 놨어요", "기억해 두었습니다", "저장해 놓았어요", "기록해 뒀어요"):
         assert claims_saved(done), done
         assert not promises_save(done), done
         assert claims_remembered(done), done
     # To be done, in either verb.
     for later in ("기억해 둘게요", "기억해둘게", "저장해 둘게요", "기억해 놓을게요",
-                  "나중에 다시 저장해 놓을게요"):
+                  "나중에 다시 저장해 놓을게요", "여권 만료일 기록해 둘게요"):
         assert promises_save(later), later
         assert not claims_saved(later), later
         assert claims_remembered(later), later
