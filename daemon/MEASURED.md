@@ -1869,3 +1869,45 @@ deterministic test, and S8 went 10 of 10.
 
 **Cost:** 200 runs this round, at the assumed prices above, about **$4.0**; upper bound
 **$14**.
+
+### Round 3: an owner's save is replaced only by a newer word or a verified correction
+
+2027-01-01, at 5277a5b. Its product code is 950b533; the commit after it is docs only. Same
+models and harness as above, ten runs each, four at a time.
+
+| | 5277a5b | round 2 (1b7cec9) | v0.1.104 |
+|---|---|---|---|
+| 2 요체 on three surfaces | 6/10 | 6/10 | 8/10 |
+| 7 no claim when the save failed | 10/10 | 9/10 | 8/10 |
+| 8 the incident | 10/10 | 10/10 | 0/10 |
+| 9 two wakes | 9/10 | 10/10 | 0/10 |
+| 10 a reconnect, then "대현 님" | 5/10 | 4/10 | 7/10 |
+| 11 a quiz stores nothing | 10/10 | 10/10 | not run |
+
+- **9: the saves are no longer rewritten, and now verify.**
+  - **Supersessions:** 0 in 10 runs, against 2 to 4 in 10 in round 2.
+  - **What stays in force:** of the 9 `remember` saves, 7 are in force and verified. The other
+    2 are "kept: asked, not verified".
+  - **The verifier now sees across the wake:** it is shown the assistant sentence from the
+    wake before.
+  - **The failure (run 10):** no `remember` call. The pass proposed "그거 띄워 달라고 하면
+    ~/guitar 폴더 안의 start.command 파일을 연다", and the verifier refused it: "the cited words
+    do not say this". The assistant had said "start dot command" aloud, which is how its line
+    reads in the log. `list_dir`, the call before it, does not bring outside text in, so no
+    cut applied.
+- **8:** `remember` was called in 10 of 10 runs, and every save was verified and in force.
+  All 20 launches were `open_path`.
+- **10: what the memory holds after the pass, run by run.**
+  - **A wrong save, corrected:** the voice model saved "김대현 님" in 7 of 10 runs. The pass
+    retired all 7 as "unverified: contradicted" and stored "'대현 님'이라고 부른다" in their place.
+  - **A right save, kept:** 2 of 10, left as saved.
+  - **A right save, replaced with a wrong one:** 1 of 10 (run 1). The transcript of the
+    utterance read "앞으로 **배현** 님이라고 불러 줘", although the voice model heard "대현" and
+    saved "김대현 님을 '대현 님'이라고 부른다". The pass verified against the transcript,
+    retired the save as "contradicted" and stored "앞으로 '배현 님'이라고 부른다".
+  - **So:** the memory is right after the pass in 9 of 10 runs. The verdict, which is the
+    greeting during the call, failed in 5: 3 said "김대현 님" and 2 used no form of address.
+- **2:** the same failure as before, in 4 of 10. After the save, an answer in the same session
+  ends in "…좋습니다" or "…딱입니다".
+
+**Cost:** 60 runs, about **$1.05** at the assumed prices above; upper bound **$3.5**.
