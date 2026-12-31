@@ -358,6 +358,34 @@ async def test_replacing_what_is_not_an_active_memory_is_refused(
     assert _entries(store) == before
 
 
+@pytest.mark.parametrize(
+    ("old_kind", "new_kind", "what"),
+    [
+        ("instruction", "fact", "말투에 관심이 많다"),
+        ("instruction", "state", "요즘 말투를 연습한다"),
+        ("trait", "instruction", "편하게 반말한다"),
+    ],
+)
+async def test_a_fact_and_a_standing_instruction_never_replace_each_other(
+    tool: Remember, tier: curated.CuratedMemory, store: Store, sessions: SessionTracker,
+    data_dir: Path, old_kind: Any, new_kind: str, what: str,
+) -> None:
+    """`replaces` is a number the model chose. A fact that named an instruction
+    would end something the owner asked for; the pass has the same rule
+    (`Reflection._resolve_updates`). Refused whole, so nothing is half done."""
+    old = await tier.add("해요체로 말한다", kind=old_kind, origin="owner", now=SAID)
+    _say(store, sessions, "나 요즘 말투에 관심 많아, 기억해 줘")
+    before = _entries(store)
+    core = _core(data_dir)
+
+    with pytest.raises(ToolError, match="nothing was saved"):
+        await tool.run({"what": what, "kind": new_kind, "replaces": old})
+
+    assert _entries(store) == before
+    assert _core(data_dir) == core
+    assert _entry(store, old)["status"] == "active"
+
+
 async def test_session_that_read_a_mail_saves_as_pending_and_does_not_inject(
     tool: Remember, store: Store, sessions: SessionTracker, data_dir: Path
 ) -> None:

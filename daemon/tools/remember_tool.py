@@ -381,6 +381,18 @@ class Remember:
                     f"cannot be replaced; {_NOT_SAVED}. Use the number in [#N] before "
                     "the memory, or leave `replaces` out"
                 )
+            # A fact and a standing instruction never displace each other, the
+            # rule a pass keeps too (`Reflection._resolve_updates`): the number
+            # is the model's choice, and a fact naming an instruction would end
+            # something the owner asked for.
+            if (old["kind"] == "instruction") != (kind == "instruction"):
+                raise ToolError(
+                    f"#{replaces} is a standing instruction, which a fact cannot "
+                    f"replace; {_NOT_SAVED}. Leave `replaces` out to save this beside it"
+                    if old["kind"] == "instruction"
+                    else f"#{replaces} is a fact, which a standing instruction cannot "
+                    f"replace; {_NOT_SAVED}. Leave `replaces` out to save this beside it"
+                )
 
         pending = self._store.session_has_outside(session)
         entry_id = await self._write(
