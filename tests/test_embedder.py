@@ -14,7 +14,7 @@ from collections.abc import Callable
 import httpx
 import pytest
 
-from daemon.llm.base import Embedder, ProviderError
+from daemon.llm.base import Embedder, EmbedderRefused, ProviderError
 from daemon.llm.embedders.ollama import KNOWN_DIMENSIONS, MAX_BATCH, OllamaEmbedder
 
 Handler = Callable[[httpx.Request], httpx.Response]
@@ -152,6 +152,22 @@ async def test_http_errors_become_provider_error(status: int) -> None:
     async with mock_client(responder([[1.0]], status=status)) as client:
         with pytest.raises(ProviderError, match=f"HTTP {status}"):
             await OllamaEmbedder(client=client).embed(["안녕"])
+
+
+@pytest.mark.parametrize("status", [400, 413])
+async def test_a_refused_input_is_told_apart_from_an_outage(status: int) -> None:
+    """`MemoryRecall.backfill` goes on past a refusal and stops at an outage."""
+    async with mock_client(responder([[1.0]], status=status)) as client:
+        with pytest.raises(EmbedderRefused):
+            await OllamaEmbedder(client=client).embed(["안녕"])
+
+
+@pytest.mark.parametrize("status", [404, 429, 500, 503])
+async def test_other_http_errors_are_not_a_refusal(status: int) -> None:
+    async with mock_client(responder([[1.0]], status=status)) as client:
+        with pytest.raises(ProviderError) as caught:
+            await OllamaEmbedder(client=client).embed(["안녕"])
+    assert not isinstance(caught.value, EmbedderRefused)
 
 
 async def test_non_json_body_becomes_provider_error() -> None:

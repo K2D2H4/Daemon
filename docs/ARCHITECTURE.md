@@ -107,7 +107,8 @@ flowchart LR
 ```
 
 The two conversation endpoints are transports, and everything they both need is
-`daemon/companion.py`: the current-time block, the persona, the tool rules, which of
+`daemon/companion.py`: the current-time block, the persona, the standing
+instructions, the tool rules, which of
 the commitments in view are past, the recall block with its injection boundary, and
 one message written to markdown, mirrored, and embedded. The time block leads
 because it is a fact about the world rather than an instruction; commitments trail
@@ -195,6 +196,33 @@ have it.
 
 It is `guarded`, so the policy and the audit row are `ToolRunner`'s as for any other tool.
 
+## Living memory
+
+[ADR 0028](adr/0028-memory-is-written-in-the-conversation.md): memory is written
+during the conversation, not only at night, and every surface reads the same one.
+
+| | written by | lives in | read by |
+|---|---|---|---|
+| what was done | `Companion.run_tools` on the owner's turn, through `ActionLog` (`daemon/memory/actions.py`) | `action` records in the day's log, mirrored in `actions` | the next turns' window (`action_notes`), `recall`, the passes (arguments only, never results) |
+| which conversation | `SessionTracker` (`daemon/memory/sessions.py`), one per surface | `session_id` columns | the session pass, `recall`, outside-text checks |
+| saved in the turn | the `remember` tool (`daemon/tools/remember_tool.py`) | `data/memory/core.md` + `memory_entries` (`route='remember'`); `pending` if the session had read outside text | the next reply |
+| standing instructions and facts | `remember`, the passes | `data/memory/core.md` (`## 상시 지시`, `## 지금`) | `StandingReader` (`daemon/memory/standing.py`): every text turn, voice opening, wake context |
+| a lookup | - | - | the owner's `recall` tool (`MemoryRecall.lookup`), no model call |
+
+**The session pass.** `daemon/session_pass.py` decides only *when*: a typed
+conversation books a one-shot for `DAEMON_SESSION_QUIET_MINUTES` after its last row,
+a voice session books one when it closes, and boot re-books what a restart lost.
+`Reflection.run_session` does the pass: the same extraction with the session as its
+range, plus the check `remember` was promised (promote, leave, or retire with the
+reason). A settled session leaves `data/memory/reflections/sessions/<id>.md`. The 04:00
+pass reads only what has no marker, then tidies: exact duplicates, a remembered
+relative day written out as its date, what is past its date.
+
+**Locks.** `pass_lock` keeps one tidy-up pass at a time and is held for a whole run;
+the conversation never takes it. `catchup_lock` is for writing `data/memory/core.md`: passes,
+`remember`, `correct_memory` and the admin's fact buttons take it, and a pass holds
+it only while it writes.
+
 ## The nightly pass
 
 `daemon/reflection.py` runs at **04:00 local time** — not UTC, because "overnight" is a
@@ -206,14 +234,12 @@ wakes rather than queueing a night per missed day; `Reflection.catch_up` covers
 the backlog anyway, oldest first, and skips today because today is still being
 written to.
 
-**What it reads** is one local day of `messages`, selected by `log_file` rather
+**What it reads** is what no session pass settled (above): one local day of `messages`, selected by `log_file` rather
 than a range over `ts` — the log is split on the *local* day while timestamps are
 UTC, so a `BETWEEN` on `ts` would silently reflect on a nine-hour-shifted window.
-Two hygiene rules filter it (PLAN.md 4.2): rows from `proactive` and `reflection`
+One hygiene rule filters it (PLAN.md 4.2): rows from `proactive` and `reflection`
 sessions are excluded, because letting the daemon's own speech become evidence is
-a self-amplifying loop; and rows recall already put in front of the model are
-excluded, because context injected once must not be counted again as new
-evidence.
+a self-amplifying loop.
 
 It also reads **what it already knows**: the active curated tier goes into the
 prompt numbered by row id, so a fact can name the one it replaces
@@ -223,13 +249,14 @@ two different nights — [ADR 0010](adr/0010-supersession-needs-an-id-not-a-name
 has the measurement. The model is never given a delete: retirement is only ever a
 side effect of a successor being written.
 
-**What it writes** is three things, plus the artifact a human reads to check them:
+**What it writes** is four things, plus the artifact a human reads to check them:
 
 | | markdown | mirror |
 |---|---|---|
 | curated facts, always injected | `data/memory/core.md` | `memory_entries` |
 | entity notes, searched and wiki-linked | `data/memory/entities/` | `entities` · `entity_links` |
 | observations, M4's evidence | in the artifact only | `observations`, append-only |
+| standing instructions | `data/memory/core.md` `## 상시 지시` | `memory_entries`, `kind='instruction'` |
 | the artifact | `data/memory/reflections/` | — |
 
 The artifact is written first and is also the idempotence marker: if the file for
@@ -251,7 +278,8 @@ because the day gets marked done either way.
 
 The nightly pass reads one day, so it can only touch a fact that day's talk
 touches. `daemon/memory/consolidation.py` runs Monday 05:30 (beside persona
-evolution, under the same `catchup_lock`) and shows one model call every active
+evolution, under the same `pass_lock`; it takes `catchup_lock` only while
+writing) and shows one model call every active
 fact plus the owner's last seven days; each ruling - keep, confirm, retire,
 expire, merge, re-kind - is applied by code only on the owner's cited words, at
 most five removals a run, announced in `data/memory/consolidation/` and
@@ -475,7 +503,8 @@ whose sentence never reached the file is a fact that exists only in the
 rebuildable index, and no rebuild can invent it.
 
 Since schema v10 ([ADR 0022](adr/0022-facts-carry-age-and-evidence.md)) the file
-has two sections — `## 지금` for active facts and `## 이력` for the ones that ended —
+has sections - `## 지금` for active facts and `## 이력` for the ones that ended, and
+since v12 `## 상시 지시` and `## 확인 대기`, the two headings a rebuild reads back -
 and every change of status takes the same three steps: `CuratedMemory.set_status`
 (retire, expire, restore) and `curated.expire_due` (a `valid_until` that passed,
 run once at boot and inside every rewrite). Each bullet ends in a stamp such as
@@ -483,7 +512,9 @@ run once at boot and inside every rewrite). Each bullet ends in a stamp such as
 a rebuild restores bodies and history but never a kind or a date.
 
 That is also why `daemon reindex` now restores all three tiers rather than just
-messages. A rebuild that only replayed the log would drop every curated fact and
+messages. Boot (and a standalone `daemon voice`) replays the log, and when the
+mirror holds no memory at all it runs those same three rebuilds, so a lost database
+never gets `data/memory/core.md` rewritten from nothing. A rebuild that only replayed the log would drop every curated fact and
 every entity note — the exact loss non-negotiable 1 exists to make impossible.
 What it cannot restore is provenance: rebuilt facts come back with default
 importance, no supersession key, and `origin='system'`, which is deliberately

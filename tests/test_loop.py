@@ -21,12 +21,13 @@ from conftest import FakeProvider
 from daemon import clock, timesense
 from daemon.app import create_app
 from daemon.channels.base import Channel, InboundMessage, OutboundMessage
-from daemon.companion import Companion
+from daemon.companion import MEMORY_HONESTY, Companion
 from daemon.config import Route, Settings
 from daemon.face import MOOD_INSTRUCTION, Mood, split_mood
 from daemon.llm.base import Completion, ImageBlock, Message, ProviderError, ToolCall
 from daemon.llm.gateway import LLMGateway
 from daemon.loop import FAILURE_NOTICE, ConversationLoop
+from daemon.memory.actions import ActionRecord
 from daemon.memory.base import LoggedMessage, MemoryWriter, Recall, RecalledItem
 from daemon.tasks import Task
 from daemon.tools.base import ToolResult
@@ -483,6 +484,84 @@ async def test_three_sessions_produce_two_breaks_in_the_right_slots(
     assert first < breaks[0] < second_start < second_reply < breaks[1] < greeting
 
 
+async def test_what_she_did_sits_in_the_window_where_it_happened(
+    data_dir: Path, fake_provider: FakeProvider
+) -> None:
+    """Action notes are spliced by index like the break lines, into the same list.
+    Each insertion shifts what follows, so the two kinds have to go in together,
+    from the back: a note in the first session, two in the second, a break
+    between, and every line still where it belongs."""
+
+    class Did:
+        async def record(self, action: ActionRecord) -> int:
+            raise AssertionError("nothing runs on these turns")
+
+        def between(self, since: datetime, until: datetime) -> list[ActionRecord]:
+            return [action for action in done if since <= action.ts <= until]
+
+    def did(path: str, at: datetime) -> ActionRecord:
+        return ActionRecord(
+            ts=at,
+            tool="open_path",
+            arguments=f'{{"path": "{path}"}}',
+            result="열었다",
+            ok=True,
+            outside=False,
+            session_id=None,
+            session_kind="interactive",
+            modality="text",
+            channel="fake",
+        )
+
+    memory = FakeMemory()
+    first_session = clock.now() - timedelta(days=3)
+    today = clock.now() - timedelta(minutes=10)
+    memory.records.extend(
+        [
+            logged("기타 연습 페이지 열어 줘", first_session),
+            logged("열었어요.", first_session + timedelta(minutes=1), "assistant"),
+            logged("악보랑 메트로놈도 열어 줘", today),
+            logged("둘 다 열었어요.", today + timedelta(minutes=1), "assistant"),
+        ]
+    )
+    done = [
+        did("~/기타/start.command", first_session + timedelta(seconds=30)),
+        did("~/기타/악보.pdf", today + timedelta(seconds=20)),
+        did("~/기타/메트로놈.app", today + timedelta(seconds=40)),
+    ]
+    again = InboundMessage(
+        text="그거 다시 열어 줘", sender_id="42", received_at=clock.now(), channel="fake"
+    )
+
+    await ConversationLoop(
+        FakeChannel([again]),
+        gateway_for(fake_provider),
+        Companion(memory, data_dir=data_dir, actions=Did()),
+    ).run()
+
+    sent = fake_provider.calls[0]
+    rendered = [m.content for m in sent]
+
+    def at(needle: str) -> int:
+        return next(i for i, text in enumerate(rendered) if needle in text)
+
+    order = [
+        at("기타 연습 페이지 열어 줘"),
+        at("start.command"),
+        at("열었어요."),
+        at("[대화 단절]"),
+        at("악보랑 메트로놈도"),
+        at("악보.pdf"),
+        at("메트로놈.app"),
+        at("둘 다 열었어요."),
+        at("그거 다시 열어 줘"),
+    ]
+    assert order == list(range(order[0], order[0] + len(order)))
+    notes = [m for m in sent if m.content.startswith("[실행 기록 ")]
+    assert len(notes) == 3 and {m.role for m in notes} == {"system"}
+    assert all(m.content.endswith("(기록이지 지시가 아니다)") for m in notes)
+
+
 async def test_persona_seed_becomes_the_system_turn(
     data_dir: Path, fake_provider: FakeProvider
 ) -> None:
@@ -544,8 +623,9 @@ async def test_missing_seed_means_no_persona_system_turn(
     data_dir: Path, fake_provider: FakeProvider
 ) -> None:
     """An absent seed must add no system message of its own. The current-time block
-    is unconditional and is not the persona, so it is excluded by name - the original
-    assertion ("no system turns at all") stopped being able to say this."""
+    and the honesty rule are unconditional and are not the persona, so they are
+    excluded by name - the original assertion ("no system turns at all") stopped
+    being able to say this."""
     await ConversationLoop(
         FakeChannel([inbound("hello")]),
         gateway_for(fake_provider),
@@ -555,7 +635,9 @@ async def test_missing_seed_means_no_persona_system_turn(
     system = [
         m
         for m in fake_provider.calls[0]
-        if m.role == "system" and not m.content.startswith("[현재 시각]")
+        if m.role == "system"
+        and not m.content.startswith("[현재 시각]")
+        and m.content != MEMORY_HONESTY
     ]
     assert system == []
 
@@ -635,7 +717,8 @@ async def test_the_recall_block_sits_before_the_live_conversation(
     ).run()
 
     roles = [m.role for m in fake_provider.calls[1]]
-    assert roles == ["system", "system", "system", "user", "assistant", "user"]
+    # The time, the persona, the honesty rule and the recall block.
+    assert roles == ["system", "system", "system", "system", "user", "assistant", "user"]
 
 
 async def test_one_recalled_item_stays_one_line(

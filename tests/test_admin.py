@@ -1841,3 +1841,107 @@ def test_a_failed_load_leaves_neither_hold_button_clickable(tmp_path: Path) -> N
 
     assert "#pro-pause" in catch and "#pro-resume" in catch
     assert "style.display='none'" in catch
+
+
+# --- "Don't bring up" (docs/adr/0028) -----------------------------------------
+
+
+def _no_mention(tmp_path: Path, fact_id: int) -> int:
+    from daemon.app import DB_FILENAME
+    from daemon.memory.store import Store
+
+    store = Store.open(tmp_path / DB_FILENAME)
+    try:
+        return store.entry_by_id(fact_id)["no_mention"]
+    finally:
+        store.close()
+
+
+def test_mention_route_sets_and_clears_the_flag(tmp_path: Path) -> None:
+    job, home = _facts_install(tmp_path)
+    client = _fact_client(tmp_path)
+
+    hushed = client.post(f"/admin/api/memory/{job}/mention", json={"no_mention": True})
+
+    assert hushed.status_code == 200
+    assert hushed.json() == {"id": job, "no_mention": True, "changed": True}
+    assert (_no_mention(tmp_path, job), _no_mention(tmp_path, home)) == (1, 0)
+    # Still a fact: active, on the page, and marked there.
+    assert _fact_row(tmp_path, job)[0] == "active"
+    listed = {f["id"]: f for f in client.get("/admin/api/memory").json()["facts"]}
+    assert listed[job]["no_mention"] is True
+    again = client.post(f"/admin/api/memory/{job}/mention", json={"no_mention": True})
+    assert again.json()["changed"] is False
+
+    back = client.post(f"/admin/api/memory/{job}/mention", json={"no_mention": False})
+
+    assert back.json() == {"id": job, "no_mention": False, "changed": True}
+    assert _no_mention(tmp_path, job) == 0
+    assert not client.app.state.catchup_lock.locked()
+
+
+def test_mention_route_on_unknown_id_is_404(tmp_path: Path) -> None:
+    _facts_install(tmp_path)
+
+    response = _fact_client(tmp_path).post(
+        "/admin/api/memory/999/mention", json={"no_mention": True}
+    )
+
+    assert response.status_code == 404
+    assert "999" in response.json()["detail"]
+
+
+@pytest.mark.parametrize("body", [{}, {"no_mention": "true"}, {"no_mention": 1}, []])
+def test_mention_route_refuses_anything_but_a_bool(tmp_path: Path, body: object) -> None:
+    job, _ = _facts_install(tmp_path)
+
+    response = _fact_client(tmp_path).post(f"/admin/api/memory/{job}/mention", json=body)
+
+    assert response.status_code == 400
+    assert _no_mention(tmp_path, job) == 0
+
+
+def test_mention_route_is_a_409_while_a_pass_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    from daemon.admin import routes
+
+    job, _ = _facts_install(tmp_path)
+    client = _fact_client(tmp_path)
+    monkeypatch.setattr(routes, "FACT_LOCK_WAIT_SECONDS", 0.05)
+    asyncio.run(client.app.state.catchup_lock.acquire())
+
+    response = client.post(f"/admin/api/memory/{job}/mention", json={"no_mention": True})
+
+    assert response.status_code == 409
+    assert "not changed" in response.json()["detail"]
+    assert _no_mention(tmp_path, job) == 0
+
+
+def test_page_copy_has_no_hangul(tmp_path: Path) -> None:
+    """The pixel font has no Hangul, and these are the words this page added."""
+    html = _served_index(tmp_path)
+    section = html[html.index('<section id="view-memory">') :]
+    section = section[: section.index("</section>")]
+    script = html[html.index("// --- memory & persona") : html.index("function entityRow(")]
+
+    copy_lines = [line for line in script.splitlines() if not line.lstrip().startswith("//")]
+    assert not re.search("[가-힣]", section)
+    assert not re.search("[가-힣]", "\n".join(copy_lines))
+    assert ">INSTRUCTIONS<" in section and ">WAITING TO BE CHECKED<" in section
+    assert section.index(">PROFILE<") < section.index(">INSTRUCTIONS<") < section.index(">FACTS<")
+    for copy in (
+        "Saved in conversation",
+        "Session tidy-up",
+        "Nightly",
+        "Don't bring up",
+        "Bring up again",
+        "Saved in conversation, then withdrawn: ",
+    ):
+        assert copy in script, copy
+    assert "/admin/api/memory/${id}/mention" in script
+    # A hushed fact is not always injected, so the header must not say so.
+    assert "always injected" not in html and "active fact(s)" in html
+    assert "r.ended" in script

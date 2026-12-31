@@ -576,6 +576,21 @@ def test_a_recall_limit_below_one_fails_at_startup() -> None:
         make_settings(provider="ollama", recall_limit=0)
 
 
+def test_the_quiet_that_ends_a_typed_conversation_is_twenty_minutes_and_a_setting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert make_settings(provider="ollama").session_quiet_minutes == 20
+    monkeypatch.setenv("DAEMON_PROVIDER", "ollama")
+    monkeypatch.setenv("DAEMON_SESSION_QUIET_MINUTES", "45")
+    assert Settings(_env_file=None).session_quiet_minutes == 45
+
+
+def test_a_session_quiet_below_one_minute_fails_at_startup() -> None:
+    # Zero would make every typed message its own conversation.
+    with pytest.raises(ConfigError, match="DAEMON_SESSION_QUIET_MINUTES"):
+        make_settings(provider="ollama", session_quiet_minutes=0)
+
+
 def test_a_non_positive_half_life_fails_at_startup() -> None:
     # Zero or negative makes the recency term undefined rather than aggressive.
     with pytest.raises(ConfigError, match="DAEMON_RECALL_HALF_LIFE_DAYS"):

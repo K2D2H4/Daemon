@@ -18,10 +18,11 @@ import secrets
 import sys
 import time
 from collections import deque
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, contextmanager, nullcontext, suppress
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -32,7 +33,15 @@ from fastapi import FastAPI
 from daemon import __version__, mic_floor, voice_reports
 from daemon.channels.base import Channel
 from daemon.clock import now_iso
-from daemon.companion import DESKTOP_CONTRACT, Companion, ResolveId, render_owner
+from daemon.companion import (
+    DESKTOP_CONTRACT,
+    MEMORY_HONESTY,
+    VOICE_MANNER,
+    Companion,
+    ResolveId,
+    StandingMemory,
+    render_owner,
+)
 from daemon.config import (
     ANTHROPIC,
     DESKTOP_VOICE_MODELS,
@@ -52,13 +61,16 @@ from daemon.face_clips import ClipQueue, wanted
 from daemon.llm.base import Provider, ToolSpec
 from daemon.llm.gateway import LLMGateway
 from daemon.loop import ConversationLoop
+from daemon.memory.actions import ActionLog
 from daemon.memory.base import MemoryWriter, Recall
 from daemon.memory.consolidation import Consolidation, ConsolidationResult
+from daemon.memory.sessions import SessionTracker
 from daemon.ollama_process import LocalOllama
 from daemon.persona.evolve import EvolutionResult, PersonaEvolution
 from daemon.proactivity.tick import ProactiveTick
 from daemon.proactivity.wake import Wake
 from daemon.reflection import Reflection, Result
+from daemon.session_pass import SessionSchedule, unsettled_sessions, waiting_sessions
 from daemon.tasks import Task
 from daemon.tools.schema import DESKTOP_TOOL_NAME
 
@@ -176,7 +188,7 @@ land before evolution reads them."""
 CONSOLIDATION_MINUTE = 30
 """Weekly memory consolidation: the same Monday, half an hour after persona
 evolution starts. Beside it rather than on top of it only so the two logs read
-in order - both take `catchup_lock`, so the minute decides nothing about safety,
+in order - both take `pass_lock`, so the minute decides nothing about safety,
 and the order between them does not matter: one reads observations, the other
 the curated tier."""
 
@@ -220,6 +232,21 @@ def create_app(
     app.state.tools = None
     app.state.tools_status = "not started"
     app.state.voice_runtime = None
+    # The text surface's `SessionTracker` and what books a session's pass off it.
+    # Both are set by the lifespan; None until then, and the tracker stays None
+    # when nothing could be opened to continue a conversation from.
+    app.state.text_sessions = None
+    app.state.session_schedule = None
+
+    def open_voice() -> set[str]:
+        """The voice session open right now, if there is one. What a pass asks
+        before it reads a voice session as over: such a session ends when it is
+        closed, and until then it is still being spoken in."""
+        runtime = app.state.voice_runtime
+        current = runtime.sessions.current if runtime is not None else None
+        return {current} if current is not None else set()
+
+    app.state.open_voice = open_voice
     app.state.voice_standby = None
     app.state.wake_gate = None
     app.state.mcp = None
@@ -332,17 +359,29 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.gateway = gateway
 
     scheduler = AsyncIOScheduler(timezone="UTC")
-    # One lock shared by the two catch-up crons and the boot task below. Each cron's
-    # `max_instances=1` only stops it overlapping *itself*; it says nothing about the
-    # boot task, which fires at startup and can land on top of a ~04:00 cron with a
-    # backlog. Two `run(date)` for one day would double-write the append-only
-    # reflection artifact and double-insert its observations (append-only, no dedup),
-    # corrupting the M4 log clock (docs/PLAN.md 8.1). Whoever acquires it second finds
-    # the day's artifact/diary already written and skips.
-    catchup_lock = asyncio.Lock()
+    # Two locks, because "one tidy-up pass at a time" and "one writer of core.md
+    # at a time" stopped being the same thing once memory is written in the
+    # conversation (docs/adr/0028).
+    #
+    # `pass_lock` is shared by the catch-up crons and the boot task below, and held
+    # for a whole run. Each cron's `max_instances=1` only stops it overlapping
+    # *itself*; it says nothing about the boot task, which fires at startup and can
+    # land on top of a ~04:00 cron with a backlog. Two `run(date)` for one day would
+    # double-write the append-only reflection artifact and double-insert its
+    # observations (append-only, no dedup), corrupting the M4 log clock
+    # (docs/PLAN.md 8.1). Whoever acquires it second finds the day's artifact/diary
+    # already written and skips. The conversation never takes this one.
+    pass_lock = asyncio.Lock()
     # Exposed so the admin's "run now" buttons take the very same lock. Without
     # this they would be a third writer beside the cron and the boot task, and the
     # comment above says what two `run(date)` for one day costs.
+    app.state.pass_lock = pass_lock
+    # `catchup_lock` (the name is kept) is the lock for writing `core.md`:
+    # `correct_memory` and the admin's fact buttons wait three seconds for it. A
+    # pass used to hold it across its model calls - minutes - and a correction
+    # made meanwhile was refused. Now a pass takes it only for the stretch that
+    # writes, and reads again what it is about to change once it has it.
+    catchup_lock = asyncio.Lock()
     app.state.catchup_lock = catchup_lock
     # Local time, not UTC: "overnight" is a fact about the person asleep next to
     # the machine, and a UTC 04:00 lands mid-afternoon in KST. The 5-minute
@@ -353,7 +392,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         hour=REFLECT_HOUR,
         minute=0,
         timezone=None,
-        args=[settings, catchup_lock],
+        args=[settings, pass_lock, catchup_lock, app.state.open_voice],
         id="reflection",
         # A pass that overruns until the next night's must not stack up, and a
         # machine that was asleep at 04:00 should still reflect when it wakes -
@@ -369,7 +408,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         hour=PERSONA_HOUR,
         minute=0,
         timezone=None,
-        args=[settings, catchup_lock],
+        args=[settings, pass_lock, catchup_lock],
         id="persona-evolution",
         # Same guards as reflection: an overrunning pass must not stack, and a
         # machine asleep on Monday morning should still evolve when it wakes -
@@ -386,7 +425,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         hour=PERSONA_HOUR,
         minute=CONSOLIDATION_MINUTE,
         timezone=None,
-        args=[settings, catchup_lock],
+        args=[settings, pass_lock, catchup_lock],
         id="memory-consolidation",
         # Same guards again. `Consolidation.run`'s weekly artifact makes a late
         # or repeated fire a no-op at zero model cost, and a week the model
@@ -450,6 +489,46 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
                 # so the only effect would be several rounds of judging in one second.
                 misfire_grace_time=60,
             )
+    # A conversation is settled when it ends, not at night (docs/adr/0028): each
+    # typed row books a one-shot for `quiet` after it, and a voice session's close
+    # books one for now. Outside the `proactive_enabled` block above and reading
+    # no proactive setting - the wake loop has a "conversation ended" of its own,
+    # in one mode and behind a daily fuse, and this must run in every mode.
+
+    def _book_session_pass(
+        job_id: str, at: datetime, fn: Callable[[], Awaitable[None]]
+    ) -> None:
+        # `replace_existing` is the whole mechanism: the next row's booking moves
+        # this one. No misfire grace, so a machine that slept through the time
+        # still runs it on waking - the pass finds its own marker if it is late
+        # twice.
+        scheduler.add_job(
+            fn, "date", run_date=at, id=job_id, replace_existing=True, misfire_grace_time=None
+        )
+
+    async def _run_session_pass(session_id: str) -> None:
+        await _session_pass(
+            settings, session_id, pass_lock, catchup_lock, app.state.open_voice
+        )
+
+    def _session_saved(session_id: str) -> bool:
+        # Asked when a voice session closes with nothing of the owner's recorded
+        # in it. A mirror that cannot say costs the booking, not the close: the
+        # night reads a session that holds a memory nobody ruled on.
+        try:
+            with open_store(settings) as mirror:
+                return bool(mirror.entries_for_session(session_id, route="remember"))
+        except Exception:
+            logger.exception("could not tell whether session %s saved a memory", session_id)
+            return False
+
+    session_schedule = SessionSchedule(
+        quiet=timedelta(minutes=settings.session_quiet_minutes),
+        schedule=_book_session_pass,
+        run=_run_session_pass,
+        saved=_session_saved,
+    )
+    app.state.session_schedule = session_schedule
     scheduler.start()
     app.state.scheduler = scheduler
 
@@ -462,6 +541,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     embedder: Any = None
     tools: Any = None
     store: Any = None
+    text_sessions: SessionTracker | None = None
     if channel is None or memory is None:
         try:
             io = _build_io(settings)
@@ -483,8 +563,19 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
             # must exist even when voice/wake is off so that assembly does not
             # depend on this `if`.
             app.state.delegate_wake = asyncio.Event()
+            text_sessions = _session_tracker(settings, "text", store)
+            text_sessions.subscribe(on_row=session_schedule.touched)
+            # A conversation the last process left inside its quiet gap had a
+            # one-shot that died with that process. Booked again here, or nothing
+            # would be until the owner's next line - or the night.
+            _rebook_waiting_sessions(settings, store, session_schedule)
             tools, app.state.mcp, app.state.tools_status = await _build_tools(
-                settings, io.store, face=app.state.face, catchup_lock=catchup_lock
+                settings,
+                io.store,
+                face=app.state.face,
+                catchup_lock=catchup_lock,
+                sessions=text_sessions,
+                recall=recall,
             )
             app.state.tools = tools
             if settings.voice_enabled and settings.wake_enabled:
@@ -503,6 +594,11 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
                         face=app.state.face,
                         catchup_lock=catchup_lock,
                     )
+                    # Rows are only counted, so a session nobody spoke in is not
+                    # settled; the close is what books the pass.
+                    app.state.voice_runtime.sessions.subscribe(
+                        on_row=session_schedule.touched, on_close=session_schedule.closed
+                    )
                 except Exception as exc:
                     # The wake round falls back to building its own per call -
                     # slower, never deaf.
@@ -518,6 +614,12 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     # below.
     app.state.channel = channel
     app.state.memory = memory
+    if text_sessions is None and channel is not None and memory is not None:
+        # An injected channel and writer, where nothing above ran: a tracker with
+        # no store behind it to continue from.
+        text_sessions = _session_tracker(settings, "text")
+        text_sessions.subscribe(on_row=session_schedule.touched)
+    app.state.text_sessions = text_sessions
     if channel is not None and memory is not None:
         loop = ConversationLoop(
             channel,
@@ -532,6 +634,12 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
                 resolve_id=resolve_id,
                 tools=tools,
                 shell=settings.tools_shell,
+                # The one the tool layer above was given, and the one whose rows
+                # book the session pass.
+                sessions=text_sessions,
+                # None with an injected writer, like the store itself.
+                actions=ActionLog(settings.data_dir, store) if store is not None else None,
+                standing=_standing_memory(store),
             ),
             max_tool_rounds=settings.tools_max_rounds,
             face=app.state.face,
@@ -559,6 +667,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
             from daemon.proactivity.speaker import LocalSpeaker
 
             def _delegate_companion_factory() -> Companion:
+                # No `sessions`: a delegated task's rows belong to no conversation.
                 return Companion(
                     memory,
                     data_dir=settings.data_dir,
@@ -569,6 +678,9 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
                     resolve_id=resolve_id,
                     tools=tools,
                     shell=settings.tools_shell,
+                    # A delegated task is still her, doing what the owner asked for:
+                    # the same standing instructions as the turn that queued it.
+                    standing=_standing_memory(store),
                 )
 
             run_request = build_run_request(
@@ -652,7 +764,8 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         # catch-up reads the mirror `_build_io` has just rebuilt from markdown - if
         # that failed (`memory is None`) there is nothing to read.
         app.state.reflection_boot_task = asyncio.create_task(
-            _boot_catchup(settings, catchup_lock), name="reflection-boot-catchup"
+            _boot_catchup(settings, pass_lock, catchup_lock, app.state.open_voice),
+            name="reflection-boot-catchup",
         )
 
     # The face's second mouth, if it is switched on and assembled. Built before the
@@ -875,6 +988,31 @@ def _build_channel(settings: Settings, store: Any) -> Channel:
     )
 
 
+def _restore_curated(data_dir: Path, store: Store) -> None:
+    """After `reindex`, which replays only the log: put back what `core.md`, the
+    entity notes and `learned.md` hold when the mirror has no memory at all.
+
+    `core.md` is rewritten whole from the mirror, so booting on a lost database
+    without this would erase every earlier memory at the next write
+    (docs/CONTRACTS.md 1). The same three calls as `daemon reindex`. Only into an
+    empty mirror: a populated one is never touched from the files here.
+    """
+    from daemon.memory.curated import core_path
+    from daemon.memory.curated import rebuild as rebuild_curated
+    from daemon.memory.entities import rebuild as rebuild_entities
+    from daemon.persona.rules import rebuild as rebuild_persona_rules
+
+    if not core_path(data_dir).exists():
+        return
+    if store.conn.execute("SELECT 1 FROM memory_entries LIMIT 1").fetchone() is not None:
+        return
+    restored = rebuild_curated(data_dir, store)
+    rebuild_entities(data_dir, store)
+    rebuild_persona_rules(data_dir, store)
+    if restored:
+        logger.info("restored %d memory entry(ies) from core.md into an empty mirror", restored)
+
+
 def _build_io(settings: Settings) -> _IO:
     """Wire the concrete channel, memory writer and recall, plus their teardown.
 
@@ -904,6 +1042,8 @@ def _build_io(settings: Settings) -> _IO:
         # crash between the two writes, or a deleted database. Without this the
         # markdown being the source of truth is a claim nothing acts on.
         reindex(settings.data_dir, store)
+        # Before anything can rewrite core.md, the expiry below included.
+        _restore_curated(settings.data_dir, store)
         # A fact whose hard end passed while the process was down - a flight, a
         # deadline - moves to history before the first turn, in core.md and then
         # the mirror. Not fatal: `Store.active_entries` applies the same date
@@ -1043,7 +1183,10 @@ def _build_recall(settings: Settings, store: Any) -> tuple[Recall | None, str, A
     try:
         embedder = OllamaEmbedder(settings.ollama_base_url, settings.embed_model)
         recall = MemoryRecall(
-            store, embedder, half_life_days=settings.recall_half_life_days
+            store,
+            embedder,
+            half_life_days=settings.recall_half_life_days,
+            data_dir=settings.data_dir,
         )
         return recall, "ready", embedder
     except Exception as exc:
@@ -1517,7 +1660,12 @@ async def build_wake(
     return wake, close
 
 
-async def build_reflection(settings: Settings) -> tuple[Reflection, Callable[[], Awaitable[None]]]:
+async def build_reflection(
+    settings: Settings,
+    *,
+    write_lock: asyncio.Lock | None = None,
+    open_voice: Callable[[], Collection[str]] | None = None,
+) -> tuple[Reflection, Callable[[], Awaitable[None]]]:
     """A `Reflection` and the coroutine that releases what it holds.
 
     Assembled here because this is the only file allowed to import concrete
@@ -1525,11 +1673,21 @@ async def build_reflection(settings: Settings) -> tuple[Reflection, Callable[[],
     scheduler runs. Returning the closer rather than a context manager keeps it
     usable from both a CLI command and a scheduled job without one of them
     pretending to be the other.
+
+    `write_lock` is `app.state.catchup_lock` inside the resident, and None from
+    the CLI - another process, which the lock does not reach.
+
+    **`harden_existing` runs only without one.** It stats every file under
+    `data/`, which was a nightly cost while this was built once a night; a pass
+    now follows every conversation. Inside the resident, boot has already done
+    it (`_build_io`) and everything written since was created private.
+    `daemon reflect` is its own process and its own boot, so it still does.
     """
     from daemon.fs import harden_existing
     from daemon.memory.store import Store
 
-    harden_existing(settings.data_dir)
+    if write_lock is None:
+        harden_existing(settings.data_dir)
     store = Store.open(settings.data_dir / DB_FILENAME)
     providers = _build_providers(settings)
     gateway = LLMGateway(providers, settings.routing_table(), fallback=settings.fallback_route())
@@ -1542,18 +1700,27 @@ async def build_reflection(settings: Settings) -> tuple[Reflection, Callable[[],
                 with suppress(Exception):
                     await closer()
 
-    return Reflection(settings.data_dir, store, gateway), close
+    reflection = Reflection(
+        settings.data_dir,
+        store,
+        gateway,
+        write_lock=write_lock,
+        # When a typed conversation counts as over: the gap its tracker cuts on.
+        quiet=timedelta(minutes=settings.session_quiet_minutes),
+        open_voice=open_voice,
+    )
+    return reflection, close
 
 
 async def build_consolidation(
-    settings: Settings,
+    settings: Settings, *, write_lock: asyncio.Lock | None = None
 ) -> tuple[Consolidation, Callable[[], Awaitable[None]]]:
     """A `Consolidation` and the coroutine that releases what it holds.
 
     `build_reflection` again, and its own `Store` for the reason that one has
     one: the pass rewrites `core.md` with a transaction held open across an
     fsync, and doing that on the connection the conversation loop writes through
-    would put a turn's insert inside it.
+    would put a turn's insert inside it. `write_lock` as in `build_reflection`.
     """
     from daemon.fs import harden_existing
     from daemon.memory.curated import CuratedMemory
@@ -1580,6 +1747,7 @@ async def build_consolidation(
             gateway,
             CuratedMemory(settings.data_dir, store),
             EntityNotes(settings.data_dir, store),
+            write_lock=write_lock,
         ),
         close,
     )
@@ -1624,14 +1792,14 @@ async def build_memory_review(
 
 
 async def build_persona_evolution(
-    settings: Settings,
+    settings: Settings, *, write_lock: asyncio.Lock | None = None
 ) -> tuple[PersonaEvolution, Callable[[], Awaitable[None]]]:
     """A `PersonaEvolution` and the coroutine that releases what it holds.
 
     Follows `build_reflection` exactly, for the same reason: this is the only
     file allowed to import concrete providers, and `daemon persona evolve` needs
     the same object the Monday scheduler job runs - a scheduled pass nobody can
-    run by hand is a pass nobody can verify.
+    run by hand is a pass nobody can verify. `write_lock` as in `build_reflection`.
     """
     from daemon.fs import harden_existing
     from daemon.memory.store import Store
@@ -1658,6 +1826,10 @@ async def build_persona_evolution(
             max_new=settings.persona_max_new_per_cycle,
             min_observations=settings.persona_min_observations,
             proactive_scope=settings.proactive_mode == "wake",
+            # What the owner asked for directly, so the pass does not infer a
+            # rule that repeats or contradicts it.
+            instructions=lambda: [row["body"] for row in store.active_instructions()],
+            write_lock=write_lock,
         ),
         close,
     )
@@ -2342,7 +2514,10 @@ async def _proactive_wake_poll(
 
 
 async def run_reflection_now(
-    settings: Settings, lock: asyncio.Lock | None
+    settings: Settings,
+    lock: asyncio.Lock | None,
+    write_lock: asyncio.Lock | None = None,
+    open_voice: Callable[[], Collection[str]] | None = None,
 ) -> list[Result]:
     """Reflect on every unreflected day, and *raise* if it could not.
 
@@ -2351,21 +2526,213 @@ async def run_reflection_now(
     button press has a person waiting for the answer, and swallowing there would
     report success for a pass that never reached the model.
 
-    `lock` is `app.state.catchup_lock`: the same one the cron and the boot task
-    take, because this is a third writer of the same append-only artifact.
+    `lock` is `app.state.pass_lock`: the same one the cron and the boot task
+    take, because this is a third writer of the same append-only artifact. It is
+    held for the whole run, and nothing in a conversation waits on it.
 
-    After the days are reflected on, and under the same lock, how each message she
-    sent first landed is written down as observations (`_observe_outcomes`).
+    `write_lock` is `app.state.catchup_lock`, the lock for writing `core.md`. It
+    is not held around the pass: the pass is handed it and holds it only while
+    it writes (`Reflection._reflect`), so a correction made while the model is
+    out is not refused.
+
+    After the days are reflected on, and under the same `lock`, how each message
+    she sent first landed is written down as observations (`_observe_outcomes`).
+    That is a sqlite write on a connection of its own, so it takes `write_lock`
+    for its moment too: a correction holds its transaction open across a file
+    fsync, and a write landing inside that fails on a locked database.
+
+    Before the days, and under the same `lock` too: every recent conversation
+    that is over and that no pass has settled (`_settle_unsettled`). Its own
+    one-shot was lost to a restart, or ran and could not reach the model.
+
+    `open_voice` is `app.state.open_voice`: the voice session open right now,
+    which neither that sweep nor the night may read as over. None from
+    `daemon reflect`, where no voice surface shares the process.
     """
-    reflection_pass, close = await build_reflection(settings)
+    reflection_pass, close = await _build_pass(settings, write_lock, open_voice)
     try:
         async with lock if lock is not None else nullcontext():
+            await _settle_unsettled(settings, reflection_pass, write_lock, open_voice)
             results = await reflection_pass.catch_up()
-            _observe_outcomes(settings)
+            async with write_lock if write_lock is not None else nullcontext():
+                _observe_outcomes(settings)
             return results
     finally:
         with suppress(Exception):
             await close()
+
+
+async def _build_pass(
+    settings: Settings,
+    write_lock: asyncio.Lock | None,
+    open_voice: Callable[[], Collection[str]] | None,
+) -> tuple[Reflection, Callable[[], Awaitable[None]]]:
+    """`build_reflection`, handed `open_voice` only where there is one - so the
+    CLI's call, and every stand-in for it, keeps the two arguments it has."""
+    if open_voice is None:
+        return await build_reflection(settings, write_lock=write_lock)
+    return await build_reflection(settings, write_lock=write_lock, open_voice=open_voice)
+
+
+async def _settle_unsettled(
+    settings: Settings,
+    reflection_pass: Reflection,
+    write_lock: asyncio.Lock | None = None,
+    open_voice: Callable[[], Collection[str]] | None = None,
+) -> None:
+    """Run the session pass over each recent conversation that ended unsettled.
+
+    What a scheduled one-shot cannot promise: it lives in the scheduler's
+    memory, so a restart loses it, and one that ran while the model was down
+    left no marker. This is called first by everything that runs the nightly
+    pass - the boot catch-up, the 04:00 cron, the admin's button - so such a
+    conversation waits for the next of those and not for its day to come up.
+
+    Only the last two days, and only sessions with a row a pass may read
+    (`unsettled_sessions`): after a rebuild every restored row sits in a guessed
+    session, and going over each of those would be a model call per
+    conversation in the whole history, with nothing it could store. Older ones
+    are read with their day by the nightly pass itself.
+
+    **A voice session that is still open is not one of them** (`open_voice`).
+    The cron, the admin's button and a boot can all arrive while the owner is
+    mid-sentence; settling it then would mark it done with half of it unread.
+
+    **A voice session nobody closed is judged first** (`_judge_orphans`). The
+    door decides whether a session was the owner talking to the daemon or a room
+    it sat in on when the session *ends* (`Companion.label_voice_session`), and
+    a process that died mid-session never got there: its rows are still `ok`,
+    and a pass would read an overheard meeting as the owner's words. Under
+    `write_lock`, being a sqlite write on a connection of its own.
+
+    Swallows, one session at a time. The nightly pass that follows reads
+    whatever is still unmarked, so a failure here costs nothing but the wait,
+    and it must not cost the night.
+    """
+    from daemon.clock import now as clock_now
+
+    try:
+        with open_store(settings) as store:
+            sessions = unsettled_sessions(
+                settings.data_dir,
+                store,
+                now=clock_now(),
+                quiet=timedelta(minutes=settings.session_quiet_minutes),
+                open_voice=open_voice() if open_voice is not None else (),
+            )
+            async with write_lock if write_lock is not None else nullcontext():
+                _judge_orphans(settings, store, sessions)
+    except Exception:
+        logger.exception("could not list the sessions left unsettled")
+        return
+    for session_id in sessions:
+        try:
+            result = await reflection_pass.run_session(session_id)
+        except Exception as exc:  # noqa: BLE001 - one session must not cost the night
+            logger.error("session %s: pass failed: %s", session_id, exc)
+            continue
+        _log_session_pass(session_id, result)
+
+
+def _judge_orphans(settings: Settings, store: Any, sessions: Sequence[str]) -> None:
+    """Run the door's end-of-session judgement over the voice sessions among
+    `sessions`: the same rules, the same sidecar, the same refusal to touch a row
+    that already carries a label (`QualityDoor.label_session`), but by session id
+    - that method reads "every voice row since", which is one session only while
+    it is the newest.
+
+    Run again over a session that was closed properly it finds the same answer
+    and changes nothing, so no record of which sessions were orphaned is kept.
+    One that cannot be judged is logged and left `ok`, the direction the door
+    errs in everywhere.
+    """
+    from daemon.memory.quality import QualityDoor, QualitySidecar, classify_session
+
+    door = QualityDoor(
+        store, QualitySidecar(settings.data_dir), wake_aliases=settings.wake_aliases
+    )
+    for session_id in sessions:
+        try:
+            rows = [row for row in store.session_rows(session_id) if row["session_kind"] == "voice"]
+            found = classify_session(
+                [(int(row["id"]), row["role"], row["content"]) for row in rows],
+                wake_aliases=settings.wake_aliases,
+            )
+            for row in rows:
+                label = found.get(int(row["id"]))
+                if label is not None and row["quality"] == "ok":
+                    door.label(int(row["id"]), label[0], label[1])
+        except Exception:
+            logger.exception("could not judge the voice session %s", session_id)
+
+
+def _log_session_pass(session_id: str, result: Result) -> None:
+    logger.info(
+        "session %s: %s (%d message(s) -> %d fact(s), %d instruction(s), %d entity(ies), "
+        "%d observation(s))%s%s",
+        session_id,
+        result.status,
+        result.messages_read,
+        result.facts,
+        result.instructions,
+        result.entities,
+        result.observations,
+        f" {result.detail}" if result.detail else "",
+        f" problems={result.problems}" if result.problems else "",
+    )
+
+
+async def _session_pass(
+    settings: Settings,
+    session_id: str,
+    lock: asyncio.Lock | None = None,
+    write_lock: asyncio.Lock | None = None,
+    open_voice: Callable[[], Collection[str]] | None = None,
+) -> None:
+    """The pass a conversation's end books (`daemon/session_pass.py`). Catches
+    everything, like the ticks and for their reason: a job that raises inside
+    APScheduler is logged once by the scheduler and by nobody who is looking.
+
+    `lock` is `app.state.pass_lock`, held for the whole run, so a session's pass
+    and the night's never read the same conversation at once - whoever is second
+    finds the marker. `write_lock` is `app.state.catchup_lock`, handed to the
+    pass, which takes it only while it writes: a `remember` in the next
+    conversation is not kept waiting on this one's model calls.
+
+    Logged at INFO whatever came of it, and nothing is said to the owner: a
+    memory is saved quietly (docs/adr/0028).
+    """
+    try:
+        reflection_pass, close = await _build_pass(settings, write_lock, open_voice)
+        try:
+            async with lock if lock is not None else nullcontext():
+                result = await reflection_pass.run_session(session_id)
+        finally:
+            with suppress(Exception):
+                await close()
+    except Exception as exc:  # noqa: BLE001 - the job must survive a bad config
+        logger.error("session %s: pass failed: %s", session_id, exc)
+        return
+    _log_session_pass(session_id, result)
+
+
+def _rebook_waiting_sessions(settings: Settings, store: Any, schedule: SessionSchedule) -> None:
+    """Book again the typed conversations a restart cut short. A mirror that
+    cannot say costs the bookings and not the boot: the night reads them."""
+    from daemon.clock import now as clock_now
+
+    try:
+        waiting = waiting_sessions(
+            settings.data_dir,
+            store,
+            now=clock_now(),
+            quiet=timedelta(minutes=settings.session_quiet_minutes),
+        )
+    except Exception:
+        logger.exception("could not read the sessions a restart cut short")
+        return
+    for session_id, last in waiting:
+        schedule.resumed(session_id, last)
 
 
 def _observe_outcomes(settings: Settings) -> None:
@@ -2393,15 +2760,26 @@ def _observe_outcomes(settings: Settings) -> None:
 
 
 async def run_persona_evolution_now(
-    settings: Settings, lock: asyncio.Lock | None, *, force: bool = False
+    settings: Settings,
+    lock: asyncio.Lock | None,
+    write_lock: asyncio.Lock | None = None,
+    *,
+    force: bool = False,
 ) -> EvolutionResult:
     """Run the weekly pass now, and raise if it could not. Same split as
     `run_reflection_now`, same reason.
 
-    `lock` is `app.state.catchup_lock` here too: two `run()` in one week would
+    `lock` is `app.state.pass_lock` here too: two `run()` in one week would
     both write the week's diary and re-consume observations.
+
+    `write_lock` is `app.state.catchup_lock`, handed to the pass as it is to the
+    other two. The pass never writes `core.md`, but its one write holds a sqlite
+    transaction open across a file fsync, and it takes the lock for that
+    stretch so a correction arriving then waits instead of failing on a locked
+    database (`PersonaEvolution.__init__`). What else writes `learned.md` - the
+    admin's rule retirement - takes `pass_lock`.
     """
-    evolution, close = await build_persona_evolution(settings)
+    evolution, close = await build_persona_evolution(settings, write_lock=write_lock)
     try:
         async with lock if lock is not None else nullcontext():
             return await evolution.run(force=force)
@@ -2411,20 +2789,26 @@ async def run_persona_evolution_now(
 
 
 async def run_consolidation_now(
-    settings: Settings, lock: asyncio.Lock | None, *, force: bool = False
+    settings: Settings,
+    lock: asyncio.Lock | None,
+    write_lock: asyncio.Lock | None = None,
+    *,
+    force: bool = False,
 ) -> ConsolidationResult:
     """Run the weekly memory pass now, and raise if it could not. Same split as
     `run_reflection_now`.
 
-    `lock` is `app.state.catchup_lock`, held for the whole run, the model call
-    included: the pass rules on the sheet it read, and `correct_memory` - which
-    takes this lock with a three-second wait - changing a fact between the read
-    and the write is the race the lock is for. The cost is a correction made
-    while the call is out being told to try again in a moment.
+    `lock` is `app.state.pass_lock`, held for the whole run. `write_lock` is
+    `app.state.catchup_lock` and is handed to the pass, which holds it only for
+    the stretch that writes. The pass rules on the sheet it read, and
+    `correct_memory` changing a fact while the model call is out is no longer
+    kept out by a lock: the correction goes through, and the pass reads each
+    fact again before it writes and drops the ruling on one that changed
+    (`Consolidation._apply`).
     """
     from daemon.clock import now as clock_now
 
-    consolidation, close = await build_consolidation(settings)
+    consolidation, close = await build_consolidation(settings, write_lock=write_lock)
     try:
         async with lock if lock is not None else nullcontext():
             return await consolidation.run(clock_now(), force=force)
@@ -2433,7 +2817,11 @@ async def run_consolidation_now(
             await close()
 
 
-async def _consolidation_tick(settings: Settings, lock: asyncio.Lock | None = None) -> None:
+async def _consolidation_tick(
+    settings: Settings,
+    lock: asyncio.Lock | None = None,
+    write_lock: asyncio.Lock | None = None,
+) -> None:
     """The weekly memory pass. Catches everything, same reason as the others.
 
     Logged at INFO whatever happened: `skipped` and `unavailable` are the two
@@ -2441,7 +2829,7 @@ async def _consolidation_tick(settings: Settings, lock: asyncio.Lock | None = No
     that never fired.
     """
     try:
-        result = await run_consolidation_now(settings, lock)
+        result = await run_consolidation_now(settings, lock, write_lock)
     except Exception as exc:  # noqa: BLE001 - the tick must survive a bad config
         logger.error("memory consolidation tick failed: %s", exc)
         return
@@ -2458,7 +2846,12 @@ async def _consolidation_tick(settings: Settings, lock: asyncio.Lock | None = No
     )
 
 
-async def _reflect_tick(settings: Settings, lock: asyncio.Lock | None = None) -> None:
+async def _reflect_tick(
+    settings: Settings,
+    lock: asyncio.Lock | None = None,
+    write_lock: asyncio.Lock | None = None,
+    open_voice: Callable[[], Collection[str]] | None = None,
+) -> None:
     """The scheduled pass. Catches everything: a job that raises inside
     APScheduler is logged once and then the schedule carries on, which reads as a
     working reflection loop that has silently done nothing for a month.
@@ -2467,7 +2860,7 @@ async def _reflect_tick(settings: Settings, lock: asyncio.Lock | None = None) ->
     needs the failure. This wrapper is the swallowing half.
     """
     try:
-        results = await run_reflection_now(settings, lock)
+        results = await run_reflection_now(settings, lock, write_lock, open_voice)
     except Exception as exc:  # noqa: BLE001 - the tick must survive a bad config
         logger.error("reflection tick failed: %s", exc)
         return
@@ -2484,7 +2877,11 @@ async def _reflect_tick(settings: Settings, lock: asyncio.Lock | None = None) ->
         )
 
 
-async def _persona_tick(settings: Settings, lock: asyncio.Lock | None = None) -> None:
+async def _persona_tick(
+    settings: Settings,
+    lock: asyncio.Lock | None = None,
+    write_lock: asyncio.Lock | None = None,
+) -> None:
     """The weekly persona-evolution pass. Catches everything, same reason as
     reflection and the proactive tick.
 
@@ -2493,7 +2890,7 @@ async def _persona_tick(settings: Settings, lock: asyncio.Lock | None = None) ->
     without opening sqlite.
     """
     try:
-        result = await run_persona_evolution_now(settings, lock)
+        result = await run_persona_evolution_now(settings, lock, write_lock)
     except Exception as exc:  # noqa: BLE001 - the tick must survive a bad config
         logger.error("persona evolution tick failed: %s", exc)
         return
@@ -2511,7 +2908,12 @@ async def _persona_tick(settings: Settings, lock: asyncio.Lock | None = None) ->
     )
 
 
-async def _boot_catchup(settings: Settings, lock: asyncio.Lock) -> None:
+async def _boot_catchup(
+    settings: Settings,
+    lock: asyncio.Lock,
+    write_lock: asyncio.Lock | None = None,
+    open_voice: Callable[[], Collection[str]] | None = None,
+) -> None:
     """Run the reflection and persona passes once at startup.
 
     The 04:00 reflection cron and the Monday 05:00 persona cron are local-time
@@ -2521,23 +2923,28 @@ async def _boot_catchup(settings: Settings, lock: asyncio.Lock) -> None:
     calls the very same ticks once at boot, so the passes still run for a machine
     that is only ever on during the day.
 
+    The very first thing the reflection tick does is settle the conversations
+    the last process left unsettled (`_settle_unsettled`): a session's one-shot
+    lived in the scheduler's memory and went down with it.
+
     Reflection first, then persona - the crons' own order (04:00 then 05:00) - so
     persona reads the observations this catch-up has just written. Neither pass needs
     a guard for "was it already run": reflection's per-day artifact and persona's
     weekly diary already make each a no-op when nothing is pending, at zero model
-    cost, and `lock` covers the one race a boot near 04:00 introduces.
+    cost, and `lock` (`pass_lock`) covers the one race a boot near 04:00
+    introduces. `write_lock` (`catchup_lock`) is only passed on to the passes.
 
     Both ticks already catch and log their own failures; this wrapper is
     defence-in-depth, so nothing can escape as an unretrieved exception on a
     background task.
     """
     try:
-        await _reflect_tick(settings, lock)
-        await _persona_tick(settings, lock)
+        await _reflect_tick(settings, lock, write_lock, open_voice)
+        await _persona_tick(settings, lock, write_lock)
         # Last, and for the same machine-was-off reason. Its weekly artifact is
         # the "already ran" guard; a week the model was unreachable left none,
         # which is exactly the week this retries.
-        await _consolidation_tick(settings, lock)
+        await _consolidation_tick(settings, lock, write_lock)
     except Exception:
         logger.exception("boot catch-up failed")
 
@@ -2566,6 +2973,9 @@ class VoiceRuntime:
     screen_share: Any
     # The `DesktopTool` in `tools`, or None when desktop control is not on offer.
     desktop: Any = None
+    # The voice surface's `SessionTracker`: one for every wake round, because the
+    # tool layer above holds it too.
+    sessions: Any = None
 
 
 def _build_desktop(settings: Settings, store: Any) -> Any:
@@ -2683,6 +3093,7 @@ async def _build_voice_runtime(
             except ImportError as exc:
                 logger.warning("voice screen sharing off (missing dependency): %s", exc)
     voice_mode = "allowlist" if settings.tools_mode == "ask" else settings.tools_mode
+    sessions = _session_tracker(settings, "voice")
     tools, mcp, _status = await _build_tools(
         settings,
         store,
@@ -2693,6 +3104,8 @@ async def _build_voice_runtime(
         face=face,
         desktop=desktop,
         catchup_lock=catchup_lock,
+        sessions=sessions,
+        recall=recall,
     )
     return VoiceRuntime(
         store=store,
@@ -2703,6 +3116,7 @@ async def _build_voice_runtime(
         screen_share=screen_share,
         # Without a tool layer nothing can call it.
         desktop=desktop if tools is not None else None,
+        sessions=sessions,
     )
 
 
@@ -2757,11 +3171,17 @@ def _voice_auth(settings: Settings, route: Route) -> Any:
 
 async def _voice_setup(
     companion: Companion, face: FaceBus | None
-) -> tuple[str | None, tuple[ToolSpec, ...]]:
-    """What a voice session is opened with: the system instruction and the tools.
+) -> tuple[str | None, tuple[ToolSpec, ...], Any]:
+    """What a voice session is opened with: the system instruction and the tools. And
+    third, what two such setups are compared by.
 
     One place, because `VoiceStandby` opens a session ahead of time and `run_voice` takes
-    it only if it was opened with exactly this.
+    it only if it was opened with exactly this. The instruction itself cannot be what is
+    compared: the facts in it sit between markers with a nonce drawn per read
+    (`Companion.standing_opening`), so no two are ever equal. The third value is the
+    same instruction with that nonce left out, and the tools - an instruction the owner
+    gave by text while a session waited, or a fact ended, makes it differ, and the
+    session that waited is not taken.
     """
     # Seed and learned rules both, same as the text path, and through the same
     # `Companion.persona` -> `load_persona`: a conversation surface is a
@@ -2793,23 +3213,40 @@ async def _voice_setup(
     # rule: an instruction about a tool the model does not have is pure tax, and
     # its "never say this out loud" sentence is load-bearing (0/32 spoken aloud,
     # `evals/voice_set_mood_spike.py`) rather than decorative.
-    instruction_parts = [
-        block
-        for block in (
-            seed,
-            # Through `Companion.tool_rules`, not the bare constant: the method is
-            # what carries the Google account hint, and the constant is how voice
-            # spent 11 of 18 tool calls failing on an invented `user_google_email`
-            # (2026-09-02, daemon/companion.py `tool_rules`).
-            companion.tool_rules(origin="owner", surface="voice") if tool_specs else "",
-            DESKTOP_CONTRACT
-            if any(spec.name == DESKTOP_TOOL_NAME for spec in tool_specs)
-            else "",
-            MOOD_VOICE_INSTRUCTION if mood_specs else "",
-        )
-        if block
-    ]
-    return "\n\n".join(instruction_parts) or None, tool_specs
+    #
+    # The standing instructions and the facts, read once as the session
+    # opens (docs/design/2026-12-31-living-memory-design.md D). They used
+    # to reach voice only with the first search, which lands a turn late
+    # (daemon/voice/conversation.py, `_prepare`) - and instructions did not
+    # reach it at all, which is how "요체로" held in text and not out loud.
+    # The search still runs; it now sends only what it added (`_offer`).
+    standing, standing_same = companion.standing_opening()
+
+    def instruction(standing: str) -> str | None:
+        parts = [
+            block
+            for block in (
+                seed,
+                standing,
+                MEMORY_HONESTY,
+                # Through `Companion.tool_rules`, not the bare constant: the method is
+                # what carries the Google account hint, and the constant is how voice
+                # spent 11 of 18 tool calls failing on an invented `user_google_email`
+                # (2026-09-02, daemon/companion.py `tool_rules`).
+                companion.tool_rules(origin="owner", surface="voice") if tool_specs else "",
+                DESKTOP_CONTRACT
+                if any(spec.name == DESKTOP_TOOL_NAME for spec in tool_specs)
+                else "",
+                MOOD_VOICE_INSTRUCTION if mood_specs else "",
+                # Last, whatever else is here: it is about the sentence being spoken
+                # (daemon/companion.py, `VOICE_MANNER`).
+                VOICE_MANNER,
+            )
+            if block
+        ]
+        return "\n\n".join(parts) or None
+
+    return instruction(standing), tool_specs, (instruction(standing_same), tool_specs)
 
 
 def _voice_session(
@@ -2901,14 +3338,23 @@ def _build_voice_standby(
         owner_address_form=settings.owner_address_form,
         tools=shared.tools,
         shell=settings.tools_shell,
+        # Read-only, and what makes the session it opens the one a wake word would:
+        # without it the instruction lacks the standing block, never equals
+        # `run_voice`'s, and no session kept ready is ever taken. Deliberately no
+        # `sessions` and no `actions`: nothing is said or done in a session that
+        # waits, so it is no conversation and has nothing to record.
+        standing=_standing_memory(shared.store),
     )
     auth = _voice_auth(settings, route)
 
     async def build() -> tuple[Any, Any]:
-        setup = await _voice_setup(companion, face)
-        return setup, _voice_session(settings, route, auth, *setup)
+        system_instruction, tool_specs, same = await _voice_setup(companion, face)
+        return same, _voice_session(settings, route, auth, system_instruction, tool_specs)
 
-    return VoiceStandby(build)
+    async def current() -> Any:
+        return (await _voice_setup(companion, face))[2]
+
+    return VoiceStandby(build, current=current)
 
 
 async def run_voice(
@@ -3002,6 +3448,7 @@ async def run_voice(
     try:
         if owns:
             reindex(settings.data_dir, store)
+            _restore_curated(settings.data_dir, store)
             writer = FileMemoryWriter(settings.data_dir, store)
             recall, _status, embedder = _build_recall(settings, store)
         else:
@@ -3056,6 +3503,9 @@ async def run_voice(
             # the surface text writes to; it just never adds to it. Off entirely when
             # `DAEMON_TOOLS_ENABLED` is false, exactly like text.
             voice_mode = "allowlist" if settings.tools_mode == "ask" else settings.tools_mode
+            # This conversation's own, like the tool layer it is handed to: there
+            # is no runtime to keep one in.
+            sessions = _session_tracker(settings, "voice")
             tools, mcp_bridge, _tools_status = await _build_tools(
                 settings,
                 store,
@@ -3066,10 +3516,13 @@ async def run_voice(
                 # here, on the fallback where no runtime was prebuilt: this
                 # conversation still shares a process with the 04:00 pass.
                 catchup_lock=catchup_lock,
+                sessions=sessions,
+                recall=recall,
             )
         else:
             screen_share = shared.screen_share
             tools, mcp_bridge = shared.tools, None
+            sessions = shared.sessions
         # The engine is asked for here, before the persona and tool specs are
         # assembled, because it needs neither and the chime waits on it. Built after
         # them, the chime's path was that preamble *plus* the build: 0.14 s warm and
@@ -3128,8 +3581,11 @@ async def run_voice(
             labels=QualityDoor(
                 store, QualitySidecar(settings.data_dir), wake_aliases=settings.wake_aliases
             ),
+            sessions=sessions,
+            actions=ActionLog(settings.data_dir, store),
+            standing=_standing_memory(store),
         )
-        system_instruction, tool_specs = await _voice_setup(companion, face)
+        system_instruction, tool_specs, same_setup = await _voice_setup(companion, face)
 
         def forget_the_last_session() -> None:
             companion.commands.new_session()
@@ -3177,7 +3633,7 @@ async def run_voice(
             # And no handshake at all when one was kept ready with this very setup.
             ready = None
             if standby is not None:
-                ready = await standby.take((system_instruction, tool_specs))
+                ready = await standby.take(same_setup)
             if ready is None:
                 first_session = PreOpenedSession(new_session(), timeline=timeline)
             else:
@@ -4211,6 +4667,8 @@ async def _build_tools(
     face: FaceBus | None = None,
     desktop: Any = None,
     catchup_lock: asyncio.Lock | None = None,
+    sessions: Any = None,
+    recall: Any = None,
 ) -> tuple[Any, Any, str]:
     """Assemble the tool layer. Returns (runner, mcp bridge, status).
 
@@ -4258,6 +4716,15 @@ async def _build_tools(
     processes, and the resident's proactive tick, whose turns are never the
     owner's and so never reach the tool. A separate process is NOT thereby safe
     from the resident's pass; it is only that an asyncio lock cannot cross one.
+
+    `sessions` is the caller's surface's `SessionTracker` and `recall` the search
+    `_build_recall` built for it, each passed by every layer that serves the
+    owner's own turns: the text path, the boot-once voice runtime and a standalone
+    `run_voice`. `recall` is what the owner's `recall` tool searches; with none
+    there is no such tool. `sessions` is what `remember` saves into - the tool that
+    writes memory inside a conversation (docs/adr/0028) has to know which
+    conversation that is - and with none there is no such tool either: a layer
+    that serves no conversation of the owner's has nothing to save one in.
     """
     if not settings.tools_enabled:
         return None, None, "off (DAEMON_TOOLS_ENABLED)"
@@ -4315,6 +4782,50 @@ async def _build_tools(
         )
     except Exception as exc:
         logger.error("correct_memory could not be built, continuing without it: %s", exc)
+
+    # And the way to look: the owner's `recall` (docs/adr/0028), over the same
+    # search the turn's own recall block comes from. Every surface, like the
+    # correction above - the schema is flat, and "어제 말한 그거" is said aloud. Not
+    # the wake's tool of the same name: that one lives in the registry built for
+    # each wake and shows what this one leaves out (docs/CONTRACTS.md 10).
+    if recall is not None:
+        try:
+            from daemon.tools.recall_tool import OwnerRecall
+
+            registry.register(OwnerRecall(recall))
+        except Exception as exc:
+            logger.error("recall could not be built, continuing without it: %s", exc)
+
+    # And the way to keep: `remember` (docs/adr/0028), on every surface that has a
+    # conversation of the owner's to save into. A connection of its own for the
+    # reason `correct_memory` has one - the new row is uncommitted across the await
+    # that fsyncs core.md - and the same lock, which the tidy-up passes take only
+    # while they write. The voice layer's tool follows the voice tracker, so the
+    # utterance that asked for a save can be added once it is written down.
+    if sessions is not None:
+        try:
+            from daemon.memory.curated import CuratedMemory
+            from daemon.memory.store import Store
+            from daemon.tools.remember_tool import Remember
+
+            own = Store.open(settings.data_dir / DB_FILENAME)
+            try:
+                registry.register(
+                    Remember(
+                        CuratedMemory(settings.data_dir, own),
+                        own,
+                        sessions,
+                        surface=sessions.surface,
+                        lock=catchup_lock,
+                        owns_store=True,
+                    )
+                )
+            except BaseException:
+                # Not registered, so nothing would ever close it.
+                own.close()
+                raise
+        except Exception as exc:
+            logger.error("remember could not be built, continuing without it: %s", exc)
 
     # Beside it, and on every surface for the same reason: "그만" and "좀 덜 말해"
     # are how the owner turns her down, up or off (rail 1). In wake mode only.
@@ -4530,6 +5041,36 @@ def _recall_health(state: Any) -> str:
         # arrive or when backfill runs.
         return "ready, nothing indexed yet"
     return f"ready, {vectors} vectors"
+
+
+def _session_tracker(settings: Settings, surface: Any, store: Any = None) -> SessionTracker:
+    """A surface's `SessionTracker`, with the owner's quiet gap.
+
+    `store` is given for the text surface at boot: its newest session is
+    carried on, so a restart in the middle of a typed conversation
+    does not cut it in two. A voice session never outlives its process. A mirror
+    that cannot say costs that continuity and not the boot.
+    """
+    seed = None
+    if store is not None:
+        try:
+            seed = store.last_session(surface)
+        except Exception:
+            logger.exception("could not read the last %s session; starting a new one", surface)
+    return SessionTracker(
+        surface, quiet=timedelta(minutes=settings.session_quiet_minutes), seed=seed
+    )
+
+
+def _standing_memory(store: Any) -> StandingMemory | None:
+    """What a `Companion` reads its standing instructions and facts through, or
+    None with no store behind it - an injected channel and writer, where nothing
+    was opened to read them from."""
+    if store is None:
+        return None
+    from daemon.memory.standing import StandingReader
+
+    return StandingReader(store)
 
 
 def _id_resolver(writer: Any) -> ResolveId:

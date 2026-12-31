@@ -93,6 +93,33 @@ PENDING_WIRING = {
         "delete it, or wire numbers back in, on the next change to the runner",
         {"runner.py"},
     ),
+    # Living memory (docs/design/2026-12-31-living-memory-plan.md). Task 1 built the
+    # v12 store accessors ahead of every caller, so each is unreachable until the task
+    # named here calls it. `session_rows` is the same and is not listed: the name is a
+    # substring of `voice_session_rows`, which two modules already call.
+    # Task 2 closed six of them: `daemon reindex` calls `assign_sessions` and
+    # `count_actions_for_log_file`, `ActionLog` calls `insert_action`, and `core.md` is
+    # rendered from `pending_entries` and changed through `promote_entry` and
+    # `set_entry_no_mention`. `core.md` reads its instructions through `active_entries`
+    # with the rewrite's own date; Task 5's `StandingReader` and Task 7's weekly passes
+    # call `active_instructions`.
+    # What Task 2 built on top of those and nothing calls yet. `ActionLog` and
+    # `actions_between` were here until Task 4: `daemon/app.py` builds the log for both
+    # companions, and `Companion.action_notes` reads the window back through it.
+    # `CuratedMemory.promote` is unreachable too, until the session pass (Task 9) calls
+    # it, and is not listed for the reason `session_rows` is not: "promote" is a
+    # substring of `promote_entry` and a word three other modules already write.
+    # Task 6 closed five: `MemoryRecall.lookup` (`daemon/memory/recall.py`) calls
+    # `search_actions_fts`, `search_entries_fts`, `session_has_outside`,
+    # `actions_between` and `actions_for_session`. It reads action rows straight from
+    # those and so did not need `actions_by_ids`.
+    # Task 9 closed five, all from `daemon/reflection.py` and `daemon/session_pass.py`:
+    # the session pass resolves a remembered memory's `evidence_actions` through
+    # `actions_by_ids`, reads what the conversation stored through
+    # `entries_for_session` and the session's tool output through
+    # `tool_calls_between`; boot lists the sessions left unsettled through
+    # `sessions_between`; and both passes write a fact's relative days out with
+    # `absolutize`. `CuratedMemory.promote` has its caller there too.
 }
 """Built, tested, and called by nothing - declared the way PENDING_CLASSES declares
 an unbuilt class, because these are functions and that dict only holds types.
@@ -197,6 +224,10 @@ WIRED_CLASSES = (
     # constructs it for the Monday job and the boot catch-up; it is also the
     # first thing in daemon/ to call `EntityNotes.merge` and `set_entity_kind`.
     "Consolidation",
+    # Living memory (docs/adr/0028). `app._lifespan` and `app.run_voice` each hand
+    # one to their `Companion(actions=...)`, which is what writes a tool call on the
+    # owner's turn into the log and reads the recent ones back into the window.
+    "ActionLog",
     # The wake gate, built by `app.wake_events` - which is also what
     # `daemon wake test` drives. Being *named* here is not enough on its own: this
     # file only asks whether something calls `WakeGate(...)`, and it was called with
@@ -245,6 +276,17 @@ WIRED_CLASSES = (
     # and the rules about speaking first that it reads.
     "QuietUntil",
     "ProactivePreference",
+    # The owner's `recall` (`_build_tools`, beside `correct_memory`, wherever the
+    # caller passes the turn's own recall): docs/adr/0028.
+    "OwnerRecall",
+    # The rest of living memory, all built in `daemon/app.py`: each surface's
+    # `SessionTracker`, `_lifespan`'s `SessionSchedule` that books a
+    # conversation's pass, the `StandingReader` both companions read through, and
+    # the `remember` tool.
+    "SessionTracker",
+    "SessionSchedule",
+    "StandingReader",
+    "Remember",
 
     # The face: `create_app` builds the one bus for the process and hands it to
     # `ConversationLoop`, `ToolRunner` and the voice conversation, all by keyword.

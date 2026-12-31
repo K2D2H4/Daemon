@@ -894,6 +894,7 @@ class VoiceConversation:
         # The wall clock, unlike the line above: this is compared with the
         # timestamps `_record` stamps rows with. See `_settle_record`.
         opened_at = clock.now()
+        self._companion.open_session(opened_at)
         try:
             async with self._session as session:
                 self._usage = getattr(session, "usage", None)
@@ -1825,15 +1826,19 @@ class VoiceConversation:
         await self._companion.index_recorded()
 
     async def _settle_record(self, session: VoiceSession, opened_at: datetime) -> None:
-        """The last two things a conversation does to its own record, in order:
+        """The last three things a conversation does to its own record, in order:
         write down what was said and never released, then let the door judge the
         session as a whole (`Companion.label_voice_session`,
         daemon/memory/quality.py) - was the daemon spoken to, or did it sit in on
-        somebody's meeting? One coroutine so the shield in `run` covers both and
-        the judgement cannot run ahead of the rows it is judging.
+        somebody's meeting? - and only then close the session
+        (`Companion.close_session`). One coroutine so the shield in `run` covers all
+        of it and the judgement cannot run ahead of the rows it is judging. The
+        close is last because whoever is told of it reads those labels: a session
+        handed over before it was judged `ambient` would be read as the owner's.
         """
         await self._record_pending(session)
         await self._companion.label_voice_session(opened_at)
+        self._companion.close_session()
 
     async def _record_pending(self, session: VoiceSession) -> None:
         """Record what was said but never released.
@@ -1944,7 +1949,13 @@ class VoiceConversation:
         # nonce differs every time by design, so comparing sent payloads directly
         # would make two blocks carrying identical memories always look different -
         # and the model would be handed the same facts on every partial transcript.
-        identity = self._companion.recall_key(items)
+        #
+        # Without the facts the session was opened with, in the key and in the
+        # block: they are in its system instruction (`daemon/app.py`, `_voice_setup`),
+        # so this carries only what the search added - a hit, or a fact the opening
+        # did not hold (stored since, or cut by its ceiling). A search that added
+        # nothing has an empty key and sends nothing.
+        identity = self._companion.recall_key(items, curated=False)
         if not identity or identity == self._offered:
             return
         if self._generating or self._answering_tool:
@@ -1959,7 +1970,7 @@ class VoiceConversation:
         self._offered = identity
         self._companion.note_recalled(items, lasting=True)
         try:
-            await session.send_context(self._companion.recall_block(items))
+            await session.send_context(self._companion.recall_block(items, curated=False))
         except Exception:
             logger.exception("voice: recall could not be put in front of the model")
 
@@ -2187,6 +2198,11 @@ class VoiceConversation:
                 self._result_out_at = self._speech_gate.heard
         finally:
             self._tool_running = False
+            # What she did, into the log - after the response and never before it:
+            # the model says nothing while a call is pending, so a file write there
+            # is silence. Here even when the response could not be sent: the call
+            # ran, and a session that is ending has no later to write it in.
+            await self._companion.write_actions()
         # What ran is not narrated back - not spoken, and no longer logged here
         # either (docs/CONTRACTS.md 12). The owner's ground-truth record is the
         # `tool_calls` audit row the runner writes for every executed call
@@ -2291,10 +2307,15 @@ class VoiceConversation:
         Three things before it goes out, because what it causes comes back at once. A tool
         call from here on is `origin='agent'` until the owner speaks. The command gate is
         told that something not the owner's has been read: the result is a text agent's
-        reply and may repeat what a connector or a page said. And nothing is recorded: the
-        text is no message of the owner's, and what the model says of it is recorded as
-        its own words when its transcript comes. Never fails the conversation: the result
-        is in writing already, or will be reported as it was before."""
+        reply and may repeat what a connector or a page said. And no message is recorded:
+        the text is none of the owner's, and what the model says of it is recorded as its
+        own words when its transcript comes. Never fails the conversation: the result is
+        in writing already, or will be reported as it was before.
+
+        Once it is out, the session is on the record as one that has read outside content
+        (`Companion.note_delegated_result`): the command gate forgets after the owner's
+        next utterance, and a `remember` any time later in this session must still be
+        stored `pending` (docs/adr/0028)."""
         self._reporting = self._report_unanswered = True
         self._companion.commands.read_outside()
         try:
@@ -2306,6 +2327,7 @@ class VoiceConversation:
             self._answer_hold_until = loop.time() + ANSWER_HOLD_SECONDS
             self._awaiting_since = loop.time()
             logger.info("voice: the result of a delegated task was put to the session")
+            await self._companion.note_delegated_result(text, channel=self._channel)
         # Said or not, the session no longer waits for it.
         self._idle_close_in(self._quiet_seconds())
 

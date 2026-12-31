@@ -1,7 +1,8 @@
 # 0022 — Facts carry their age and their evidence; a fact may leave without a successor
 
 **Status:** accepted · 2026-12-29 · measured · changes the frozen `daemon/memory/schema.sql` (v10) ·
-overrides [0010](0010-supersession-needs-an-id-not-a-name.md) in part
+overrides [0010](0010-supersession-needs-an-id-not-a-name.md) in part ·
+§2 partly superseded by [0028](0028-memory-is-written-in-the-conversation.md)
 
 ## Context
 

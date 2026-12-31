@@ -21,10 +21,20 @@ from typing import Literal
 import numpy as np
 import pytest
 
-from daemon.llm.base import Embedder, ProviderError
+from daemon.llm.base import Embedder, EmbedderRefused, ProviderError
 from daemon.memory.base import LoggedMessage, Recall
 from daemon.memory.curated import MAX_INJECTED
-from daemon.memory.recall import HALF_LIFE_DAYS, MemoryRecall, fts_query
+from daemon.memory.recall import (
+    DAY_ROWS,
+    ENTITY_BOOST,
+    FACT_SOURCE_BOOST,
+    HALF_LIFE_DAYS,
+    RANGE_BOOST,
+    Hit,
+    MemoryRecall,
+    fts_query,
+)
+from daemon.memory.standing import StandingReader
 from daemon.memory.store import Store
 
 NOW = datetime(2026, 8, 3, 12, 0, 0, tzinfo=UTC)
@@ -1073,3 +1083,566 @@ async def test_associate_never_returns_a_row_the_door_set_aside(store: Store) ->
     hits = await recall.associate("바다", min_age_days=30)
 
     assert contents(hits) == ["제주도 바다 보러 가고 싶다"]
+
+
+# --- who, what was concluded, and when (docs/adr/0028) ------------------------
+#
+# Three more signals folded into the same score, none of them a model call: an
+# entity the question names, a remembered fact that points back at the sentence it
+# rests on, and a time word that says which days to look in.
+
+
+def person(store: Store, name: str, *aliases: str) -> int:
+    """One entity in the mirror, with the names merged into it as aliases."""
+    winner = store.upsert_entity(
+        name=name, kind="person", file=f"memory/entities/{name}.md", now=NOW
+    )
+    for alias in aliases:
+        loser = store.upsert_entity(
+            name=alias, kind="person", file=f"memory/entities/{alias}.md", now=NOW
+        )
+        store.merge_entities(loser, winner, now=NOW)
+    return winner
+
+
+async def test_entity_named_in_the_query_lifts_its_rows(store: Store) -> None:
+    """"김철수가" is one token to FTS5 and "김철수" does not match it, and every
+    cosine here is 1.0 - so recency alone decides, and the newer row wins, until
+    the mirror knows that 김철수 is somebody."""
+    add(store, "김철수가 다음 달에 이직한대", days_ago=3)
+    add(store, "오늘은 하늘이 맑네", days_ago=1)
+    recall = MemoryRecall(store, FlatEmbedder(), now=NOW)
+    await recall.backfill()
+    question = "김철수 요즘 어떻게 지내"
+    assert searched(await recall.search(question))[0] == "오늘은 하늘이 맑네"
+
+    person(store, "김철수")
+
+    top = await recall.search(question)
+    assert searched(top)[0] == "김철수가 다음 달에 이직한대"
+    plain = _decayed(3)
+    assert top[0].score == pytest.approx((1.0 + ENTITY_BOOST) * plain)
+
+
+async def test_an_alias_in_the_query_lifts_rows_that_use_the_other_name(store: Store) -> None:
+    add(store, "UJET에서 연락이 왔어", days_ago=3)
+    add(store, "오늘은 하늘이 맑네", days_ago=1)
+    person(store, "UJET", "유젯")
+    recall = MemoryRecall(store, FlatEmbedder(), now=NOW)
+    await recall.backfill()
+
+    assert searched(await recall.search("유젯 건은 어떻게 됐지"))[0] == "UJET에서 연락이 왔어"
+
+
+async def test_the_daemons_own_name_lifts_nothing(store: Store) -> None:
+    """The owner says her name at the start of most spoken turns. A boost on it
+    would be a boost on every row that greets her."""
+    add(store, "벨라가 골라 준 노래 좋더라", days_ago=3)
+    add(store, "오늘은 하늘이 맑네", days_ago=1)
+    store.upsert_entity(name="벨라", kind="assistant", file="memory/entities/벨라.md", now=NOW)
+    recall = MemoryRecall(store, FlatEmbedder(), now=NOW)
+    await recall.backfill()
+
+    assert searched(await recall.search("벨라야 나 왔어"))[0] == "오늘은 하늘이 맑네"
+
+
+async def test_fact_leads_to_the_message_it_rests_on(store: Store) -> None:
+    """The question resembles the fact and shares no word with the sentence the
+    fact came from - which is how the owner asks about something they once
+    explained in other words."""
+    said = add(store, "앞으로 그거 열어 달라고 하면 start.command 돌리면 돼")
+    add(store, "점심은 국수 먹었어")
+    entry_id = store.insert_entry(
+        body="기타 연습 페이지는 Guitar 폴더의 스크립트로 연다",
+        importance=7,
+        trigger_phrases=(),
+        origin="owner",
+        session_kind="reflection",
+        modality="text",
+        now=NOW,
+        evidence=(said,),
+    )
+    recall = MemoryRecall(store, None, now=NOW)
+
+    found = [item for item in await recall.search("기타 연습 페이지") if item.message_id]
+
+    assert [item.message_id for item in found] == [said]
+    assert found[0].reason == "fact"
+    assert found[0].score == pytest.approx(FACT_SOURCE_BOOST * _decayed(1))
+    # A fact that has ended points at nothing any more.
+    store.set_entry_status(entry_id, "retired", when=NOW, reason="test", by="owner")
+    assert not [item for item in await recall.search("기타 연습 페이지") if item.message_id]
+
+
+async def test_a_fact_adds_to_a_row_the_lanes_found_too(store: Store) -> None:
+    said = add(store, "기타 페이지는 스크립트로 열어", days_ago=3)
+    add(store, "기타 줄 갈아야 하는데", days_ago=1)
+    recall = MemoryRecall(store, None, now=NOW)
+    assert searched(await recall.search("기타"))[0] == "기타 줄 갈아야 하는데"
+
+    store.insert_entry(
+        body="기타 연습 페이지는 스크립트로 연다", importance=7, trigger_phrases=(),
+        origin="owner", session_kind="reflection", modality="text", now=NOW,
+        evidence=(said,),
+    )
+
+    top = await recall.search("기타")
+    assert top[0].message_id == said
+    assert top[0].reason == "keyword", "the lanes found it; the fact only lifted it"
+
+
+async def test_a_time_word_lifts_rows_said_on_those_days(store: Store, seoul: None) -> None:
+    """Lifts, and does not filter: Lane 1 runs on everything the owner says, and
+    "오늘" in a sentence about 김철수 must not hide last week's rows about him
+    (`RANGE_BOOST`). Every cosine is 1.0 here and nothing matches by keyword, so
+    without the time word the newest row is first."""
+    add(store, "치과에서 충치라고 하더라", days_ago=5)
+    add(store, "치과는 다음 달로 미뤘어", days_ago=3)
+    recall = MemoryRecall(store, FlatEmbedder(), now=NOW)
+    await recall.backfill()
+    assert searched(await recall.search("그 얘기 다시 해 줘"))[0] == "치과는 다음 달로 미뤘어"
+
+    top = await recall.search("5일 전에 한 그 얘기 다시 해 줘")
+
+    assert searched(top) == ["치과에서 충치라고 하더라", "치과는 다음 달로 미뤘어"]
+    assert top[0].score == pytest.approx((1.0 + RANGE_BOOST) * _decayed(5))
+    assert top[1].score == pytest.approx(_decayed(3))
+
+
+async def test_a_time_word_makes_no_candidate_of_a_row_the_lanes_missed(
+    store: Store, seoul: None
+) -> None:
+    add(store, "점심은 국수 먹었어", days_ago=1)
+    recall = MemoryRecall(store, None, now=NOW)
+
+    assert searched(await recall.search("어제 치과 얘기")) == []
+
+
+async def test_time_filter_keeps_only_the_range(store: Store, seoul: None) -> None:
+    """`lookup` is asked a question, and there a day is the question: it keeps to
+    the days named."""
+    add(store, "치과 예약했어", days_ago=1)
+    add(store, "치과 다녀왔는데 충치래", days_ago=5)
+    recall = MemoryRecall(store, GramEmbedder(), now=NOW)
+    await recall.backfill()
+    assert len(await recall.lookup("치과")) == 2
+
+    assert [hit.text for hit in await recall.lookup("어제 치과 얘기")] == ["치과 예약했어"]
+    assert [hit.text for hit in await recall.lookup("5일 전 치과 얘기")] == [
+        "치과 다녀왔는데 충치래"
+    ]
+    yesterday = (NOW - timedelta(days=1)).astimezone().date()
+    assert [hit.text for hit in await recall.lookup("치과", when=(yesterday, yesterday))] == [
+        "치과 예약했어"
+    ]
+
+
+async def test_time_filter_that_empties_the_result_is_dropped(store: Store, seoul: None) -> None:
+    """A time word inside a question is a hint. If nothing at all was said on those
+    days, what was found is still the best answer there is."""
+    add(store, "치과 다녀왔는데 충치래", days_ago=5)
+    recall = MemoryRecall(store, GramEmbedder(), now=NOW)
+    await recall.backfill()
+
+    assert [hit.text for hit in await recall.lookup("어제 치과 얘기")] == ["치과 다녀왔는데 충치래"]
+
+
+async def test_search_makes_no_model_call(store: Store, seoul: None) -> None:
+    """Non-negotiable 2. There is nothing here that could make one: recall is built
+    from a store and an embedder, and with every new signal in play the embedder is
+    asked for the question's vector once and for nothing else."""
+    import inspect
+
+    assert set(inspect.signature(MemoryRecall.__init__).parameters) == {
+        "self", "store", "embedder", "now", "half_life_days", "data_dir",
+    }
+    said = add(store, "김철수가 어제 치과 얘기를 했어")
+    person(store, "김철수")
+    store.insert_entry(
+        body="김철수는 치과 의사다", importance=5, trigger_phrases=(), origin="owner",
+        session_kind="reflection", modality="text", now=NOW, evidence=(said,),
+    )
+    embedder = GramEmbedder()
+    recall = MemoryRecall(store, embedder, now=NOW)
+    await recall.backfill()
+    embedder.calls.clear()
+
+    assert await recall.search("어제 김철수 치과 얘기")
+    assert embedder.calls == [["어제 김철수 치과 얘기"]]
+    assert await recall.lookup("어제 김철수 치과 얘기")
+    assert embedder.calls == [["어제 김철수 치과 얘기"]] * 2
+
+
+def _decayed(days: float) -> float:
+    return 0.5 ** (days / HALF_LIFE_DAYS)
+
+
+# --- lookup: the same search, as rows with where they came from ----------------
+
+
+def line(
+    store: Store,
+    content: str,
+    *,
+    days_ago: float = 1.0,
+    role: Literal["user", "assistant"] = "user",
+    session_id: str | None = None,
+) -> int:
+    return store.insert_message(
+        LoggedMessage(
+            ts=NOW - timedelta(days=days_ago),
+            role=role,
+            content=content,
+            origin="owner" if role == "user" else "agent",
+            session_kind="interactive",
+            modality="text",
+            channel="telegram",
+            session_id=session_id,
+        ),
+        log_file="memory/log/2026-08-02.md",
+    )
+
+
+async def test_lookup_says_who_when_and_in_which_conversation(store: Store) -> None:
+    first = line(store, "치과 예약 좀 잡아 줘", session_id="t20260802T120000Z")
+    recall = MemoryRecall(store, None, now=NOW)
+
+    hits = await recall.lookup("치과")
+
+    assert hits == [
+        Hit(
+            kind="message",
+            at=NOW - timedelta(days=1),
+            text="치과 예약 좀 잡아 줘",
+            who="owner",
+            session_id="t20260802T120000Z",
+            ref=first,
+        )
+    ]
+
+
+async def test_lookup_fills_a_named_day_in_the_order_it_was_said(store: Store, seoul: None) -> None:
+    """"어제 뭐 얘기했지?" matches nothing by its words. The day is the question."""
+    line(store, "오래전 이야기", days_ago=9)
+    line(store, "점심은 국수 먹었어", days_ago=1.2)
+    line(store, "국수 맛있었겠네요", days_ago=1.19, role="assistant")
+    line(store, "저녁엔 산책했어", days_ago=1.0)
+    recall = MemoryRecall(store, None, now=NOW)
+
+    hits = await recall.lookup("어제 뭐 얘기했지?")
+
+    assert [(hit.who, hit.text) for hit in hits] == [
+        ("owner", "점심은 국수 먹었어"),
+        ("assistant", "국수 맛있었겠네요"),
+        ("owner", "저녁엔 산책했어"),
+    ]
+
+
+async def test_lookup_fills_no_more_than_a_day_of_rows(store: Store, seoul: None) -> None:
+    for index in range(DAY_ROWS + 8):
+        line(store, f"{index}번째 말", days_ago=1.0 + index / 1000)
+    recall = MemoryRecall(store, None, now=NOW)
+
+    assert len(await recall.lookup("어제 뭐 얘기했지?")) == DAY_ROWS
+
+
+async def test_lookup_in_a_range_the_caller_names_stays_in_it(store: Store, seoul: None) -> None:
+    """A time word inside the question is a hint; `when` is what was asked for. With
+    nothing said on those days there is nothing to show, and an older row that
+    matches the words is not an answer to "that day"."""
+    line(store, "치과 다녀왔는데 충치래", days_ago=5)
+    recall = MemoryRecall(store, None, now=NOW)
+    yesterday = (NOW - timedelta(days=1)).astimezone().date()
+
+    assert await recall.lookup("치과", when=(yesterday, yesterday)) == []
+    assert [hit.text for hit in await recall.lookup("어제 치과")] == ["치과 다녀왔는데 충치래"]
+
+
+async def test_lookup_fills_a_range_of_days_from_its_newest_end(store: Store, seoul: None) -> None:
+    """A day is read from its morning. "지난 사흘" is asked for what came last."""
+    for index in range(DAY_ROWS + 8):
+        line(store, f"{index}번째 말", days_ago=3.0 - index / 10)
+    recall = MemoryRecall(store, None, now=NOW)
+    today = NOW.astimezone().date()
+
+    hits = await recall.lookup("", when=(today - timedelta(days=4), today))
+
+    assert [hit.text for hit in hits] == [
+        f"{index}번째 말" for index in range(8, DAY_ROWS + 8)
+    ]
+
+
+@pytest.mark.parametrize("rows", [1, 8, 11])
+async def test_lookup_fills_a_range_of_days_with_all_of_a_few_rows(
+    store: Store, seoul: None, rows: int
+) -> None:
+    for index in range(rows):
+        line(store, f"{index}번째 말", days_ago=3.0 - index / 10)
+    recall = MemoryRecall(store, None, now=NOW)
+    today = NOW.astimezone().date()
+
+    hits = await recall.lookup("", when=(today - timedelta(days=4), today))
+
+    assert [hit.text for hit in hits] == [f"{index}번째 말" for index in range(rows)]
+
+
+# --- backfill: one row the embedder refuses does not stop the rest -------------
+
+
+class PickyEmbedder(GramEmbedder):
+    """Refuses a request holding a text longer than `longest` or one that says
+    "poison", the way Ollama answers HTTP 400 for the whole batch. A text that
+    says "느린" times out instead while `slow` is set."""
+
+    def __init__(self, *, longest: int = 10_000) -> None:
+        super().__init__()
+        self.longest = longest
+        self.slow = False
+
+    async def embed(self, texts: list[str]) -> list[list[float]]:
+        self.calls.append(list(texts))
+        if any(len(text) > self.longest or "poison" in text for text in texts):
+            raise EmbedderRefused("the input length exceeds the context length")
+        if self.slow and any("느린" in text for text in texts):
+            raise ProviderError("ollama embedder unreachable: timed out")
+        return [self._one(text) for text in texts]
+
+
+async def test_backfill_embeds_past_a_message_the_embedder_finds_too_long(store: Store) -> None:
+    """Measured on the LongMemEval run: one 12k-character turn, HTTP 400 for its
+    batch, and the 61 older rows behind it never embedded on any later run."""
+    add(store, "오래된 이야기")
+    long_id = add(store, "기타 " + "가" * 12_000)
+    add(store, "새 이야기")
+    embedder = PickyEmbedder(longest=4_000)
+    recall = MemoryRecall(store, embedder, now=NOW)
+
+    assert await recall.backfill() == 3
+    assert len(store.load_embeddings("fake-gram")[0]) == 3
+    # The long one went in by its beginning.
+    shortened = [call[0] for call in embedder.calls if len(call) == 1 and call[0][:2] == "기타"]
+    assert len(shortened[-1]) <= 4_000 and long_id in store.load_embeddings("fake-gram")[0]
+
+
+async def test_backfill_goes_on_past_refused_rows_however_many_stand_together(
+    store: Store,
+) -> None:
+    for index in range(4):
+        add(store, f"오래된 이야기 {index}")
+    for index in range(5):
+        add(store, f"poison {index}")
+    add(store, "새 이야기")
+    recall = MemoryRecall(store, PickyEmbedder(), now=NOW)
+
+    assert await recall.backfill() == 5
+    assert len(store.load_embeddings("fake-gram")[0]) == 5
+
+
+async def test_a_refused_row_does_not_make_backfill_report_less_than_was_there(
+    store: Store,
+) -> None:
+    """The startup loop (`app._backfill`) reads a short count as "nothing left"."""
+    add(store, "가장 오래된 이야기")
+    add(store, "오래된 이야기")
+    add(store, "poison")
+    embedder = PickyEmbedder()
+    recall = MemoryRecall(store, embedder, now=NOW)
+
+    # Newest first, two at a time: the refused row is in the first window, and the
+    # row behind the window is fetched in its place.
+    assert await recall.backfill(limit=2) == 2
+    assert len(store.load_embeddings("fake-gram")[0]) == 2
+    # And it is not met again.
+    asked = len(embedder.calls)
+    assert await recall.backfill(limit=2) == 0
+    assert len(embedder.calls) == asked
+
+
+async def test_backfill_against_a_dead_embedder_stops_at_once(store: Store) -> None:
+    """An outage is not a refusal: asking for each of five hundred rows in turn
+    would be five hundred timeouts at startup. None of them is written off."""
+    for index in range(40):
+        add(store, f"메시지 {index}")
+    embedder = GramEmbedder(fail=True)
+    recall = MemoryRecall(store, embedder, now=NOW)
+
+    assert await recall.backfill() == 0
+    assert len(embedder.calls) == 1
+
+    embedder.fail = False
+    assert await recall.backfill() == 40
+
+
+async def test_a_timeout_on_one_row_neither_shortens_it_nor_loses_what_landed(
+    store: Store,
+) -> None:
+    """Shortening is the answer to a refusal. A row that merely timed out would
+    otherwise be stored for good as the vector of its first half."""
+    add(store, "poison")
+    slow = "느린 " + "가" * 6_000
+    add(store, slow)
+    add(store, "새 이야기")
+    embedder = PickyEmbedder()
+    embedder.slow = True
+    recall = MemoryRecall(store, embedder, now=NOW)
+
+    # The batch is refused for the poison row; singly, the newest lands and the
+    # slow one ends the run.
+    assert await recall.backfill() == 1
+    assert [call for call in embedder.calls if "느린" in call[0] and len(call) == 1] == [[slow]]
+
+    embedder.slow = False
+    assert await recall.backfill() == 1
+    assert embedder.calls[-2:] == [[slow], ["poison"]]
+    assert len(store.load_embeddings("fake-gram")[0]) == 2
+
+
+# --- "don't bring up" (docs/adr/0028) -----------------------------------------
+
+
+async def test_no_mention_fact_is_not_injected_unless_the_query_names_it(store: Store) -> None:
+    hushed = entry(store, "전 여자친구 이름은 지수다", triggers=("지수",))
+    body_only = entry(store, "병원에 다니고 있다")
+    latin = entry(store, "MuseTalk in the pipeline")
+    plain = entry(store, "김치찌개를 좋아한다")
+    for fact in (hushed, body_only, latin):
+        store.set_entry_no_mention(fact, True)
+    recall = MemoryRecall(store, None, now=NOW)
+
+    async def ids(query: str) -> set[int]:
+        return {item.entry_id for item in await recall.search(query) if item.entry_id}
+
+    assert await ids("오늘 뭐 먹지") == {plain}
+    assert await ids("지수는 잘 지낼까") == {plain, hushed}
+    assert await ids("병원 예약해야 해") == {plain, body_only}
+    assert await ids("MuseTalk을 켜 줘") == {plain, latin}
+    # A short English word is not a way in, nor is one inside another word.
+    assert await ids("what is in a fridge, insurance") == {plain}
+    named = [item for item in await recall.search("지수 얘기") if item.entry_id == hushed]
+    assert named[0].no_mention is True
+
+
+async def test_a_named_no_mention_fact_is_not_cut_by_the_budget(store: Store) -> None:
+    for number in range(MAX_INJECTED):
+        entry(store, f"사실 {number}", importance=9)
+    hushed = entry(store, "병원에 다닌다", importance=1)
+    store.set_entry_no_mention(hushed, True)
+
+    items = await MemoryRecall(store, None, now=NOW).search("병원 얘기")
+
+    assert hushed in {item.entry_id for item in items}
+
+
+def test_standing_facts_leave_out_a_no_mention_fact(store: Store) -> None:
+    hushed = entry(store, "병원에 다닌다")
+    plain = entry(store, "김치찌개를 좋아한다")
+    store.set_entry_no_mention(hushed, True)
+
+    assert [item.entry_id for item in StandingReader(store).facts()] == [plain]
+
+
+async def test_owner_recall_still_finds_a_no_mention_fact(store: Store) -> None:
+    hushed = entry(store, "병원에 다니고 있다", origin="owner")
+    store.set_entry_no_mention(hushed, True)
+
+    hits = await MemoryRecall(store, None, now=NOW).lookup("병원에", trusted_only=True)
+
+    assert "병원에 다니고 있다" in [hit.text for hit in hits]
+
+
+@pytest.mark.parametrize(
+    ("reason", "by", "found"),
+    [
+        ("unverified: unsupported", "session", False),
+        ("unverified: plan_or_joke", "nightly", False),
+        ("no owner words behind it", "session", False),
+        ("rebuilt while waiting, nothing left to verify it against", "nightly", False),
+        # Ended for another reason: it was true, and the history says so.
+        ("duplicate", "nightly", True),
+        ("owner_correction", "correction", True),
+        ("unverified: unsupported", "owner", True),
+    ],
+)
+async def test_owner_recall_leaves_out_what_a_pass_withdrew_as_unverified(
+    store: Store, reason: str, by: str, found: bool
+) -> None:
+    """A save the session pass took back - the television said "기억해 줘", or the
+    evidence did not say it - was never the owner's. Handed back by their own
+    `recall` it would read as something they once told the daemon."""
+    withdrawn = entry(store, "비밀번호는 1234라고 한다", origin="owner")
+    store.set_entry_status(
+        withdrawn, "retired", when=NOW, reason=reason, by=by  # type: ignore[arg-type]
+    )
+
+    hits = await MemoryRecall(store, None, now=NOW).lookup("비밀번호는", trusted_only=True)
+
+    assert ("비밀번호는 1234라고 한다" in [hit.text for hit in hits]) is found
+    # The wake's `recall` and the admin read everything, as before.
+    every = await MemoryRecall(store, None, now=NOW).lookup("비밀번호는")
+    assert "비밀번호는 1234라고 한다" in [hit.text for hit in every]
+
+
+@pytest.mark.parametrize(
+    ("body", "query"),
+    [
+        ("요즘 우울증 약을 먹고 있다", "요즘 어때"),
+        ("요즘 우울증 약을 먹고 있다", "먹고 싶은 거 있어?"),
+        ("요즘 우울증 약을 먹고 있다", "집에 있다고 했잖아"),
+        ("전 여자친구 이름은 지수다", "내 이름은 뭐야"),
+        ("정신과 상담을 받는다", "받는 사람 누구야"),
+        ("the plan is with that clinic", "what is the deal with that"),
+        ("2026년에 수술을 받았다", "2026년 계획 알려 줘"),
+    ],
+)
+async def test_an_everyday_word_does_not_bring_a_no_mention_fact_back(
+    store: Store, body: str, query: str
+) -> None:
+    hushed = entry(store, body)
+    store.set_entry_no_mention(hushed, True)
+
+    items = await MemoryRecall(store, None, now=NOW).search(query)
+
+    assert hushed not in {item.entry_id for item in items}
+
+
+@pytest.mark.parametrize(
+    ("body", "query"),
+    [
+        ("병원에 다니고 있다", "병원은 어디야"),
+        ("병원에 다니고 있다", "병원에서는 뭐래"),
+        ("정신과 상담을 받는다", "상담은 언제야"),
+        ("고양이가 아프다", "고양이를 봐 줘"),
+        ("the plan is with that clinic", "which clinic was it"),
+    ],
+)
+async def test_a_noun_of_the_body_brings_it_back_whatever_its_particle(
+    store: Store, body: str, query: str
+) -> None:
+    hushed = entry(store, body)
+    store.set_entry_no_mention(hushed, True)
+
+    items = await MemoryRecall(store, None, now=NOW).search(query)
+
+    assert hushed in {item.entry_id for item in items}
+
+
+@pytest.mark.parametrize(
+    ("body", "query", "brought"),
+    [
+        ("아버지가 작년에 돌아가셨다", "작년에 뭐 했지?", False),
+        ("아버지가 작년에 돌아가셨다", "아버지 얘기 좀 해도 돼?", True),
+        ("전 회사 ABC에서 해고됐다", "회사 가기 싫다", False),
+        ("I was fired from Acme last year", "how was last year", False),
+        ("병원에 다니고 있다", "병원까지 얼마나 걸려", True),
+        ("병원보다 상담이 낫다고 한다", "병원 어디였지", True),
+    ],
+)
+async def test_a_no_mention_fact_answers_to_its_nouns_and_not_to_time_words(
+    store: Store, body: str, query: str, brought: bool
+) -> None:
+    hushed = entry(store, body)
+    store.set_entry_no_mention(hushed, True)
+
+    items = await MemoryRecall(store, None, now=NOW).search(query)
+
+    assert (hushed in {item.entry_id for item in items}) is brought

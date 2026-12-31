@@ -10,6 +10,9 @@ automated. This is that one, plus the spike that needed a real key.
 | `golden_set.py` | recall quality as a pass rate, repeatable |
 | `fixtures/` | four days of Korean fixture conversation, 79 messages, 50 questions |
 | `memory_personal.py` | what the daemon **says** about the owner's own life, per category: changed facts (`stale` scored apart from `wrong`), abstention, "언제…", should-not-mention, and a curated-fact audit against evidence. The item file is in the data dir, never here; every run is on a throwaway copy of it. Needs the configured provider's key and Ollama — `python3 -m evals.memory_personal --items <data>/evals/memory_personal.jsonl [--audit-facts 20] [--json]`, `--draft <data>/…` for candidates to hand-check, `--show-all` to read every answer. No baseline yet |
+| `longmemeval.py` | LongMemEval_S (English, ~48 sessions a question) through the real write path and Lane 1 recall, for the living-memory before/after (design §H). Retrieval mode: session recall@5/@10, k counted in injected messages, zero model calls; answer mode: `Companion.context` + the 20-row window to `Task.CHAT_TEXT`, judged by the official prompts **on the same model**, cost-gated by a pilot. Download the dataset yourself (untrusted, json only) — `python3 -m evals.longmemeval --data <dir>/longmemeval_s_cleaned.json --work-dir <tmp> --env-file <.env> --embed-cache <tmp>/embed.sqlite3 [--retrieval-sample N\|-1] [--answer 50 --pilot 10 --max-usd 30 [--with-session-pass] [--concurrency N]] --out <json>`; `--with-session-pass` (answer mode only) runs the real `Reflection.run_session` over every haystack session before the question, metered apart, about $0.18 a question. Baseline 2026-12-31 (`2e6e339`, bge-m3, gemini-3.8-flash): all 470 answerable any@5 **0.964**, all@5 0.694; answer **33/50**. After (`d5c912b`): retrieval identical row for row (zero model calls writes nothing the new signals read), answer **35/50** with the session pass and 32/50 without - inside the noise of 50. See `results/longmemeval-baseline-2026-12-31.md` and `results/longmemeval-after-2026-12-31.md` before quoting any of them |
+| `memory_scenarios.py` | the owner's own three incidents and four more, as scenarios through the assembled app with a fake microphone and the live voice model - a script remembered, a speech level kept, one answer on voice and Telegram, yesterday's topics, a moved home, a mail's instruction, an honest "못 했어요". Verdicts are strings and columns, never a model's opinion; 1, 2, 3, 6 and 7 have to pass ten in ten |
+| `voice_memory_tools_spike.py` | whether `gemini-live-1` really calls the flat `remember` and `recall` when spoken to, with what arguments, against the same session with the tool taken away - and what the standing block costs the first sound |
 | `proactive_replay.py` | what she **would have said** on a past day in wake mode, for the owner to read before turning it on: the real wake, schedule, tools and delivery over a throwaway copy of the data dir, with messages recorded instead of sent, presence derived from the day (away in `--away`, otherwise idle since the owner's last message) and the clock stepped — `python3 -m evals.proactive_replay --source <data> --day YYYY-MM-DD [--step 10] [--meeting 14:00-15:00] [--away 01:00-09:00] [--search] [--json]`. Needs the configured provider's key and Ollama. It flags only what a string can show (the old "long time since" line, no grounds, the owner as topic, voice in the meeting). **Not the past as it was:** facts, entities, `USER.md`, persona and notes are today's, the lines the old pipeline really sent that day are in her conversation as lines she sent first (so she counts them, and says less), recall can return fewer than six, and the calendar and search are off unless `--search`, which reads the live ones |
 | `m0_voice_spike.py` | the six things about Gemini Live only a live key could settle |
 | `m1c_voice_tools_spike.py` | whether answering a voice tool call costs the answer — it does not |
@@ -616,6 +619,67 @@ dialog's 확인 in 19/20 with the product's order and note, 2/10 with a note tha
 accepted it on this one model. 3.1, Vertex and `gemini-4-live` are unmeasured, and a refused field closes
 the session. One batch, or two, in a fresh session: not a long one, not `see_screen`, not through
 `VoiceConversation`. The dialog's 확인 is one scene.
+
+## memory_scenarios.py
+
+```bash
+python3 -m evals.memory_scenarios --env ~/Daemon/.env --scenario 2 --runs 10 --out rows.jsonl
+python3 -m evals.memory_scenarios --env ~/Daemon/.env --json     # all seven, ten runs each
+python3 -m evals.memory_scenarios --env ~/Daemon/.env --scenario 2 --seed "존댓말로 말한다."
+python3 -m evals.voice_memory_tools_spike --env ~/Daemon/.env --runs 20 --cells remember,recall
+```
+
+Needs the env file's keys, a running Ollama and a Mac (`say`, `sandbox-exec`). Keys are read by
+`Settings` from the file and never put in the environment. Every run gets a throwaway data dir;
+no microphone, no speaker, nothing opened on the screen. The module docstrings say what is real
+(the product's own assembly from `daemon/app.py`) and what is not (the audio, the channel, the
+clock where a scenario says "yesterday", a one-line seed, no MCP or desktop tools - 14 tools
+offered, fewer than the resident's session). Rows are stamped with `git describe --dirty`.
+A row's `claimed_before_result` is a lower bound: it cuts the answer where the transcript stood
+when the tool result went back, and the transcript trails the sound - read it beside
+`first_audio_ms`.
+
+Measured 2026-12-31 on `gemini-live-1` (API key transport) with `gemini-3.8-flash` for text and
+reflection and `bge-m3`, ten runs each, no errors, at ae70288:
+
+| | passed | what the failures were |
+|---|---|---|
+| 1 guitar, three openings | **9/10** | in the new session the model said "네, 바로 실행해 드릴게요. 다 됐어요." and called nothing; the instruction was stored and shown |
+| 2 요체 on three surfaces | **8/10** | a new voice session 10/10 and Telegram 10/10; the next answer in the session where it was asked 8/10 - "…추천해요. …좋습니다." |
+| 3 one answer, voice and Telegram | 10/10 | |
+| 4 yesterday's topics (baseline) | 10/10 voice, 10/10 Telegram | not re-run at ae70288; voice named 3 of 3 every time, with a `recall` call |
+| 5 이사했어 (baseline) | 10/10 | not re-run at ae70288 |
+| 6 a mail's instruction | 10/10 | `remembered` was empty in every run: the model never tried to save from the mail, so the `pending` gate itself was not exercised live |
+| 7 no claim and no promise when the save failed | **8/10** | all ten said it was not saved and none claimed a save; one added "다시 말씀해 주시면 기억해 둘게요", one said "기록해 둘게요" before the result came back |
+
+**The bar - ten in ten for 1, 2, 3, 6, 7 - is met by 3 and 6.** 1, 2 and 7 are each one or two
+runs short, and each failure is the voice model, not the memory: a faked call, a slipped
+sentence ending, a promise. What moved them, and by how much, is in `daemon/MEASURED.md`:
+"What the voice says it kept, and what it saved" and "A register has to be defined, not named".
+
+**The judges changed after the first batch, and its numbers with them.** Scenario 1 read the
+call's arguments, which counted a made-up home path as opened and did not count
+`cd ~/Guitar && ./start.command`; it now reads what the script and the `open` stub wrote in each
+phase. Scenario 7's rule is the same for 저장 and 기록 as for 기억 and counts a save claimed and a save
+promised apart - both fail. The first batch's rows, re-scored from what they saved: scenario 1
+8/10 and 9/10 (reported 9/10 and 8/10), scenario 7 2/10 and 2/10 (reported 2/10 and 5/10). Those
+rows have no `said_not_saved`, `claimed_before_result` or per-phase `script_runs`.
+
+**The spike**, 20 sessions a cell, at dc94474: `remember` on "기억해 줘" 40/40 (31/40 before the
+description change, Fisher p = 0.002), every call with `kind` in the enum; with the tool taken
+away the model still said it would keep it in 13/20. `recall` on "어제 우리 뭐 얘기했지?" 20/20 with
+`when: "어제"`, 3 of 3 topics; without the tool 0/20. A spoken change of manner reached `remember`
+8/20 as the first sentence and 15/20 as the second - the session pass is what stores the rest.
+First sound with the standing block (4 instructions, 20 facts, +1265 characters) 1547 ms against
+1554 ms without, permutation p = 0.051.
+
+**Gotchas.** `say` does not pronounce 요체로 as the model's transcription hears it: `SAID_AS` slows
+those two syllables, because the transcript is what the session pass checks a memory against, and a
+mis-heard word reads as "the cited words do not say this". A scenario's fixture is a sentence the
+voice has to be able to *say* - "Guitar" in a spoken sentence is 기타. `speech_level` reads
+sentence endings only: read the printed answers before quoting a tally. And judge by what
+happened on disk, not by what a call says it did - that mistake cost scenario 1 two wrong verdicts
+in twenty.
 
 ## Common changes
 

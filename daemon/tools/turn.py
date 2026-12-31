@@ -15,6 +15,7 @@ from __future__ import annotations
 from contextvars import ContextVar
 
 _counts: ContextVar[dict[str, int] | None] = ContextVar("daemon_turn_counts", default=None)
+_channel: ContextVar[str] = ContextVar("daemon_turn_channel", default="")
 
 
 def begin() -> None:
@@ -31,3 +32,16 @@ def add(name: str) -> None:
     counts = _counts.get()
     if counts is not None:
         counts[name] = counts.get(name, 0) + 1
+
+
+def on_channel(name: str) -> None:
+    """Say which channel the calls about to run came in on. `Companion.run_tools`
+    does, for every round on every surface."""
+    _channel.set(name)
+
+
+def channel() -> str:
+    """The channel of the turn a tool is running in, or "" when nobody said: a tool
+    is handed its arguments and nothing about the turn, and one of them
+    (`remember`) must not run for a task handed over from a voice session."""
+    return _channel.get()

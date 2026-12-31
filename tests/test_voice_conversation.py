@@ -31,6 +31,7 @@ from websockets.frames import Close
 from daemon.companion import Companion
 from daemon.llm.base import ToolCall, ToolSpec
 from daemon.memory.base import LoggedMessage, RecalledItem
+from daemon.memory.sessions import SessionTracker
 from daemon.memory.store import Store
 from daemon.tools.base import Registry, ToolResult
 from daemon.tools.builtin import builtin_tools
@@ -1068,6 +1069,124 @@ async def test_a_spoken_tool_call_runs_and_its_result_goes_back(
     assert "발표는 목요일" in result.content
 
 
+class _Journal:
+    """An `ActionSink` that notes when it was written to, on a shared list."""
+
+    def __init__(self, order: list[str], *, broken: bool = False) -> None:
+        self.order = order
+        self.broken = broken
+        self.held: list[Any] = []
+
+    async def record(self, action: Any) -> int:
+        self.order.append("record")
+        if self.broken:
+            raise OSError("디스크가 가득 찼다")
+        self.held.append(action)
+        return len(self.held)
+
+    def between(self, since: Any, until: Any) -> list[Any]:
+        return []
+
+
+class _Ordered(FakeSession):
+    """Notes when the tool response went out, on the list the journal shares."""
+
+    def __init__(self, *script: Any) -> None:
+        super().__init__(*script)
+        self.order: list[str] = []
+
+    async def send_tool_response(self, results: Sequence[ToolResult]) -> None:
+        self.order.append("response")
+        await super().send_tool_response(results)
+
+
+def _journalled(
+    session: FakeSession, runner: ToolRunner, journal: _Journal, **kwargs: Any
+) -> VoiceConversation:
+    return VoiceConversation(
+        session,
+        FakeAudio(),
+        Companion(FakeMemory(), data_dir=NO_DATA_DIR, tools=runner, actions=journal),
+        **kwargs,
+    )
+
+
+async def test_the_tool_response_goes_out_before_the_action_record_is_written(
+    db: Any, tmp_path: pathlib.Path
+) -> None:
+    """The model generates nothing while a call is pending, so anything awaited
+    before `send_tool_response` is silence the owner sits through. The record is a
+    file append and a mirror insert, and neither is what the answer waits on."""
+    (tmp_path / "notes.md").write_text("발표는 목요일")
+    runner, _store = tool_runner(db, tmp_path)
+    session = _Ordered(
+        Calls(_read_file_call(tmp_path / "notes.md")),
+        b"\x01",
+        Says("assistant", "목요일이라고 적혀 있어"),
+        Turn(),
+    )
+    journal = _Journal(session.order)
+
+    await run(_journalled(session, runner, journal))
+
+    assert [step for step in session.order if step in ("response", "record")] == [
+        "response",
+        "record",
+    ]
+    (action,) = journal.held
+    assert (action.tool, action.modality, action.session_kind) == ("read_file", "voice", "voice")
+    assert json.loads(action.arguments) == {"path": str(tmp_path / "notes.md")}
+    assert action.outside and "발표는 목요일" not in action.result
+
+
+async def test_a_record_that_cannot_be_written_does_not_cost_the_spoken_answer(
+    db: Any, tmp_path: pathlib.Path
+) -> None:
+    (tmp_path / "notes.md").write_text("hi")
+    runner, _store = tool_runner(db, tmp_path)
+    session = _Ordered(
+        Calls(_read_file_call(tmp_path / "notes.md")),
+        b"\x01",
+        Says("assistant", "읽었어"),
+        Turn(),
+    )
+    journal = _Journal(session.order, broken=True)
+    audio = FakeAudio()
+
+    await run(
+        VoiceConversation(
+            session,
+            audio,
+            Companion(FakeMemory(), data_dir=NO_DATA_DIR, tools=runner, actions=journal),
+        )
+    )
+
+    assert "record" in session.order and len(session.tool_responses) == 1
+    assert audio.played == [b"\x01"]
+
+
+async def test_a_call_whose_response_could_not_be_sent_is_still_written_down(
+    db: Any, tmp_path: pathlib.Path
+) -> None:
+    """It ran. A socket that died under the response does not make that untrue, and
+    the session is about to close - there is no later to write it in."""
+    (tmp_path / "notes.md").write_text("hi")
+    runner, _store = tool_runner(db, tmp_path)
+
+    class Dead(FakeSession):
+        async def send_tool_response(self, results: Sequence[ToolResult]) -> None:
+            raise ConnectionError("연결이 끊겼다")
+
+    order: list[str] = []
+    journal = _Journal(order)
+    session = Dead(Calls(_read_file_call(tmp_path / "notes.md")), Turn())
+
+    with pytest.raises(ConnectionError):
+        await run(_journalled(session, runner, journal))
+
+    assert order == ["record"] and len(journal.held) == 1
+
+
 async def test_a_spoken_web_search_is_refused_and_pointed_at_delegation(
     db: Any, tmp_path: pathlib.Path
 ) -> None:
@@ -2059,6 +2178,104 @@ async def test_the_same_turn_is_not_seeded_twice() -> None:
     recall_sends = [text for text in session.contexts if "치과" in text]
     assert len(recall_sends) <= 1, "the same turn was seeded more than once"
     assert session.sent_while_generating == []
+
+
+def _fact(content: str = "서울에 산다", entry_id: int = 7) -> RecalledItem:
+    return RecalledItem(
+        content=content,
+        ts=datetime(2026, 8, 1, 10, 0, tzinfo=UTC),
+        role="memory",
+        score=5.0,
+        reason="curated",
+        origin="owner",
+        entry_id=entry_id,
+        kind="trait",
+    )
+
+
+class _Opening:
+    """The facts a voice session was opened with: `StandingMemory`, facts only."""
+
+    def __init__(self, *facts: RecalledItem) -> None:
+        self._facts = list(facts)
+
+    def instructions(self, limit: int = 500) -> list[RecalledItem]:
+        return []
+
+    def facts(self, limit: int = 500) -> list[RecalledItem]:
+        return self._facts[:limit]
+
+
+def opened(session: FakeSession, recall: Any, *facts: RecalledItem) -> VoiceConversation:
+    """A conversation whose session was opened the way `run_voice` opens one: with
+    `standing_block(facts=True)` in its system instruction."""
+    companion = Companion(
+        FakeMemory(), data_dir=NO_DATA_DIR, recall=recall, standing=_Opening(*facts)
+    )
+    assert all(fact.content in companion.standing_block(facts=True) for fact in facts)
+    return VoiceConversation(session, FakeAudio(), companion)
+
+
+async def test_voice_prefetch_does_not_resend_the_facts() -> None:
+    """The session was opened with the facts in its system instruction
+    (`daemon/app.py`, `run_voice`), so the prefetch carries only what the search
+    added."""
+    session = FakeSession(Says("user", "치과 예약 언제였지"), b"\x01", Turn())
+    conv = opened(session, FakeRecall(_fact(), _item()), _fact())
+    await run(conv)
+
+    (sent,) = [text for text in session.contexts if "치과 예약은" in text]
+    assert "서울에 산다" not in sent and "known-about-user" not in sent
+    assert not any("서울에 산다" in text for text in session.contexts)
+
+
+async def test_a_search_that_found_only_facts_sends_nothing() -> None:
+    session = FakeSession(Says("user", "나 어디 살지"), b"\x01", Turn())
+    quiet = FakeSession(Says("user", "나 어디 살지"), b"\x01", Turn())
+    await run(opened(session, FakeRecall(_fact()), _fact()))
+    await run(opened(quiet, FakeRecall(), _fact()))
+
+    assert not any("서울에 산다" in text for text in session.contexts)
+    assert len(session.contexts) == len(quiet.contexts), "an empty block went on the wire"
+
+
+async def test_the_same_search_under_reordered_facts_is_not_sent_again() -> None:
+    """Which fact a query names changes the order of the facts and not what was
+    found, so it is not a new thing to put in front of the model."""
+    coffee = _fact("커피를 좋아한다", 8)
+    session = FakeSession(Says("user", "치과 예약 언제였지"), b"\x01", Turn())
+    conv = opened(session, FakeRecall(_fact(), coffee, _item()), _fact(), coffee)
+    await run(conv)
+    before = len(session.contexts)
+
+    await conv._offer(session, [_item(), coffee, _fact()])
+
+    assert len(session.contexts) == before
+    assert not any("커피를 좋아한다" in text for text in session.contexts)
+
+
+async def test_a_fact_the_session_was_not_opened_with_is_sent_once() -> None:
+    """Stored after the session opened, or cut from the opening list by its
+    ceiling: the model has not seen it, so the search that surfaces it delivers it."""
+    guitar = _fact("기타 연습 페이지는 start.command 로 연다", 9)
+    session = FakeSession(Says("user", "기타 연습 페이지 열어 줘"), b"\x01", Turn())
+    conv = opened(session, FakeRecall(guitar, _fact()), _fact())
+    await run(conv)
+
+    sent = [text for text in session.contexts if "기타 연습 페이지는" in text]
+    assert len(sent) == 1 and "- [#9] 기타 연습 페이지는" in sent[0]
+    assert "서울에 산다" not in sent[0]
+
+    await conv._offer(session, [_fact(), guitar])
+
+    assert len([text for text in session.contexts if "기타 연습 페이지는" in text]) == 1
+
+
+async def test_a_session_opened_with_no_facts_still_gets_them_from_the_search() -> None:
+    session = FakeSession(Says("user", "나 어디 살지"), b"\x01", Turn())
+    await run(conversation(session, recall=FakeRecall(_fact())))
+
+    assert len([text for text in session.contexts if "서울에 산다" in text]) == 1
 
 
 # --- the utterance that opened the session, and the cue that invites the next ---
@@ -6464,6 +6681,190 @@ async def test_run_voice_carries_the_agent_opening_into_the_conversation(
         store.close()
 
 
+# --- which conversation a row belongs to (daemon/memory/sessions.py) -----------
+
+
+async def test_every_row_of_a_voice_session_carries_its_one_id() -> None:
+    """Opened with the wall clock taken before the socket, so the id is not later
+    than the session's first row."""
+    session = FakeSession(
+        Says("user", "기타 연습 페이지 좀 열어 줘"),
+        Says("assistant", "네, 열었어요."),
+        Turn(),
+        Says("user", "이거 기억해 줘"),
+        Turn(),
+    )
+    memory, sessions = FakeMemory(), SessionTracker("voice")
+    closed: list[str] = []
+    sessions.subscribe(on_close=closed.append)
+    conv = VoiceConversation(
+        session,
+        FakeAudio(),
+        Companion(memory, data_dir=NO_DATA_DIR, sessions=sessions),
+        idle_timeout=0.05,
+    )
+
+    await run(conv)
+
+    ids = {record.session_id for record in memory.records}
+    assert len(memory.records) == 3
+    assert len(ids) == 1
+    (only,) = ids
+    assert only is not None and only.startswith("v")
+    assert closed == [only], "the session was not closed when the conversation ended"
+    assert sessions.current is None
+
+
+async def test_close_session_runs_after_the_ambient_label() -> None:
+    """The close is what starts the session's pass, and that pass reads the labels:
+    a session judged `ambient` after it had been handed over would be settled as if
+    the owner had been speaking. And both come after the last row is written."""
+    session = FakeSession(
+        Says("user", "일정은 12월 둘째 주 착수로 정리하겠습니다."),
+        Says("assistant", "네, 알겠습니다."),
+        Turn(),
+        Says("user", "그럼 오늘은 여기까지 하겠습니다."),
+        Turn(),
+    )
+    events: list[str] = []
+    memory = FakeMemory(events)
+
+    class Labels(_RecordingLabels):
+        def label_session(self, since: datetime) -> int:
+            events.append("label")
+            return super().label_session(since)
+
+    sessions = SessionTracker("voice")
+    sessions.subscribe(on_close=lambda _session_id: events.append("close"))
+    conv = VoiceConversation(
+        session,
+        FakeAudio(),
+        Companion(memory, data_dir=NO_DATA_DIR, labels=Labels(memory), sessions=sessions),
+        idle_timeout=0.05,
+    )
+
+    await run(conv)
+
+    assert events == ["record:user", "record:assistant", "record:user", "label", "close"]
+
+
+async def test_run_voice_gives_spoken_rows_a_voice_session_and_the_tools_its_tracker(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The wiring, through the real `run_voice` and the real store: the same blind
+    spot as the other `run_voice` tests here - a tracker `Companion` is never handed
+    passes every test above and leaves every spoken row without a session."""
+    from daemon import app as app_module
+
+    def scripted(**kwargs: Any) -> FakeSession:
+        return FakeSession(
+            Says("user", "기타 연습 페이지 좀 열어 줘"),
+            Says("assistant", "네, 열었어요"),
+            b"\x01" * 4800,
+            Turn(),
+        )
+
+    seen: dict[str, Any] = {}
+    real_build_tools = app_module._build_tools
+
+    async def spy_build_tools(s: Any, store: Any, **kw: Any) -> Any:
+        seen.update(kw)
+        return await real_build_tools(s, store, **kw)
+
+    monkeypatch.setattr(app_module, "build_voice_audio", lambda: FakeAudio())
+    monkeypatch.setattr(app_module, "_build_tools", spy_build_tools)
+    monkeypatch.setattr("daemon.voice.gemini_live.GeminiLiveSession", scripted)
+
+    assert await app_module.run_voice(_voice_settings(tmp_path)) == 0
+
+    store = Store.open(tmp_path / app_module.DB_FILENAME)
+    try:
+        rows = store.conn.execute("SELECT session_id FROM messages ORDER BY id").fetchall()
+    finally:
+        store.close()
+    ids = {row["session_id"] for row in rows}
+    assert len(rows) == 2 and len(ids) == 1
+    (only,) = ids
+    assert only is not None and only.startswith("v")
+    assert isinstance(seen["sessions"], SessionTracker)
+    assert seen["sessions"].current is None, "the session was left open"
+    assert "recall" in seen
+
+
+async def test_the_resident_voice_runtime_owns_one_tracker_for_every_wake_round(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Built once at boot, like the tool layer that holds a reference to it: two
+    wake rounds are two sessions of the one tracker."""
+    from daemon import app as app_module
+
+    settings = _voice_settings(tmp_path)
+    store = Store.open(tmp_path / app_module.DB_FILENAME)
+    seen: list[dict[str, Any]] = []
+    real_build_tools = app_module._build_tools
+
+    async def spy_build_tools(s: Any, st: Any, **kw: Any) -> Any:
+        seen.append(kw)
+        return await real_build_tools(s, st, **kw)
+
+    def scripted(**kwargs: Any) -> FakeSession:
+        return FakeSession(Says("user", "이거 기억해 줘"), Turn())
+
+    monkeypatch.setattr(app_module, "build_voice_audio", lambda: FakeAudio())
+    monkeypatch.setattr(app_module, "_build_tools", spy_build_tools)
+    monkeypatch.setattr("daemon.voice.gemini_live.GeminiLiveSession", scripted)
+    closed: list[str] = []
+    runtime: Any = None
+    try:
+        from daemon.memory.writer import FileMemoryWriter
+
+        recall = object()
+        runtime = await app_module._build_voice_runtime(
+            settings, store, FileMemoryWriter(tmp_path, store), recall
+        )
+        assert isinstance(runtime.sessions, SessionTracker)
+        assert seen[0]["sessions"] is runtime.sessions
+        assert seen[0]["recall"] is recall
+        runtime.recall = None
+        runtime.sessions.subscribe(on_close=closed.append)
+
+        assert await app_module.run_voice(settings, shared=runtime) == 0
+        assert await app_module.run_voice(settings, shared=runtime) == 0
+
+        rows = [
+            row["session_id"]
+            for row in store.conn.execute("SELECT session_id FROM messages ORDER BY id")
+        ]
+        assert len(seen) == 1, "a wake round rebuilt the tool layer"
+    finally:
+        if runtime is not None and runtime.tools is not None:
+            await runtime.tools.aclose()
+        store.close()
+    assert len(rows) == 2 and all(row is not None and row.startswith("v") for row in rows)
+    assert closed == rows, "each wake round is opened and closed on the runtime's tracker"
+
+
+async def test_a_standalone_voice_run_restores_memory_into_an_empty_mirror(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`daemon voice` builds its own mirror, so it restores core.md as boot does
+    (docs/CONTRACTS.md 1): a save in that session must not erase what was there."""
+    from daemon import app as app_module
+
+    core = tmp_path / "memory" / "core.md"
+    core.parent.mkdir(parents=True, exist_ok=True)
+    core.write_text("## 상시 지시\n\n- 해요체로 말한다\n", encoding="utf-8")
+
+    code, _seen, _captured = await _run_voice_capturing(_voice_settings(tmp_path), monkeypatch)
+
+    assert code == 0
+    store = Store.open(tmp_path / app_module.DB_FILENAME)
+    try:
+        assert [row["body"] for row in store.active_instructions(10)] == ["해요체로 말한다"]
+    finally:
+        store.close()
+
+
 # --- the result of a delegated task, said in the session that asked for it --------
 #
 # Real use of v0.1.100: `delegate_task` at 14:20:45, the task done at 14:21:10, the speaker
@@ -6839,3 +7240,120 @@ async def test_a_task_of_an_earlier_session_does_not_hold_this_one_open(
     task = asyncio.create_task(it.conv.run())
     await it.session.say(b"\0" * 48, it.session.END)
     assert await _ends_within(task, 2.0) < 1.0
+
+
+# --- and that session has then read words that are not the owner's (docs/adr/0028) ---
+
+
+async def test_a_memory_saved_after_a_delegated_result_was_read_waits_to_be_checked(
+    db: Any, tmp_path: pathlib.Path, reports: Any
+) -> None:
+    """The result is a text agent's reply and may repeat a page or a mail. A session it
+    was put into is one that has read outside content, on the record: an action record
+    of `delegate_task` marked `outside`, under the voice session's id - so a `remember`
+    the owner then asks for is stored `pending`, as it is after a mail was read."""
+    from daemon.memory import curated
+    from daemon.memory.actions import ActionLog
+    from daemon.memory.writer import FileMemoryWriter
+    from daemon.tools.remember_tool import Remember
+
+    session, audio, store = _LiveSession(), _FedAudio(), Store(db)
+    sessions = SessionTracker("voice")
+    writer = FileMemoryWriter(tmp_path, store)
+
+    def enqueue(request: str) -> int:
+        voice_reports.queued(7)
+        return 7
+
+    registry = Registry()
+    registry.register(DelegateTask(enqueue=enqueue))
+    registry.register(
+        Remember(curated.CuratedMemory(tmp_path, store), store, sessions, surface="voice")
+    )
+    companion = Companion(
+        writer,
+        data_dir=tmp_path,
+        tools=ToolRunner(registry, ToolPolicy(store, mode="full"), store),
+        resolve_id=lambda _text: getattr(writer, "last_inserted_id", None),
+        sessions=sessions,
+        actions=ActionLog(tmp_path, store),
+    )
+    conv = VoiceConversation(session, audio, companion, vad=_GateVad())
+
+    def outside_actions() -> list[tuple[str, str | None]]:
+        rows = store.conn.execute(
+            "SELECT tool, session_id, result FROM actions WHERE outside = 1 ORDER BY id"
+        ).fetchall()
+        assert not any("notion.so" in row["result"] for row in rows), "the result was kept"
+        return [(row["tool"], row["session_id"]) for row in rows]
+
+    async with _talking(conv):
+        await _hear(audio, *_TALK, *_HANGOVER)
+        await session.say(
+            _said("여행 계획 페이지 만들어 줘"),
+            _delegate(),
+            b"\0" * 48,
+            _said("만들어 둘게요.", "assistant"),
+        )
+        await session.say(session.END)
+        current = sessions.current
+        assert current is not None and not store.session_has_outside(current)
+
+        assert reports.finished(7, _RESULT, written=True)
+        await _until(lambda: session.texts)
+        await _until(outside_actions)
+        assert outside_actions() == [("delegate_task", current)]
+        assert store.session_has_outside(current)
+        await session.say(b"\0" * 48, _said("페이지 만들어 뒀어요.", "assistant"))
+        await session.say(session.END)
+
+        # The owner speaks, so the turn is theirs again, and asks for a memory.
+        await _hear(audio, *_TALK, *_HANGOVER)
+        await session.say(
+            _said("앞으로 해요체로 말해 줘"),
+            ToolCall(
+                id="r1",
+                name="remember",
+                arguments={"what": "해요체로 말한다", "kind": "instruction"},
+            ),
+            b"\0" * 48,
+            _said("네, 그럴게요.", "assistant"),
+        )
+        await session.say(session.END)
+
+    (row,) = store.conn.execute(
+        "SELECT status, session_id FROM memory_entries WHERE body = '해요체로 말한다'"
+    ).fetchall()
+    assert (row["status"], row["session_id"]) == ("pending", current)
+    assert store.active_instructions() == []
+    assert "will not be used until it has been checked" in session.tool_responses[-1][0].content
+
+
+async def test_a_result_that_could_not_be_put_to_the_session_leaves_no_record(
+    db: Any, tmp_path: pathlib.Path, reports: Any
+) -> None:
+    """Nothing was read, so nothing says something was. And a log that cannot be written
+    costs the record, never the conversation."""
+    from daemon.memory.actions import ActionLog
+
+    it = _delegating(db)
+    sessions = SessionTracker("voice")
+    it.conv._companion = Companion(
+        it.memory,
+        data_dir=tmp_path,
+        tools=it.conv._companion._tools,
+        sessions=sessions,
+        actions=ActionLog(tmp_path, it.store),
+    )
+
+    async def refuses(text: str) -> None:
+        raise RuntimeError("the socket is gone")
+
+    it.session.send_text = refuses  # type: ignore[method-assign]
+    async with _talking(it.conv):
+        await _delegated(it)
+        reports.finished(7, _RESULT, written=True)
+        await _until(lambda: not reports._live.results)
+        await asyncio.sleep(0.05)
+    outside = it.store.conn.execute("SELECT COUNT(*) FROM actions WHERE outside = 1")
+    assert outside.fetchone()[0] == 0

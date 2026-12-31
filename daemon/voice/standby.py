@@ -9,9 +9,17 @@ only go away by having happened before the owner called.
 owner said or did has been sent: no microphone audio, no context, no turn. The one thing
 it does send is a scrap of digital silence now and then (`KEEPALIVE_SECONDS`).
 `daemon/app.py:run_voice` asks for it with the setup it has just assembled, and gets it
-only if that is the setup the session was opened with - an edited persona or a changed
-tool list means a fresh session, so the promise that an edit lands on the next turn holds
-(docs/adr/0027).
+only if that is the setup the session was opened with - an edited persona, a changed
+tool list, or a standing instruction or a fact that changed while it waited means a fresh
+session, so the promise that an edit lands on the next turn holds (docs/adr/0027).
+
+The same comparison is made each time the session is kept alive (`current`), so a
+memory saved while it waits replaces it within `KEEPALIVE_SECONDS` and not at the wake
+word.
+
+It is not a conversation and nothing here treats it as one: no session id, no record,
+nothing to settle. Those begin in `VoiceConversation.run`, for the conversation that
+takes it.
 
 **Every doubt falls back to dialling**, which is what every round did before:
 
@@ -66,6 +74,9 @@ Build = Callable[[], Awaitable[tuple[Any, Any]]]
 """Assembles the current setup and an unopened session carrying it: `(setup, session)`.
 The setup is only ever compared for equality."""
 
+Current = Callable[[], Awaitable[Any]]
+"""The setup a session opened now would carry, and nothing opened."""
+
 
 class VoiceStandby:
     """At most one opened, unused session, and the rules for trusting it."""
@@ -74,10 +85,16 @@ class VoiceStandby:
         self,
         build: Build,
         *,
+        current: Current | None = None,
         wall: Callable[[], float] = time.time,
         monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self._build = build
+        self._current = current
+        """Asked each time the held session is kept alive. A memory saved by text, or by
+        the pass that follows a conversation, changes the setup while a session waits;
+        found only at the wake word, that costs the owner the handshake this exists to
+        spare. None: only `take` compares."""
         self._wall = wall
         self._monotonic = monotonic
         self._drift = wall() - monotonic()
@@ -125,7 +142,13 @@ class VoiceStandby:
         if self._held is not None and self._monotonic() - self._held[2] < ROTATE_SECONDS:
             if self._monotonic() - self._kept_at < KEEPALIVE_SECONDS:
                 return
-            if await self._kept(self._held) or self._in_use:
+            held = self._held
+            changed = await self._changed(held)
+            if self._held is not held:
+                return  # taken while that was read: it is a conversation's now
+            if changed:
+                self._drop("the setup changed")
+            elif await self._kept(held) or self._in_use:
                 return
         session = None
         try:
@@ -173,7 +196,7 @@ class VoiceStandby:
         elif slept:
             why = "the machine slept"
         elif held[0] != setup:
-            why = "the persona or the tools changed"
+            why = "the setup changed"
         elif not await self._answers_or_close(held[1]):
             why = "it no longer answers"
         else:
@@ -195,6 +218,17 @@ class VoiceStandby:
             self._close(session)
             raise
         except Exception:  # noqa: BLE001 - whatever it was, dial instead
+            return False
+
+    async def _changed(self, held: tuple[Any, Any, float]) -> bool:
+        """Whether a session opened now would carry another setup than the held one.
+        One that cannot be read is no reason to open another: `take` asks again."""
+        if self._current is None:
+            return False
+        try:
+            return bool(await self._current() != held[0])
+        except Exception:  # noqa: BLE001 - the wake word compares for itself
+            logger.debug("voice standby: could not read the current setup", exc_info=True)
             return False
 
     async def _kept(self, held: tuple[Any, Any, float]) -> bool:

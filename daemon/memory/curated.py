@@ -32,7 +32,7 @@ phrases that trade has a behavioural price: a fact that used to surface on the w
 that day puts it back. Recorded rather than fixed, because the alternative is
 letting a model write its own recall multipliers into prose.
 
-## Two sections, and a stamp that is display-only
+## Four sections, and a stamp that is display-only
 
 `## 지금` holds every active fact, `## 이력` every fact that ended - retired or
 expired. A fact that stops being true moves down the file instead of leaving it,
@@ -40,8 +40,27 @@ so the owner can see what the daemon used to believe and what replaced it, and s
 a rebuild does not resurrect it as true: history bullets come back as `retired`
 rows.
 
-Each bullet ends in ` — {stamp}` (`— 상태, 9/2 확인`, `— 대체 9/20, → #41`). The
-stamp is rendered from the columns and **never parsed back into them**. `parse`
+Since schema v12 (docs/adr/0028) two more, and the order in the file is
+`## 상시 지시`, `## 지금`, `## 확인 대기`, `## 이력`:
+
+  * `## 상시 지시` - the standing instructions in force (`kind = 'instruction'`),
+    newest first, above the facts because that is where they are injected.
+  * `## 확인 대기` - memories stored and not in force yet (`status = 'pending'`).
+
+**These two headings are read back, and they are the only thing in the file
+besides a body that is** - the one exception to the rule below, and ADR 0028
+section 4 is where it is argued. A bullet under the first is rebuilt as an
+instruction: otherwise a `daemon reindex` would turn "해요체로" into an unclassified
+fact and it would silently stop being applied. A bullet under the second is
+rebuilt as pending: otherwise a rebuild would put a memory that was waiting on
+verification straight into force. A heading gives a bullet no more than the place
+the daemon had already written it in; the rebuilt row is still `origin='system'`,
+with no quote, no evidence and no session.
+
+Each bullet ends in ` — {stamp}` (`— 상태, 9/2 확인`, `— 대체 9/20, → #41`,
+`— 지시, 12/30 "요체로 대답하라니까"`, `— 대기, 12/31`). The stamp is rendered from
+the columns and **never parsed back into them** - the owner's quoted words on an
+instruction included. `parse`
 strips it and keeps the body; `rebuild` restores `kind=NULL` and no dates, which
 is rendered and treated as a state nobody has confirmed. So editing a date in the
 file changes nothing, and a hand-edited date cannot expire a fact - the same
@@ -54,6 +73,7 @@ survive.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import sqlite3
@@ -67,7 +87,7 @@ from daemon.clock import local as clock_local
 from daemon.clock import now as clock_now
 from daemon.clock import parse_iso
 from daemon.fs import write_private_replace
-from daemon.memory.log import local_date
+from daemon.memory.log import from_iso, local_date
 from daemon.memory.store import Store
 
 logger = logging.getLogger(__name__)
@@ -76,22 +96,26 @@ CORE_FILE = Path("memory") / "core.md"
 
 HEADER = """# core
 
-What I know about you that is worth always remembering. Written by the nightly
-reflection pass and rewritten whole, so notes added here by hand do not survive -
-the file this reads from is `memory/log/`, and the one you own is
-`persona/seed.md`.
+What I know about you that is worth always remembering. Written by the daemon -
+when you ask it to remember something, after a conversation ends, and by the
+nightly reflection pass - and rewritten whole each time, so notes added here by
+hand do not survive. The file this reads from is `memory/log/`, and the one you
+own is `persona/seed.md`.
 """
 
 _BULLET_RE = re.compile(r"^- (?P<body>.+)$")
 
+INSTRUCTIONS_HEADING = "## 상시 지시"
 NOW_HEADING = "## 지금"
+PENDING_HEADING = "## 확인 대기"
 HISTORY_HEADING = "## 이력"
 
 _STAMP_SEP = " — "
 
-_STAMP_RE = re.compile(r" — (?:성향|상태|대체|철회|만료|종료)(?![^\s,])[^—]*$")
-"""A trailing stamp: the separator, one of the words `stamp` and `_history_stamp`
-open with, then anything up to the end of the line that is not another dash.
+_STAMP_RE = re.compile(r" — (?:성향|상태|대체|철회|만료|종료|지시|대기)(?![^\s,])[^—]*$")
+"""A trailing stamp: the separator, one of the words `stamp`, `_history_stamp`,
+`_instruction_stamp` and `_pending_stamp` open with, then anything up to the end
+of the line that is not another dash.
 
 Recognised by its opening word rather than by "everything after the last dash",
 because a body may contain a dash itself ("커피 — 특히 라떼 — 를 좋아한다") and a v9
@@ -121,11 +145,14 @@ def core_path(data_dir: Path) -> Path:
 
 @dataclass(frozen=True)
 class ParsedCore:
-    """What `core.md` says, as bodies only: the facts under `## 지금` and the ones
-    under `## 이력`, each in file order, stamps already stripped."""
+    """What `core.md` says, as bodies only: the facts under `## 지금`, the ones
+    under `## 이력`, the standing instructions under `## 상시 지시` and the memories
+    under `## 확인 대기`, each in file order, stamps already stripped."""
 
     active: list[str] = field(default_factory=list)
     history: list[str] = field(default_factory=list)
+    instructions: list[str] = field(default_factory=list)
+    pending: list[str] = field(default_factory=list)
 
 
 def stamp(row: sqlite3.Row, today: date) -> str:
@@ -177,6 +204,31 @@ def _history_stamp(row: sqlite3.Row, today: date) -> str:
     return text
 
 
+def _instruction_stamp(row: sqlite3.Row, today: date) -> str:
+    """`지시, {M/D}` and, when the row has them, the owner's words in quotes.
+
+    The date is the day the instruction was stored, and it is not an age: an
+    instruction is not a state that goes stale, it holds until the owner changes
+    it. The quote is what lets someone reading the file see the sentence the
+    instruction rests on. A rebuilt row has none and shows none.
+
+    A long dash in the quote is written as a hyphen. `_STAMP_RE` ends a stamp at
+    the next one, so a quote containing it would stop being recognised as part of
+    the stamp and a rebuild would weld the stamp onto the instruction itself. The
+    column keeps the words verbatim; this is the display.
+
+    Display only, like every stamp: `parse` drops all of it.
+    """
+    text = f"지시, {_month_day(row['created_at'], today)}"
+    quote = _one_line(row["quote"] or "").replace("—", "-")
+    return f'{text} "{quote}"' if quote else text
+
+
+def _pending_stamp(row: sqlite3.Row, today: date) -> str:
+    """`대기, {M/D}`: waiting to be checked since the day it was stored."""
+    return f"대기, {_month_day(row['created_at'], today)}"
+
+
 def _month_day(iso: str, today: date) -> str:
     """`9/2`, in the owner's zone - the same local split as `log.local_date`, so a
     fact confirmed at 00:30 is stamped with the day the owner lived it on."""
@@ -186,21 +238,36 @@ def _month_day(iso: str, today: date) -> str:
     return f"{day.month}/{day.day}"
 
 
-def render(active: list[sqlite3.Row], history: list[sqlite3.Row], *, today: date) -> str:
-    """The whole file: the header, every active fact under `## 지금`, every fact
-    that ended under `## 이력`.
+def render(
+    active: Sequence[sqlite3.Row],
+    history: Sequence[sqlite3.Row],
+    *,
+    today: date,
+    instructions: Sequence[sqlite3.Row] = (),
+    pending: Sequence[sqlite3.Row] = (),
+) -> str:
+    """The whole file: the header, the standing instructions under `## 상시 지시`,
+    every active fact under `## 지금`, what is stored and not in force yet under
+    `## 확인 대기`, every fact that ended under `## 이력`. Rows are written in the
+    order given.
 
     Multi-line bodies are folded to one line: the format is one bullet per entry,
     so a body containing a newline would parse back as two entries - and a curated
     fact is a sentence, not a document.
 
-    Both headings are always written, even over an empty section. A file with no
-    headings is how `parse` recognises one written before v10, and an empty
-    history is not that.
+    All four headings are always written, even over an empty section. A file
+    with no headings is how `parse` recognises one written before v10, and an
+    empty section is not that.
     """
-    lines = [HEADER, NOW_HEADING, ""]
+    lines = [HEADER, INSTRUCTIONS_HEADING, ""]
+    for row in instructions:
+        lines.append(f"- {_one_line(row['body'])}{_STAMP_SEP}{_instruction_stamp(row, today)}")
+    lines += ["", NOW_HEADING, ""]
     for row in active:
         lines.append(f"- {_one_line(row['body'])}{_STAMP_SEP}{stamp(row, today)}")
+    lines += ["", PENDING_HEADING, ""]
+    for row in pending:
+        lines.append(f"- {_one_line(row['body'])}{_STAMP_SEP}{_pending_stamp(row, today)}")
     lines += ["", HISTORY_HEADING, ""]
     for row in history:
         lines.append(f"- {_one_line(row['body'])}{_STAMP_SEP}{_history_stamp(row, today)}")
@@ -214,30 +281,38 @@ def parse(text: str) -> ParsedCore:
     never to an exception that fails every future reflection.
 
     Stamps are stripped and **nothing in them is read**: not the kind, not the
-    date, not the successor (module docstring).
+    date, not the successor, not the quoted words (module docstring). The four
+    headings are read, and nothing else is.
 
-    Bullets are active until `## 이력` says otherwise, so a file from before v10 -
-    no headings, no stamps - parses as all active, and so does a bullet under a
-    heading a person added. Erring toward active is erring toward keeping: the
-    alternative reading would retire facts on the strength of a typo in a heading.
+    Bullets are active until one of the other three headings says otherwise, so a
+    file from before v10 - no headings, no stamps - parses as all active, a file
+    from before v12 has no instructions and nothing pending, and a bullet under a
+    heading a person added stays in the section it was already in. Erring toward
+    active is erring toward keeping: the alternative reading would retire facts on
+    the strength of a typo in a heading.
     """
     active: list[str] = []
     history: list[str] = []
+    instructions: list[str] = []
+    pending: list[str] = []
+    sections = {
+        INSTRUCTIONS_HEADING: instructions,
+        NOW_HEADING: active,
+        PENDING_HEADING: pending,
+        HISTORY_HEADING: history,
+    }
     target = active
     for raw in text.split("\n"):
         line = raw.rstrip()
-        if line == HISTORY_HEADING:
-            target = history
-            continue
-        if line == NOW_HEADING:
-            target = active
+        if line in sections:
+            target = sections[line]
             continue
         match = _BULLET_RE.match(line)
         if match:
             body = _STAMP_RE.sub("", match["body"]).strip()
             if body:
                 target.append(body)
-    return ParsedCore(active=active, history=history)
+    return ParsedCore(active=active, history=history, instructions=instructions, pending=pending)
 
 
 def read_core(data_dir: Path) -> ParsedCore:
@@ -282,10 +357,15 @@ class CuratedMemory:
         origin: str = "agent",
         session_kind: str = "reflection",
         modality: str = "text",
-        kind: Literal["trait", "state"] | None = None,
+        kind: Literal["trait", "state", "instruction"] | None = None,
         observed_at: datetime | None = None,
         evidence: Sequence[int] = (),
         valid_until: str | None = None,
+        route: str = "nightly",
+        session_id: str | None = None,
+        evidence_actions: Sequence[int] = (),
+        quote: str | None = None,
+        status: Literal["active", "pending"] = "active",
         now: datetime | None = None,
     ) -> int:
         """Record one curated fact: markdown first, then the mirror. Returns the
@@ -312,6 +392,13 @@ class CuratedMemory:
         They are arguments so that the caller - reflection, after its evidence
         check and verification call - is the only thing that can set them; left
         out, the row is what a rebuild restores: no kind, never observed.
+
+        `route`, `session_id`, `evidence_actions` and `quote` are the v12 columns
+        (docs/adr/0028), set the same way and for the same reason; of them only
+        `quote` is shown in the file, and it is not read back. `kind="instruction"`
+        puts the row under `## 상시 지시`. `status="pending"` stores a memory that
+        is not in force: it goes under `## 확인 대기`, retires nothing, and stays
+        out of every read of the tier until `promote`.
         """
         body = _one_line(body)
         if not body:
@@ -332,10 +419,119 @@ class CuratedMemory:
             observed_at=observed_at,
             evidence=evidence,
             valid_until=valid_until,
+            route=route,
+            session_id=session_id,
+            evidence_actions=evidence_actions,
+            quote=quote,
+            status=status,
             commit=False,
         )
         await self._write_then_commit(moment)
         return entry_id
+
+    async def promote(self, entry_id: int, *, now: datetime) -> bool:
+        """Put a pending memory in force: markdown first, then the mirror. False -
+        and nothing written - when there is no such memory or it is not pending.
+
+        The same three steps as `add`. The promotion runs uncommitted, and it is
+        where the pending row finally retires what it replaces
+        (`Store.promote_entry`), so one rewrite moves it from `## 확인 대기` to its
+        section and the fact it replaced down to `## 이력`. A failed write rolls
+        both back: the memory is still waiting and the old fact still true.
+        """
+        if not self._store.promote_entry(entry_id, when=now, commit=False):
+            # A miss leaves no transaction that call opened.
+            return False
+        await self._write_then_commit(now)
+        return True
+
+    async def set_no_mention(self, entry_id: int, flag: bool, *, now: datetime) -> bool:
+        """Mark a memory as one not to bring up first, or lift that: markdown
+        first, then the mirror. False - and nothing written - when there is no
+        such memory or the flag already has that value.
+
+        The flag is a column and is not on the page, so the rewrite changes no
+        line of its own. It takes the three steps anyway: every change to the
+        tier goes through `_write_then_commit`, so the file is always what the
+        mirror says at the moment of the commit, and a hush that cannot write the
+        file is not half-applied.
+        """
+        opened = not self._store.conn.in_transaction
+        if not self._store.set_entry_no_mention(entry_id, flag, commit=False):
+            # A no-op UPDATE still opened the implicit transaction. Only that
+            # one is closed here: a transaction the caller already had open is
+            # the caller's, and rolling it back would discard their work.
+            if opened:
+                self._store.conn.rollback()
+            return False
+        await self._write_then_commit(now)
+        return True
+
+    async def absorb(
+        self,
+        keep_id: int,
+        other_id: int,
+        *,
+        reason: str,
+        by: Literal["consolidation", "nightly"],
+        now: datetime,
+    ) -> bool:
+        """Retire `other` because `keep` says the same thing, and carry over to
+        `keep` what was attached to it (`Store.absorb_entry`): markdown first,
+        then the mirror, as one change. False - and nothing written - when
+        `other` is not active.
+
+        One transaction so that there is no moment at which the row is gone and
+        its "don't bring this up" has not arrived on the one that stays.
+        """
+        changed = self._store.set_entry_status(
+            other_id, "retired", when=now, reason=reason, by=by, commit=False
+        )
+        if not changed:
+            self._store.conn.rollback()
+            return False
+        self._store.absorb_entry(keep_id, other_id, commit=False)
+        await self._write_then_commit(now)
+        return True
+
+    async def reword(self, entry_id: int, body: str, *, now: datetime) -> int:
+        """Replace one memory's sentence and nothing else about it: the new row
+        supersedes the old and takes every column it had - what it rests on, its
+        route and session, its key, and the columns `add` has no argument for
+        (`no_mention`, `last_confirmed_at`). Returns the new row's id.
+
+        Markdown first, then the mirror, in one transaction like `add`.
+        """
+        row = self._store.entry_by_id(entry_id)
+        if row is None:
+            raise ValueError(f"no memory #{entry_id}")
+        body = _one_line(body)
+        if not body:
+            raise ValueError("a curated entry cannot be empty")
+        new_id = self._store.insert_entry(
+            body=body,
+            importance=int(row["importance"]),
+            trigger_phrases=tuple(json.loads(row["trigger_phrases"])),
+            origin=row["origin"],
+            session_kind=row["session_kind"],
+            modality=row["modality"],
+            now=now,
+            supersession_key=row["supersession_key"],
+            supersedes=int(entry_id),
+            kind=row["kind"],
+            observed_at=from_iso(row["observed_at"]) if row["observed_at"] else None,
+            evidence=json.loads(row["evidence"]),
+            source=row["source"],
+            valid_until=row["valid_until"],
+            route=row["route"],
+            session_id=row["session_id"],
+            evidence_actions=json.loads(row["evidence_actions"]),
+            quote=row["quote"],
+            commit=False,
+        )
+        self._store.absorb_entry(new_id, entry_id, commit=False)
+        await self._write_then_commit(now)
+        return new_id
 
     async def set_status(
         self,
@@ -343,7 +539,9 @@ class CuratedMemory:
         status: Literal["active", "retired", "expired"],
         *,
         reason: str,
-        by: Literal["owner", "consolidation", "correction", "expiry", "review"],
+        by: Literal[
+            "owner", "consolidation", "correction", "expiry", "review", "session", "nightly"
+        ],
         now: datetime,
     ) -> bool:
         """Move one fact between `## 지금` and `## 이력`: markdown first, then the
@@ -374,6 +572,57 @@ class CuratedMemory:
             return False
         await self._write_then_commit(now)
         return True
+
+    async def withdraw(
+        self,
+        entry_id: int,
+        *,
+        reason: str,
+        by: Literal["session", "nightly"],
+        now: datetime,
+    ) -> list[int] | None:
+        """Retire a memory that should not have been stored, and put back what it
+        replaced: markdown first, then the mirror, in one rewrite. The ids put
+        back, or None - and nothing written - when there is no such memory or it
+        is already retired.
+
+        A memory stored in force retires what its `replaces` named on the way in
+        (`Store.insert_entry`). When a pass then finds nothing of the owner's
+        behind it - a room that was overheard, a sentence the evidence does not
+        say - retiring it alone would leave neither in force: the instruction the
+        owner did give would stay ended by one they never gave.
+
+        Put back is only a row this memory retired (`Store.entries_superseded_by`)
+        that can still be true: not one whose date has passed since - a restore
+        would clear that date (`Store.set_entry_status`), which is the owner's
+        call and not a pass's - and not one whose key another fact has taken,
+        which the unique index would refuse and the whole write with it.
+        """
+        changed = self._store.set_entry_status(
+            entry_id, "retired", when=now, reason=reason, by=by, commit=False
+        )
+        if not changed:
+            self._store.conn.rollback()
+            return None
+        today = local_date(now)
+        restored: list[int] = []
+        for row in self._store.entries_superseded_by(entry_id):
+            if row["valid_until"] is not None and row["valid_until"] < today:
+                continue
+            key = row["supersession_key"]
+            if key is not None and self._store.active_entry_for_key(key) is not None:
+                continue
+            if self._store.set_entry_status(
+                int(row["id"]),
+                "active",
+                when=now,
+                reason=f"restored: #{entry_id}, which replaced it, was withdrawn",
+                by=by,
+                commit=False,
+            ):
+                restored.append(int(row["id"]))
+        await self._write_then_commit(now)
+        return restored
 
     async def confirm(
         self, entry_id: int, message_ids: Sequence[int], when: datetime, *, now: datetime
@@ -447,10 +696,23 @@ def _render_from(store: Store, moment: datetime) -> str:
     # `expire_due` expired with this same date, and the default (the clock's)
     # can be a different day - a pass run for an earlier `now`, or midnight
     # crossing between the two reads.
+    today = local_date(moment)
+    # `kinds="instructions"` with this rewrite's date, not the store's dedicated
+    # read for instructions in force, which filters by the clock's: an
+    # instruction whose `valid_until` falls between the two would be in no
+    # section while still active. Sorted here into that read's order, newest
+    # first.
+    instructions = sorted(
+        store.active_entries(ALL_ACTIVE, today=today, kinds="instructions"),
+        key=lambda row: (row["updated_at"], row["id"]),
+        reverse=True,
+    )
     return render(
-        store.active_entries(ALL_ACTIVE, today=local_date(moment)),
+        store.active_entries(ALL_ACTIVE, today=today),
         store.history_entries(ALL_ACTIVE),
         today=clock_local(moment).date(),
+        instructions=instructions,
+        pending=store.pending_entries(ALL_ACTIVE),
     )
 
 
@@ -502,17 +764,28 @@ def rebuild(data_dir: Path, store: Store) -> int:
     lose what the daemon used to believe or - worse - restore it as true. The two
     sets are checked separately because the same sentence can honestly be in
     both: withdrawn once, then said again.
+
+    Bullets under `## 상시 지시` come back as `kind='instruction'`, active, and
+    bullets under `## 확인 대기` as `status='pending'` - the two headings the
+    module docstring says are read back (docs/adr/0028 section 4). Both are
+    `origin='system'` like every rebuilt row, so neither is evidence for
+    anything, and neither gets a quote, a route other than the default or a
+    session. A pending row with no session is the nightly pass's to verify or
+    retire; until then it is in no prompt. Each is deduped against its own kind:
+    an instruction against the instructions in force, a pending memory against
+    the ones waiting.
     """
     parsed = read_core(data_dir)
-    if not parsed.active and not parsed.history:
+    if not (parsed.active or parsed.history or parsed.instructions or parsed.pending):
         return 0
     # Straight from the table rather than through `active_entries`, which hides a
     # row past its `valid_until`: that row is still active in the mirror, and
     # counting it as missing would insert a second copy with no date at all.
-    active = {
-        row["body"]
-        for row in store.conn.execute("SELECT body FROM memory_entries WHERE status = 'active'")
-    }
+    active: set[str] = set()
+    instructions: set[str] = set()
+    for row in store.conn.execute("SELECT body, kind FROM memory_entries WHERE status = 'active'"):
+        (instructions if row["kind"] == "instruction" else active).add(row["body"])
+    waiting = {row["body"] for row in store.pending_entries(ALL_ACTIVE)}
     ended = {row["body"] for row in store.history_entries(limit=ALL_ACTIVE)}
     moment = clock_now()
     restored = 0
@@ -534,12 +807,46 @@ def rebuild(data_dir: Path, store: Store) -> int:
             now=moment,
         )
         restored += 1
+    # Oldest first. The file lists instructions newest first and every rebuilt
+    # row gets the same timestamp, so the id is all that orders them when they
+    # are read for injection: the newest has to be inserted last.
+    for body in reversed(parsed.instructions):
+        if body in instructions:
+            continue
+        instructions.add(body)
+        store.insert_entry(
+            body=body,
+            importance=5,
+            trigger_phrases=(),
+            origin="system",
+            session_kind="reflection",
+            modality="text",
+            now=moment,
+            kind="instruction",
+        )
+        restored += 1
+    for body in parsed.pending:
+        if body in waiting:
+            continue
+        waiting.add(body)
+        store.insert_entry(
+            body=body,
+            importance=5,
+            trigger_phrases=(),
+            origin="system",
+            session_kind="reflection",
+            modality="text",
+            now=moment,
+            status="pending",
+        )
+        restored += 1
     if restored:
         logger.warning(
             "restored %d curated entry(ies) from core.md; their importance, "
             "supersession keys and trigger phrases are defaults, not what "
             "reflection chose - a trigger that used to pull a fact forward is gone, "
-            "and kind, dates and evidence are empty until a pass re-confirms them",
+            "and dates, evidence and - except for a standing instruction, which "
+            "its heading restores - kind are empty until a pass re-confirms them",
             restored,
         )
     return restored

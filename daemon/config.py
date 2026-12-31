@@ -372,6 +372,11 @@ class Settings(BaseSettings):
     """Top N recalled items injected per turn. Small on purpose: this text is
     prepended to every single turn, so the budget is spent here first."""
 
+    session_quiet_minutes: int = Field(default=20, alias="DAEMON_SESSION_QUIET_MINUTES")
+    """How long a typed conversation is quiet before the next message starts a new
+    session (`daemon/memory/sessions.py`, docs/adr/0028). A voice session is not
+    measured this way: it begins and ends with the conversation."""
+
     recall_half_life_days: float = Field(default=30.0, alias="DAEMON_RECALL_HALF_LIFE_DAYS")
     """Recency decay in the recall score (docs/PLAN.md 4.3). Exposed because the
     right value depends on how much someone talks, not because it should be
@@ -493,7 +498,8 @@ class Settings(BaseSettings):
     voice_standby: bool = Field(default=False, alias="DAEMON_VOICE_STANDBY")
     """Keep one hosted session set up and silent between conversations, so the wake word
     does not wait about a second for one (daemon/voice/standby.py, docs/adr/0027). No
-    microphone audio is sent before the wake word; the persona and the tool list are.
+    microphone audio is sent before the wake word; the persona, the tool list, the
+    standing instructions and the facts are.
     Off by default because what an idle session costs is not documented. Gemini only."""
 
     voice_barge_in: bool = Field(default=True, alias="DAEMON_VOICE_BARGE_IN")
@@ -1233,6 +1239,11 @@ class Settings(BaseSettings):
             problems.append(
                 f"DAEMON_RECALL_LIMIT is {self.recall_limit}; it must be at least 1 "
                 "(to switch recall off, do not configure a recall backend)"
+            )
+        if self.session_quiet_minutes < 1:
+            problems.append(
+                f"DAEMON_SESSION_QUIET_MINUTES is {self.session_quiet_minutes}; it must be at "
+                "least 1, or every typed message would be a conversation of its own"
             )
         if self.recall_half_life_days <= 0:
             problems.append(

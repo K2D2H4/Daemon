@@ -770,18 +770,26 @@ def test_f_the_persona_write_surface_is_the_three_routes_we_meant() -> None:
 def test_e_the_app_exposes_the_catchup_lock(tmp_path: Path) -> None:
     """Without this the two run-now endpoints cannot take the lock the crons take,
     and a click during the 04:00 cron double-writes the append-only artifact
-    (daemon/app.py:232-237). A type check alone is not enough - a fresh, unshared
-    `asyncio.Lock()` would pass `isinstance` while serialising nothing against the
-    crons, so this asserts identity against the exact lock object each scheduled
-    job was handed."""
+    (`_lifespan` in daemon/app.py). A type check alone is not enough - a fresh,
+    unshared `asyncio.Lock()` would pass `isinstance` while serialising nothing
+    against the crons, so this asserts identity against the exact lock object each
+    scheduled job was handed.
+
+    Two locks since docs/adr/0028: `pass_lock` keeps the passes off each other
+    for a whole run, and `catchup_lock` - the one `core.md` is written under - is
+    handed on to the pass, which takes it only while it writes."""
     app = create_app(_settings(tmp_path))
     with TestClient(app, base_url=LOOPBACK):
-        lock = app.state.catchup_lock
-        assert isinstance(lock, asyncio.Lock)
+        pass_lock, write_lock = app.state.pass_lock, app.state.catchup_lock
+        assert isinstance(pass_lock, asyncio.Lock)
+        assert isinstance(write_lock, asyncio.Lock)
+        assert pass_lock is not write_lock
         reflect_job = app.state.scheduler.get_job("reflection")
         persona_job = app.state.scheduler.get_job("persona-evolution")
-        assert reflect_job.args[1] is lock
-        assert persona_job.args[1] is lock
+        assert reflect_job.args[1] is pass_lock
+        assert persona_job.args[1] is pass_lock
+        assert reflect_job.args[2] is write_lock
+        assert persona_job.args[2] is write_lock
 
 
 def test_the_proactive_job_is_handed_a_getter_not_a_bridge(tmp_path: Path) -> None:
@@ -818,7 +826,7 @@ async def test_run_reflection_now_raises_where_the_tick_swallows(
     needs the failure, or the browser reports success for a pass that never ran."""
     from daemon import app as app_mod
 
-    async def boom(settings):
+    async def boom(settings, *, write_lock=None):
         raise RuntimeError("no provider")
 
     monkeypatch.setattr(app_mod, "build_reflection", boom)
@@ -837,11 +845,14 @@ async def test_run_reflection_now_raises_where_the_tick_swallows(
 async def test_run_reflection_now_holds_the_lock_while_it_runs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """`lock` is the pass lock and is held for the run. The write lock is not:
+    it is handed to the pass, and stays free while the pass is out."""
     from daemon import app as app_mod
 
     held = asyncio.Event()
     release = asyncio.Event()
     closed = False
+    handed: list[object] = []
 
     class SlowReflection:
         async def catch_up(self):
@@ -849,7 +860,9 @@ async def test_run_reflection_now_holds_the_lock_while_it_runs(
             await release.wait()
             return []
 
-    async def build(settings):
+    async def build(settings, *, write_lock=None):
+        handed.append(write_lock)
+
         async def close() -> None:
             nonlocal closed
             closed = True
@@ -857,11 +870,15 @@ async def test_run_reflection_now_holds_the_lock_while_it_runs(
         return SlowReflection(), close
 
     monkeypatch.setattr(app_mod, "build_reflection", build)
-    lock = asyncio.Lock()
-    task = asyncio.create_task(app_mod.run_reflection_now(_settings(tmp_path), lock))
-    await held.wait()
+    lock, write_lock = asyncio.Lock(), asyncio.Lock()
+    task = asyncio.create_task(
+        app_mod.run_reflection_now(_settings(tmp_path), lock, write_lock)
+    )
+    await asyncio.wait_for(held.wait(), timeout=2)
 
     assert lock.locked()
+    assert not write_lock.locked()
+    assert handed == [write_lock]
     # The gateway/store is still open while the work runs - `close()` fires only
     # once the pass is done, in the `finally`.
     assert not closed
@@ -886,7 +903,7 @@ async def test_run_reflection_now_closes_the_gateway_even_when_the_work_raises(
         async def catch_up(self):
             raise RuntimeError("model unavailable")
 
-    async def build(settings):
+    async def build(settings, *, write_lock=None):
         async def close() -> None:
             nonlocal closed
             closed = True
@@ -910,7 +927,7 @@ async def test_run_persona_evolution_now_raises_where_the_tick_swallows(
     exactly what `_persona_tick`'s swallow exists to prevent."""
     from daemon import app as app_mod
 
-    async def boom(settings):
+    async def boom(settings, *, write_lock=None):
         raise RuntimeError("no provider")
 
     monkeypatch.setattr(app_mod, "build_persona_evolution", boom)
@@ -957,7 +974,7 @@ async def test_run_persona_evolution_now_holds_the_lock_while_it_runs(
                 problems=(),
             )
 
-    async def build(settings):
+    async def build(settings, *, write_lock=None):
         async def close() -> None:
             nonlocal closed
             closed = True
@@ -965,13 +982,15 @@ async def test_run_persona_evolution_now_holds_the_lock_while_it_runs(
         return SlowEvolution(), close
 
     monkeypatch.setattr(app_mod, "build_persona_evolution", build)
-    lock = asyncio.Lock()
+    lock, write_lock = asyncio.Lock(), asyncio.Lock()
     task = asyncio.create_task(
-        app_mod.run_persona_evolution_now(_settings(tmp_path), lock, force=True)
+        app_mod.run_persona_evolution_now(_settings(tmp_path), lock, write_lock, force=True)
     )
-    await held.wait()
+    await asyncio.wait_for(held.wait(), timeout=2)
 
     assert lock.locked()
+    # The persona pass writes learned.md, never core.md: it leaves this alone.
+    assert not write_lock.locked()
     assert not closed
     release.set()
     result = await task
@@ -1069,20 +1088,22 @@ def test_forget_rejects_a_bool_or_float_id(tmp_path: Path) -> None:
     assert as_string.status_code == 400
 
 
-def test_e_the_run_now_endpoints_take_the_shared_lock(
+def test_admin_run_now_takes_both_locks(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Both buttons must serialise against the cron and the boot task."""
+    """Both buttons must serialise against the cron and the boot task - that is
+    `pass_lock` - and hand on the lock `core.md` is written under, in that
+    order. Swapped, a button would hold the write lock for a whole pass again."""
     from daemon.admin import routes as routes_mod
 
     seen: list[object] = []
 
-    async def fake_reflect(settings, lock):
-        seen.append(lock)
+    async def fake_reflect(settings, lock, write_lock=None, open_voice=None):
+        seen.append((lock, write_lock))
         return []
 
-    async def fake_evolve(settings, lock, *, force=False):
-        seen.append(lock)
+    async def fake_evolve(settings, lock, write_lock=None, *, force=False):
+        seen.append((lock, write_lock))
 
         class R:
             date, skipped = "2026-08-24", None
@@ -1098,7 +1119,9 @@ def test_e_the_run_now_endpoints_take_the_shared_lock(
     with TestClient(app, base_url=LOOPBACK) as client:
         assert client.post("/admin/api/reflect", json={}).status_code == 200
         assert client.post("/admin/api/persona/evolve", json={}).status_code == 200
-        assert seen == [app.state.catchup_lock, app.state.catchup_lock]
+        both = (app.state.pass_lock, app.state.catchup_lock)
+        assert both[0] is not both[1]
+        assert seen == [both, both]
 
 
 def test_reflect_reports_the_pass_it_ran(
@@ -1111,7 +1134,7 @@ def test_reflect_reports_the_pass_it_ran(
         messages_read, facts, entities, observations = 41, 2, 1, 1
         problems: list[str] = []
 
-    async def fake_reflect(settings, lock):
+    async def fake_reflect(settings, lock, write_lock=None, open_voice=None):
         return [Result()]
 
     monkeypatch.setattr(routes_mod, "run_reflection_now", fake_reflect)
@@ -1133,7 +1156,7 @@ def test_a_failed_pass_is_a_502_not_a_silent_ok(
 ) -> None:
     from daemon.admin import routes as routes_mod
 
-    async def boom(settings, lock):
+    async def boom(settings, lock, write_lock=None, open_voice=None):
         raise RuntimeError("provider unreachable")
 
     monkeypatch.setattr(routes_mod, "run_reflection_now", boom)
@@ -1182,7 +1205,7 @@ def test_evolve_rejects_a_non_object_body(tmp_path: Path) -> None:
     assert r.json()["detail"] == "body must be an object"
 
 
-def test_forget_holds_the_catchup_lock_while_it_retires(
+def test_forget_holds_the_pass_lock_while_it_retires(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """`LearnedRules.retire` snapshots the active rows, then awaits a file read
@@ -1190,8 +1213,8 @@ def test_forget_holds_the_catchup_lock_while_it_retires(
     (a bullet the mirror does not know), never the reverse. So a weekly `add()`
     that finishes inside that window would have its new bullets silently
     dropped by this rewrite, with nothing to detect it. This proves the retire
-    call actually runs with `catchup_lock` held, the same lock
-    reflect_now/persona_evolve take."""
+    call actually runs with `pass_lock` held - the lock the weekly persona pass
+    holds for its whole run, and the only one it takes."""
     from daemon.admin import routes as routes_mod
     from daemon.app import DB_FILENAME
 
@@ -1209,7 +1232,7 @@ def test_forget_holds_the_catchup_lock_while_it_retires(
     async def spying_retire(self, rule_id, *, why, now=None):
         # Records whether the lock is held *during* the call, then defers to
         # the real implementation so the request still succeeds normally.
-        seen_locked.append(app.state.catchup_lock.locked())
+        seen_locked.append(app.state.pass_lock.locked())
         return await real_retire(self, rule_id, why=why, now=now)
 
     monkeypatch.setattr(routes_mod.LearnedRules, "retire", spying_retire)
@@ -1229,7 +1252,7 @@ def test_evolve_reports_a_failed_pass_as_502(
     silent success either."""
     from daemon.admin import routes as routes_mod
 
-    async def boom(settings, lock, *, force=False):
+    async def boom(settings, lock, write_lock=None, *, force=False):
         raise RuntimeError("model unavailable")
 
     monkeypatch.setattr(routes_mod, "run_persona_evolution_now", boom)
@@ -1264,10 +1287,10 @@ def test_the_run_now_routes_serialise_every_field_of_the_real_dataclasses(
         retired=1, skipped="", problems=("증거 부족",),
     )
 
-    async def fake_reflect(settings, lock):
+    async def fake_reflect(settings, lock, write_lock=None, open_voice=None):
         return [real_result]
 
-    async def fake_evolve(settings, lock, *, force=False):
+    async def fake_evolve(settings, lock, write_lock=None, *, force=False):
         return real_evolution
 
     monkeypatch.setattr(routes_mod, "run_reflection_now", fake_reflect)
@@ -1329,3 +1352,103 @@ def test_a_fact_shows_its_kind_its_dates_and_the_words_it_rests_on(
     assert (listed[bare]["kind"], listed[bare]["last_confirmed_at"], listed[bare]["evidence"]) == (
         None, None, [],
     )
+
+
+# --- where each memory came from (docs/adr/0028) ------------------------------
+
+
+def _memory(store: Store, body: str, **more) -> int:
+    fields = {"importance": 5, "trigger_phrases": [], "origin": "owner", **more}
+    return store.insert_entry(
+        body=body, session_kind="interactive", modality="text", now=_dt(3), **fields
+    )
+
+
+def _ran(store: Store, tool: str, arguments: str) -> int:
+    return store.insert_action(
+        ts=_dt(3), tool=tool, arguments=arguments, result="비밀 결과", ok=True,
+        outside=False, session_id="t20260803T120000Z", session_kind="interactive",
+        modality="text", channel="telegram", log_file="memory/log/2026-08-03.md",
+    )
+
+
+def test_payload_lists_instructions_with_quote_and_route(tmp_path: Path, store: Store) -> None:
+    rule = _memory(
+        store, "해요체로 말한다", kind="instruction", quote="앞으로 해요체로 해 줘",
+        route="remember", session_id="t20260803T120000Z",
+    )
+    waiting = _memory(store, "치과를 옮겼다", status="pending", route="remember")
+    fact = _memory(store, "립싱크를 만들고 있다", route="session")
+
+    payload = memory_payload(store, tmp_path)
+
+    (listed,) = payload["instructions"]
+    assert {k: listed[k] for k in ("id", "body", "quote", "route", "session_id", "evidence")} == {
+        "id": rule, "body": "해요체로 말한다", "quote": "앞으로 해요체로 해 줘",
+        "route": "remember", "session_id": "t20260803T120000Z", "evidence": [],
+    }
+    assert listed["created_at"] == "2026-08-03T12:00:00Z"
+    assert [row["id"] for row in payload["pending"]] == [waiting]
+    # No row is shown twice, and the count is of facts.
+    assert [row["id"] for row in payload["facts"]] == [fact]
+    assert payload["facts_active"] == 1
+    assert payload["facts_list_truncated"] is False
+
+
+def test_payload_shows_the_action_arguments_a_fact_rests_on(
+    tmp_path: Path, store: Store
+) -> None:
+    action = _ran(store, "run_command", '{"argv": ["open", "~/Guitar/start.command"]}')
+    fact = _memory(
+        store, "기타 연습 페이지는 start.command", route="remember",
+        quote="이거 기억해 줘", evidence_actions=[action, action + 999],
+    )
+
+    (listed,) = memory_payload(store, tmp_path)["facts"]
+
+    assert listed["id"] == fact
+    assert listed["actions"] == [
+        {"id": action, "tool": "run_command",
+         "arguments": {"argv": ["open", "~/Guitar/start.command"]}},
+    ]
+    assert (listed["route"], listed["quote"], listed["no_mention"]) == (
+        "remember", "이거 기억해 줘", False,
+    )
+    assert "비밀 결과" not in str(listed)
+
+
+def test_withdrawn_in_conversation_save_is_in_history_with_its_reason(
+    tmp_path: Path, store: Store
+) -> None:
+    fact = _memory(store, "매운 걸 못 먹는다", route="remember")
+    store.set_entry_status(
+        fact, "retired", reason="unverified: not_supported", by="session", when=_dt(4)
+    )
+    # An instruction that ended is history too, so it can be restored.
+    rule = _memory(store, "반말로 한다", kind="instruction")
+    store.set_entry_status(rule, "retired", reason="owner_correction", by="owner", when=_dt(4))
+
+    payload = memory_payload(store, tmp_path)
+
+    listed = {row["id"]: row for row in payload["facts"]}
+    assert set(listed) == {fact, rule}
+    assert payload["instructions"] == []
+    assert (listed[fact]["status"], listed[fact]["status_by"], listed[fact]["status_reason"]) == (
+        "retired", "session", "unverified: not_supported",
+    )
+
+
+def test_an_instruction_past_its_date_is_shown_as_ended_until_it_is_retired(
+    tmp_path: Path, store: Store
+) -> None:
+    lapsed = _memory(store, "휴가 동안은 조용히", kind="instruction", valid_until="2026-08-01")
+    live = _memory(store, "해요체로 말한다", kind="instruction")
+
+    payload = memory_payload(store, tmp_path)
+
+    assert {row["id"]: row["ended"] for row in payload["instructions"]} == {
+        live: False,
+        lapsed: True,
+    }
+    assert payload["facts"] == []
+    assert payload["facts_active"] == 0
