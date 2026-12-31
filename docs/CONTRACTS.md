@@ -233,13 +233,23 @@ session costs coordinates their aim, and a second feed only adds more of them.
     `stay_quiet`, `next_wake_in`. `decide` allows them by tool name and turn kind
     and reads nothing else for a wake - not the mode, not the allowlist, not a
     standing grant, not `tool.risk` - so no setting widens the list, and anything
-    else a wake asks for is refused in `full` too. Eight of the nine are refused on
-    every turn that is not a wake, the owner's included; the ninth, `web_search`,
-    is also an ordinary read-only owner tool under the same name
-    (`daemon/tools/web_search.py`, a different object in the owner's registry),
-    decided on an owner turn like `fetch_page` is - except on a voice turn, where
-    it is refused and she is pointed at `delegate_task`: a search would hold a
-    spoken turn silent for seconds. Every other origin-agent
+    else a wake asks for is refused in `full` too. Seven of the nine are refused on
+    every turn that is not a wake, the owner's included. The other two are also
+    ordinary read-only owner tools under the same names, each a different object
+    in the owner's registry, decided on an owner turn like `fetch_page` is.
+    One is `web_search` (`daemon/tools/web_search.py`) - except on a voice turn,
+    where it is refused and she is pointed at `delegate_task`: a search would hold
+    a spoken turn silent for seconds. The other, since 2026-12-31
+    ([ADR 0027](adr/0027-memory-is-written-in-the-conversation.md)), is `recall`
+    (`daemon/tools/recall_tool.py`), which runs directly on a voice turn too,
+    because it makes no model call (2). The
+    owner's `recall` returns only the owner's and the daemon's own records - what
+    each said, the arguments of what she ran and never a result, facts whose
+    origin is not `untrusted`, and notes on people - and leaves out, by column, a
+    forwarded row, a row rebuilt from the markdown, an action of a tool that
+    brings outside content in, and her reply in a session that read any. So it
+    declares `brings_outside_content = False` and a command after it is not held;
+    the wake's `recall` shows everything and declares True. Every other origin-agent
     turn stays toolless, exactly as above. A wake's context holds text other people
     wrote (recalled rows, search results, note bodies), so the list is safe only
     because of what each tool can reach: `recall`, `notes_read` and `hold` send

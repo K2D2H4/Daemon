@@ -62,6 +62,13 @@ from daemon.memory import log
 from daemon.memory.curated import MAX_INJECTED, CuratedMemory
 from daemon.memory.entities import EntityNotes, UnsafeName
 from daemon.memory.store import Store
+from daemon.memory.timeparse import AFTER_RE as _AFTER_RE
+from daemon.memory.timeparse import ISO_IN_TEXT_RE as _ISO_IN_TEXT_RE
+from daemon.memory.timeparse import MD_RE as _MD_RE
+from daemon.memory.timeparse import MONTH_END_RE as _MONTH_END_RE
+from daemon.memory.timeparse import WEEKDAY_RE as _WEEKDAY_RE
+from daemon.memory.timeparse import YEAR_END_RE as _YEAR_END_RE
+from daemon.memory.timeparse import YMD_RE as _YMD_RE
 from daemon.tasks import Task
 from daemon.timesense import DAY_OFFSETS
 
@@ -650,13 +657,8 @@ def _valid_until(item: dict[str, object], problems: list[str]) -> str | None:
 # --- evidence ---------------------------------------------------------------
 
 _WEEKDAYS = "월화수목금토일"
-_YMD_RE = re.compile(r"(\d{4})\s*년\s*(\d{1,2})\s*월\s*(\d{1,2})\s*일")
-_ISO_IN_TEXT_RE = re.compile(r"(?<!\d)(\d{4})-(\d{1,2})-(\d{1,2})(?!\d)")
-_MD_RE = re.compile(r"(?<!\d)(\d{1,2})\s*월\s*(\d{1,2})\s*일")
-_WEEKDAY_RE = re.compile(r"(다다음\s*주|다음\s*주|이번\s*주)?\s*([월화수목금토일])요일")
-_AFTER_RE = re.compile(r"(?<!\d)(\d{1,3})\s*(일|주)\s*(?:뒤|후)")
-_MONTH_END_RE = re.compile(r"(다음\s*달|이번\s*달|이달)\s*말")
-_YEAR_END_RE = re.compile(r"연말|올해\s*말")
+# The patterns `_stated_dates` reads with are `daemon/memory/timeparse.py`'s, imported
+# above under these names: recall reads a question's dates with the same set.
 
 
 def _stated_dates(text: str, said: date) -> set[str]:
