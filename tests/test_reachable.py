@@ -99,7 +99,6 @@ PENDING_WIRING = {
     # v12 store accessors ahead of every caller, so each is unreachable until the task
     # named here calls it. `session_rows` is the same and is not listed: the name is a
     # substring of `voice_session_rows`, which two modules already call.
-    "last_session": (f"{V12} - Task 3 (SessionTracker seed)", {"store.py"}),
     "assign_sessions": (f"{V12} - Task 2 (reindex)", {"store.py", "sessions.py"}),
     "insert_action": (f"{V12} - Task 2 (ActionLog)", {"store.py"}),
     "count_actions_for_log_file": (f"{V12} - Task 2 (reindex)", {"store.py"}),

@@ -22,6 +22,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, contextmanager, nullcontext, suppress
 from dataclasses import dataclass
+from datetime import timedelta
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -54,6 +55,7 @@ from daemon.llm.gateway import LLMGateway
 from daemon.loop import ConversationLoop
 from daemon.memory.base import MemoryWriter, Recall
 from daemon.memory.consolidation import Consolidation, ConsolidationResult
+from daemon.memory.sessions import SessionTracker
 from daemon.ollama_process import LocalOllama
 from daemon.persona.evolve import EvolutionResult, PersonaEvolution
 from daemon.proactivity.tick import ProactiveTick
@@ -455,6 +457,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     embedder: Any = None
     tools: Any = None
     store: Any = None
+    text_sessions: SessionTracker | None = None
     if channel is None or memory is None:
         try:
             io = _build_io(settings)
@@ -476,8 +479,14 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
             # must exist even when voice/wake is off so that assembly does not
             # depend on this `if`.
             app.state.delegate_wake = asyncio.Event()
+            text_sessions = _session_tracker(settings, "text", store)
             tools, app.state.mcp, app.state.tools_status = await _build_tools(
-                settings, io.store, face=app.state.face, catchup_lock=catchup_lock
+                settings,
+                io.store,
+                face=app.state.face,
+                catchup_lock=catchup_lock,
+                sessions=text_sessions,
+                recall=recall,
             )
             app.state.tools = tools
             if settings.voice_enabled and settings.wake_enabled:
@@ -525,6 +534,10 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
                 resolve_id=resolve_id,
                 tools=tools,
                 shell=settings.tools_shell,
+                # The one the tool layer above was given, or - with an injected
+                # channel and writer, where nothing above ran - one with no store
+                # behind it to continue from.
+                sessions=text_sessions or _session_tracker(settings, "text"),
             ),
             max_tool_rounds=settings.tools_max_rounds,
             face=app.state.face,
@@ -552,6 +565,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
             from daemon.proactivity.speaker import LocalSpeaker
 
             def _delegate_companion_factory() -> Companion:
+                # No `sessions`: a delegated task's rows belong to no conversation.
                 return Companion(
                     memory,
                     data_dir=settings.data_dir,
@@ -2547,6 +2561,9 @@ class VoiceRuntime:
     screen_share: Any
     # The `DesktopTool` in `tools`, or None when desktop control is not on offer.
     desktop: Any = None
+    # The voice surface's `SessionTracker`: one for every wake round, because the
+    # tool layer above holds it too.
+    sessions: Any = None
 
 
 def _build_desktop(settings: Settings, store: Any) -> Any:
@@ -2659,6 +2676,7 @@ async def _build_voice_runtime(
             except ImportError as exc:
                 logger.warning("voice screen sharing off (missing dependency): %s", exc)
     voice_mode = "allowlist" if settings.tools_mode == "ask" else settings.tools_mode
+    sessions = _session_tracker(settings, "voice")
     tools, mcp, _status = await _build_tools(
         settings,
         store,
@@ -2669,6 +2687,8 @@ async def _build_voice_runtime(
         face=face,
         desktop=desktop,
         catchup_lock=catchup_lock,
+        sessions=sessions,
+        recall=recall,
     )
     return VoiceRuntime(
         store=store,
@@ -2679,6 +2699,7 @@ async def _build_voice_runtime(
         screen_share=screen_share,
         # Without a tool layer nothing can call it.
         desktop=desktop if tools is not None else None,
+        sessions=sessions,
     )
 
 
@@ -2869,6 +2890,9 @@ async def run_voice(
             # the surface text writes to; it just never adds to it. Off entirely when
             # `DAEMON_TOOLS_ENABLED` is false, exactly like text.
             voice_mode = "allowlist" if settings.tools_mode == "ask" else settings.tools_mode
+            # This conversation's own, like the tool layer it is handed to: there
+            # is no runtime to keep one in.
+            sessions = _session_tracker(settings, "voice")
             tools, mcp_bridge, _tools_status = await _build_tools(
                 settings,
                 store,
@@ -2879,10 +2903,13 @@ async def run_voice(
                 # here, on the fallback where no runtime was prebuilt: this
                 # conversation still shares a process with the 04:00 pass.
                 catchup_lock=catchup_lock,
+                sessions=sessions,
+                recall=recall,
             )
         else:
             screen_share = shared.screen_share
             tools, mcp_bridge = shared.tools, None
+            sessions = shared.sessions
         # The engine is asked for here, before the persona and tool specs are
         # assembled, because it needs neither and the chime waits on it. Built after
         # them, the chime's path was that preamble *plus* the build: 0.14 s warm and
@@ -2941,6 +2968,7 @@ async def run_voice(
             labels=QualityDoor(
                 store, QualitySidecar(settings.data_dir), wake_aliases=settings.wake_aliases
             ),
+            sessions=sessions,
         )
         # Seed and learned rules both, same as the text path, and through the same
         # `Companion.persona` -> `load_persona`: a conversation surface is a
@@ -4091,6 +4119,8 @@ async def _build_tools(
     face: FaceBus | None = None,
     desktop: Any = None,
     catchup_lock: asyncio.Lock | None = None,
+    sessions: Any = None,
+    recall: Any = None,
 ) -> tuple[Any, Any, str]:
     """Assemble the tool layer. Returns (runner, mcp bridge, status).
 
@@ -4138,6 +4168,13 @@ async def _build_tools(
     processes, and the resident's proactive tick, whose turns are never the
     owner's and so never reach the tool. A separate process is NOT thereby safe
     from the resident's pass; it is only that an asyncio lock cannot cross one.
+
+    `sessions` is the caller's surface's `SessionTracker` and `recall` the search
+    `_build_recall` built for it, each passed by every layer that serves the
+    owner's own turns: the text path, the boot-once voice runtime and a standalone
+    `run_voice`. Nothing here reads either yet. They are for the two tools that
+    write and search memory inside a conversation (docs/adr/0027), which need to
+    know which conversation that is and to search what the turn's own recall does.
     """
     if not settings.tools_enabled:
         return None, None, "off (DAEMON_TOOLS_ENABLED)"
@@ -4404,6 +4441,25 @@ def _recall_health(state: Any) -> str:
         # arrive or when backfill runs.
         return "ready, nothing indexed yet"
     return f"ready, {vectors} vectors"
+
+
+def _session_tracker(settings: Settings, surface: Any, store: Any = None) -> SessionTracker:
+    """A surface's `SessionTracker`, with the owner's quiet gap.
+
+    `store` is given for the text surface at boot: the session its newest row
+    belongs to is carried on, so a restart in the middle of a typed conversation
+    does not cut it in two. A voice session never outlives its process. A mirror
+    that cannot say costs that continuity and not the boot.
+    """
+    seed = None
+    if store is not None:
+        try:
+            seed = store.last_session(surface)
+        except Exception:
+            logger.exception("could not read the last %s session; starting a new one", surface)
+    return SessionTracker(
+        surface, quiet=timedelta(minutes=settings.session_quiet_minutes), seed=seed
+    )
 
 
 def _id_resolver(writer: Any) -> ResolveId:

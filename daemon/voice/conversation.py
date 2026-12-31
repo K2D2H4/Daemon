@@ -803,6 +803,7 @@ class VoiceConversation:
         # The wall clock, unlike the line above: this is compared with the
         # timestamps `_record` stamps rows with. See `_settle_record`.
         opened_at = clock.now()
+        self._companion.open_session(opened_at)
         try:
             async with self._session as session:
                 if not preopened:
@@ -1707,15 +1708,19 @@ class VoiceConversation:
         await self._companion.index_recorded()
 
     async def _settle_record(self, session: VoiceSession, opened_at: datetime) -> None:
-        """The last two things a conversation does to its own record, in order:
+        """The last three things a conversation does to its own record, in order:
         write down what was said and never released, then let the door judge the
         session as a whole (`Companion.label_voice_session`,
         daemon/memory/quality.py) - was the daemon spoken to, or did it sit in on
-        somebody's meeting? One coroutine so the shield in `run` covers both and
-        the judgement cannot run ahead of the rows it is judging.
+        somebody's meeting? - and only then close the session
+        (`Companion.close_session`). One coroutine so the shield in `run` covers all
+        of it and the judgement cannot run ahead of the rows it is judging. The
+        close is last because whoever is told of it reads those labels: a session
+        handed over before it was judged `ambient` would be read as the owner's.
         """
         await self._record_pending(session)
         await self._companion.label_voice_session(opened_at)
+        self._companion.close_session()
 
     async def _record_pending(self, session: VoiceSession) -> None:
         """Record what was said but never released.

@@ -32,6 +32,7 @@ from daemon.companion import (
 from daemon.desktop.plan import desktop_parameters
 from daemon.llm.base import ToolCall, ToolSpec
 from daemon.memory.base import LoggedMessage, RecalledItem
+from daemon.memory.sessions import SessionTracker
 from daemon.persona.loader import load_persona
 from daemon.tools.schema import DELEGATE_TOOL_NAME, DESKTOP_TOOL_NAME
 
@@ -1069,3 +1070,170 @@ async def test_a_voice_turn_that_names_web_search_anyway_is_refused_and_audited(
     typed = await companion.run_tools(calls, origin="owner", channel="telegram", sender_id="1")
     assert typed.results[0].ok and Searcher.queries == ["오늘 날씨"]
     assert "web_search" in typed.results[1].content
+
+
+# --- which conversation a row belongs to (daemon/memory/sessions.py) -----------
+
+
+def _proactive(text: str) -> LoggedMessage:
+    return replace(said(text, "assistant"), session_kind="proactive")
+
+
+async def test_a_typed_turn_is_written_with_its_session(data_dir: Path) -> None:
+    """Both rows of a turn, and the id is on the row that reaches the writer - the
+    markdown and the mirror are written from that one object."""
+    memory, sessions = FakeMemory(), SessionTracker("text")
+    companion = Companion(memory, data_dir=data_dir, sessions=sessions)
+    assert companion.session_id is None
+
+    await companion.record(said("기타 연습 페이지 좀 열어 줘"))
+    await companion.record(said("네, 열었어요", "assistant"))
+
+    first, second = (row.session_id for row in memory.records)
+    assert first is not None and first.startswith("t")
+    assert second == first
+    assert companion.session_id == first
+
+
+async def test_proactive_row_is_left_without_a_session(data_dir: Path) -> None:
+    """She spoke first and nobody answered: that is not a conversation, and a
+    proactive row makes no memory (ADR 0001). It also must not hold a typed
+    session open - the owner's reply an hour later is a new one."""
+    memory, sessions = FakeMemory(), SessionTracker("text")
+    companion = Companion(memory, data_dir=data_dir, sessions=sessions)
+
+    await companion.record(_proactive("요즘 기타 연습은 잘 돼가요?"))
+
+    assert memory.records[0].session_id is None
+    assert companion.session_id is None, "a proactive row started a session"
+
+
+async def test_a_row_that_already_names_its_session_keeps_it(data_dir: Path) -> None:
+    memory, sessions = FakeMemory(), SessionTracker("text")
+    companion = Companion(memory, data_dir=data_dir, sessions=sessions)
+
+    await companion.record(replace(said("어제 얘기 이어서"), session_id="t20260802T090000Z"))
+
+    assert memory.records[0].session_id == "t20260802T090000Z"
+    assert companion.session_id is None
+
+
+async def test_a_companion_without_a_tracker_writes_no_session(data_dir: Path) -> None:
+    """The delegation worker's: a delegated task's rows belong to no conversation."""
+    memory = FakeMemory()
+    companion = Companion(memory, data_dir=data_dir)
+
+    await companion.record(said("안녕"))
+
+    assert memory.records[0].session_id is None
+    assert companion.session_id is None
+    assert companion.open_session(clock.now()) is None
+    assert companion.close_session() is None
+
+
+async def test_subscribers_are_told_the_row_and_its_id_after_it_is_written(
+    data_dir: Path,
+) -> None:
+    """After, because a subscriber reads the row back by its id. The id is asked
+    for even with no recall and no door wired - the tracker is a third reader."""
+    memory, sessions, ids = FakeMemory(), SessionTracker("text"), Ids()
+    heard: list[tuple[int | None, str, str | None, int]] = []
+    sessions.subscribe(
+        on_row=lambda message_id, row: heard.append(
+            (message_id, row.content, row.session_id, len(memory.records))
+        )
+    )
+    companion = Companion(memory, data_dir=data_dir, resolve_id=ids, sessions=sessions)
+
+    await companion.record(said("이거 기억해 줘"))
+    await companion.record(_proactive("오늘 날씨가 좋네요"))
+
+    session = memory.records[0].session_id
+    assert heard == [
+        (100, "이거 기억해 줘", session, 1),
+        (101, "오늘 날씨가 좋네요", None, 2),
+    ]
+
+
+async def test_a_row_whose_id_is_unknown_is_still_reported(data_dir: Path) -> None:
+    sessions = SessionTracker("text")
+    heard: list[int | None] = []
+    sessions.subscribe(on_row=lambda message_id, _row: heard.append(message_id))
+    companion = Companion(FakeMemory(), data_dir=data_dir, sessions=sessions)
+
+    await companion.record(said("안녕"))
+
+    assert heard == [None]
+
+
+async def test_subscriber_that_raises_does_not_fail_record(
+    data_dir: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The words are already written down. A session pass that could not be
+    scheduled is a smaller loss than the turn."""
+    memory, recall, sessions = FakeMemory(), FakeRecall(), SessionTracker("text")
+
+    def broken(_message_id: int | None, _row: LoggedMessage) -> None:
+        raise RuntimeError("세션 정리를 예약하지 못했다")
+
+    sessions.subscribe(on_row=broken)
+    companion = Companion(
+        memory, data_dir=data_dir, recall=recall, resolve_id=Ids(), sessions=sessions
+    )
+
+    await companion.record(said("내일 치과 예약 있어"))
+    await companion.index_recorded()
+
+    assert [row.content for row in memory.records] == ["내일 치과 예약 있어"]
+    assert recall.indexed == [(100, "내일 치과 예약 있어")]
+    assert "세션 정리를 예약하지 못했다" in caplog.text
+
+
+async def test_a_voice_companion_opens_and_closes_its_session(data_dir: Path) -> None:
+    memory, sessions = FakeMemory(), SessionTracker("voice")
+    closed: list[str] = []
+    sessions.subscribe(on_close=closed.append)
+    companion = Companion(memory, data_dir=data_dir, sessions=sessions)
+    spoken = replace(said("이거 기억해 줘"), session_kind="voice", modality="voice")
+
+    opened = companion.open_session(datetime(2026, 8, 3, 4, 35, tzinfo=UTC))
+    await companion.record(spoken)
+
+    assert opened == "v20260803T043500Z"
+    assert companion.session_id == opened
+    assert memory.records[0].session_id == opened
+    assert companion.close_session() == opened
+    assert closed == [opened]
+    assert companion.session_id is None
+
+
+async def test_a_restart_mid_conversation_keeps_the_session_in_the_real_store(
+    tmp_path: Path,
+) -> None:
+    """Review Focus 1 through the real writer: the id reaches the mirror, and a
+    tracker seeded from that mirror - which is what the next boot builds - puts the
+    reply typed five minutes later in the same session."""
+    from daemon.memory.store import Store
+    from daemon.memory.writer import FileMemoryWriter
+
+    store = Store.open(tmp_path / "daemon.sqlite3")
+    try:
+        writer = FileMemoryWriter(tmp_path, store)
+        asked = replace(said("기타 연습 페이지 = ~/Guitar/start.command"),
+                        ts=clock.now() - timedelta(minutes=5))
+        await Companion(writer, data_dir=tmp_path, sessions=SessionTracker("text")).record(asked)
+
+        seed = store.last_session("text")
+        assert seed is not None and seed[0].startswith("t")
+        rebooted = Companion(
+            writer, data_dir=tmp_path, sessions=SessionTracker("text", seed=seed)
+        )
+        await rebooted.record(said("그거 기억해 줘"))
+
+        sessions = [
+            row["session_id"]
+            for row in store.conn.execute("SELECT session_id FROM messages ORDER BY id")
+        ]
+        assert sessions == [seed[0], seed[0]]
+    finally:
+        store.close()
