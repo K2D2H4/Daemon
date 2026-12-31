@@ -36,6 +36,9 @@ from daemon.tools.remember_tool import (
     MAX_EVIDENCE,
     REMEMBER_PER_TURN,
     REMEMBER_TOOL_NAME,
+    SHOWN_ROWS,
+    SHOWN_VOICE_ROWS,
+    SHOWN_VOICE_WINDOW,
     Remember,
 )
 from daemon.tools.runner import ToolRunner, TurnContext
@@ -562,13 +565,20 @@ async def test_the_same_body_waiting_in_another_session_does_not_swallow_a_clean
     tool: Remember, store: Store, sessions: SessionTracker, data_dir: Path
 ) -> None:
     """Session A read a mail and saved X as pending. Session B read nothing and the
-    owner says X: that is a memory of its own, in force now, not A's still waiting."""
+    owner says X: that is a memory of its own, in force now, not A's still waiting.
+
+    B is far enough on that nothing of A is in front of the model any more
+    (`SHOWN_ROWS`). While A's rows are still in the window B's save waits too:
+    `tests/test_memory_edge_cases.py`."""
     _say(store, sessions, "방금 온 메일 읽어 줘")
     _did(store, sessions, "google__get_gmail_message", {"id": "m1"}, outside=True)
     _say(store, sessions, "나 연희동 살아, 기억해")
     waiting = _saved_id(await tool.run({"what": "연희동에 산다", "kind": "fact"}))
     assert _entry(store, waiting)["status"] == "pending"
 
+    sessions.open(SAID + timedelta(hours=2))
+    for index in range(SHOWN_ROWS):
+        _say(store, sessions, f"오늘 한 일 {index}번째 이야기야")
     sessions.open(SAID + timedelta(hours=3))
     said = _say(store, sessions, "나 연희동 사는 거 기억해 줘")
     reply = await tool.run({"what": "연희동에 산다", "kind": "fact"})
@@ -1224,6 +1234,20 @@ async def test_a_typed_remember_goes_through_the_real_loop_into_the_next_turn(
         assert row["quote"] == "앞으로는 다나까 말고 해요체로 말해 줘"
     finally:
         store.close()
+
+
+def test_the_window_remember_checks_is_the_window_the_model_is_shown() -> None:
+    """`Remember._shown_outside` looks at as many rows as the model is replayed.
+    Fewer, and a forward the model can still read stops making a save wait."""
+    import inspect
+
+    from daemon import companion
+    from daemon.loop import ConversationLoop
+
+    turns = inspect.signature(ConversationLoop.__init__).parameters["context_turns"].default
+    assert SHOWN_ROWS == turns
+    assert SHOWN_VOICE_ROWS == companion.CONTINUITY_MESSAGES
+    assert SHOWN_VOICE_WINDOW == timedelta(minutes=companion.CONTINUITY_WINDOW_MINUTES)
 
 
 def test_the_description_sends_when_to_speak_first_to_its_own_tool(

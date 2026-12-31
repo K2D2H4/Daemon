@@ -2249,6 +2249,44 @@ class Store:
             self.conn.commit()
         return cursor.rowcount > 0
 
+    def set_entry_note(
+        self, entry_id: int, reason: str | None, *, by: str, commit: bool = True
+    ) -> bool:
+        """Say why a memory is as it is, without moving it: `status_reason` and
+        `status_by` of a row that is `active` or `pending`. False when there is
+        no such row or it already says exactly that.
+
+        For a memory the owner asked for that a pass could not verify
+        (docs/adr/0028, Corrections R1): it keeps its status, and this is the
+        only place that says nobody confirmed it. `updated_at` is left alone, as
+        in `confirm_entry` - being looked at does not make a memory newer.
+        """
+        cursor = self.conn.execute(
+            "UPDATE memory_entries SET status_reason = ?, status_by = ? "
+            "WHERE id = ? AND status IN ('active', 'pending') "
+            "AND (status_reason IS NOT ? OR status_by IS NOT ?)",
+            (reason, by, int(entry_id), reason, by),
+        )
+        if commit:
+            self.conn.commit()
+        return cursor.rowcount > 0
+
+    def clear_entry_valid_until(self, entry_id: int, *, commit: bool = True) -> bool:
+        """Take the end date off a memory. False when it had none.
+
+        The other half of `insert_entry`'s `valid_until`: `remember` stores the
+        date the model gave, and the pass that checks the memory removes one the
+        owner's words do not state (`reflection.Reflection._weigh`).
+        """
+        cursor = self.conn.execute(
+            "UPDATE memory_entries SET valid_until = NULL "
+            "WHERE id = ? AND valid_until IS NOT NULL",
+            (int(entry_id),),
+        )
+        if commit:
+            self.conn.commit()
+        return cursor.rowcount > 0
+
     def set_entry_no_mention(self, entry_id: int, flag: bool, *, commit: bool = True) -> bool:
         """Mark a fact as one not to bring up first, or lift that. False when
         there is no such row or the flag already has that value.

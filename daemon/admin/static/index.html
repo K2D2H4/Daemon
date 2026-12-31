@@ -1316,10 +1316,16 @@ function factRow(f){
   return detailRow({chipClass:'k-reflect',
     chip:f.importance,body:f.body,ts:f.updated_at,metaClips:true,more:factProvenance(f),
     // The id leads, because it is how a history row names its replacement.
-    meta:['#'+id,f.key,f.triggers.join(', ')].filter(Boolean).join(' · '),
+    meta:['#'+id,f.key,f.triggers.join(', ')].filter(Boolean).join(' · ')+keptNote(f),
     actions:`<button class="btn" data-fact="${id}" data-to="retired">Wrong</button> `
       +`<button class="btn" data-fact="${id}" data-to="expired">Outdated</button> `
       +mentionButton(f)});
+}
+// Saved because you asked, and the check after the conversation could not
+// confirm it: kept all the same, and said so (docs/adr/0028, Corrections R1).
+function keptNote(f){
+  const m=/^kept: asked, not verified \((.*)\)$/.exec(String(f.status_reason||''));
+  return m?` · kept because you asked; not verified (${m[1]})`:'';
 }
 // An instruction in force, and a memory stored but not yet checked.
 function instructionRow(r){
@@ -1327,14 +1333,14 @@ function instructionRow(r){
   // `ended`: past its end date and not yet retired, so no longer followed.
   return detailRow({chipClass:r.ended?'k-refused':'k-reflect',chip:r.ended?'ended':'rule',
     extra:r.ended?' muted':'',body:r.body,ts:r.updated_at,
-    meta:'#'+id+(r.ended?' · its end date passed':''),metaClips:true,more:factProvenance(r),
+    meta:'#'+id+(r.ended?' · its end date passed':'')+keptNote(r),metaClips:true,more:factProvenance(r),
     actions:`<button class="btn" data-fact="${id}" data-to="retired">Wrong</button> `
       +`<button class="btn" data-fact="${id}" data-to="expired">Outdated</button>`});
 }
 function pendingRow(r){
   const id=Number(r.id);
   return detailRow({chipClass:'k-refused',chip:'pending',body:r.body,ts:r.updated_at,
-    meta:'#'+id,more:factProvenance(r),
+    meta:'#'+id+keptNote(r),more:factProvenance(r),
     actions:`<button class="btn" data-fact="${id}" data-to="retired">Wrong</button>`});
 }
 // A fact that ended, and why. `status_by` is who ended it: you on this page, a

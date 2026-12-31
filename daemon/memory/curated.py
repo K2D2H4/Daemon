@@ -467,6 +467,70 @@ class CuratedMemory:
         await self._write_then_commit(now)
         return True
 
+    async def note(
+        self,
+        entry_id: int,
+        *,
+        reason: str | None,
+        by: Literal["session", "nightly"],
+        now: datetime,
+    ) -> bool:
+        """Say why a memory is as it is without moving it (`Store.set_entry_note`):
+        markdown first, then the mirror. False - and nothing written - when there
+        is no such memory in force or waiting, or it already says that.
+
+        The reason is a column and is not on the page; the three steps are taken
+        anyway, for `set_no_mention`'s reason.
+        """
+        opened = not self._store.conn.in_transaction
+        if not self._store.set_entry_note(entry_id, reason, by=by, commit=False):
+            if opened:
+                self._store.conn.rollback()
+            return False
+        await self._write_then_commit(now)
+        return True
+
+    async def clear_until(self, entry_id: int, *, now: datetime) -> bool:
+        """Take the end date off a memory (`Store.clear_entry_valid_until`):
+        markdown first, then the mirror. False - and nothing written - when it
+        had none."""
+        opened = not self._store.conn.in_transaction
+        if not self._store.clear_entry_valid_until(entry_id, commit=False):
+            if opened:
+                self._store.conn.rollback()
+            return False
+        await self._write_then_commit(now)
+        return True
+
+    async def supersede(
+        self,
+        old_id: int,
+        new_id: int,
+        *,
+        by: Literal["session", "nightly"],
+        now: datetime,
+    ) -> bool:
+        """Retire `old` because `new`, which is already stored, says it is no
+        longer so: markdown first, then the mirror, as one change. False - and
+        nothing written - when `old` is not in force.
+
+        What `add(supersedes=...)` does for a memory being stored, for one that
+        was stored without naming what it ends (docs/adr/0028, Corrections R10).
+        `old` goes to `## 이력` pointing at `new`, and a Restore brings it back.
+        """
+        row = self._store.entry_by_id(old_id)
+        if row is None or row["status"] != "active":
+            return False
+        changed = self._store.set_entry_status(
+            old_id, "retired", when=now, reason="superseded", by=by, commit=False
+        )
+        if not changed:
+            self._store.conn.rollback()
+            return False
+        self._store.set_entry_successor(old_id, new_id, commit=False)
+        await self._write_then_commit(now)
+        return True
+
     async def absorb(
         self,
         keep_id: int,
@@ -580,11 +644,17 @@ class CuratedMemory:
         reason: str,
         by: Literal["session", "nightly"],
         now: datetime,
+        restore: bool = True,
     ) -> list[int] | None:
         """Retire a memory that should not have been stored, and put back what it
         replaced: markdown first, then the mirror, in one rewrite. The ids put
         back, or None - and nothing written - when there is no such memory or it
         is already retired.
+
+        `restore=False` puts nothing back. For a memory the owner asked for
+        (docs/adr/0028, Corrections R1): what it replaced is something they were
+        correcting, and a pass does not put back in force the thing the owner
+        said was wrong. Both are then under `## 이력`.
 
         A memory stored in force retires what its `replaces` named on the way in
         (`Store.insert_entry`). When a pass then finds nothing of the owner's
@@ -606,7 +676,7 @@ class CuratedMemory:
             return None
         today = local_date(now)
         restored: list[int] = []
-        for row in self._store.entries_superseded_by(entry_id):
+        for row in self._store.entries_superseded_by(entry_id) if restore else ():
             if row["valid_until"] is not None and row["valid_until"] < today:
                 continue
             key = row["supersession_key"]

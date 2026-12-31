@@ -45,14 +45,15 @@ import logging
 import re
 import sqlite3
 from collections.abc import Mapping
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal
 
 from daemon import clock
 from daemon.llm.base import ToolSpec
 from daemon.memory.curated import ALL_ACTIVE
+from daemon.memory.log import from_iso
 from daemon.memory.timeparse import absolutize
-from daemon.reflection import MAX_EVIDENCE, _usable
+from daemon.reflection import MAX_EVIDENCE, _usable, is_filler
 from daemon.tools import turn
 from daemon.tools.base import ToolError
 from daemon.tools.memory_tool import LOCK_WAIT_SECONDS, owner_turn_row
@@ -92,6 +93,23 @@ _NOT_SAVED = "nothing was saved"
 
 DELEGATE_CHANNEL = "delegate"
 """The channel of a task a voice session handed over (`daemon/delegation.py`)."""
+
+DESKTOP_BATCH_TOOL = "desktop"
+"""`daemon/tools/desktop.py`'s tool: clicks and keys, a dozen to a request. Not
+captured as what a memory rests on - eight of them pushed out the one command
+the owner had asked for - and the pass counts them apart
+(`reflection.MAX_DESKTOP_SHOWN`)."""
+
+SHOWN_ROWS = 20
+"""The typed loop's window (`ConversationLoop`'s `context_turns`)."""
+SHOWN_VOICE_ROWS = 12
+SHOWN_VOICE_WINDOW = timedelta(minutes=120)
+"""What a voice session opens on (`companion.CONTINUITY_MESSAGES`,
+`CONTINUITY_WINDOW_MINUTES`). `tests/test_remember_tool.py` holds these equal."""
+
+SAID_AGAIN = "said again"
+"""`status_reason` of a memory a pass had withdrawn that the owner then asked for
+a second time (`status_by = 'correction'`: by the owner, in conversation)."""
 
 
 class Remember:
@@ -328,11 +346,28 @@ class Remember:
         # written yet (`bind_late`): the pass that checks this reads
         # `MAX_EVIDENCE` rows, and that one is the row it most needs.
         keep = MAX_EVIDENCE - 1 if self._surface == "voice" else MAX_EVIDENCE
-        said = [
+        usable = [
             row
             for row in self._store.session_rows(session)
-            if _usable(row) and not row["reindexed"]
-        ][-keep:]
+            if _usable(row)
+            and not row["reindexed"]
+            # Typed, nothing past the message this turn answers: a row written
+            # since is about something else.
+            and (turn_row is None or int(row["id"]) <= int(turn_row["id"]))
+        ]
+        # A line that says nothing - the wake word, "음 그리고" - does not take a
+        # place: a request dictated in pieces lost its first piece to five of
+        # them. Unless such lines are all there is.
+        said = [row for row in usable if not is_filler(row["content"])][-keep:] or usable[-keep:]
+        asking = (
+            next((row for row in usable if row["id"] == turn_row["id"]), None)
+            if turn_row is not None
+            else None
+        )
+        if asking is not None and said[-1]["id"] != asking["id"]:
+            # The message that asked is always the last thing cited, whatever it
+            # reads like: it is the quote, and what a repeat is confirmed by.
+            said = [*[row for row in said if row["id"] != asking["id"]][-(keep - 1) :], asking]
         if self._surface == "text" and not said:
             raise ToolError(
                 f"nothing the owner said in this conversation is on record; {_NOT_SAVED}"
@@ -346,7 +381,9 @@ class Remember:
         actions = [
             int(row["id"])
             for row in self._store.actions_for_session(session)
-            if not row["outside"] and not row["reindexed"] and row["tool"] != REMEMBER_TOOL_NAME
+            if not row["outside"]
+            and not row["reindexed"]
+            and row["tool"] not in (REMEMBER_TOOL_NAME, DESKTOP_BATCH_TOOL)
         ][-MAX_EVIDENCE:]
         voice = self._surface == "voice"
         # Typed, the newest row is the message that asked. Spoken, that sentence is
@@ -394,7 +431,25 @@ class Remember:
                     f"replace; {_NOT_SAVED}. Leave `replaces` out to save this beside it"
                 )
 
-        pending = self._store.session_has_outside(session)
+        pending = self._store.session_has_outside(session) or self._shown_outside(session, now)
+        if not pending and replaces is None:
+            again = self._withdrawn(body, kind)
+            if again is not None:
+                # Said again after a pass took it back: the same memory comes
+                # back, with these words added to what it rests on, instead of a
+                # second row for the same pass to take back the same way.
+                entry_id = int(again["id"])
+                await self._write(
+                    self._curated.set_status(
+                        entry_id, "active", reason=SAID_AGAIN, by="correction", now=now
+                    )
+                )
+                await self._write(
+                    self._curated.confirm(entry_id, [] if voice else evidence[-1:], now, now=now)
+                )
+                self._wait_for_the_utterance(entry_id, session, repeat=True)
+                logger.info("remember: #%d was withdrawn and is said again, restored", entry_id)
+                return f"saved as #{entry_id}; it applies from your next reply."
         entry_id = await self._write(
             self._curated.add(
                 body,
@@ -448,6 +503,54 @@ class Remember:
             if " ".join(str(row["body"]).split()) == body:
                 return row
         return None
+
+    def _withdrawn(self, body: str, kind: str) -> sqlite3.Row | None:
+        """A memory saying exactly this that a pass took back, newest first.
+
+        Only one `remember` stored and a pass withdrew (`status_by` `session` or
+        `nightly`): not one the owner marked wrong, which stays their ruling and
+        gets a new row beside it, and not one a newer memory took the place of.
+        """
+        for row in self._store.history_entries():
+            if (
+                row["route"] == "remember"
+                and row["status"] == "retired"
+                and row["status_by"] in ("session", "nightly")
+                and row["superseded_by"] is None
+                and row["kind"] == kind
+                and row["origin"] == "owner"
+                and " ".join(str(row["body"]).split()) == body
+            ):
+                return row
+        return None
+
+    def _shown_outside(self, session: str, now: datetime) -> bool:
+        """Is text that is not the owner's still in front of the model, from
+        before this session began.
+
+        `Store.session_has_outside` asks about this session. The model is shown
+        more than that: the typed loop replays the last `SHOWN_ROWS` rows of the
+        log whatever session they are in, and a voice session opens on the tail
+        of the conversation before it. So a mail forwarded 25 minutes ago is
+        another session by the clock and the same prompt by what is read, and
+        "그거 기억해 줘" stored what the mail said, in force at once
+        (docs/adr/0028, Corrections R10).
+
+        By column, as ever: a row that is `untrusted`, a row of a handed-over
+        task (`channel = 'delegate'` - the worker's reply repeats what it read),
+        or a row of another session that brought outside text in.
+        """
+        rows = self._store.recent(SHOWN_ROWS)
+        if self._surface == "voice":
+            oldest = now - SHOWN_VOICE_WINDOW
+            rows = [row for row in rows[-SHOWN_VOICE_ROWS:] if from_iso(row["ts"]) >= oldest]
+        others = set()
+        for row in rows:
+            if row["origin"] == "untrusted" or row["channel"] == DELEGATE_CHANNEL:
+                return True
+            if row["session_id"] is not None and row["session_id"] != session:
+                others.add(row["session_id"])
+        return any(self._store.session_has_outside(other) for other in others)
 
     async def _write(self, writing: Any) -> Any:
         """Await one change to the tier, leaving no transaction open behind a
