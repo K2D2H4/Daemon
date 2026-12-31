@@ -223,6 +223,23 @@ _TOKEN_RE = re.compile(r"[^\W_]+", re.UNICODE)
 Everything it drops - quotes, `*`, `:`, `^`, `-`, parens - is FTS5 *syntax*, and
 that is exactly the point: see `fts_query`."""
 
+_PARTICLES = (
+    "에서", "으로", "한테", "께서",
+    "은", "는", "이", "가", "을", "를", "에", "로", "와", "과", "도", "만", "의", "께",
+)
+"""Longest first. What `_stem` takes off the end of a word."""
+
+_PREDICATE_ENDINGS = ("다", "고", "요", "서", "며")
+
+_EVERYDAY = frozenset(
+    """있다 없다 하다 되다 있는 없는 하는 되는 받는 먹는 싶은 같은 좋은
+    요즘 오늘 어제 내일 지금 이번 다음 이름 사람 우리 정말 진짜 그냥 다시 자주
+    그거 이거 저거 때문 생각 얘기 이야기 시간 사용자 사장님
+    that this with what when where which from have been will your about they them
+    then than there here just like some more also into over were does""".split()
+)
+"""Words said about anything at all, so naming no fact in particular (`_body_hit`)."""
+
 
 def fts_query(text: str) -> str:
     """Turn arbitrary user text into a safe FTS5 MATCH expression.
@@ -1341,29 +1358,46 @@ def _trigger_hit(row: sqlite3.Row, query_casefolded: str) -> bool:
 
 
 def _body_hit(row: sqlite3.Row, query_casefolded: str) -> bool:
-    """Does the query use a word of this entry's body?
+    """Does the query name something this entry's body names?
 
-    A Korean word carries its particle on it, on either side ("병원에" in the fact,
-    "병원" in the question, or the reverse), so one being the start of the other
-    counts, from two characters. An English word has to be whole, three letters or
-    more, with at most a particle after it ("MuseTalk을"): "in" is not a way into
-    a fact because the question says "insurance".
+    For a `no_mention` fact, so a miss is the cheaper mistake: a hit brings up
+    what the owner asked not to have brought up, and a miss leaves it to a trigger
+    phrase or to `recall`. So equality, never a prefix, and no everyday word.
+
+    A Korean word is compared as its stem (`_stem`), two characters or more, and
+    a body word that ends like a predicate or an adverb names nothing. An English
+    word is four letters or more and not a common one.
     """
-    said = _TOKEN_RE.findall(query_casefolded)
+    said = {_stem(token) for token in _TOKEN_RE.findall(query_casefolded)}
     for word in _TOKEN_RE.findall(row["body"].casefold()):
-        if word.isascii():
-            if len(word) >= 3 and any(
-                token == word
-                or (token.startswith(word) and not token[len(word) :][0].isascii())
-                for token in said
-            ):
+        stem = _stem(word)
+        if stem.isascii():
+            if len(stem) >= 4 and stem.isalpha() and stem not in _EVERYDAY and stem in said:
                 return True
-        elif len(word) >= 2 and any(
-            len(token) >= 2 and (token.startswith(word) or word.startswith(token))
-            for token in said
+        elif (
+            len(stem) >= 2
+            # A date or a count ("2026년", "3시") names no fact.
+            and not stem[0].isdigit()
+            and not word.endswith(_PREDICATE_ENDINGS)
+            and word not in _EVERYDAY
+            and stem not in _EVERYDAY
+            and stem in said
         ):
             return True
     return False
+
+
+def _stem(word: str) -> str:
+    """`word` without the particles on its end ("병원에서는" -> "병원"), as long as
+    two characters are left. Both sides of a comparison go through this, so a noun
+    that only looks like it ends in one ("고양이") is cut the same way twice."""
+    while True:
+        for particle in _PARTICLES:
+            if word.endswith(particle) and len(word) - len(particle) >= 2:
+                word = word[: -len(particle)]
+                break
+        else:
+            return word
 
 
 def curated_item(row: sqlite3.Row, *, triggered: bool) -> RecalledItem:

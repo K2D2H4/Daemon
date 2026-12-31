@@ -1942,3 +1942,6 @@ def test_page_copy_has_no_hangul(tmp_path: Path) -> None:
     ):
         assert copy in script, copy
     assert "/admin/api/memory/${id}/mention" in script
+    # A hushed fact is not always injected, so the header must not say so.
+    assert "always injected" not in html and "active fact(s)" in html
+    assert "r.ended" in script

@@ -1324,8 +1324,10 @@ function factRow(f){
 // An instruction in force, and a memory stored but not yet checked.
 function instructionRow(r){
   const id=Number(r.id);
-  return detailRow({chipClass:'k-reflect',chip:'rule',body:r.body,ts:r.updated_at,
-    meta:'#'+id,more:factProvenance(r),
+  // `ended`: past its end date and not yet retired, so no longer followed.
+  return detailRow({chipClass:r.ended?'k-refused':'k-reflect',chip:r.ended?'ended':'rule',
+    extra:r.ended?' muted':'',body:r.body,ts:r.updated_at,
+    meta:'#'+id+(r.ended?' · its end date passed':''),metaClips:true,more:factProvenance(r),
     actions:`<button class="btn" data-fact="${id}" data-to="retired">Wrong</button> `
       +`<button class="btn" data-fact="${id}" data-to="expired">Outdated</button>`});
 }
@@ -1422,7 +1424,7 @@ async function flipQuality(id,quality){
 async function loadMemory(){
   try{const m=await api('/admin/api/memory');
     $('#memory-summary').textContent=
-      `${m.facts_active} fact(s) always injected · ${m.entities_total} entity note(s) · `
+      `${m.facts_active} active fact(s) · ${m.entities_total} entity note(s) · `
       +`${m.reflections_total} day(s) reflected`
       // `pending_days` includes today, which `Reflect now` can never clear -
       // `Reflection.catch_up` drops it unconditionally. Left unexplained, the
@@ -1449,7 +1451,7 @@ async function loadMemory(){
       +(m.facts_list_truncated?' · not all facts shown':'');
     $('#fact-list').innerHTML=held.length?held.map(factRow).join('')
       :'<p class="empty">Nothing curated yet. Facts land here after a reflection pass.</p>';
-    $('#instruction-count').textContent=`${m.instructions.length} in force`;
+    $('#instruction-count').textContent=`${m.instructions.filter(r=>!r.ended).length} in force`;
     $('#instruction-list').innerHTML=m.instructions.length?m.instructions.map(instructionRow).join('')
       :'<p class="empty">No standing instructions. What you ask for from now on lands here.</p>';
     $('#pending-count').textContent=`${m.pending.length} waiting`;

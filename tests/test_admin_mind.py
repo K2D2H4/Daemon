@@ -1436,3 +1436,19 @@ def test_withdrawn_in_conversation_save_is_in_history_with_its_reason(
     assert (listed[fact]["status"], listed[fact]["status_by"], listed[fact]["status_reason"]) == (
         "retired", "session", "unverified: not_supported",
     )
+
+
+def test_an_instruction_past_its_date_is_shown_as_ended_until_it_is_retired(
+    tmp_path: Path, store: Store
+) -> None:
+    lapsed = _memory(store, "휴가 동안은 조용히", kind="instruction", valid_until="2026-08-01")
+    live = _memory(store, "해요체로 말한다", kind="instruction")
+
+    payload = memory_payload(store, tmp_path)
+
+    assert {row["id"]: row["ended"] for row in payload["instructions"]} == {
+        live: False,
+        lapsed: True,
+    }
+    assert payload["facts"] == []
+    assert payload["facts_active"] == 0

@@ -1548,3 +1548,47 @@ async def test_owner_recall_still_finds_a_no_mention_fact(store: Store) -> None:
     hits = await MemoryRecall(store, None, now=NOW).lookup("병원에", trusted_only=True)
 
     assert "병원에 다니고 있다" in [hit.text for hit in hits]
+
+
+@pytest.mark.parametrize(
+    ("body", "query"),
+    [
+        ("요즘 우울증 약을 먹고 있다", "요즘 어때"),
+        ("요즘 우울증 약을 먹고 있다", "먹고 싶은 거 있어?"),
+        ("요즘 우울증 약을 먹고 있다", "집에 있다고 했잖아"),
+        ("전 여자친구 이름은 지수다", "내 이름은 뭐야"),
+        ("정신과 상담을 받는다", "받는 사람 누구야"),
+        ("the plan is with that clinic", "what is the deal with that"),
+        ("2026년에 수술을 받았다", "2026년 계획 알려 줘"),
+    ],
+)
+async def test_an_everyday_word_does_not_bring_a_no_mention_fact_back(
+    store: Store, body: str, query: str
+) -> None:
+    hushed = entry(store, body)
+    store.set_entry_no_mention(hushed, True)
+
+    items = await MemoryRecall(store, None, now=NOW).search(query)
+
+    assert hushed not in {item.entry_id for item in items}
+
+
+@pytest.mark.parametrize(
+    ("body", "query"),
+    [
+        ("병원에 다니고 있다", "병원은 어디야"),
+        ("병원에 다니고 있다", "병원에서는 뭐래"),
+        ("정신과 상담을 받는다", "상담은 언제야"),
+        ("고양이가 아프다", "고양이를 봐 줘"),
+        ("the plan is with that clinic", "which clinic was it"),
+    ],
+)
+async def test_a_noun_of_the_body_brings_it_back_whatever_its_particle(
+    store: Store, body: str, query: str
+) -> None:
+    hushed = entry(store, body)
+    store.set_entry_no_mention(hushed, True)
+
+    items = await MemoryRecall(store, None, now=NOW).search(query)
+
+    assert hushed in {item.entry_id for item in items}

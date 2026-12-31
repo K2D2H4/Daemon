@@ -137,7 +137,9 @@ def _rel(data_dir: Path, path: Path) -> str:
 def memory_payload(store: Store, data_dir: Path) -> dict[str, Any]:
     """Curated facts, entity notes and the reflection history."""
     from daemon import reflection as reflection_mod
+    from daemon.clock import now as clock_now
     from daemon.memory import consolidation as consolidation_mod
+    from daemon.memory.log import local_date
 
     budget = BodyBudget(MAX_BODY_BYTES)
 
@@ -148,18 +150,32 @@ def memory_payload(store: Store, data_dir: Path) -> dict[str, Any]:
 
     # Three lists and no row in two of them: what is waiting and the instructions
     # in force have their own sections; an instruction that ended is history.
+    recent = store.recent_entries(MAX_FACTS)
     fact_rows = [
         row
-        for row in store.recent_entries(MAX_FACTS)
+        for row in recent
         if row["status"] != "pending"
         and not (row["status"] == "active" and row["kind"] == "instruction")
     ]
+    # The store's read leaves out one past its end date that nothing has retired
+    # yet. It is still 'active', so it is listed here, marked ended.
     instruction_rows = store.active_instructions(MAX_INSTRUCTIONS)
+    in_force = {row["id"] for row in instruction_rows}
+    instruction_rows += [
+        row
+        for row in recent
+        if row["status"] == "active"
+        and row["kind"] == "instruction"
+        and row["id"] not in in_force
+    ]
     pending_rows = store.pending_entries(MAX_PENDING)
     listed = _memories(store, [*fact_rows, *instruction_rows, *pending_rows])
     facts = listed[: len(fact_rows)]
     instructions = listed[len(fact_rows) : len(fact_rows) + len(instruction_rows)]
     pending = listed[len(fact_rows) + len(instruction_rows) :]
+    today = local_date(clock_now())
+    for item, row in zip(instructions, instruction_rows, strict=True):
+        item["ended"] = row["valid_until"] is not None and row["valid_until"] < today
     # COUNT(*)-backed, not derived from `fact_rows` - MAX_FACTS is a display
     # cap, and a total read off the truncated window would quietly shrink once
     # the real corpus grows past it.
