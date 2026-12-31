@@ -495,10 +495,18 @@ does:
 2. write and fsync the markdown, atomically, via `fs.write_private_replace`.
 3. commit the mirror.
 
+**No `await` between 1 and 3** ([ADR 0028](adr/0028-memory-is-written-in-the-conversation.md),
+corrections of 2027-01-01). Step 2 used to run on a thread; the await let another
+connection's insert - the owner's next utterance, an action record - wait on the
+write lock in sqlite's busy handler, which blocks the loop, so step 3 could not run
+either and the other write failed "database is locked". The two fsyncs are now paid
+on the loop (about 0.2 ms for a live-size file, `daemon/MEASURED.md`).
+
 Read it by where each failure lands. A failure at 2 rolls step 1 back, so neither
 side moved. A failure at 3 leaves the fact in the markdown and not in the mirror
-— which is the recoverable direction, because `curated.rebuild` puts it back on
-the next `daemon reindex`. The reverse order fails the other way: a committed row
+— which is the recoverable direction, because `curated.rebuild` puts it back at
+the next boot, which reconciles `data/memory/core.md` against a populated mirror too, or the next
+`daemon reindex`. The reverse order fails the other way: a committed row
 whose sentence never reached the file is a fact that exists only in the
 rebuildable index, and no rebuild can invent it.
 
@@ -509,11 +517,17 @@ and every change of status takes the same three steps: `CuratedMemory.set_status
 (retire, expire, restore) and `curated.expire_due` (a `valid_until` that passed,
 run once at boot and inside every rewrite). Each bullet ends in a stamp such as
 `— 상태, 9/2 확인`; it is rendered from columns and stripped on the way back in, so
-a rebuild restores bodies and history but never a kind or a date.
+a rebuild restores bodies and history but never a kind or a date - except three marks
+read back since 2027-01-01 (ADR 0028, corrections): `~YYYY-MM-DD` (the row's end
+date), `먼저 꺼내지 않음` and `사장님 복원`. A line the owner deletes by hand under
+`## 상시 지시` withdraws that instruction at the next rebuild, and a line they reword
+replaces it.
 
 That is also why `daemon reindex` now restores all three tiers rather than just
-messages. Boot (and a standalone `daemon voice`) replays the log, and when the
-mirror holds no memory at all it runs those same three rebuilds, so a lost database
+messages. Boot (and a standalone `daemon voice`) replays the log - matching records
+to rows by time and content, so a record lost in the middle is the one put back -
+reconciles `data/memory/core.md` against the mirror, and when the mirror holds no memory at all
+it runs the other two rebuilds as well, so a lost database
 never gets `data/memory/core.md` rewritten from nothing. A rebuild that only replayed the log would drop every curated fact and
 every entity note — the exact loss non-negotiable 1 exists to make impossible.
 What it cannot restore is provenance: rebuilt facts come back with default
