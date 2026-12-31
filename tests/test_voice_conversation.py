@@ -31,6 +31,7 @@ from websockets.frames import Close
 from daemon.companion import Companion
 from daemon.llm.base import ToolCall, ToolSpec
 from daemon.memory.base import LoggedMessage, RecalledItem
+from daemon.memory.sessions import SessionTracker
 from daemon.memory.store import Store
 from daemon.tools.base import Registry, ToolResult
 from daemon.tools.builtin import builtin_tools
@@ -6249,3 +6250,166 @@ async def test_run_voice_carries_the_agent_opening_into_the_conversation(
         assert _tool_rows(store) == [("read_file", "agent", "deny", 0)]
     finally:
         store.close()
+
+
+# --- which conversation a row belongs to (daemon/memory/sessions.py) -----------
+
+
+async def test_every_row_of_a_voice_session_carries_its_one_id() -> None:
+    """Opened with the wall clock taken before the socket, so the id is not later
+    than the session's first row."""
+    session = FakeSession(
+        Says("user", "기타 연습 페이지 좀 열어 줘"),
+        Says("assistant", "네, 열었어요."),
+        Turn(),
+        Says("user", "이거 기억해 줘"),
+        Turn(),
+    )
+    memory, sessions = FakeMemory(), SessionTracker("voice")
+    closed: list[str] = []
+    sessions.subscribe(on_close=closed.append)
+    conv = VoiceConversation(
+        session,
+        FakeAudio(),
+        Companion(memory, data_dir=NO_DATA_DIR, sessions=sessions),
+        idle_timeout=0.05,
+    )
+
+    await run(conv)
+
+    ids = {record.session_id for record in memory.records}
+    assert len(memory.records) == 3
+    assert len(ids) == 1
+    (only,) = ids
+    assert only is not None and only.startswith("v")
+    assert closed == [only], "the session was not closed when the conversation ended"
+    assert sessions.current is None
+
+
+async def test_close_session_runs_after_the_ambient_label() -> None:
+    """The close is what starts the session's pass, and that pass reads the labels:
+    a session judged `ambient` after it had been handed over would be settled as if
+    the owner had been speaking. And both come after the last row is written."""
+    session = FakeSession(
+        Says("user", "일정은 12월 둘째 주 착수로 정리하겠습니다."),
+        Says("assistant", "네, 알겠습니다."),
+        Turn(),
+        Says("user", "그럼 오늘은 여기까지 하겠습니다."),
+        Turn(),
+    )
+    events: list[str] = []
+    memory = FakeMemory(events)
+
+    class Labels(_RecordingLabels):
+        def label_session(self, since: datetime) -> int:
+            events.append("label")
+            return super().label_session(since)
+
+    sessions = SessionTracker("voice")
+    sessions.subscribe(on_close=lambda _session_id: events.append("close"))
+    conv = VoiceConversation(
+        session,
+        FakeAudio(),
+        Companion(memory, data_dir=NO_DATA_DIR, labels=Labels(memory), sessions=sessions),
+        idle_timeout=0.05,
+    )
+
+    await run(conv)
+
+    assert events == ["record:user", "record:assistant", "record:user", "label", "close"]
+
+
+async def test_run_voice_gives_spoken_rows_a_voice_session_and_the_tools_its_tracker(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The wiring, through the real `run_voice` and the real store: the same blind
+    spot as the other `run_voice` tests here - a tracker `Companion` is never handed
+    passes every test above and leaves every spoken row without a session."""
+    from daemon import app as app_module
+
+    def scripted(**kwargs: Any) -> FakeSession:
+        return FakeSession(
+            Says("user", "기타 연습 페이지 좀 열어 줘"),
+            Says("assistant", "네, 열었어요"),
+            b"\x01" * 4800,
+            Turn(),
+        )
+
+    seen: dict[str, Any] = {}
+    real_build_tools = app_module._build_tools
+
+    async def spy_build_tools(s: Any, store: Any, **kw: Any) -> Any:
+        seen.update(kw)
+        return await real_build_tools(s, store, **kw)
+
+    monkeypatch.setattr(app_module, "build_voice_audio", lambda: FakeAudio())
+    monkeypatch.setattr(app_module, "_build_tools", spy_build_tools)
+    monkeypatch.setattr("daemon.voice.gemini_live.GeminiLiveSession", scripted)
+
+    assert await app_module.run_voice(_voice_settings(tmp_path)) == 0
+
+    store = Store.open(tmp_path / app_module.DB_FILENAME)
+    try:
+        rows = store.conn.execute("SELECT session_id FROM messages ORDER BY id").fetchall()
+    finally:
+        store.close()
+    ids = {row["session_id"] for row in rows}
+    assert len(rows) == 2 and len(ids) == 1
+    (only,) = ids
+    assert only is not None and only.startswith("v")
+    assert isinstance(seen["sessions"], SessionTracker)
+    assert seen["sessions"].current is None, "the session was left open"
+    assert "recall" in seen
+
+
+async def test_the_resident_voice_runtime_owns_one_tracker_for_every_wake_round(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Built once at boot, like the tool layer that holds a reference to it: two
+    wake rounds are two sessions of the one tracker."""
+    from daemon import app as app_module
+
+    settings = _voice_settings(tmp_path)
+    store = Store.open(tmp_path / app_module.DB_FILENAME)
+    seen: list[dict[str, Any]] = []
+    real_build_tools = app_module._build_tools
+
+    async def spy_build_tools(s: Any, st: Any, **kw: Any) -> Any:
+        seen.append(kw)
+        return await real_build_tools(s, st, **kw)
+
+    def scripted(**kwargs: Any) -> FakeSession:
+        return FakeSession(Says("user", "이거 기억해 줘"), Turn())
+
+    monkeypatch.setattr(app_module, "build_voice_audio", lambda: FakeAudio())
+    monkeypatch.setattr(app_module, "_build_tools", spy_build_tools)
+    monkeypatch.setattr("daemon.voice.gemini_live.GeminiLiveSession", scripted)
+    closed: list[str] = []
+    runtime: Any = None
+    try:
+        from daemon.memory.writer import FileMemoryWriter
+
+        recall = object()
+        runtime = await app_module._build_voice_runtime(
+            settings, store, FileMemoryWriter(tmp_path, store), recall
+        )
+        assert isinstance(runtime.sessions, SessionTracker)
+        assert seen[0]["sessions"] is runtime.sessions
+        assert seen[0]["recall"] is recall
+        runtime.recall = None
+        runtime.sessions.subscribe(on_close=closed.append)
+
+        assert await app_module.run_voice(settings, shared=runtime) == 0
+        assert await app_module.run_voice(settings, shared=runtime) == 0
+
+        rows = [
+            row["session_id"]
+            for row in store.conn.execute("SELECT session_id FROM messages ORDER BY id")
+        ]
+        assert len(seen) == 1, "a wake round rebuilt the tool layer"
+    finally:
+        if runtime is not None and runtime.tools is not None:
+            await runtime.tools.aclose()
+        store.close()
+    assert len(rows) == 2 and all(row is not None and row.startswith("v") for row in rows)
+    assert closed == rows, "each wake round is opened and closed on the runtime's tracker"

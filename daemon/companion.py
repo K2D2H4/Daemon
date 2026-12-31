@@ -32,6 +32,7 @@ import logging
 import re
 import secrets
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Protocol
@@ -40,6 +41,7 @@ from daemon import clock, timesense
 from daemon.llm.base import ToolCall, ToolSpec
 from daemon.memory.base import LoggedMessage, MemoryWriter, Recall, RecalledItem
 from daemon.memory.quality import Quality, classify_utterance
+from daemon.memory.sessions import SessionTracker
 from daemon.persona import loader as persona
 from daemon.persona import tics
 from daemon.tools.base import ToolResult
@@ -311,8 +313,10 @@ class Companion:
         labels: MessageLabels | None = None,
         owner_name: str = "",
         owner_address_form: str = "",
+        sessions: SessionTracker | None = None,
     ) -> None:
         self._memory = memory
+        self._sessions = sessions
         self._owner = render_owner(owner_name, owner_address_form)
         self._labels = labels
         self._data_dir = Path(data_dir)
@@ -534,21 +538,57 @@ class Companion:
         recall can read it as the owner's. It is still queued for embedding - the
         label is what keeps it out of recall, and a row the owner later flips back
         to `ok` should not have to wait for a backfill to be findable.
+
+        A row of a conversation - typed or spoken, not a proactive line - is written
+        with the session it belongs to (`daemon/memory/sessions.py`), and the tracker
+        is told of every row once it is written, with its id when that is known.
         """
+        if (
+            self._sessions is not None
+            and message.session_id is None
+            and message.session_kind in ("interactive", "voice")
+        ):
+            message = replace(message, session_id=self._sessions.stamp(message.ts))
         await self._memory.record(message)
-        if self._resolve_id is None or (self._recall is None and self._labels is None):
-            return
+        message_id = self._recorded_id(message)
+        if message_id is not None:
+            self._label_at_the_door(message, message_id)
+            if self._recall is not None:
+                self._pending.append((message_id, message.content))
+        if self._sessions is not None:
+            self._sessions.recorded(message_id, message)
+
+    def _recorded_id(self, message: LoggedMessage) -> int | None:
+        """The id of the row just written, or None: no resolver, nothing wired that
+        would read it, or a resolver that could not say."""
+        if self._resolve_id is None or (
+            self._recall is None and self._labels is None and self._sessions is None
+        ):
+            return None
         try:
             message_id = self._resolve_id(message.content)
         except Exception:
             logger.exception("could not resolve the id of the message just recorded")
-            return
+            return None
         if message_id is None:
             logger.warning("no id for the message just recorded; it will not be embedded")
-            return
-        self._label_at_the_door(message, message_id)
-        if self._recall is not None:
-            self._pending.append((message_id, message.content))
+        return message_id
+
+    @property
+    def session_id(self) -> str | None:
+        """The session the last recorded row went into, or the open voice session.
+        None with no tracker, before the first row, and once a session is closed."""
+        return self._sessions.current if self._sessions is not None else None
+
+    def open_session(self, at: datetime) -> str | None:
+        """A conversation with a beginning has begun - a voice session. Returns its
+        id, or None with no tracker."""
+        return self._sessions.open(at) if self._sessions is not None else None
+
+    def close_session(self) -> str | None:
+        """It has ended, and whoever follows sessions is told. Returns the id that
+        was closed, or None when there was none."""
+        return self._sessions.close() if self._sessions is not None else None
 
     def _label_at_the_door(self, message: LoggedMessage, message_id: int) -> None:
         """Voice `user` rows only: typed text is what the owner typed, in whatever
