@@ -189,7 +189,7 @@ from 3642 characters to 2379.
 in a chat window's message field to be replaced. Five calls in 16 s were a click, command+a and
 a text, the click at y = 915, 875, 875, 955 and 915 of the 1000; the text line was at about 895,
 a row of small buttons 20 under it (28 points) and another 18 above. Two clicks pressed the
-button under the line, which began a recording, and three were on nothing, and the text went
+button under the line, which began a recording, two were on no control, and the text went
 wherever the keyboard was. So a plain click with a `type` after it, and only keys and waits
 between, is taken to be for a place text can go: when its point is not on a field and exactly one
 field is within 60 points, on that display and in the window in front, the click goes into that

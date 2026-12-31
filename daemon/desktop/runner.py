@@ -1332,8 +1332,8 @@ def _typing_follows(steps: Sequence[Step], index: int) -> bool:
 
 def _to_the_field(step: Step, seen: Seen, front: tuple[int, int] | None) -> Step:
     """A click that typing follows, where the text can go. The model's aim is coarser than the
-    rows of a dense window: of five such clicks in real use two were on the button under the
-    field and three on nothing, and the text went wherever the keyboard was. So a point that
+    rows of a dense window: of five such clicks in real use two pressed the button under the
+    field and two were on no control, and the text went wherever the keyboard was. So a point that
     is not on a field goes into the one field within `_FIELD_NEAR` of it, as near the model's
     point as that field reaches, and the step says so. As it was sent: on a field already;
     labelled `pay` or `delete` by the model; with no field that near on its display and, where
