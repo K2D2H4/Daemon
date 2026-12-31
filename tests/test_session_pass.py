@@ -375,6 +375,34 @@ async def test_a_rebuilt_action_is_not_evidence(data_dir: Path, store: Store) ->
     assert json.loads(entries(store)[0]["evidence_actions"]) == []
 
 
+async def test_an_earlier_save_is_not_grounds_for_the_next_memory(
+    data_dir: Path, store: Store
+) -> None:
+    """`remember`'s argument is the model's own sentence. Shown as something
+    that was done, it would vouch for the fact that repeats it - the cut the tool
+    makes for its own evidence (`daemon/tools/remember_tool.py`)."""
+    from daemon.reflection import _REMEMBER_TOOL
+    from daemon.tools.remember_tool import REMEMBER_TOOL_NAME
+
+    assert _REMEMBER_TOOL == REMEMBER_TOOL_NAME
+    words = say(store, "이거 기억해 줘")
+    opened = act(store, "open_path", {"path": "~/Guitar"}, minutes=0.2)
+    saved = act(
+        store, REMEMBER_TOOL_NAME, {"what": "매일 기타를 세 시간 친다", "kind": "fact"}, minutes=0.4
+    )
+    night, model = session_pass(
+        data_dir,
+        store,
+        reply(facts=[fact("기타 폴더는 ~/Guitar 다", [words], actions=[opened, saved])]),
+    )
+
+    await night.run_session(SID)
+
+    assert "~/Guitar" in everything_sent(model)
+    assert "세 시간" not in everything_sent(model)
+    assert json.loads(entries(store)[0]["evidence_actions"]) == [opened]
+
+
 # --- standing instructions ---------------------------------------------------
 
 

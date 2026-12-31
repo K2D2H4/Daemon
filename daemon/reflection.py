@@ -263,6 +263,10 @@ MAX_EVIDENCE = 8
 list is an unbounded prompt, and a fact that needs more than a handful of
 messages to support it is a summary rather than something the owner said."""
 
+_REMEMBER_TOOL = "remember"
+"""`daemon/tools/remember_tool.py:REMEMBER_TOOL_NAME`, which imports this module
+and so cannot be imported here. `tests/test_session_pass.py` holds the two equal."""
+
 TOOL_SYSTEM = """너는 오늘 도구가 읽어 온 자료에서, 앞으로 계속 기억할 가치가 있는
 사실만 뽑는 역할이다. 아래 규칙을 지켜 JSON만 출력한다.
 
@@ -1659,7 +1663,10 @@ class Reflection:
             (`run_command` is not a tool that brings any in), which is the other
             reason only arguments are ever shown and never a result;
           * not a row a rebuild restored: the markdown does not say which calls
-            read outside text, so every one of them comes back `outside = 0`.
+            read outside text, so every one of them comes back `outside = 0`;
+          * not a `remember` call: its argument is the model's own sentence, and
+            shown as something done it would vouch for the memory that repeats
+            it. The cut the tool makes for its own evidence.
 
         The same cut `daemon/memory/recall.py` makes for the owner's `recall`.
         """
@@ -1676,6 +1683,7 @@ class Reflection:
             for row in actions
             if not row["outside"]
             and not row["reindexed"]
+            and row["tool"] != _REMEMBER_TOOL
             and row["session_kind"] in ("interactive", "voice")
             and (cut is None or (row["ts"], int(row["id"])) < cut)
         ]
