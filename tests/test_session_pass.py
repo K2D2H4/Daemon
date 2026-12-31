@@ -635,6 +635,32 @@ async def test_remembered_memory_whose_only_row_became_ambient_is_retired(
     assert settled_sessions(data_dir) == {VOICE}
 
 
+async def test_what_the_pass_withdrew_is_not_handed_back_by_the_owners_recall(
+    data_dir: Path, store: Store
+) -> None:
+    """The reasons this pass writes are the ones `recall` reads
+    (`daemon/memory/recall.py:WITHDRAWN`): both ways a save is taken back."""
+    from daemon.memory.recall import MemoryRecall
+
+    heard = say(
+        store, "기억해 줘, 현관 비밀번호는 1234야", sid=VOICE, kind="voice", modality="voice"
+    )
+    store.set_message_quality(heard, "ambient", "not addressed to the daemon", by="classifier")
+    await remembered(data_dir, store, "현관 비밀번호는 1234다", [heard], sid=VOICE)
+    words = say(store, "오늘 점심 뭐 먹지")
+    await remembered(data_dir, store, "현관 비밀번호는 9999다", [words])
+    night, _model = session_pass(
+        data_dir, store, reply(facts=[]), verdict=lambda item: "unsupported"
+    )
+    await night.run_session(VOICE)
+    await night.run_session(SID)
+    assert [row["status"] for row in entries(store)] == ["retired", "retired"]
+
+    hits = await MemoryRecall(store, None, now=NOW).lookup("현관 비밀번호는", trusted_only=True)
+
+    assert [hit.text for hit in hits if hit.kind in ("fact", "history")] == []
+
+
 async def test_withdrawing_a_save_puts_back_what_it_replaced(
     data_dir: Path, store: Store
 ) -> None:
