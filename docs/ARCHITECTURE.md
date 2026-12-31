@@ -205,16 +205,20 @@ during the conversation, not only at night, and every surface reads the same one
 |---|---|---|---|
 | what was done | `Companion.run_tools` on the owner's turn, through `ActionLog` (`daemon/memory/actions.py`) | `action` records in the day's log, mirrored in `actions` | the next turns' window (`action_notes`), `recall`, the passes (arguments only, never results) |
 | which conversation | `SessionTracker` (`daemon/memory/sessions.py`), one per surface | `session_id` columns | the session pass, `recall`, outside-text checks |
-| saved in the turn | the `remember` tool (`daemon/tools/remember_tool.py`) | `data/memory/core.md` + `memory_entries` (`route='remember'`); `pending` if the session had read outside text | the next reply |
+| saved in the turn | the `remember` tool (`daemon/tools/remember_tool.py`) | `data/memory/core.md` + `memory_entries` (`route='remember'`); `pending` if the session had read outside text, or text that is not the owner's is still in the window the model is shown | the next reply |
 | standing instructions and facts | `remember`, the passes | `data/memory/core.md` (`## 상시 지시`, `## 지금`) | `StandingReader` (`daemon/memory/standing.py`): every text turn, voice opening, wake context |
 | a lookup | - | - | the owner's `recall` tool (`MemoryRecall.lookup`), no model call |
 
 **The session pass.** `daemon/session_pass.py` decides only *when*: a typed
 conversation books a one-shot for `DAEMON_SESSION_QUIET_MINUTES` after its last row,
-a voice session books one when it closes, and boot re-books what a restart lost.
+a voice session books one for three minutes after it closes - moved again while
+the next wake goes on - and boot re-books what a restart lost.
 `Reflection.run_session` does the pass: the same extraction with the session as its
 range, plus the check `remember` was promised (promote, leave, or retire with the
-reason). A settled session leaves `data/memory/reflections/sessions/<id>.md`. The 04:00
+reason). That check reads the conversation before and after the session as well
+(15 minutes either side) and every command run in them, and a memory the owner asked
+for is kept when the verifier only could not find it in the words - it is retired
+only when the words go against it (ADR 0028, Corrections 2027-01-01). A settled session leaves `data/memory/reflections/sessions/<id>.md`. The 04:00
 pass reads only what has no marker, then tidies: exact duplicates, a remembered
 relative day written out as its date, what is past its date.
 

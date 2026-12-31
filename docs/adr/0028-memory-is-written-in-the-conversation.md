@@ -234,3 +234,109 @@ shorter wait. If owners are surprised by what was saved, "quietly" was the wrong
 the answer is an announcement, not a confirmation question. And if a rebuilt
 `## 상시 지시` ever carries a line the owner did not say, the heading stops being read and
 instructions get a sidecar like the quality labels have.
+
+## Corrections (2027-01-01) — verification
+
+v0.1.104 withdrew two standing instructions the owner had asked for by voice, a minute
+after the daemon said "네, 확실히 기억해 둘게요" (live #25 "기타 연습 사이트 → start.command",
+#26 "데몬 콘솔 → localhost:18787/admin"). The value was on the screen, in the assistant's
+sentence and in the command run twelve seconds after the save; the verifier was shown
+none of them, said `unsupported`, and the pass retired both. Three audits then found some
+forty ways a save the owner asked for is lost or never checked. The owner's bar: "기억해
+달라고 했으면 기억해야 한다." What follows corrects §2's "retires what the evidence does
+not support" and the pass behind it. No frozen file changed; `ToolRunner.execute` gained a
+keyword-only `after=` (not a protocol file).
+
+**R1. An explicit request is never silently withdrawn.** A `remember` row is *asked* when
+one of the owner's rows it cites, or its quote, holds a cue (`reflection.REMEMBER_CUES`:
+기억, 잊지, 앞으로, 다음부터, 이제부터, 저장, 메모, 적어, 알아둬/알아 둬). Code reads it at
+pass time; no column, no model. An asked row is promoted or kept on `supported`; on
+`unsupported`, `misheard` or no verdict it keeps its status (in force, or pending if the
+conversation had read outside text) with `status_reason = "kept: asked, not verified
+(<verdict>)"`, which the admin shows. It is retired only on `contradicted` or
+`plan_or_joke`, the verdicts that say the owner's words go against it, and then what it
+replaced is **not** put back: the owner was correcting it. A night does not re-ask a
+pending row kept this way. Rows nobody asked for keep the old rule.
+*If wrong:* a save the model made up but phrased near a cue ("앞으로" said about something
+else) stays in force with a visible reason until the owner presses Wrong. That is the
+direction the owner chose.
+
+**R2. The verifier sees the whole window, read at pass time** (`Reflection._read_beside`).
+Not only what the tool captured at save time, which in the incident was taken before the
+command ran. The window is the save's session plus the session just before and just after
+it when they are 15 minutes or less away (`NEAR_SESSION`): every wake word opens a new
+session. Shown: the owner rows the memory cites, any row holding one of its concrete
+tokens (paths, addresses, numbers, Latin words, quoted names), rows asking to keep it,
+then the tail, with wake-word-only and filler rows passed over; the assistant's sentence
+right before an owner line that confirms or points ("맞아", "이거", "그거"), led by
+`(비서가 한 말)`; and every action `_grounds` would take — nearest the save first, at most
+eight, `desktop` batches counted apart (four) — including those after an outside read,
+led by `(실행한 일) (바깥 글을 읽은 뒤)` instead of cut. Each line carries the local date
+it was said on (`said_on`), and the request says whether it was asked. `VERIFY_SYSTEM`
+gains `contradicted` and `misheard`, accepts sound-alike and Korean-spelled English on
+voice rows, and no longer requires the literal "앞으로" for an instruction ("X 하면 Y 해
+줘" is a condition, not a hypothesis). A voice session's pass is booked three minutes after
+it closes (`session_pass.VOICE_SETTLE`) and moved again by every row of another session
+while it waits. The ruling asked for the session before; the session after is read too,
+because "기억해 줘" followed by "띄워 줘" in the next wake is the same exchange, and the
+verifier, not code, still decides whether a later action is what the owner meant (in the
+incident the next wake opened a wrong URL; it is shown, not bound).
+*If wrong:* more text for the verifier per memory (bounded: 16 owner lines, 3 assistant
+lines, 8 + 4 actions), and a pass three minutes later than before. A command typed from
+someone else's text is shown to the verifier, marked as such; the save it supports was
+already `pending` and stays the owner's to confirm.
+
+**R3. What the owner did is final.** No pass re-reads a row whose last status change was
+the owner's (`status_by = 'owner'`: an admin Restore) or that they hushed (`no_mention`):
+`Reflection._remembered` and `_rivals` skip it. The weekly consolidation no longer
+re-kinds a `route = 'remember'` row without fresh owner words, nor expires one as stale:
+week 1 had re-kinded a saved trait to a state with nobody's words, and week 8 would have
+expired it.
+*If wrong:* a saved state that really did end stays until the owner says so or presses
+Outdated; its own `valid_until` still ends it.
+
+**R7. Quality labels.** A spoken number or code ("4417", "010-1234-5678", "K2D2H4", "M4")
+is `ok`, not `noise` with reason `too_short` (`quality._is_number_or_code`); scraps such as "2 3 4" stay
+noise. A voice session with a live action record of the owner's request in it is never
+relabelled `ambient` / `wake_mismatch` (`classify_session(acted=)`, `session_acted`): a
+polite "그리고 이것도 벨라 기억해 줄래요?" had set the whole session aside and its save was
+withdrawn without a verifier.
+*If wrong:* a short digit-bearing transcript of a noise counts as words; it can still only
+support a memory the verifier reads it as supporting.
+
+**R8 (the `remember` half). An end date nobody said is dropped, not the memory.** The pass
+checks a `remember` row's `valid_until` with `_stated_dates` over the owner's rows it was
+shown, as `_check_evidence` does for a night's facts, and takes an unstated date off the
+row ("1월 중순부터" written as the end would have expired the plan the day it began).
+*If wrong:* a memory the owner meant to end on that date does not end on it.
+
+**R10. Lifecycle.**
+* A typed `remember` rests on the message its turn answers, named by `Companion.record`
+  through `daemon/tools/turn.py` (`answering` / `answered`), not on the newest row of the log,
+  which another surface may have written while the model was out.
+* A typed round writes each action record as its call finishes (`ToolRunner.execute(after=)`),
+  so "이거 실행해 주고 앞으로도 그렇게 해 줘" saves a memory that cites the command. A spoken
+  round still writes after the tool response (the latency reason above); the pass reads
+  those records anyway.
+* A Telegram message delivered late is sessioned by when it arrived
+  (`Companion.session_at`), keeps its own `ts`, and its pass is booked from arrival.
+* A save is `pending` when text that is not the owner's is still in what the model is
+  shown, not only in this session: the last 20 rows typed, the voice continuity tail
+  spoken (`Remember._shown_outside`).
+* What the conversation stored is verified in a call of its own before the conversation
+  is read, so the extraction is not told that a memory about to be withdrawn is
+  "already followed".
+* Said again after a pass withdrew it, the same row comes back (`status_reason = 'said
+  again'`, by `correction`) with the new words added, instead of a second row withdrawn
+  the same way. Not one the owner marked wrong.
+* After the verifier supports a remembered row, one more call asks whether it ends an
+  older active memory of its own class that shares a word with it and that it was not
+  saved as replacing (`CONTRADICT_SYSTEM`); a yes retires the old one as `superseded`
+  pointing at the new one (live #6 "이직을 준비 중…" beside #27 "이직 준비를 중단…").
+* A command that exited non-zero is not grounds (`_failed`).
+*If wrong:* the contradiction call can retire a true older memory; it goes to `## 이력`
+with "replaced by #N" and Restore brings it back. Every other item narrows what is lost.
+
+Not done here: the voice-path minors of R10 and R4–R6, R8's other half and R9 (the
+companion branch). R11's admin line is only the reason text on a
+kept row; a pending row kept under R1 still has no "keep" button, only Wrong.
