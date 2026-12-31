@@ -84,6 +84,11 @@ class SessionTracker:
             self._current, self._last = seed[0], _utc(seed[1])
 
     @property
+    def surface(self) -> Literal["text", "voice"]:
+        """Which surface's conversations this follows."""
+        return self._surface
+
+    @property
     def current(self) -> str | None:
         """The session the last row went into, or the open voice session. None
         before the first row, and after `close`.

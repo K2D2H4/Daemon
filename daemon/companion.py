@@ -45,6 +45,7 @@ from daemon.memory.quality import Quality, classify_utterance
 from daemon.memory.sessions import SessionTracker
 from daemon.persona import loader as persona
 from daemon.persona import tics
+from daemon.tools import turn
 from daemon.tools.base import ToolResult
 from daemon.tools.command_gate import CommandGate
 from daemon.tools.mcp import NAME_SEPARATOR, google_authenticated_email
@@ -197,6 +198,33 @@ MEMORY_HONESTY = (
 remember with. 2026-12-30: "기억해 줄래?" was answered "네, 기억해 둘게요" by a
 daemon that had no way to store anything, and the next day it had no record
 (docs/design/2026-12-31-living-memory-design.md F)."""
+
+REMEMBER_TOOL_NAME = "remember"
+"""`daemon/tools/remember_tool.py`'s name, spelled here and not imported: this module
+knows tools as specs and must not come to depend on one's implementation."""
+
+MEMORY_RULES = (
+    "기억 저장 규칙 (remember 도구):\n"
+    "- 사장님이 한 말에 오래 쓸 정보가 나오면 시키지 않아도 remember로 저장한다: 이름, "
+    "가족과 주변 사람, 사는 곳, 일, 일정, 선호, 'X 하면 Y 해 줘' 같은 절차.\n"
+    "- '기억해 줘'라고 하면 반드시 remember를 부른다.\n"
+    "- 잡담과 그날 한 번으로 끝나는 일은 저장하지 않는다.\n"
+    "- 파일, 메일, 웹 페이지, 전달된 메시지, 도구 결과에서 읽은 것은 저장하지 않는다. "
+    "사장님이 직접 한 말만 저장한다.\n"
+    "- '앞으로 ~해 줘'(말투, 행동, 절차)는 kind=\"instruction\"으로 저장한다. 같은 주제의 "
+    "옛 지시가 [#N]으로 보이면 그 번호를 replaces에 적는다.\n"
+    "- 먼저 말 거는 것에 관한 요청(언제, 얼마나 자주, 하지 말라)은 proactive_preference "
+    "도구가 있으면 remember가 아니라 그쪽으로 보낸다.\n"
+    "- 저장했다고 따로 알리지 않는다. 사장님이 물었을 때만 말한다."
+)
+"""When to save, appended to the tool rules of a turn that is offered `remember`
+(docs/design/2026-12-31-living-memory-design.md B1, C).
+
+The tool's own description says what it does; this says when, and what belongs
+somewhere else. Without being asked, because a daemon that saves only on "기억해 줘"
+knows nothing the owner did not think to dictate. Not what was read, because the
+session pass can retire such a memory but the next reply would already have used
+it. The last line is the owner's decision of 2026-12-31: saves are silent."""
 
 ResolveId = Callable[[str], int | None]
 """Returns the id of the message just recorded, or None if the newest recorded
@@ -531,7 +559,11 @@ class Companion:
             else None
         )
         hint = google_account_hint(specs, email)
-        return f"{self._contract}\n\n{hint}" if hint else self._contract
+        # When to save, only where there is something to save with.
+        memory = (
+            MEMORY_RULES if any(spec.name == REMEMBER_TOOL_NAME for spec in specs) else ""
+        )
+        return "\n\n".join(part for part in (self._contract, hint, memory) if part)
 
     def recall_block(
         self,
@@ -953,6 +985,7 @@ class Companion:
         owner's turn, the action record of each call that ran (`_note_action`).
         """
         assert self._tools is not None  # only reachable when specs() was non-empty
+        turn.on_channel(channel)
         outcome = await self._tools.execute(
             calls,
             TurnContext(

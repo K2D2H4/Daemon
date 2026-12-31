@@ -2218,6 +2218,23 @@ class Store:
         if commit:
             self.conn.commit()
 
+    def set_entry_quote(self, entry_id: int, quote: str, *, commit: bool = True) -> bool:
+        """Give a memory the owner's words verbatim, when it has none. False, and
+        nothing changed, when there is no such row or it already has a quote.
+
+        Only ever fills: the quote is the sentence a memory was saved on, and a
+        spoken one is saved before that sentence is written down
+        (`daemon/tools/remember_tool.py`). `commit=False` rides the caller's
+        transaction, like the evidence it arrives with.
+        """
+        cursor = self.conn.execute(
+            "UPDATE memory_entries SET quote = ? WHERE id = ? AND (quote IS NULL OR quote = '')",
+            (quote, int(entry_id)),
+        )
+        if commit:
+            self.conn.commit()
+        return cursor.rowcount > 0
+
     def set_entry_no_mention(self, entry_id: int, flag: bool, *, commit: bool = True) -> bool:
         """Mark a fact as one not to bring up first, or lift that. False when
         there is no such row or the flag already has that value.

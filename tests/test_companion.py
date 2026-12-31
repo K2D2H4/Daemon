@@ -25,6 +25,7 @@ from test_loop import FakeMemory, FakeRecall, Ids, recalled
 from daemon import clock, timesense
 from daemon.companion import (
     MEMORY_HONESTY,
+    MEMORY_RULES,
     TOOL_CONTRACT,
     Companion,
     google_account_hint,
@@ -331,6 +332,46 @@ async def test_the_voice_surface_gets_the_same_tool_rules_and_the_account(
 
     assert rules.startswith(TOOL_CONTRACT)
     assert "owner@gmail.com" in rules, "voice was handed the contract without the account"
+
+
+@pytest.mark.parametrize("surface", ["text", "voice"])
+def test_a_turn_offered_remember_is_told_when_to_save(data_dir: Path, surface: str) -> None:
+    """The rules ride with the tool on both surfaces: what to save unasked, what
+    never to save, where an instruction goes, and that a save is not announced."""
+    from daemon.tools.remember_tool import REMEMBER_TOOL_NAME
+
+    companion = Companion(
+        FakeMemory(), data_dir=data_dir, tools=FakeTools("read_file", REMEMBER_TOOL_NAME)
+    )
+
+    rules = companion.tool_rules(origin="owner", surface=surface)
+
+    assert rules.startswith(TOOL_CONTRACT)
+    assert rules.endswith(MEMORY_RULES)
+    for needed in (
+        "시키지 않아도",
+        "기억해 줘",
+        "잡담",
+        "메일",
+        'kind="instruction"',
+        "replaces",
+        "proactive_preference",
+        "따로 알리지 않는다",
+    ):
+        assert needed in MEMORY_RULES, needed
+
+
+async def test_the_saving_rules_come_only_with_the_tool(data_dir: Path) -> None:
+    """No `remember` on offer - tools off, a layer built with no session, a relayed
+    turn - and the model is not told to call something it does not have."""
+    without = Companion(FakeMemory(), data_dir=data_dir, tools=FakeTools("read_file"))
+    assert without.tool_rules(origin="owner") == TOOL_CONTRACT
+
+    with_it = Companion(FakeMemory(), data_dir=data_dir, tools=FakeTools("remember"))
+    assert MEMORY_RULES in with_it.tool_rules(origin="owner")
+    assert with_it.tool_rules(origin="untrusted") == ""
+    blocks = await with_it.context("이거 봐봐", origin="untrusted")
+    assert not any(MEMORY_RULES in block for block in blocks)
 
 
 async def test_a_non_owner_turn_never_carries_the_google_account(
