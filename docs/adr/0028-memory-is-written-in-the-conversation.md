@@ -471,3 +471,63 @@ the verification half. J11 (the default `pipeline` proactive judge sees no stand
 instructions), J12 (a procedure saved as a fact lands in the fenced block), J13 (the admin
 chat-test has no persona or standing block) and J14 (`remember` says "from your next reply"
 while `VOICE_MANNER` says from the next sentence) are minor and had no ruling; they stand.
+
+## Corrections (2027-01-01) — injection & durability, review round 1
+
+The review of the section above found that the binding and the hand-edit reading could
+each do the opposite of what the owner asked. Rulings final. No frozen file changed: no
+schema change (the binding is frozen into the existing `evidence_actions` column), not
+`daemon/tasks.py`, no protocol base file.
+
+**R6, corrected: which call an instruction is bound to.** Not the last named call of the
+conversation: a later run of another project's `start.command` in the same call took the
+binding, and the exemption with it (the reviewer's probe). `StandingReader.bound_actions`
+now takes a call the save cited (`evidence_actions`) before any other of its conversation;
+within each, one whose whole target - or folder and file name - the words name before one
+named by its file name alone; then the one nearest the moment the instruction was said.
+When the conversation is settled (`Reflection.run_session`) the chosen call is appended to
+the row's `evidence_actions` (`standing.freeze_bindings`), so a later run cannot move it. The
+bound call keeps the `effect` it was run with: the gate's exemption is refused when that was
+`delete` or the new call's label differs, and a launcher run as a delete is not turned into
+an `open_path`. A row whose call cannot be read is logged and has none; a read that fails
+costs the arrows, never the instruction list. The wake block shows the call as the chat
+prompt and the voice opening do. *If wrong:* a call cited by the save is preferred even when
+a better-named one ran just after it in the same breath.
+
+**R9, corrected: a hand edit is the owner's only when the owner made it.** A line missing
+from `## 상시 지시` used to withdraw the instruction whenever the file lacked it - an older
+copy put back from a backup, or a render another process made from a mirror that had not
+caught up, withdrew instructions the owner never touched. Every write of `data/memory/core.md`
+now records the sha256 of what it wrote, first, in `data/memory/.core.md.written` (owner-only,
+atomic). The file is read as the owner's edit only when it is not that text **and** is newer
+than that record, and no line under `## 상시 지시` has a byte that did not decode (U+FFFD);
+otherwise it is the daemon's own file behind the mirror and is rendered again, nothing
+withdrawn. On a mirror that has memories, a line that did not decode is never restored as a
+new row either. Hand edits are read only at the resident's boot (`_build_io`), not by
+`daemon reindex` and not by a standalone `daemon voice`. Only the last hash is kept, not a
+history: deleting the line said last gives back, byte for byte, the render from before it was
+said, and a list of past hashes would read the owner's delete as a restored copy. *If
+wrong:* an older copy restored with a fresh time (a plain `cp`, not `cp -p`) reads as the
+owner's edit and withdraws what it lacks, visibly, into `## 이력`; and until the daemon has
+written the file once after this change there is no record, so no hand edit is read.
+
+**R4, corrected: the order is when the owner last asked.** Instructions sort by the later of
+`observed_at` and `last_confirmed_at` (`store.instruction_said`) in the prompt, in
+`data/memory/core.md`, in the wake block and in a rebuild's dating. An older instruction said again
+moves above the ones said in between; said again with `replaces`, it also ends the one it
+names (it used to answer "already remembered" and drop `replaces`). A pass dates an
+instruction by the latest message it cites, a fact still by the earliest.
+
+**Smaller.** An update to a live call that could not be sent is recorded as untold, not as
+the empty list, so "every instruction withdrawn" is sent again; a test drives the 2 s poll
+with no turn boundary after the change. The note naming instructions that did not fit names
+the first ones and "외 N개", within the ceiling - with hundreds cut it used to be longer than
+the ceiling itself. `asks_to_remember` also reads "챙겨 둬/놔/줘", "꼭 기억" and "잊지 말고",
+not when a question follows them.
+
+**`## 이력` is not capped, and what that costs.** Every ended memory stays in the file
+(up to `ALL_ACTIVE`, 10,000 rows), and every tier write renders and writes all of it on the
+loop. Measured on this Mac (`daemon/MEASURED.md`): about 3 ms per write at 1,000 history rows
+(131 KB) and about 33 ms at 10,000 (1.3 MB), nearly all of it the render. Left uncapped
+because the history is the source of truth for what the daemon used to believe; what the live
+file's history grows by per month is not measured.

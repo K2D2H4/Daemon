@@ -1644,3 +1644,23 @@ with nothing awaited between insert and commit (docs/adr/0028, corrections of 20
 - Not measured: Linux or a slow disk, a file ten times the size, and what a voice turn feels
   end to end - a save inside a spoken tool call now holds the loop for the write, where it used
   to yield.
+
+## What `## 이력` costs every tier write
+
+`data/memory/core.md` is rewritten whole on every change to the tier, on the event loop
+(above), and `## 이력` - every memory that ended - is not capped below `ALL_ACTIVE` (10,000
+rows), by decision (docs/adr/0028, corrections of 2027-01-01, review round 1). Measured
+2027-01-01 on an Apple M4 Max, APFS, temp store: 10 facts, 5 instructions and N history rows
+of an 80-byte Korean sentence; 40 runs each of `curated._render_from` and `curated._write_core`
+(hash record, then temp file, fsync, rename, directory fsync), timed apart, two runs alike:
+
+| history rows | file | render (median / p95) | write (median / p95) |
+|---:|---:|---:|---:|
+| 0 | 2.4 KB | 0.08 / 0.12 ms | 0.36 / 0.42 ms |
+| 1,000 | 131 KB | 2.85 / 2.99 ms | 0.60 / 0.74 ms |
+| 10,000 | 1.3 MB | 30.5 / 31.9 ms | 2.37 / 2.55 ms |
+
+Linear in the history, and the render is most of it - not the disk. At the ceiling a spoken
+`remember` holds the loop about 33 ms. Not measured: how many history rows the live file
+gains a month (it is about 4.7 KB today), Linux, a slow disk, and what 33 ms on the loop
+does to a voice turn.

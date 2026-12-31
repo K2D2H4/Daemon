@@ -524,8 +524,10 @@ run once at boot and inside every rewrite). Each bullet ends in a stamp such as
 a rebuild restores bodies and history but never a kind or a date - except three marks
 read back since 2027-01-01 (ADR 0028, corrections): `~YYYY-MM-DD` (the row's end
 date), `먼저 꺼내지 않음` and `사장님 복원`. A line the owner deletes by hand under
-`## 상시 지시` withdraws that instruction at the next rebuild, and a line they reword
-replaces it.
+`## 상시 지시` withdraws that instruction at the resident's next boot, and a line they
+reword replaces it - only when the owner changed the file: `data/memory/.core.md.written`
+holds the hash of the last file the daemon wrote, and a file that is that text, or older
+than it, is the daemon's own behind the mirror and is rendered again instead.
 
 That is also why `daemon reindex` now restores all three tiers rather than just
 messages. Boot (and a standalone `daemon voice`) replays the log - matching records
