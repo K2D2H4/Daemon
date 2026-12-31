@@ -121,6 +121,17 @@ def test_the_more_specific_expression_wins() -> None:
     )
 
 
+def test_a_month_with_its_year_is_that_years_month() -> None:
+    """The year is said, so nothing is guessed - not even that the question looks back."""
+    assert date_range("2025년 3월에 뭐 했지", NOW) == (day(3, 1, 2025), day(3, 31, 2025))
+    assert date_range("2024년 2월 말", NOW) == (day(2, 21, 2024), day(2, 29, 2024))
+    assert date_range("2025년 11월 초 얘기", NOW) == (day(11, 1, 2025), day(11, 10, 2025))
+    assert date_range("2027년 1월", NOW) == (day(1, 1, 2027), day(1, 31, 2027))
+    assert date_range("2025년 13월", NOW) is None
+    # A day in it is still the day.
+    assert date_range("2025년 3월 5일", NOW) == (day(3, 5, 2025), day(3, 5, 2025))
+
+
 # --- absolutize --------------------------------------------------------------
 
 SAID = date(2026, 8, 3)  # a Monday

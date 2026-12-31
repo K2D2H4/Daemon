@@ -112,6 +112,19 @@ MAX_QUERY_TOKENS = 32
 
 BACKFILL_BATCH = 32
 
+BACKFILL_GIVE_UP = 3
+"""Rows in a row that fail one at a time before a backfill concludes the embedder
+is down and stops. Without it a cold Ollama at startup would be asked for each of
+five hundred rows in turn, every one a timeout."""
+
+SHORTEN_FLOOR = 2000
+"""A row longer than this that the embedder refuses is tried again by its first
+half, and again, down to here. There is no length to cut to up front: measured
+against Ollama's bge-m3 (2026-12-31), a 64,000-character text embeds and one
+particular 12,240-character turn is refused with HTTP 400 "the input length exceeds
+the context length" from about its 8,000th character on - the server's own
+truncation miscounts some text."""
+
 TRIGGER_SCAN = 10 * MAX_INJECTED
 """How far below the injection budget a trigger phrase can reach.
 
@@ -188,6 +201,15 @@ most spoken turns; a boost on it would be a boost on every row that greets her."
 DAY_ROWS = 12
 """How much of a named range `lookup` shows when the question's words match less
 than was asked for: "어제 뭐 얘기했지?" has no words to match, only a day."""
+
+BESIDE_ACTIONS = 3
+"""Action records `lookup` adds for one message it found: what was done in the
+same session around the time it was said."""
+
+BESIDE_WINDOW = timedelta(minutes=10)
+"""How far from a found message an action of its session still counts as done
+about it. A voice session can run for an hour; a request and the command that
+answered it are seconds apart."""
 
 NOTE_SECTIONS = 2
 """Dated sections of an entity note `lookup` returns, newest last."""
@@ -288,6 +310,9 @@ class MemoryRecall:
         # reloaded - see `_embeddings` and `_remember`. `_buffer is None` means
         # cold; `_buffer[:_rows]` is the matrix; `_row_of` maps a message id to its
         # row so an upsert can overwrite instead of appending a second vector.
+        # Message ids `backfill` found it cannot embed. In memory only: a restart
+        # tries each once more, which is how a fixed embedder gets them back.
+        self._unembeddable: set[int] = set()
         self._buffer: np.ndarray | None = None
         self._rows = 0
         self._ids: list[int] = []
@@ -552,6 +577,9 @@ class MemoryRecall:
         * **action records** whose tool name or arguments match, at most half of
           that. The arguments and never the result: a result may be a page or a
           mail, and the schema does not even index it;
+        * **what was done beside** those messages (`_beside`): action records of
+          a found message's session within `BESIDE_WINDOW` of it, `BESIDE_ACTIONS`
+          a message and at most half of `limit` in all, whatever their words;
         * **facts**, in force and ended, whose body matches, at most half of
           `limit`, the ones in force first;
         * **notes** on entities the question names: each one's newest
@@ -561,7 +589,8 @@ class MemoryRecall:
         in the question. Messages and actions are kept to it, and when fewer than
         `limit` messages matched, the rest of what was said and done on those days
         is added in the order it happened, up to `DAY_ROWS` rows in all - "어제 뭐
-        얘기했지?" has no words to match, only a day. With a range everything comes
+        얘기했지?" has no words to match, only a day. One day is filled from its
+        start, a longer range from its end. With a range everything comes
         back in that order. A range read from the question is a hint: if those days
         hold nothing at all, the ranking stands unfiltered. `when` is what the
         caller asked for, and an empty range is then an empty answer.
@@ -569,12 +598,27 @@ class MemoryRecall:
 
         **`trusted_only`** is what makes the owner's tool one that brings nothing
         in from outside (docs/CONTRACTS.md 10). It leaves out, by column and never
-        by content: a message whose `origin` is `untrusted`; a row rebuilt from
-        the markdown (`reindexed`), whose origin is a guess; an action whose tool
-        brings outside text in (`outside`); a fact whose `origin` is `untrusted`;
-        and the daemon's own reply in a session that read outside text
-        (`Store.session_has_outside`), because that reply may be the page,
-        summarised. A row the door set aside (`quality`) is left out either way.
+        by content:
+
+        * a message whose `origin` is `untrusted`;
+        * a message or action rebuilt from the markdown (`reindexed`), whose
+          origin is a guess;
+        * a fact whose `origin` is `untrusted`;
+        * an action whose tool brings outside text in (`outside`), and every
+          action of a session written after outside text first came into it -
+          its first `outside` action or forwarded message - because arguments
+          written after a page was read may be the page's;
+        * the daemon's own line (`role = 'assistant'`) when its session read
+          outside text (`Store.session_has_outside`), because that reply may be
+          the page, summarised; when it spoke unasked (`session_kind =
+          'proactive'`); and when it answered a delegated task (`channel =
+          'delegate'`). The last two have no session id to ask about.
+
+        What it does not leave out, because no column says anything against it:
+        the daemon's line and any action with no session id on the owner's own
+        surfaces (every row older than schema v12), and the owner-origin request
+        row of a delegated task. A row the door set aside (`quality`) is left
+        out either way.
         """
         moment = now or self._now or clock_now()
         span = when or timeparse.date_range(query, clock_local(moment))
@@ -602,8 +646,10 @@ class MemoryRecall:
         if span is not None:
             found = self._days(span, messages, actions, limit=limit, side=side, shown=shown)
         if span is None or (not found and when is None):
-            found = [_message_hit(row) for row in messages[:limit]]
-            found += [_action_hit(row) for row in actions[:side]]
+            said = messages[:limit]
+            done = actions[:side]
+            done += self._beside(said, {int(row["id"]) for row in done}, side, shown)
+            found = [_message_hit(row) for row in said] + [_action_hit(row) for row in done]
 
         entries: list[Hit] = []
         if match:
@@ -638,6 +684,11 @@ class MemoryRecall:
         when the matches are few, in the order it all happened."""
         said = [row for row in messages if _in_span(from_iso(row["ts"]), span)][:limit]
         done = [row for row in actions if _in_span(from_iso(row["ts"]), span)][:side]
+        done += [
+            row
+            for row in self._beside(said, {int(row["id"]) for row in done}, side, shown)
+            if _in_span(from_iso(row["ts"]), span)
+        ]
         hits = [_message_hit(row) for row in said] + [_action_hit(row) for row in done]
         if len(said) < limit:
             start, end = _bounds(span)
@@ -655,9 +706,50 @@ class MemoryRecall:
                 if int(row["id"]) not in have_done and shown.action(row)
             ]
             rest.sort(key=_reading_order)
-            hits += rest[: max(DAY_ROWS - len(hits), 0)]
+            room = max(DAY_ROWS - len(hits), 0)
+            # One day is read from its morning. A longer range is asked for what
+            # came last in it.
+            hits += rest[:room] if span[0] == span[1] else rest[len(rest) - room :]
         hits.sort(key=_reading_order)
         return hits
+
+    def _beside(
+        self, said: list[sqlite3.Row], have: set[int], most: int, shown: _Shown
+    ) -> list[sqlite3.Row]:
+        """What was done about the messages found: for each, in rank order, the
+        `BESIDE_ACTIONS` action records of its session nearest to it in time and
+        no further than `BESIDE_WINDOW` away, `most` in all.
+
+        A request and the command that answered it seldom share a whole word -
+        "기타 연습 페이지 띄워 줘" and `open ~/Guitar/start.command` - so the
+        search of the arguments alone finds the words and not the deed.
+        """
+        seen = set(have)
+        found: list[sqlite3.Row] = []
+        by_session: dict[str, list[sqlite3.Row]] = {}
+        for message in said:
+            session_id = message["session_id"]
+            if session_id is None:
+                continue
+            if session_id not in by_session:
+                by_session[session_id] = [
+                    row for row in self._store.actions_for_session(session_id) if shown.action(row)
+                ]
+            at = from_iso(message["ts"])
+            near = sorted(
+                (
+                    (abs(from_iso(row["ts"]) - at), int(row["id"]), row)
+                    for row in by_session[session_id]
+                    if int(row["id"]) not in seen
+                ),
+                key=lambda item: item[:2],
+            )
+            for apart, action_id, row in near[:BESIDE_ACTIONS]:
+                if apart > BESIDE_WINDOW or len(found) == most:
+                    break
+                seen.add(action_id)
+                found.append(row)
+        return found
 
     # --- the curated tier (docs/PLAN.md 4.1 layer 2) -------------------------
 
@@ -930,29 +1022,90 @@ class MemoryRecall:
         after switching embedding models, and at startup so a turn dropped by
         `index` heals itself. Reports what it managed rather than raising: a cold
         Ollama at startup should not stop the daemon from serving text.
+
+        A batch the embedder refuses is asked for again one row at a time, because
+        one row can fail the request for all of them and the rows come newest
+        first: stopping there would stop every later run at the same batch and
+        leave everything older unembedded for good. A row that fails alone is
+        tried by its beginning (`SHORTEN_FLOOR`), then logged and left out of
+        this process's later runs once a row after it has proved the embedder is
+        answering. `BACKFILL_GIVE_UP` such rows on end with no success between
+        them is a dead embedder instead: the run stops and writes none of them
+        off.
         """
         if self._embedder is None:
             return 0
-        rows = self._store.messages_without_embedding(self._embedder.model, limit)
+        rows = [
+            row
+            for row in self._store.messages_without_embedding(
+                self._embedder.model, limit + len(self._unembeddable)
+            )
+            if int(row["id"]) not in self._unembeddable
+        ][:limit]
         done = 0
         for start in range(0, len(rows), BACKFILL_BATCH):
             batch = rows[start : start + BACKFILL_BATCH]
             try:
                 vectors = await self._embedder.embed([row["content"] for row in batch])
             except Exception as exc:  # noqa: BLE001 - partial progress is progress
-                logger.warning("recall: backfill stopped after %d message(s) (%s)", done, exc)
-                break
+                logger.warning("recall: backfill batch failed, trying its rows singly (%s)", exc)
+                landed = await self._backfill_singly(batch)
+                if landed is None:
+                    logger.warning("recall: backfill stopped after %d message(s)", done)
+                    break
+                done += landed
+                continue
             for row, vector in zip(batch, vectors, strict=False):
-                self._store.upsert_embedding(int(row["id"]), self._embedder.model, vector)
-                # Same path as a single turn's `index`, batch or not: hundreds of
-                # in-place row writes are still cheaper than the one full reload
-                # that invalidating the cache used to buy, and one path means the
-                # startup backfill cannot leave the cache in a state a turn never
-                # produces. With a cold cache each of these is a no-op and the
-                # first search loads all of it at once.
-                self._remember(int(row["id"]), vector)
+                self._land(int(row["id"]), vector)
                 done += 1
         return done
+
+    async def _backfill_singly(self, batch: list[sqlite3.Row]) -> int | None:
+        """Embed a refused batch row by row, returning how many landed, or None
+        when the embedder is not answering at all."""
+        done = 0
+        failed: list[int] = []
+        for row in batch:
+            vector = await self._embed_alone(row["content"])
+            if vector is None:
+                failed.append(int(row["id"]))
+                if len(failed) == BACKFILL_GIVE_UP:
+                    return None
+                continue
+            # The embedder answers, so the rows before this one failed on their own.
+            for message_id in failed:
+                logger.warning("recall: message %d cannot be embedded; skipping it", message_id)
+            self._unembeddable.update(failed)
+            failed.clear()
+            self._land(int(row["id"]), vector)
+            done += 1
+        return done
+
+    async def _embed_alone(self, content: str) -> list[float] | None:
+        """One text's vector, by a shorter beginning if the whole is refused."""
+        assert self._embedder is not None
+        text = content
+        while True:
+            try:
+                vectors = await self._embedder.embed([text])
+            except Exception:  # noqa: BLE001 - the caller counts and reports it
+                vectors = []
+            if vectors:
+                return vectors[0]
+            if len(text) <= SHORTEN_FLOOR:
+                return None
+            text = text[: max(len(text) // 2, SHORTEN_FLOOR)]
+
+    def _land(self, message_id: int, vector: list[float]) -> None:
+        assert self._embedder is not None
+        self._store.upsert_embedding(message_id, self._embedder.model, vector)
+        # Same path as a single turn's `index`, batch or not: hundreds of
+        # in-place row writes are still cheaper than the one full reload
+        # that invalidating the cache used to buy, and one path means the
+        # startup backfill cannot leave the cache in a state a turn never
+        # produces. With a cold cache each of these is a no-op and the
+        # first search loads all of it at once.
+        self._remember(message_id, vector)
 
 
 # --- lookup -----------------------------------------------------------------
@@ -965,6 +1118,7 @@ class _Shown:
         self._store = store
         self._trusted_only = trusted_only
         self._outside: dict[str, bool] = {}
+        self._outside_from: dict[str, tuple[str, int] | None] = {}
 
     def message(self, row: sqlite3.Row) -> bool:
         if row["quality"] != "ok":
@@ -973,19 +1127,54 @@ class _Shown:
             return True
         if row["origin"] == "untrusted" or row["reindexed"]:
             return False
-        return not (row["role"] == "assistant" and self._read_outside(row["session_id"]))
+        if row["role"] != "assistant":
+            return True
+        # A wake's line and a delegated task's reply carry no session id, so the
+        # question below cannot be asked of them, and either may have been
+        # written with outside text in front of it. `delivery._log` writes the
+        # first, `delegation.text_agent_runner` the channel of the second.
+        if row["session_kind"] == "proactive" or row["channel"] == "delegate":
+            return False
+        return not self._read_outside(row["session_id"])
 
     def action(self, row: sqlite3.Row) -> bool:
-        return not self._trusted_only or not (row["outside"] or row["reindexed"])
+        if not self._trusted_only:
+            return True
+        if row["outside"] or row["reindexed"]:
+            return False
+        first = self._first_outside(row["session_id"])
+        return first is None or (row["ts"], int(row["id"])) < first
 
     def _read_outside(self, session_id: str | None) -> bool:
         if session_id is None:
-            # No session to ask about: every row older than v12, and a delegated
-            # task's. Nothing recorded says such a reply read anything.
+            # No session to ask about: every row older than v12. Nothing recorded
+            # says such a reply read anything.
             return False
         if session_id not in self._outside:
             self._outside[session_id] = self._store.session_has_outside(session_id)
         return self._outside[session_id]
+
+    def _first_outside(self, session_id: str | None) -> tuple[str, int] | None:
+        """When outside text first came into a session, as an action's sort key
+        (`ts`, id), or None if it never did. What `Store.session_has_outside`
+        counts, dated: the first action whose tool brings outside content in, or
+        the first forwarded message. A forward is keyed below every action of its
+        own second, since the two tables' ids say nothing about which was first."""
+        if session_id is None or not self._read_outside(session_id):
+            return None
+        if session_id not in self._outside_from:
+            keys = [
+                (row["ts"], int(row["id"]))
+                for row in self._store.actions_for_session(session_id)
+                if row["outside"]
+            ]
+            keys += [
+                (row["ts"], 0)
+                for row in self._store.session_rows(session_id)
+                if row["origin"] == "untrusted"
+            ]
+            self._outside_from[session_id] = min(keys, default=None)
+        return self._outside_from[session_id]
 
 
 def _message_hit(row: sqlite3.Row) -> Hit:

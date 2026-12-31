@@ -46,6 +46,12 @@ YEAR_END_RE = re.compile(r"연말|올해\s*말")
 
 # --- a question's days -------------------------------------------------------
 
+_YEAR_MONTH_RE = re.compile(
+    r"(?<!\d)(\d{4})\s*년\s*(\d{1,2})\s*월(?!\s*요일)(?:\s*(초|중순|말(?!고)))?"
+)
+"""`YYYY년 M월`, with a part of it or not. Read after `YMD_RE`, so a day in it has
+already been taken, and before `_MONTH_RE`, which would guess the year."""
+
 _MONTH_RE = re.compile(
     r"(?<!\d)(\d{1,2})\s*월(?!\s*요일)(?:\s*(\d{1,2})\s*일)?(?:\s*(초|중순|말(?!고)))?"
 )
@@ -102,6 +108,9 @@ def date_range(text: str, now: datetime) -> tuple[date, date] | None:
     if match := YMD_RE.search(text):
         day = _date(int(match[1]), int(match[2]), int(match[3]))
         return None if day is None else (day, day)
+
+    if match := _YEAR_MONTH_RE.search(text):
+        return _year_month(int(match[1]), int(match[2]), match[3])
 
     if match := _MONTH_RE.search(text):
         return _month_range(int(match[1]), match[2], match[3], today)
@@ -167,6 +176,12 @@ def _month_range(
                 return found, found
         return None
     year = today.year if month <= today.month else today.year - 1
+    return _year_month(year, month, part)
+
+
+def _year_month(year: int, month: int, part: str | None) -> tuple[date, date] | None:
+    if not 1 <= month <= 12 or not 1 <= year <= 9998:
+        return None
     first, last = _month(year, month)
     if part is None:
         return first, last

@@ -245,9 +245,16 @@ session costs coordinates their aim, and a second feed only adds more of them.
     because it makes no model call (2). The
     owner's `recall` returns only the owner's and the daemon's own records - what
     each said, the arguments of what she ran and never a result, facts whose
-    origin is not `untrusted`, and notes on people - and leaves out, by column, a
-    forwarded row, a row rebuilt from the markdown, an action of a tool that
-    brings outside content in, and her reply in a session that read any. So it
+    origin is not `untrusted`, and notes on people - and leaves out, by column: a
+    forwarded row (`origin='untrusted'`); a row rebuilt from the markdown
+    (`reindexed`); an action of a tool that brings outside content in (`outside`)
+    and every action of the same session written after the first such action or
+    forwarded row; and her own line when its session read any, when she spoke
+    unasked (`session_kind='proactive'`) or when it answers a delegated task
+    (`channel='delegate'`). It does not leave out her line or an action that has
+    no session id on the owner's own surfaces (rows older than schema v12), nor
+    the owner-origin request row of a delegated task: no column says anything
+    against them. So it
     declares `brings_outside_content = False` and a command after it is not held;
     the wake's `recall` shows everything and declares True. Every other origin-agent
     turn stays toolless, exactly as above. A wake's context holds text other people
