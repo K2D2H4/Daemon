@@ -1051,3 +1051,38 @@ async def test_set_no_mention_takes_the_same_three_steps(
     assert store.conn.in_transaction, "the caller's transaction was closed under it"
     store.conn.commit()
     assert store.entry_by_id(entry_id)["kind"] == "trait"
+
+
+async def test_a_failed_withdrawal_leaves_both_memories_as_they_were(
+    tier: curated.CuratedMemory, data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One rewrite retires the save and puts back what it replaced; when that
+    write fails neither has moved, in the file or in the mirror."""
+    old = await tier.add("해요체로 말한다", kind="instruction", origin="owner", now=DEC_30)
+    new = await tier.add(
+        "반말로 말한다", kind="instruction", origin="owner", route="remember",
+        supersedes=old, now=DEC_30,
+    )
+
+    def boom(*_: object, **__: object) -> None:
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(curated, "write_private_replace", boom)
+        with pytest.raises(OSError):
+            await tier.withdraw(new, reason="no owner words behind it", by="session", now=DEC_31)
+    store = tier._store
+    assert not store.conn.in_transaction
+    assert [store.entry_by_id(i)["status"] for i in (old, new)] == ["retired", "active"]
+    assert curated.read_core(data_dir).instructions == ["반말로 말한다"]
+
+    assert await tier.withdraw(
+        new, reason="no owner words behind it", by="session", now=DEC_31
+    ) == [old]
+    assert [store.entry_by_id(i)["status"] for i in (old, new)] == ["active", "retired"]
+    assert store.entry_by_id(old)["superseded_by"] is None
+    parsed = curated.read_core(data_dir)
+    assert (parsed.instructions, parsed.history) == (["해요체로 말한다"], ["반말로 말한다"])
+    # Already withdrawn: nothing written, nothing left open.
+    assert await tier.withdraw(new, reason="again", by="session", now=DEC_31) is None
+    assert not store.conn.in_transaction

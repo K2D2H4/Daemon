@@ -2173,6 +2173,17 @@ class Store:
             "SELECT * FROM memory_entries WHERE id = ?", (int(entry_id),)
         ).fetchone()
 
+    def entries_superseded_by(self, entry_id: int) -> list[sqlite3.Row]:
+        """The facts `entry_id` retired by taking their place, oldest first: still
+        retired, for that reason, and still pointing at it. What is put back when
+        the memory that replaced them is withdrawn
+        (`memory.curated.CuratedMemory.withdraw`)."""
+        return self.conn.execute(
+            "SELECT * FROM memory_entries WHERE superseded_by = ? AND status = 'retired' "
+            "AND status_reason = 'superseded' ORDER BY id ASC",
+            (int(entry_id),),
+        ).fetchall()
+
     def active_entry_for_key(self, supersession_key: str) -> sqlite3.Row | None:
         """The active fact holding a supersession key, or None. At most one can:
         that is what the unique index is. Straight from the table rather than

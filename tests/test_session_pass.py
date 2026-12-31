@@ -635,6 +635,86 @@ async def test_remembered_memory_whose_only_row_became_ambient_is_retired(
     assert settled_sessions(data_dir) == {VOICE}
 
 
+async def test_withdrawing_a_save_puts_back_what_it_replaced(
+    data_dir: Path, store: Store
+) -> None:
+    """A spoken `remember` replaced a standing instruction, and the session was
+    then judged overheard. The save goes - and the instruction it retired on
+    the way in is in force again, in the same rewrite of `core.md`."""
+    memory = curated.CuratedMemory(data_dir, store)
+    old = await memory.add("해요체로 말한다", kind="instruction", origin="owner", now=NOW)
+    words = say(store, "이제 반말로 해, 기억해 줘", sid=VOICE, kind="voice", modality="voice")
+    new = await memory.add(
+        "반말로 말한다",
+        kind="instruction",
+        origin="owner",
+        session_kind="voice",
+        modality="voice",
+        route="remember",
+        session_id=VOICE,
+        evidence=[words],
+        supersedes=old,
+        now=NOW,
+    )
+    assert (entry(store, old)["status"], entry(store, old)["superseded_by"]) == ("retired", new)
+    store.set_message_quality(words, "ambient", "not addressed to the daemon", by="classifier")
+    night, model = session_pass(data_dir, store, reply(facts=[]))
+
+    await night.run_session(VOICE)
+
+    assert model.calls == []
+    assert entry(store, new)["status"] == "retired"
+    back = entry(store, old)
+    assert (back["status"], back["superseded_by"], back["status_by"]) == ("active", None, "session")
+    assert [int(row["id"]) for row in store.active_instructions()] == [old]
+    parsed = curated.read_core(data_dir)
+    assert parsed.instructions == ["해요체로 말한다"]
+    assert parsed.history == ["반말로 말한다"]
+    assert f"되살림 #{old}" in marker(data_dir, VOICE)
+
+
+async def test_an_unverified_save_puts_back_the_fact_it_replaced(
+    data_dir: Path, store: Store
+) -> None:
+    words = say(store, "오늘 점심 뭐 먹지")
+    old = await remembered(data_dir, store, "서울에 산다", [], sid=None)
+    saved = await remembered(data_dir, store, "부산에 산다", [words], supersedes=old)
+    night, _model = session_pass(
+        data_dir, store, reply(facts=[]), verdict=lambda item: "unsupported"
+    )
+
+    await night.run_session(SID)
+
+    assert entry(store, saved)["status_reason"] == "unverified: unsupported"
+    assert entry(store, old)["status"] == "active"
+    assert curated.read(data_dir) == ["서울에 산다"]
+
+
+async def test_what_was_replaced_stays_down_when_something_else_holds_its_place(
+    data_dir: Path, store: Store
+) -> None:
+    """Restoring is for the row the withdrawn save retired and nothing else: one
+    whose key another fact has since taken, or whose date has passed, stays in
+    `## 이력`, and the withdrawal still happens."""
+    words = say(store, "오늘 점심 뭐 먹지")
+    keyed = await remembered(
+        data_dir, store, "서울에 산다", [], sid=None, supersession_key="home"
+    )
+    saved = await remembered(data_dir, store, "부산에 산다", [words], supersedes=keyed)
+    later = await remembered(
+        data_dir, store, "대전에 산다", [], sid=None, supersession_key="home"
+    )
+    night, _model = session_pass(
+        data_dir, store, reply(facts=[]), verdict=lambda item: "unsupported"
+    )
+
+    await night.run_session(SID)
+
+    assert entry(store, saved)["status"] == "retired"
+    assert entry(store, keyed)["status"] == "retired"
+    assert entry(store, later)["status"] == "active"
+
+
 async def test_a_memory_corrected_during_the_pass_is_left_to_the_owner(
     data_dir: Path, store: Store
 ) -> None:

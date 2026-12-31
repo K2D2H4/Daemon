@@ -1920,14 +1920,22 @@ class Reflection:
                     await self._curated.promote(entry_id, now=now)
                     lines.append(f"- 확정 #{entry_id}: {row['body']}")
                 elif item.ruling == "retire":
-                    await self._curated.set_status(
+                    # With what it replaced put back, in the same rewrite: a save
+                    # nobody asked for must not leave ended what the owner did say.
+                    restored = await self._curated.withdraw(
                         entry_id,
-                        "retired",
                         reason=item.reason,
                         by=route,  # type: ignore[arg-type]
                         now=now,
                     )
                     lines.append(f"- 내림 #{entry_id} ({item.reason}): {row['body']}")
+                    for old_id in restored or ():
+                        old = self._store.entry_by_id(old_id)
+                        lines.append(
+                            f"- 되살림 #{old_id} (#{entry_id}이 대신하던 것): "
+                            f"{old['body'] if old is not None else ''}"
+                        )
+                        mine.add(old_id)
                 else:
                     lines.append(f"- 그대로 #{entry_id}: {row['body']}")
                     continue
