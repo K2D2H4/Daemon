@@ -1939,13 +1939,14 @@ class Reflection:
         ]
 
     def _answered(self, rows: Sequence[sqlite3.Row]) -> dict[int, sqlite3.Row]:
-        """For a conversation's pass: each owner line of `rows` (the conversation
-        before, then this one, eligible rows in order) that confirms or points
-        (`_POINTS_RE`), and the assistant's sentence just before it. The same
-        rule `_read_beside` keeps: the daemon's own line on its own turn, and
-        not one written at or after the first outside text of these
-        conversations. "벨라 그리고 아까 그거 기억해 줘" opens a session, so the
-        sentence it points at is the last one of the session before."""
+        """For a conversation's pass: the owner line of `rows` (the conversation
+        before, then this one, eligible rows in order) that opens this
+        conversation by confirming or pointing (`_POINTS_RE`), and the
+        assistant's sentence that closed the one before - "벨라 그리고 아까 그거
+        기억해 줘" points across the cut. The same rule `_read_beside` keeps: the
+        daemon's own line on its own turn, and not one written at or after the
+        first outside text of these conversations. Within one conversation a
+        proposal is read as it was before, with no assistant sentence."""
         sessions = {row["session_id"] for row in rows if row["session_id"] is not None}
         firsts = [
             (a["ts"], int(a["id"]))
@@ -1963,7 +1964,8 @@ class Reflection:
         answered: dict[int, sqlite3.Row] = {}
         for before, row in zip(rows, rows[1:], strict=False):
             if (
-                _usable(row)
+                before["session_id"] != row["session_id"]
+                and _usable(row)
                 and _POINTS_RE.search(row["content"])
                 and before["role"] == "assistant"
                 and before["origin"] == "agent"
@@ -2636,9 +2638,10 @@ class Reflection:
         the tool and its arguments, for the actions a candidate cites. It lets
         "이거 실행해 주면 돼" be read with the command it meant. `VERIFY_SYSTEM`
         says what it may not do: stand in for words the owner did not say.
-        And, for a conversation's own proposals, the assistant's sentence a
-        cited line confirms or points at (`answered`, `Reflection._answered`),
-        led by `ASSISTANT_SAID` as `_read_beside` leads it.
+        And, for a conversation's own proposals, the sentence that closed the
+        conversation before when a cited line opens this one pointing at it
+        (`answered`, `Reflection._answered`), led by `ASSISTANT_SAID` as
+        `_read_beside` leads it.
 
         **A reply that cannot be read fails closed, at every level.** Not JSON,
         no `verdicts` list, or a list that is not exactly one clean ruling per
