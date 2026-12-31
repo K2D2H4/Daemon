@@ -1911,3 +1911,37 @@ models and harness as above, ten runs each, four at a time.
   ends in "…좋습니다" or "…딱입니다".
 
 **Cost:** 60 runs, about **$1.05** at the assumed prices above; upper bound **$3.5**.
+
+### Round 4: corrections that must change something, and a separator said aloud
+
+2027-01-01, at 44795ce (c865c45 and 6ca3632 on top of round 3). Same models and harness, ten
+runs each, three at a time.
+
+| | 44795ce | round 3 (5277a5b) | v0.1.104 |
+|---|---|---|---|
+| 8 the incident | 10/10 | 10/10 | 0/10 |
+| 9 two wakes | 10/10 | 9/10 | 0/10 |
+| 10 a reconnect, then "대현 님" | 8/10 | 5/10 | 7/10 |
+| 11 a quiz stores nothing | 10/10 | 10/10 | not run |
+
+- **10: what the memory holds after the pass.**
+  - **Right after the pass in 9 of 10 runs.**
+  - **"김대현 님" saves are still corrected.** The voice model saved one in 2 of 10 runs (7 of
+    10 in round 3). The pass retired both as "unverified: contradicted" and stored
+    "대현 님이라고 부른다".
+  - **A right save is kept.** That was 7 of 10, all left in force and verified.
+  - **No correction from a sound-alike.** The pass made no "배현"-type correction this round.
+- **10's one wrong memory is the harness's audio, not the pass.** In run 1 the voice model
+  itself heard "배현" (as did the transcript), saved "앞으로 배현 님이라고 부른다" and greeted
+  with "배현 님". The pass kept the save, as a sound-alike should be kept, so the memory is
+  wrong because the hearing was.
+- **10's other failure:** run 4 greeted with "김대현 님", the save the pass later corrected.
+  Round 3 had 3 such runs and 2 with no form of address.
+- **9: every save was in force.** 8 were verified; 2 were "kept: asked, not verified". There
+  were no supersessions and no run without a `remember` call.
+  - **The separator said aloud:** the assistant said the file's name with the dot spoken in 3
+    runs ("start 점 커맨드", "start점 command"). 2 of those 3 saves were verified.
+- **8:** `remember` was called in 10 of 10 runs; every save was verified and in force. All
+  20 launches were `open_path`.
+
+**Cost:** 40 runs, about **$0.74** at the assumed prices above; upper bound **$2.6**.
