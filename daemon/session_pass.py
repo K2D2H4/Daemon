@@ -1,5 +1,5 @@
 """When a conversation is over, and which ones nobody has gone over yet
-(docs/adr/0027, docs/design/2026-12-31-living-memory-design.md §B2).
+(docs/adr/0028, docs/design/2026-12-31-living-memory-design.md §B2).
 
 The pass itself is `daemon/reflection.py:Reflection.run_session`. This module is
 only the question of *when*: it holds no store and makes no call.
@@ -113,7 +113,7 @@ def _unmarked(
 
     "Something a pass could read" is what keeps the rebuilt out. After `daemon
     reindex` every restored row sits in an `r…` session and none of them may be
-    evidence (docs/adr/0027 §4), so such a session would be a model call that
+    evidence (docs/adr/0028 §4), so such a session would be a model call that
     cannot store anything, once per conversation in the whole history. One that
     was carried on after the rebuild has live rows in it and is read like any
     other.

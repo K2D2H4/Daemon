@@ -141,7 +141,7 @@ def test_naive_timestamps_are_read_as_utc() -> None:
     assert log.from_iso("2026-08-03T07:14:00Z") == datetime(2026, 8, 3, 7, 14, 0, tzinfo=UTC)
 
 
-# --- action records (docs/adr/0027) -----------------------------------------
+# --- action records (docs/adr/0028) -----------------------------------------
 
 ACTION_TS = datetime(2026, 12, 30, 11, 32, 5, tzinfo=UTC)
 ACTION_BODY = (

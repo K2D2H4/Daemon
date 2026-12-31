@@ -1294,7 +1294,7 @@ async def test_a_restart_mid_conversation_keeps_the_session_in_the_real_store(
         store.close()
 
 
-# --- what she did is written down (docs/adr/0027, action records) -------------
+# --- what she did is written down (docs/adr/0028, action records) -------------
 
 
 class _Did:

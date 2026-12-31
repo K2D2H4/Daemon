@@ -8,7 +8,7 @@ because the curated tier is injected unconditionally and nothing in a conversati
 could reach it (docs/design/2026-12-29-memory-foundation-design.md section 6).
 
 **This one only ends a fact** (docs/adr/0022). `remember`
-(`remember_tool.py`, docs/adr/0027) is the other model-reachable writer of the
+(`remember_tool.py`, docs/adr/0028) is the other model-reachable writer of the
 curated tier. What bounds this one is the whole design:
 
   * **It ends facts and does nothing else.** `expire` ("no longer true") or

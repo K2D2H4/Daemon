@@ -5,7 +5,7 @@ Before this, nothing in a conversation could write the curated tier. "기억해 
 was answered "네, 기억해 둘게요" by a daemon with no way to store anything, and what
 was said reached memory only if the 04:00 pass happened to draw it out
 (docs/design/2026-12-31-living-memory-design.md B1). This is the model-reachable
-path that *creates* a memory (docs/adr/0027, which amends docs/adr/0022 §2), so
+path that *creates* a memory (docs/adr/0028, which amends docs/adr/0022 §2), so
 what bounds it is the whole design:
 
   * **Owner turns only.** The origin gate - `ToolPolicy.decide`

@@ -846,7 +846,7 @@ def test_wake_prompt_says_it_cannot_remember() -> None:
     assert items[-1].startswith("끝내기 전에")
 
 
-# --- "don't bring up" (docs/adr/0027) -----------------------------------------
+# --- "don't bring up" (docs/adr/0028) -----------------------------------------
 
 
 async def test_no_mention_fact_is_not_in_a_wake_context_or_a_wake_recall(

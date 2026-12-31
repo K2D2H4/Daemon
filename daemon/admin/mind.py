@@ -300,7 +300,7 @@ def _memories(store: Store, rows: list[Any]) -> list[dict[str, Any]]:
     # fact was learned from, and that is the thing to be able to see.
     cited = {int(row["id"]): _evidence(row["evidence"]) for row in rows}
     said = store.messages_by_ids(sorted({item for ids in cited.values() for item in ids}))
-    # And the action records (docs/adr/0027): the tool and its arguments, which
+    # And the action records (docs/adr/0028): the tool and its arguments, which
     # were masked when they were written. Never the result - it is not evidence.
     ran = {int(row["id"]): _evidence(row["evidence_actions"]) for row in rows}
     done = store.actions_by_ids(sorted({item for ids in ran.values() for item in ids}))

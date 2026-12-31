@@ -1227,7 +1227,7 @@ def test_the_memory_tab_puts_the_profile_first_and_in_english() -> None:
     assert "read-only" in card
 
 
-# --- the write lock is held only while writing (docs/adr/0027) ---------------
+# --- the write lock is held only while writing (docs/adr/0028) ---------------
 
 
 class HeldDoubting(DoubtingModel):
@@ -1362,7 +1362,7 @@ async def test_a_rekind_by_the_pass_does_not_block_a_merge_into_the_same_fact(
     assert status(store, twin) == "retired"
 
 
-# --- standing instructions (docs/adr/0027) -----------------------------------
+# --- standing instructions (docs/adr/0028) -----------------------------------
 
 
 async def test_consolidation_never_rules_on_an_instruction(

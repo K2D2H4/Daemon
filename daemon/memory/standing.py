@@ -13,7 +13,7 @@ latency path (docs/CONTRACTS.md 2).
 A memory that is `pending` is in neither list. The store's two reads leave it out,
 and nothing here adds it back: it was stored in a session that had read somebody
 else's text, and it is not in force until a later pass has checked it
-(docs/adr/0027).
+(docs/adr/0028).
 """
 
 from __future__ import annotations
@@ -45,7 +45,7 @@ class StandingReader:
 
         One whose origin is `untrusted` is left out and logged. Nothing writes such
         a row - an instruction is stored only on the owner's own words
-        (docs/adr/0027) - and this is the backstop for the day something does: text
+        (docs/adr/0028) - and this is the backstop for the day something does: text
         from elsewhere must not be read as "the owner told you to". Not "only the
         owner's": a `daemon reindex` brings an instruction back as `system`, and it
         is still in force.

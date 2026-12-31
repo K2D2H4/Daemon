@@ -1108,7 +1108,7 @@ async def test_how_her_messages_landed_is_written_under_the_write_lock(
     assert not pass_lock.locked() and not write_lock.locked()
 
 
-# --- a conversation is settled when it ends (docs/adr/0027, design §B2) ------
+# --- a conversation is settled when it ends (docs/adr/0028, design §B2) ------
 
 
 def _typed(sid: str | None, ts: datetime, content: str = "안녕") -> LoggedMessage:

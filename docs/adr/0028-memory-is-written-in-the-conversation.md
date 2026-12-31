@@ -1,4 +1,4 @@
-# 0027 — Memory is written in the conversation; what was done is on the record
+# 0028 — Memory is written in the conversation; what was done is on the record
 
 **Status:** accepted · 2026-12-31 · measured (the migration) · changes the frozen
 `daemon/memory/schema.sql` (v12) and the protocol files `daemon/memory/base.py`,

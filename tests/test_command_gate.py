@@ -267,7 +267,7 @@ async def test_recall_then_run_command_is_not_held(
     data_dir: Path, store: Store, tmp_path: Path
 ) -> None:
     """"어제 말한 그 페이지 열어 줘": she looks it up, then runs it, in one turn
-    (docs/adr/0027). The owner's `recall` says it brings nothing in from outside,
+    (docs/adr/0028). The owner's `recall` says it brings nothing in from outside,
     and that is so because it leaves out what the owner did not write - the forward
     below matches the question and is not in what she is told."""
     from datetime import UTC, datetime

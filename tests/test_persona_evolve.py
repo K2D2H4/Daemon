@@ -767,7 +767,7 @@ async def test_retiring_a_rule_does_not_let_next_weeks_pass_revive_it(
     assert store.active_persona_rules() == []
 
 
-# --- standing instructions (docs/adr/0027) -----------------------------------
+# --- standing instructions (docs/adr/0028) -----------------------------------
 
 
 async def test_evolve_prompt_lists_standing_instructions(data_dir: Path, store: Store) -> None:

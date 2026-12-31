@@ -47,7 +47,7 @@ ordering key its injection budget truncates by (`Store.active_entries`). That is
 a narrower reading of PLAN 4.3's formula than the formula states, and the
 deliberate one: nothing this module scores has an importance to multiply by.
 
-**Three more signals, added with the living-memory work (docs/adr/0027), and still
+**Three more signals, added with the living-memory work (docs/adr/0028), and still
 no model call.** An entity the question names lifts the rows that name it
 (`ENTITY_BOOST`): "김철수 요즘 어때" should find "김철수가 이직한대", which FTS5 misses
 on the particle and a vector may or may not catch. A remembered fact that matches
@@ -214,7 +214,7 @@ NOTE_ENTITIES = 2
 
 HISTORY_STATUSES = ("active", "retired", "expired")
 """What `lookup` reads from the curated tier: what is in force, and what ended.
-Not `pending`, which is not in force yet and may never be (docs/adr/0027)."""
+Not `pending`, which is not in force yet and may never be (docs/adr/0028)."""
 
 _NOTE_SECTION_RE = re.compile(r"^## (\d{4}-\d{2}-\d{2})\s*$")
 
@@ -571,7 +571,7 @@ class MemoryRecall:
         )
         return [item for _, _, item in scored[:limit]]
 
-    # --- lookup: a question somebody asked (docs/adr/0027) --------------------
+    # --- lookup: a question somebody asked (docs/adr/0028) --------------------
 
     async def lookup(
         self,
@@ -792,7 +792,7 @@ class MemoryRecall:
         `Store.active_entries` orders by importance DESC precisely so truncation
         drops the least important fact rather than the oldest one.
 
-        A `no_mention` fact (docs/adr/0027) is not injected unconditionally: only a
+        A `no_mention` fact (docs/adr/0028) is not injected unconditionally: only a
         query that names it, by a trigger phrase or a word of its body, brings it
         in, and then as a triggered one.
         """

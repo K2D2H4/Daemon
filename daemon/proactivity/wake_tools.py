@@ -170,7 +170,7 @@ class RecallTool:
             for item in items
             # A replay steps the clock: nothing recorded after `now` is hers to see.
             # A wake speaks first, so what the owner asked not to have brought up
-            # is not hers to find here (docs/adr/0027).
+            # is not hers to find here (docs/adr/0028).
             if not item.no_mention
             and item.ts <= session.now
             and (line := _recall_line(item, session.now))

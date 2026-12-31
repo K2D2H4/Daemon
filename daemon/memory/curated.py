@@ -40,7 +40,7 @@ so the owner can see what the daemon used to believe and what replaced it, and s
 a rebuild does not resurrect it as true: history bullets come back as `retired`
 rows.
 
-Since schema v12 (docs/adr/0027) two more, and the order in the file is
+Since schema v12 (docs/adr/0028) two more, and the order in the file is
 `## 상시 지시`, `## 지금`, `## 확인 대기`, `## 이력`:
 
   * `## 상시 지시` - the standing instructions in force (`kind = 'instruction'`),
@@ -48,7 +48,7 @@ Since schema v12 (docs/adr/0027) two more, and the order in the file is
   * `## 확인 대기` - memories stored and not in force yet (`status = 'pending'`).
 
 **These two headings are read back, and they are the only thing in the file
-besides a body that is** - the one exception to the rule below, and ADR 0027
+besides a body that is** - the one exception to the rule below, and ADR 0028
 section 4 is where it is argued. A bullet under the first is rebuilt as an
 instruction: otherwise a `daemon reindex` would turn "해요체로" into an unclassified
 fact and it would silently stop being applied. A bullet under the second is
@@ -394,7 +394,7 @@ class CuratedMemory:
         out, the row is what a rebuild restores: no kind, never observed.
 
         `route`, `session_id`, `evidence_actions` and `quote` are the v12 columns
-        (docs/adr/0027), set the same way and for the same reason; of them only
+        (docs/adr/0028), set the same way and for the same reason; of them only
         `quote` is shown in the file, and it is not read back. `kind="instruction"`
         puts the row under `## 상시 지시`. `status="pending"` stores a memory that
         is not in force: it goes under `## 확인 대기`, retires nothing, and stays
@@ -767,7 +767,7 @@ def rebuild(data_dir: Path, store: Store) -> int:
 
     Bullets under `## 상시 지시` come back as `kind='instruction'`, active, and
     bullets under `## 확인 대기` as `status='pending'` - the two headings the
-    module docstring says are read back (docs/adr/0027 section 4). Both are
+    module docstring says are read back (docs/adr/0028 section 4). Both are
     `origin='system'` like every rebuilt row, so neither is evidence for
     anything, and neither gets a quote, a route other than the default or a
     session. A pending row with no session is the nightly pass's to verify or

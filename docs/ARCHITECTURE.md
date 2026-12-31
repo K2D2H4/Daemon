@@ -198,7 +198,7 @@ It is `guarded`, so the policy and the audit row are `ToolRunner`'s as for any o
 
 ## Living memory
 
-[ADR 0027](adr/0027-memory-is-written-in-the-conversation.md): memory is written
+[ADR 0028](adr/0028-memory-is-written-in-the-conversation.md): memory is written
 during the conversation, not only at night, and every surface reads the same one.
 
 | | written by | lives in | read by |

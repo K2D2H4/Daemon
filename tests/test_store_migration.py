@@ -788,7 +788,7 @@ def test_utterance_outcome_rejects_unknown_value(tmp_path: Path, migrated: bool)
         store.close()
 
 
-# --- v11 -> v12 (docs/adr/0027) ----------------------------------------------
+# --- v11 -> v12 (docs/adr/0028) ----------------------------------------------
 
 SCHEMA_V11 = Path(__file__).parent / "fixtures" / "schema_v11.sql"
 

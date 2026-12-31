@@ -775,7 +775,7 @@ def test_e_the_app_exposes_the_catchup_lock(tmp_path: Path) -> None:
     against the crons, so this asserts identity against the exact lock object each
     scheduled job was handed.
 
-    Two locks since docs/adr/0027: `pass_lock` keeps the passes off each other
+    Two locks since docs/adr/0028: `pass_lock` keeps the passes off each other
     for a whole run, and `catchup_lock` - the one `core.md` is written under - is
     handed on to the pass, which takes it only while it writes."""
     app = create_app(_settings(tmp_path))
@@ -1354,7 +1354,7 @@ def test_a_fact_shows_its_kind_its_dates_and_the_words_it_rests_on(
     )
 
 
-# --- where each memory came from (docs/adr/0027) ------------------------------
+# --- where each memory came from (docs/adr/0028) ------------------------------
 
 
 def _memory(store: Store, body: str, **more) -> int:

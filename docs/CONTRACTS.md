@@ -36,7 +36,7 @@ daemon/
     memory_tool.py    correct_memory: ends a curated fact on the owner's word
                       (adr/0022). Never creates or edits one.
     remember_tool.py  remember: the owner-turn tool that creates a memory, in the
-                      conversation it is said in (adr/0027).
+                      conversation it is said in (adr/0028).
     recall_tool.py    recall: the owner's search of her own records, no model call.
     proactive_tool.py quiet_until, proactive_preference: the owner turns her down, up
                       or off in words. Owner turns, wake mode only; the second writes an
@@ -119,14 +119,14 @@ session costs coordinates their aim, and a second feed only adds more of them.
    Deleting the sqlite file must never lose user data. Every write path writes
    the markdown first, then mirrors into sqlite. That includes what she did: a
    tool call on the owner's turn is an `action` record in the log before it is a
-   row in `actions` (docs/adr/0027).
+   row in `actions` (docs/adr/0028).
 
    **What a rebuild does cost, stated 2026-12-30.** The messages come back and are searchable, but
    whose words they were does not, so reflection does not read a rebuilt row (`reindexed = 1`),
    neither nightly (`Store.messages_for_day`) nor weekly (`Store.owner_rows_since`). A day that had
    not been reflected on before the file was deleted teaches nothing afterwards.
    A rebuild also loses a memory's `route`, `quote` and `no_mention`, and an action
-   record's `outside`, which the markdown does not carry (docs/adr/0027 section 4).
+   record's `outside`, which the markdown does not carry (docs/adr/0028 section 4).
 
 2. **Recall Lane 1 makes zero LLM calls.** It is on the voice latency path. If
    you find yourself wanting a model call there, stop and flag it.
@@ -149,7 +149,7 @@ session costs coordinates their aim, and a second feed only adds more of them.
    (`daemon/tools/proactive_tool.py`, docs/adr/0024 section 5).
 
    **A standing instruction is not a learned rule, 2026-12-31**
-   ([ADR 0027](adr/0027-memory-is-written-in-the-conversation.md)). A request
+   ([ADR 0028](adr/0028-memory-is-written-in-the-conversation.md)). A request
    about being spoken to first goes to `proactive_preference` and `learned.md`, as
    above (the tool exists in wake mode). Every other "from now on" - how to speak,
    what to do when asked for something - is a standing instruction: it lives in
@@ -260,7 +260,7 @@ session costs coordinates their aim, and a second feed only adds more of them.
     One is `web_search` (`daemon/tools/web_search.py`) - except on a voice turn,
     where it is refused and she is pointed at `delegate_task`: a search would hold
     a spoken turn silent for seconds. The other, since 2026-12-31
-    ([ADR 0027](adr/0027-memory-is-written-in-the-conversation.md)), is `recall`
+    ([ADR 0028](adr/0028-memory-is-written-in-the-conversation.md)), is `recall`
     (`daemon/tools/recall_tool.py`), which runs directly on a voice turn too,
     because it makes no model call (2). The
     owner's `recall` returns only the owner's and the daemon's own records - what

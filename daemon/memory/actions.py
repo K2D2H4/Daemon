@@ -1,4 +1,4 @@
-"""Action records: what she did, in the log beside what was said (docs/adr/0027).
+"""Action records: what she did, in the log beside what was said (docs/adr/0028).
 
 A tool call on the owner's turn leaves one `action` record in the day's
 markdown, and a row in `actions` that mirrors it:

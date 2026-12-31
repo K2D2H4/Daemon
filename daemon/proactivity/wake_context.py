@@ -340,7 +340,7 @@ def _instructions_block(now: datetime, store: Store) -> str:
     and `within`), so she speaks first the way she answers.
 
     Not fenced, like the learned rules above it and unlike the facts below: these
-    are the owner's own instructions (docs/adr/0027) and are to be followed. The id
+    are the owner's own instructions (docs/adr/0028) and are to be followed. The id
     stays `[#N]` - it is not a ground a message can cite, as `[f:N]` is. A row
     whose origin is `untrusted` is left out and logged, as the chat prompt's read
     does (`daemon/memory/standing.py`); a rebuilt one, `system`, stays.
@@ -382,7 +382,7 @@ def _facts_block(now: datetime, store: Store, nonce: str) -> tuple[str, set[int]
     title = "유저에 대해 아는 것"
     lines, relayed, ids = [], set(), set()
     for row in store.active_entries(MAX_FACTS, today=local_date(now)):
-        # Not to be brought up (docs/adr/0027). Out of `ids` too, which drops its
+        # Not to be brought up (docs/adr/0028). Out of `ids` too, which drops its
         # line from `USER.md`.
         if row["created_at"] > latest or row["no_mention"]:
             continue

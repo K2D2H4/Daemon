@@ -3069,7 +3069,7 @@ async def test_a_microphone_without_permission_is_not_restarted_into(
     assert exits == []
 
 
-# --- living memory: the journey (docs/adr/0027) ------------------------------
+# --- living memory: the journey (docs/adr/0028) ------------------------------
 
 
 class MemoryModel(e2e.ScriptedModel):

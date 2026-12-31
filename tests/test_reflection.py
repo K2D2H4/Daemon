@@ -2173,7 +2173,7 @@ async def test_a_day_of_only_ambient_rows_creates_no_entity(
     assert store.entity_by_name("지현") is None
 
 
-# --- the write lock is held only while writing (docs/adr/0027) ---------------
+# --- the write lock is held only while writing (docs/adr/0028) ---------------
 #
 # The pass used to run with `catchup_lock` held from start to finish, model calls
 # included, so a correction made meanwhile was refused. Now it holds the lock
@@ -2393,7 +2393,7 @@ async def test_a_fact_remembered_in_the_second_the_pass_began_still_wins(
     assert curated.read(data_dir) == ["망원동으로 이사했다"]
 
 
-# --- the night picks up what was missed, and tidies (docs/adr/0027, design §B3) --
+# --- the night picks up what was missed, and tidies (docs/adr/0028, design §B3) --
 #
 # A conversation is settled by its own pass when it ends
 # (tests/test_session_pass.py). What is left for the night is whatever that pass
@@ -2657,7 +2657,7 @@ async def test_a_night_with_nothing_left_to_read_still_tidies(
 async def test_nightly_retires_a_rebuilt_pending_row_and_never_promotes_it(
     data_dir: Path, store: Store
 ) -> None:
-    """ADR 0027 §4: a `## 확인 대기` bullet comes back from a rebuild with no
+    """ADR 0028 §4: a `## 확인 대기` bullet comes back from a rebuild with no
     session, no kind and nothing it rests on - it could be an instruction a mail
     asked for. Whatever a verifier would say, it is not put in force."""
     memory = curated.CuratedMemory(data_dir, store)

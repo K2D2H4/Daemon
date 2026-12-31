@@ -1,4 +1,4 @@
-"""Which conversation a row belongs to: `SessionTracker` (docs/adr/0027).
+"""Which conversation a row belongs to: `SessionTracker` (docs/adr/0028).
 
 The id format and the store's side of it are in `tests/test_store.py`. This file is
 the part that decides, while the daemon runs, where one conversation ends and the

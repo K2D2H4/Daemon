@@ -682,7 +682,7 @@ async def memory_fact_mention(request: Request, fact_id: int) -> JSONResponse:
     """The owner's "Don't bring up" on one memory, and taking it back.
 
     Not a status: the memory stays in force and answers a question; what changes
-    is whether it is brought up unasked (docs/adr/0027). Same lock and same bound
+    is whether it is brought up unasked (docs/adr/0028). Same lock and same bound
     as the status route, because it rewrites `core.md` the same way.
     """
     try:

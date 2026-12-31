@@ -792,7 +792,7 @@ def test_history_is_retired_and_expired_newest_ending_first(db: sqlite3.Connecti
     assert [row["id"] for row in store.history_entries(limit=1)] == [second]
 
 
-# --- v12: sessions, action records, instructions, pending (docs/adr/0027) ----
+# --- v12: sessions, action records, instructions, pending (docs/adr/0028) ----
 
 SESSION = "t20261230T113200Z"
 LOG_1230 = "memory/log/2026-12-30.md"

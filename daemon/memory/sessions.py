@@ -1,4 +1,4 @@
-"""Which conversation a row belongs to (docs/adr/0027).
+"""Which conversation a row belongs to (docs/adr/0028).
 
 A session is one voice session, or one stretch of typed conversation with no
 `SESSION_QUIET` of silence in it. Its id is a column (`messages.session_id`,

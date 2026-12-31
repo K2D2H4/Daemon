@@ -374,7 +374,7 @@ class Settings(BaseSettings):
 
     session_quiet_minutes: int = Field(default=20, alias="DAEMON_SESSION_QUIET_MINUTES")
     """How long a typed conversation is quiet before the next message starts a new
-    session (`daemon/memory/sessions.py`, docs/adr/0027). A voice session is not
+    session (`daemon/memory/sessions.py`, docs/adr/0028). A voice session is not
     measured this way: it begins and ends with the conversation."""
 
     recall_half_life_days: float = Field(default=30.0, alias="DAEMON_RECALL_HALF_LIFE_DAYS")

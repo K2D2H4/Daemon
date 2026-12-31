@@ -1843,7 +1843,7 @@ def test_a_failed_load_leaves_neither_hold_button_clickable(tmp_path: Path) -> N
     assert "style.display='none'" in catch
 
 
-# --- "Don't bring up" (docs/adr/0027) -----------------------------------------
+# --- "Don't bring up" (docs/adr/0028) -----------------------------------------
 
 
 def _no_mention(tmp_path: Path, fact_id: int) -> int:

@@ -463,7 +463,7 @@ class Store:
             self.conn.commit()
 
     def _migrate_v12(self) -> None:
-        """v12 (docs/adr/0027): `session_id` on `messages`; on `memory_entries`,
+        """v12 (docs/adr/0028): `session_id` on `messages`; on `memory_entries`,
         `kind` widened to admit 'instruction', `status` to admit 'pending', and
         six new columns.
 
@@ -1396,7 +1396,7 @@ class Store:
         )
         self.conn.commit()
 
-    # --- v12: sessions (docs/adr/0027) ---------------------------------------
+    # --- v12: sessions (docs/adr/0028) ---------------------------------------
 
     def session_rows(self, session_id: str) -> list[sqlite3.Row]:
         """Every message of one session, in reading order.
@@ -1497,7 +1497,7 @@ class Store:
     def session_has_outside(self, session_id: str) -> bool:
         """Whether text the owner did not write came into this session.
 
-        Narrow, and by structure only (docs/adr/0027): an action record whose
+        Narrow, and by structure only (docs/adr/0028): an action record whose
         tool brings outside content in (`actions.outside = 1`), or a message
         that was forwarded (`origin = 'untrusted'`). A command, a search of the
         owner's own records and an old row recall showed again are none of
@@ -1511,7 +1511,7 @@ class Store:
         ).fetchone()
         return bool(row[0])
 
-    # --- v12: action records (docs/adr/0027) ---------------------------------
+    # --- v12: action records (docs/adr/0028) ---------------------------------
     # The mirror of the markdown's `action` records, as `messages` is of what was
     # said. `tool_calls` above is the audit and is not this: see schema.sql.
 
@@ -1751,7 +1751,7 @@ class Store:
         transaction.
 
         `route`, `session_id`, `evidence_actions` and `quote` are the v12 columns
-        (docs/adr/0027): which write path stored the row, in which conversation,
+        (docs/adr/0028): which write path stored the row, in which conversation,
         the action records whose arguments it rests on, and the owner's words
         verbatim. They only ever arrive as arguments, like the v10 ones below.
 
@@ -1890,7 +1890,7 @@ class Store:
         """The curated tier, most important first, then most recent.
 
         `kinds` defaults to the facts and leaves standing instructions
-        (`kind = 'instruction'`, docs/adr/0027) out, which is what every caller
+        (`kind = 'instruction'`, docs/adr/0028) out, which is what every caller
         older than v12 means: an instruction read as a fact would be aged,
         consolidated and injected as something the owner *is*. `active_instructions`
         is the read for those, in the order they need.
@@ -2107,7 +2107,7 @@ class Store:
             have `expire_due` take the fact straight back out. A date still in
             the future is kept.
 
-        A `pending` row (docs/adr/0027) can be retired here like any other, which
+        A `pending` row (docs/adr/0028) can be retired here like any other, which
         is how a memory the session pass could not support is withdrawn. It
         cannot be made `active` here: that is `promote_entry`, which also retires
         what the row replaces, and this door would leave both in force.

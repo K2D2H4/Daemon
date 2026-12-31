@@ -2,7 +2,7 @@
 
 **Status:** accepted · 2026-12-29 · measured · changes the frozen `daemon/memory/schema.sql` (v10) ·
 overrides [0010](0010-supersession-needs-an-id-not-a-name.md) in part ·
-§2 partly superseded by [0027](0027-memory-is-written-in-the-conversation.md)
+§2 partly superseded by [0028](0028-memory-is-written-in-the-conversation.md)
 
 ## Context
 

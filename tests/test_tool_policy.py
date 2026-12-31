@@ -1054,7 +1054,7 @@ async def test_a_voice_turn_cannot_run_web_search_by_naming_it(
     ).verdict == "allow"
 
 
-# --- the owner's recall (docs/CONTRACTS.md 10, docs/adr/0027) ------------------
+# --- the owner's recall (docs/CONTRACTS.md 10, docs/adr/0028) ------------------
 #
 # The second name on the wake's list that an owner turn also has a tool for. Same
 # shape as `web_search`: one name, two registries, and the wake's side unchanged.

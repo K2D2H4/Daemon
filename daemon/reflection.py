@@ -1,7 +1,7 @@
 """The reflection pass - M2.
 
 It goes over one **conversation** when that conversation ends (`run_session`,
-docs/adr/0027), and over one **day** at night for whatever no conversation's pass
+docs/adr/0028), and over one **day** at night for whatever no conversation's pass
 reached (`run`), followed by three deterministic chores (`_tidy`). Both take the
 same road, `_conclude`; only the rows differ. It writes three things:
 
@@ -310,7 +310,7 @@ class Fact:
     `_check_evidence`, before anything is rendered or written."""
     actions: tuple[int, ...] = ()
     """`actions.id` values whose *arguments* fill in what the cited words point at
-    (docs/adr/0027 §2). Never enough alone, and never the result."""
+    (docs/adr/0028 §2). Never enough alone, and never the result."""
     valid_until: str | None = None
     """A local date 'YYYY-MM-DD' after which the fact has ended. Only the shape is
     checked in `_clean`; `_check_evidence` keeps it only when the cited words
@@ -971,7 +971,7 @@ def _check_evidence(
     fact is kept without it rather than dropped, since its body is still cited.
     A fact whose `valid_until` does survive is a `state` from here on.
 
-    **An action record is never enough** (docs/adr/0027 §2). Its arguments are
+    **An action record is never enough** (docs/adr/0028 §2). Its arguments are
     something the model typed, possibly from something it had read, so a fact
     that cites only actions is dropped like one that cites nothing, and says so.
     A cited action is kept on the fact only if it is one of `actions` - the
@@ -1386,7 +1386,7 @@ class Reflection:
         What a night reads is what no conversation's own pass reached: the day's
         rows that belong to no session, and the sessions with no marker - each of
         those whole, across midnight too, and marked as it is read
-        (docs/adr/0027). Then it tidies (`_tidy`).
+        (docs/adr/0028). Then it tidies (`_tidy`).
         """
         return await self._recorded(date, self._reflect(date, force=force))
 
@@ -1519,7 +1519,7 @@ class Reflection:
         # delegated task - is read as it always was. A session with no marker is
         # read whole, its rows in the next day's file included, and marked below:
         # so one that crossed midnight is extracted by the first night that meets
-        # it and by no other (docs/adr/0027, review focus 4).
+        # it and by no other (docs/adr/0028, review focus 4).
         #
         # A forced re-run rewrites the night's file, so it has to read again what
         # that night read: a session whose marker says *this* night settled it is
@@ -1632,7 +1632,7 @@ class Reflection:
         """Waiting memories no session's pass will ever come for.
 
         Three ways to be one. No session at all: a `## 확인 대기` bullet a rebuild
-        restored (docs/adr/0027 §4), or a `remember` made where there was no
+        restored (docs/adr/0028 §4), or a `remember` made where there was no
         tracker. A session that already has its marker. A session with no rows,
         which nothing will ever schedule. Everything else is still its own
         session's to settle and is left waiting.
@@ -1878,7 +1878,7 @@ class Reflection:
           * **a rebuilt row with no session** (`origin = 'system'`). It came back
             from `## 확인 대기` with no kind and nothing it rests on, and it could
             be an instruction some mail asked for. It is never promoted, whatever
-            a verifier would make of its sentence (docs/adr/0027 §4): it is
+            a verifier would make of its sentence (docs/adr/0028 §4): it is
             retired, where the owner can see it and put it back.
           * **one with none of the owner's words behind it.** The evidence never
             arrived (a spoken `remember` whose utterance was not recorded), or
@@ -2012,7 +2012,7 @@ class Reflection:
         instructions this pass proposes, and the memories the conversation
         stored itself (`held`, from `_weigh`). The second kind is already in
         the tier - `remember` stores first so that a spoken turn is not held -
-        and this is the check it was promised (docs/adr/0027 §2). Returned are
+        and this is the check it was promised (docs/adr/0028 §2). Returned are
         the facts to keep and `held` with every `ask` ruled on: `supported`
         promotes a waiting memory and leaves one in force alone; anything else
         retires it as `unverified: <verdict>`.

@@ -79,7 +79,7 @@ CREATE TABLE IF NOT EXISTS messages (
     quality_reason TEXT,              -- short machine reason: 'no_hangul', 'meeting_session'
     quality_by     TEXT   NOT NULL DEFAULT 'classifier' CHECK (quality_by IN ('classifier', 'owner')),
 
-    -- v12 (docs/adr/0027): which conversation this row belongs to - one voice
+    -- v12 (docs/adr/0028): which conversation this row belongs to - one voice
     -- session, or one stretch of typed conversation with no long quiet in it
     -- (daemon/memory/sessions.py). 't…' typed, 'v…' voice, 'r…' a guess made from
     -- the gaps after a rebuild: the markdown keeps no session, as it keeps no
@@ -122,7 +122,7 @@ CREATE TRIGGER IF NOT EXISTS messages_au AFTER UPDATE ON messages BEGIN
 END;
 
 -- ---------------------------------------------------------------------------
--- v12: action records - what the daemon did on an owner's turn (docs/adr/0027)
+-- v12: action records - what the daemon did on an owner's turn (docs/adr/0028)
 -- ---------------------------------------------------------------------------
 -- The mirror of the `action` records in memory/log/YYYY-MM-DD.md, rebuildable
 -- from them like `messages` is. Not `tool_calls`: that table is the audit, lives
@@ -278,7 +278,7 @@ CREATE TABLE IF NOT EXISTS memory_entries (
     -- 'retired' = replaced or withdrawn, 'expired' = aged out (v10). Neither is
     -- ever injected; neither is ever deleted. Since docs/adr/0022 a row may leave
     -- 'active' with no successor, so `superseded_by` can be NULL on a retired row.
-    -- 'pending' (v12, docs/adr/0027) = remembered during a session that had read
+    -- 'pending' (v12, docs/adr/0028) = remembered during a session that had read
     -- text the owner did not write: stored, not injected, and holding no
     -- supersession key, until the session's pass promotes or retires it.
     status            TEXT    NOT NULL DEFAULT 'active'
@@ -297,7 +297,7 @@ CREATE TABLE IF NOT EXISTS memory_entries (
     -- 'event' is deliberately not a kind: something that happened once belongs
     -- to the episodic log, not to the tier injected into every turn.
     --
-    -- 'instruction' (v12, docs/adr/0027) is a standing instruction: "앞으로 이렇게
+    -- 'instruction' (v12, docs/adr/0028) is a standing instruction: "앞으로 이렇게
     -- 해 줘". Not a fact about the owner, so it is not aged, and every reader of
     -- "the facts" leaves it out (Store.active_entries).
     kind              TEXT    CHECK (kind IS NULL OR kind IN ('trait', 'state', 'instruction')),
@@ -312,7 +312,7 @@ CREATE TABLE IF NOT EXISTS memory_entries (
     status_reason     TEXT,   -- why it left 'active', for the history view
     status_by         TEXT,   -- what moved it: reflection, consolidation, the owner
 
-    -- v12 (docs/adr/0027). Columns only, like the v10 ones above.
+    -- v12 (docs/adr/0028). Columns only, like the v10 ones above.
     --
     -- `route` is which write path stored the row: the `remember` tool during a
     -- conversation, the pass that runs when a session ends, or the nightly pass.

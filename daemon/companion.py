@@ -171,7 +171,7 @@ STANDING_HEADER = (
 """What opens the standing instructions, and the two precedence rules it states.
 
 Over the persona, because a standing instruction exists only on the owner's own
-words (docs/adr/0027) and is the more recent of the two: `seed.md` says "존댓말"
+words (docs/adr/0028) and is the more recent of the two: `seed.md` says "존댓말"
 and cannot say which, and the owner who then said "다나까 말고 요체로" was answered
 in 다나까 again in the next conversation. Newest first, because two instructions
 that disagree are an old one and the one meant to replace it.
@@ -1043,7 +1043,7 @@ class Companion:
         surface: str = "text",
     ) -> None:
         """Write down a call that ran on the owner's turn, in the conversation it
-        ran in (docs/adr/0027). Markdown first, then the mirror: `ActionLog`.
+        ran in (docs/adr/0028). Markdown first, then the mirror: `ActionLog`.
 
         Only what ran: a call that was refused, is waiting for an approval or was
         held for a yes did nothing. Only the owner's turn: a wake keeps its own

@@ -26,7 +26,7 @@ inferred origin from an observed one.
 What is recovered although the log does not hold it: the door's quality labels,
 from their own sidecar. See `_reapply_labels`.
 
-Since docs/adr/0027 a day's file holds two kinds of record that go to two tables:
+Since docs/adr/0028 a day's file holds two kinds of record that go to two tables:
 `user` / `assistant` to `messages`, `action` to `actions`. Each kind is compared
 with its own mirror count and gets its own missing tail. One count for the file
 would be wrong in both directions - a missing action would be "repaired" by
@@ -122,7 +122,7 @@ def _reindex_actions(store: Store, records: list[log.LogRecord], relative: str) 
     record each time.
 
     `outside` is 0 and the surface is a default because the markdown carries
-    neither (docs/adr/0027 section 4). That is the safe reading only together
+    neither (docs/adr/0028 section 4). That is the safe reading only together
     with `reindexed = 1`, which is what tells a reader not to rest anything on
     the row.
     """

@@ -68,8 +68,8 @@
 ## 제약
 
 - **마크다운이 원본, SQLite는 다시 만들 수 있는 색인**(CONTRACTS 1). 새 기록(실행 기록)도 마크다운 먼저.
-- **`daemon/memory/schema.sql`은 얼린 파일.** 이 설계가 바꾼다 → **ADR 0027**에 기록, `Store._migrate`로 v11→v12. CHECK를 넓히는 건 테이블 재구성.
-- **ADR 0022 §2를 고친다.** "모델이 닿는 길은 끝내기만, 만들기·고치기 없음" → 사장님 턴의 `remember`가 만들 수 있다. 같은 ADR 0027에서.
+- **`daemon/memory/schema.sql`은 얼린 파일.** 이 설계가 바꾼다 → **ADR 0028**에 기록, `Store._migrate`로 v11→v12. CHECK를 넓히는 건 테이블 재구성.
+- **ADR 0022 §2를 고친다.** "모델이 닿는 길은 끝내기만, 만들기·고치기 없음" → 사장님 턴의 `remember`가 만들 수 있다. 같은 ADR 0028에서.
 - **기록 형식이 바뀐다.** `log.py`의 역할에 실행 기록이 더해진다. 재색인·백업·관리 화면 파서가 모두 읽어야 한다.
 - **CONTRACTS 10은 한 군데만 바뀐다.** `recall`이 지금은 웨이크 전용이라 사장님 턴용 같은 이름 도구를 `web_search`처럼 예외로 둔다(설계 D). `remember`는 사장님 턴 도구다. 웨이크 9개 목록(`WAKE_TOOLS`)은 바뀌지 않는다.
 - **`daemon/tasks.py`는 얼린 파일.** 세션 정리는 `Task.REFLECTION`으로 간다. 새 Task 없음.
@@ -182,7 +182,7 @@
 
 ## 원칙 문서 변경 목록
 
-- **ADR 0027** 신설: 스키마 v12(실행 기록 역할, `messages.session_id`, 기억 종류 `instruction`, 저장 경로 출처 값(대화 중·세션 정리·밤), 대기 상태, Don't bring up 칸), ADR 0022 §2 수정(사장님 턴 `remember`가 만든다), 기록 형식 변경, 정리 작업의 잠금 방식 변경.
+- **ADR 0028** 신설: 스키마 v12(실행 기록 역할, `messages.session_id`, 기억 종류 `instruction`, 저장 경로 출처 값(대화 중·세션 정리·밤), 대기 상태, Don't bring up 칸), ADR 0022 §2 수정(사장님 턴 `remember`가 만든다), 기록 형식 변경, 정리 작업의 잠금 방식 변경.
 - **CONTRACTS:** 1(실행 기록도 마크다운 먼저), 5(상시 지시와 `learned.md` 사장님 규칙의 경계), 10(**사장님 `recall` 예외** — `web_search`와 같은 모양; `remember`는 사장님 턴 전용; 웨이크 9개 목록 불변), 레이아웃(`memory_tool.py` 설명, 새 도구).
 - `daemon/CLAUDE.md`, `daemon/MEASURED.md`(음성 도구 호출 측정), `evals/CLAUDE.md`.
 

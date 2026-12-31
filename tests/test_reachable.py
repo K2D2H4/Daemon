@@ -224,7 +224,7 @@ WIRED_CLASSES = (
     # constructs it for the Monday job and the boot catch-up; it is also the
     # first thing in daemon/ to call `EntityNotes.merge` and `set_entity_kind`.
     "Consolidation",
-    # Living memory (docs/adr/0027). `app._lifespan` and `app.run_voice` each hand
+    # Living memory (docs/adr/0028). `app._lifespan` and `app.run_voice` each hand
     # one to their `Companion(actions=...)`, which is what writes a tool call on the
     # owner's turn into the log and reads the recent ones back into the window.
     "ActionLog",
@@ -277,7 +277,7 @@ WIRED_CLASSES = (
     "QuietUntil",
     "ProactivePreference",
     # The owner's `recall` (`_build_tools`, beside `correct_memory`, wherever the
-    # caller passes the turn's own recall): docs/adr/0027.
+    # caller passes the turn's own recall): docs/adr/0028.
     "OwnerRecall",
     # The rest of living memory, all built in `daemon/app.py`: each surface's
     # `SessionTracker`, `_lifespan`'s `SessionSchedule` that books a

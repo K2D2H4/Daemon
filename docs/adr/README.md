@@ -33,12 +33,13 @@ says "measured" was checked against the real thing, and the number is in the fil
 | [0019](0019-the-seed-is-authored-not-unreachable.md) | The seed is authored by the owner, not unreachable by code | accepted, measured, refines 0003 |
 | [0020](0020-lip-sync-makes-a-clip-ambient.md) | Lip-sync makes a clip ambient; a clip runs to its own end | accepted, measured, scopes 0017 |
 | [0021](0021-the-calendar-read-happens-before-the-gate.md) | The calendar read happens before the gate, not after it | accepted, measured, extends 0015 |
-| [0022](0022-facts-carry-age-and-evidence.md) | Facts carry their age and evidence; a fact may leave without a successor | accepted, measured, changes schema.sql (v10), overrides 0010 in part, §2 partly superseded by 0027 |
+| [0022](0022-facts-carry-age-and-evidence.md) | Facts carry their age and evidence; a fact may leave without a successor | accepted, measured, changes schema.sql (v10), overrides 0010 in part, §2 partly superseded by 0028 |
 | [0023](0023-the-renderer-is-a-child-process.md) | The talking-head renderer is a child process | accepted, measured, scopes 0002 |
 | [0024](0024-she-wakes-and-decides.md) | She wakes and decides for herself | accepted, changes schema.sql (v11) and tasks.py, replaces CONTRACTS non-negotiable 7, narrows 10, supersedes 0016 in wake mode |
 | [0025](0025-the-owner-may-choose-a-shell.md) | `run_command` may be a shell, behind a switch that is off | accepted, reverses CONTRACTS 13 in part |
 | [0026](0026-the-daemon-touches-the-screen.md) | The daemon clicks and types, by voice, behind a switch that is off | accepted, measured, reverses PLAN 10.5 |
-| [0027](0027-memory-is-written-in-the-conversation.md) | Memory is written in the conversation; what was done is on the record | accepted, measured, changes schema.sql (v12), the protocol file `daemon/memory/base.py` and the log format, overrides 0022 §2 in part, names one exception to 0022 §3 |
+| [0027](0027-a-session-may-wait-for-the-owner.md) | A session may wait for the owner | accepted, behind a switch that is off, narrows PLAN 6.5 |
+| [0028](0028-memory-is-written-in-the-conversation.md) | Memory is written in the conversation; what was done is on the record | accepted, measured, changes schema.sql (v12), the protocol file `daemon/memory/base.py` and the log format, overrides 0022 §2 in part, names one exception to 0022 §3 |
 
 ## Format
 

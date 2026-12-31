@@ -135,7 +135,7 @@ async def test_owner_recall_shows_action_arguments_not_output(
     tool: OwnerRecall, store: Store
 ) -> None:
     """The arguments are what she sent. What came back may be a page or a mail, and
-    is kept for continuity only (docs/adr/0027)."""
+    is kept for continuity only (docs/adr/0028)."""
     action(
         store,
         "run_command",

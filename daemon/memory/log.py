@@ -10,7 +10,7 @@ One file per *local* calendar day, `memory/log/YYYY-MM-DD.md`:
     ## 2026-08-02T17:00:09Z assistant
     맛있었어?
 
-and, since docs/adr/0027, a third kind of record for what she did:
+and, since docs/adr/0028, a third kind of record for what she did:
 
     ## 2026-12-30T11:32:05Z action
     run_command {"command": "open ~/Guitar/start.command"}
@@ -19,7 +19,7 @@ and, since docs/adr/0027, a third kind of record for what she did:
 This module knows an `action` record only as a role with a body. What the two
 lines of that body mean is `daemon/memory/actions.py`'s, and its mirror is the
 `actions` table rather than `messages` - a command is not something that was
-said. A build older than 0027 reads an `action` heading as part of the record
+said. A build older than 0028 reads an `action` heading as part of the record
 before it; nothing is lost from the file, it is mis-read there.
 
 Why this shape, and why it re-parses (docs/CONTRACTS.md non-negotiable 1 makes

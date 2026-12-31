@@ -646,7 +646,7 @@ def test_expire_due_at_boot_leaves_the_mirror_alone_if_the_file_cannot_be_writte
     assert store.active_entries() == []
 
 
-# --- standing instructions and what waits to be checked (docs/adr/0027) -----
+# --- standing instructions and what waits to be checked (docs/adr/0028) -----
 
 DEC_30 = datetime(2026, 12, 30, 11, 32, tzinfo=UTC)  # 12/30 20:32 in Seoul
 DEC_31 = datetime(2026, 12, 31, 2, 0, tzinfo=UTC)

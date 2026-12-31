@@ -1,5 +1,5 @@
 """`remember`: what the owner says is saved in the turn it is said in
-(docs/design/2026-12-31-living-memory-design.md B1, docs/adr/0027).
+(docs/design/2026-12-31-living-memory-design.md B1, docs/adr/0028).
 
 Two doors, as in `tests/test_memory_tool.py`. What the tool *does* is driven
 through `Remember.run`; who may reach it is driven through `ToolRunner`, because

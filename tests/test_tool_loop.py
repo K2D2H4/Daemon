@@ -1014,7 +1014,7 @@ async def test_each_turn_gets_its_own_web_search_count(data_dir: Path, store: St
     assert [row["ok"] for row in reversed(rows)] == [1, 1, 1, 1, 1, 0, 1, 1]
 
 
-# --- what she did stays in the conversation (docs/adr/0027) -------------------
+# --- what she did stays in the conversation (docs/adr/0028) -------------------
 
 
 def remembering(

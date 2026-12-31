@@ -4,7 +4,7 @@
 
 **Goal:** 사장님 턴에서 그 자리에 기억하고(`remember`), 대화가 끝나면 그 대화를 정리하고, 실행한 일을 기록·근거로 쓰고, "앞으로 이렇게 해 줘"를 상시 지시로 모든 표면에 넣고, 사장님 턴에서 직접 찾게(`recall`) 한다. 하나의 벨라, 하나의 기억.
 
-**Architecture:** 스펙 접근 (가). 스키마 v12 한 번(ADR 0027)이 모든 새 칸을 싣는다. 마크다운이 원본: 실행 기록은 `memory/log/*.md`의 `action` 레코드, 상시 지시·대기 기억은 `memory/core.md`의 새 섹션. 미러는 `actions` 테이블과 `memory_entries`의 새 칸. 세션 정리는 `Reflection`을 범위(세션/하루)로 일반화해 `Task.REFLECTION`으로 돌리고, APScheduler 일회성 작업으로 띄운다. 구현을 조립하는 곳은 `daemon/app.py`뿐.
+**Architecture:** 스펙 접근 (가). 스키마 v12 한 번(ADR 0028)이 모든 새 칸을 싣는다. 마크다운이 원본: 실행 기록은 `memory/log/*.md`의 `action` 레코드, 상시 지시·대기 기억은 `memory/core.md`의 새 섹션. 미러는 `actions` 테이블과 `memory_entries`의 새 칸. 세션 정리는 `Reflection`을 범위(세션/하루)로 일반화해 `Task.REFLECTION`으로 돌리고, APScheduler 일회성 작업으로 띄운다. 구현을 조립하는 곳은 `daemon/app.py`뿐.
 
 **Tech Stack:** Python 3.13, sqlite(STRICT, FTS5), APScheduler, FastAPI admin, pytest, ruff.
 
@@ -17,7 +17,7 @@
 | 웨이브 | Task | 제목 | 등급 | 소유 파일(같은 웨이브 안에서 겹치지 않게) |
 |---|---|---|---|---|
 | 0a | 0 | LongMemEval 하네스 | mechanical | `evals/longmemeval.py`, `tests/test_eval_longmemeval.py`, `evals/CLAUDE.md`(한 줄) |
-| 0a | 1 | 스키마 v12 + ADR 0027 + Store 접근자 | core | `daemon/memory/schema.sql`, `daemon/memory/store.py`, `daemon/memory/base.py`, `daemon/memory/sessions.py`(신규: 상수·id 함수), `docs/adr/0027-*.md`, `docs/adr/README.md`, `docs/adr/0022-*.md`(상태 줄), `tests/fixtures/schema_v11.sql` |
+| 0a | 1 | 스키마 v12 + ADR 0028 + Store 접근자 | core | `daemon/memory/schema.sql`, `daemon/memory/store.py`, `daemon/memory/base.py`, `daemon/memory/sessions.py`(신규: 상수·id 함수), `docs/adr/0028-*.md`, `docs/adr/README.md`, `docs/adr/0022-*.md`(상태 줄), `tests/fixtures/schema_v11.sql` |
 | 0b | 2 | 마크다운 쪽: `action` 레코드, `ActionLog`, `core.md` 새 섹션, 재색인 | core | `daemon/memory/log.py`, `daemon/memory/actions.py`(신규), `daemon/memory/curated.py`, `daemon/memory/reindex.py` |
 | 0b | 3 | 세션 식별: `SessionTracker`, 기록마다 `session_id` | core | `daemon/memory/sessions.py`(`SessionTracker`), `daemon/companion.py`(`__init__`, `record`, 신규 `open_session`/`close_session`), `daemon/voice/conversation.py`(`run`, `_settle_record`), `daemon/app.py`(Companion 생성 3곳, `_build_tools`의 `sessions`·`recall` 인자, `VoiceRuntime.sessions`), `daemon/config.py` |
 | 1 | 4 | (a) 실행 기록 쓰기·가리기·최근 창 | core | `daemon/tools/base.py`, `daemon/tools/runner.py`, `daemon/memory/actions.py`(`redact_arguments`, `summarize_result`), `daemon/companion.py`(`run_tools`, `resume`, `continuity_block`, `render_continuity`, 신규 `action_notes`), `daemon/loop.py`(`_assemble`), `daemon/app.py`(Companion의 `actions=` 인자) |
@@ -38,7 +38,7 @@
 - 먼저 읽는다: `CLAUDE.md`, `docs/CONTRACTS.md`, `daemon/CLAUDE.md`, `tests/CLAUDE.md`, `docs/adr/0022-facts-carry-age-and-evidence.md`, 스펙.
 - **Lane 1 검색은 모델 호출 0**(CONTRACTS 2). `recall` 도구도 모델 호출 없는 결정적 검색이다. 임베더 호출만 허용.
 - **마크다운 먼저, 그다음 SQLite**(CONTRACTS 1). 실행 기록·상시 지시·대기 기억 모두. 사장님 말은 지우지 않는다.
-- **출처는 칸으로만**(CONTRACTS 3). `core.md`의 도장·인용은 표시용이고 다시 읽지 않는다. 예외는 ADR 0027에 적은 섹션 제목 둘(Task 2)뿐.
+- **출처는 칸으로만**(CONTRACTS 3). `core.md`의 도장·인용은 표시용이고 다시 읽지 않는다. 예외는 ADR 0028에 적은 섹션 제목 둘(Task 2)뿐.
 - **CONTRACTS 10:** 웨이크의 `WAKE_TOOLS` 9개는 바뀌지 않는다. `remember`는 사장님 턴 전용. 사장님 `recall`은 `web_search`와 같은 모양의 예외(같은 이름, 사장님 레지스트리의 다른 객체).
 - **`daemon/tasks.py`는 얼린 파일.** 새 `Task` 없음. 세션 정리는 `Task.REFLECTION`.
 - **단일 프로세스**(CONTRACTS 9). 세션 정리는 APScheduler 일회성 작업.
@@ -85,16 +85,16 @@
 - [ ] **Step 3: 구현.** 답하는 쪽은 `evals/memory_personal.py`가 Companion을 조립하는 방식을 따른다.
 - [ ] **Step 4:** 통과 확인. **Step 5: Commit** `evals: a LongMemEval_S harness with retrieval and answer modes`.
 
-### Task 1: 스키마 v12 + ADR 0027 + Store 접근자 — core, 웨이브 0a
+### Task 1: 스키마 v12 + ADR 0028 + Store 접근자 — core, 웨이브 0a
 
-**Files:** Create `daemon/memory/sessions.py`; Modify `daemon/memory/schema.sql`, `daemon/memory/store.py`(`SCHEMA_VERSION` :36, `_migrate` :126, `_backup_before_migration` :462, `_INSERT_MESSAGE` :45, `insert_message` :1063, `insert_entry` :1352, `active_entries` :1484), `daemon/memory/base.py`; Create `docs/adr/0027-memory-is-written-in-the-conversation.md`, `tests/fixtures/schema_v11.sql`(지금 `schema.sql`의 얼린 사본); Modify `docs/adr/README.md`, `docs/adr/0022-facts-carry-age-and-evidence.md`(상태 줄에 "§2 partly superseded by 0027"). Test: `tests/test_store_migration.py`, `tests/test_store.py`.
+**Files:** Create `daemon/memory/sessions.py`; Modify `daemon/memory/schema.sql`, `daemon/memory/store.py`(`SCHEMA_VERSION` :36, `_migrate` :126, `_backup_before_migration` :462, `_INSERT_MESSAGE` :45, `insert_message` :1063, `insert_entry` :1352, `active_entries` :1484), `daemon/memory/base.py`; Create `docs/adr/0028-memory-is-written-in-the-conversation.md`, `tests/fixtures/schema_v11.sql`(지금 `schema.sql`의 얼린 사본); Modify `docs/adr/README.md`, `docs/adr/0022-facts-carry-age-and-evidence.md`(상태 줄에 "§2 partly superseded by 0028"). Test: `tests/test_store_migration.py`, `tests/test_store.py`.
 
 **Interfaces — Produces:**
 - `messages.session_id TEXT`(ADD COLUMN, 맨 끝) + `idx_messages_session (session_id, ts)`.
 - 새 테이블 `actions`(실행 기록의 미러. `messages.role` CHECK를 넓히지 않는다 — 그러면 `messages`를 읽는 모든 질의가 실행 기록을 사장님 말로 셀 수 있고, `embeddings` 캐스케이드가 걸린 테이블을 재구성해야 한다): `id INTEGER PRIMARY KEY, ts TEXT NOT NULL, tool TEXT NOT NULL, arguments TEXT NOT NULL CHECK (json_valid(arguments)), result TEXT NOT NULL DEFAULT '', ok INTEGER NOT NULL, outside INTEGER NOT NULL DEFAULT 0, session_id TEXT, session_kind TEXT NOT NULL, modality TEXT NOT NULL, channel TEXT NOT NULL, log_file TEXT NOT NULL, reindexed INTEGER NOT NULL DEFAULT 0`, STRICT; `idx_actions_session (session_id, ts)`; 외부 내용 FTS `actions_fts(tool, arguments)`와 트리거 셋(`messages_fts`와 같은 모양, 같은 토크나이저).
 - `memory_entries` 재구성(v10 선례 `_migrate_v10` 그대로: 한 트랜잭션, id 보존, 인덱스 둘·FTS 트리거 셋 재생성, 행 수 비교 후 커밋): `kind` CHECK에 `'instruction'`, `status` CHECK에 `'pending'`; 새 칸 `route TEXT NOT NULL DEFAULT 'nightly' CHECK (route IN ('remember','session','nightly'))`, `session_id TEXT`, `evidence_actions TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(evidence_actions))`, `quote TEXT`, `no_mention INTEGER NOT NULL DEFAULT 0 CHECK (no_mention IN (0, 1))`, `replaces INTEGER REFERENCES memory_entries (id)`(대기 기억이 활성이 될 때 내릴 기억). `source`는 건드리지 않는다(그 칸은 말이 어디서 왔는지이고 3부가 쓴다. 저장 경로는 다른 축이라 `route`).
 - v12 전 백업: `_backup_before_migration`의 조건을 `found < 12`로(`bak-v11-<stamp>`).
-- `LoggedMessage.session_id: str | None = None`, `RecalledItem.no_mention: bool = False`(둘 다 덧붙임, 프로토콜 파일 — ADR 0027에 적는다).
+- `LoggedMessage.session_id: str | None = None`, `RecalledItem.no_mention: bool = False`(둘 다 덧붙임, 프로토콜 파일 — ADR 0028에 적는다).
 - `Store`:
   - `daemon/memory/sessions.py`(신규, 이 Task는 상수와 함수 하나만): `SESSION_QUIET = timedelta(minutes=20)`, `session_id(surface: Literal["text","voice","rebuilt"], at: datetime) -> str`(`t`/`v`/`r` + `%Y%m%dT%H%M%SZ`).
   - `insert_message`가 `message.session_id`를 쓴다.
@@ -103,13 +103,13 @@
   - `insert_entry(...)`에 `route: str = "nightly"`, `session_id: str | None = None`, `evidence_actions: Sequence[int] = ()`, `quote: str | None = None`, `status: Literal["active","pending"] = "active"`. `pending`으로 넣는 행은 아무것도 대체하지 않는다(`supersedes`는 `replaces` 칸에 적어 두기만 하고 아래 `promote_entry`가 적용한다).
   - `active_entries(limit=50, today=None, *, kinds: Literal["facts","instructions","all"] = "facts")` — 기본값은 `kind != 'instruction'`(기존 호출자 전부가 원하는 것). `active_instructions(limit: int = 30) -> list[Row]`(최신 먼저). `pending_entries(limit: int = 200) -> list[Row]`. `entries_for_session(session_id: str, *, route: str) -> list[Row]`.
   - `promote_entry(entry_id: int, *, when: datetime, commit: bool = True) -> bool`(`pending → active`; 같은 `supersession_key`의 활성 행과 `replaces`가 가리키는 행을 `retired`/`superseded`로). `set_entry_status`는 `pending`에서 `retired`로도 간다. `set_entry_no_mention(entry_id: int, flag: bool, *, commit: bool = True) -> bool`. `add_entry_action_evidence(entry_id: int, action_id: int, *, commit: bool = True) -> None`. `search_entries_fts(match_query: str, limit: int, *, statuses: Sequence[str] = ("active",)) -> list[tuple[Row, float]]`(`memory_fts`). `tool_calls_between(since: datetime, until: datetime) -> list[Row]`.
-- ADR 0027이 적는 것: 위 스키마와 그 이유(`actions`를 따로 둔 이유, `route`를 `source`와 나눈 이유); ADR 0022 §2 수정(사장님 턴의 `remember`는 만들 수 있다. 무엇이 그것을 묶는가: 사장님 턴 전용, 근거는 코드가 붙임, 세션 정리의 검증, 외부 글 세션은 `pending`); 로그 형식 변경(`action` 역할, 옛 빌드는 그 줄을 앞 레코드의 본문으로 읽는다 — v12 파일을 옛 빌드가 거부하므로 되돌리려면 백업 DB와 함께); `core.md`의 `## 상시 지시`·`## 확인 대기` 제목은 재구성 때 **읽는다**(ADR 0022 §3의 "다시 읽지 않는다"에 대한 명시적 예외와 이유: 지우면 사장님 지시를 잃는다); `no_mention`·`route`·`quote`는 칸 전용이라 재구성 뒤 사라진다; 정리 작업의 잠금 방식 변경(Task 7).
+- ADR 0028이 적는 것: 위 스키마와 그 이유(`actions`를 따로 둔 이유, `route`를 `source`와 나눈 이유); ADR 0022 §2 수정(사장님 턴의 `remember`는 만들 수 있다. 무엇이 그것을 묶는가: 사장님 턴 전용, 근거는 코드가 붙임, 세션 정리의 검증, 외부 글 세션은 `pending`); 로그 형식 변경(`action` 역할, 옛 빌드는 그 줄을 앞 레코드의 본문으로 읽는다 — v12 파일을 옛 빌드가 거부하므로 되돌리려면 백업 DB와 함께); `core.md`의 `## 상시 지시`·`## 확인 대기` 제목은 재구성 때 **읽는다**(ADR 0022 §3의 "다시 읽지 않는다"에 대한 명시적 예외와 이유: 지우면 사장님 지시를 잃는다); `no_mention`·`route`·`quote`는 칸 전용이라 재구성 뒤 사라진다; 정리 작업의 잠금 방식 변경(Task 7).
 
 - [ ] **Step 1: 실패 테스트** — `test_v11_file_migrates_to_v12_keeping_every_row`(v11 DB에 messages·retired+`superseded_by` 포함 memory_entries 3개·embeddings; 이관 뒤 행 수 동일, `superseded_by` 그대로, `memory_fts MATCH`가 본문을 찾음, 새 칸은 기본값, `route='nightly'`), `test_migrated_file_matches_a_fresh_one_column_by_column`(기존 v10 비교 테스트와 같은 방식), `test_migration_takes_a_backup_first`, `test_kind_accepts_instruction_and_status_accepts_pending`, `test_route_rejects_unknown_value`, `test_active_entries_leaves_instructions_out_by_default`, `test_pending_entry_is_not_active_and_retires_nothing`, `test_promote_retires_the_fact_it_replaces`, `test_session_has_outside_sees_an_outside_action_and_an_untrusted_row`("자기 기록만 읽은 세션"은 False), `test_assign_sessions_splits_on_the_gap`, `test_actions_fts_finds_an_argument`(한국어 인자 포함).
 - [ ] **Step 2:** `timeout 300 python3 -m pytest tests/test_store_migration.py tests/test_store.py -q` — FAIL.
-- [ ] **Step 3: 구현** + ADR 0027.
+- [ ] **Step 3: 구현** + ADR 0028.
 - [ ] **Step 4:** 전체 스위트 통과. 실데이터의 `.backup` 사본에서 한 번 이관해 테이블별 행 수 전후를 ADR에 적는다(원본은 열지 않는다).
-- [ ] **Step 5: Commit** `memory: schema v12 - sessions, action records, standing instructions and pending memories (ADR 0027)`.
+- [ ] **Step 5: Commit** `memory: schema v12 - sessions, action records, standing instructions and pending memories (ADR 0028)`.
 
 ### Task 2: 마크다운 쪽 — `action` 레코드, `ActionLog`, `core.md` 섹션, 재색인 (§A, §C) — core, 웨이브 0b
 

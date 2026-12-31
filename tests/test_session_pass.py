@@ -1,4 +1,4 @@
-"""The pass that settles one conversation when it ends (docs/adr/0027, design §B2),
+"""The pass that settles one conversation when it ends (docs/adr/0028, design §B2),
 and the small scheduler-facing piece that decides when that is.
 
 The model is scripted, so what is under test is everything around it: which rows

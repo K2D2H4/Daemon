@@ -1085,7 +1085,7 @@ async def test_associate_never_returns_a_row_the_door_set_aside(store: Store) ->
     assert contents(hits) == ["제주도 바다 보러 가고 싶다"]
 
 
-# --- who, what was concluded, and when (docs/adr/0027) ------------------------
+# --- who, what was concluded, and when (docs/adr/0028) ------------------------
 #
 # Three more signals folded into the same score, none of them a model call: an
 # entity the question names, a remembered fact that points back at the sentence it
@@ -1497,7 +1497,7 @@ async def test_a_timeout_on_one_row_neither_shortens_it_nor_loses_what_landed(
     assert len(store.load_embeddings("fake-gram")[0]) == 2
 
 
-# --- "don't bring up" (docs/adr/0027) -----------------------------------------
+# --- "don't bring up" (docs/adr/0028) -----------------------------------------
 
 
 async def test_no_mention_fact_is_not_injected_unless_the_query_names_it(store: Store) -> None:
